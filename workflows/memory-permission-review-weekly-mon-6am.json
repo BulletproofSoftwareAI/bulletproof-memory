@@ -1,0 +1,273 @@
+{
+  "id": "c9073bddb15250c6",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "permission-review"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Build Audit Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed Audit": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Audit Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Find Unused Permissions": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Embed Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll NHI Lifecycle": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Find Unused Permissions",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Weekly Mon 6AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll NHI Lifecycle",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-03-23T02:22:05.343Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Weekly Mon 6AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "0 6 * * 1",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "scroll_nhi",
+        "name": "Scroll NHI Lifecycle",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/nhi_lifecycle/points/scroll"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "find_unused",
+        "name": "Find Unused Permissions",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst agents = response.result?.points || [];\nconst now = Date.now();\nconst unusedPermissions = [];\n\nfor (const a of agents) {\n  const payload = a.payload || {};\n  if (payload.state !== 'ACTIVE') continue;\n\n  const permUsage = payload.permission_usage || {};\n  const permissions = payload.permissions || [];\n\n  for (const perm of permissions) {\n    const lastUsed = permUsage[perm];\n    if (!lastUsed) {\n      unusedPermissions.push({ agent: payload.name, permission: perm, unused_days: 'never' });\n    } else {\n      const daysSince = (now - new Date(lastUsed).getTime()) / (24 * 60 * 60 * 1000);\n      if (daysSince > 30) {\n        unusedPermissions.push({ agent: payload.name, permission: perm, unused_days: Math.floor(daysSince) });\n      }\n    }\n  }\n}\n\nreturn [{ json: { agents_checked: agents.length, unused_count: unusedPermissions.length, items: unusedPermissions.slice(0, 20) } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "embed_audit",
+        "name": "Embed Audit",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'permission review ' + $json.unused_count + ' unused permissions found'}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_audit",
+        "name": "Build Audit Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nconst review = $('Find Unused Permissions').first().json;\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: 'PERMISSION_REVIEW',\n        timestamp: new Date().toISOString(),\n        details: { unused_count: review.unused_count, agents_checked: review.agents_checked, items: review.items },\n        sensitivity: 'internal',\n        project: 'global'\n      }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          880,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_audit",
+        "name": "Store Audit",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/audit_log/points"
+        },
+        "position": [
+          1100,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      }
+    ],
+    "updatedAt": "2026-03-23T02:22:05.343Z",
+    "versionId": "961820ed-1812-4c7e-af77-a5e3a16e5954",
+    "workflowId": "permission-review",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "961820ed-1812-4c7e-af77-a5e3a16e5954",
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Permission Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Permission Review",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code",
+      "name": "Permission Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\nconst agents = await qdrantScroll('nhi_lifecycle', null, 100);\nconst now = Date.now();\nconst unusedPermissions = [];\n\nfor (const a of agents) {\n  const payload = a.payload || {};\n  if (payload.state !== 'ACTIVE') continue;\n\n  const permUsage = payload.permission_usage || {};\n  const permissions = payload.permissions || [];\n\n  for (const perm of permissions) {\n    const lastUsed = permUsage[perm];\n    if (!lastUsed) {\n      unusedPermissions.push({agent: payload.name, permission: perm, unused_days: 'never'});\n    } else {\n      const daysSince = (now - new Date(lastUsed).getTime()) / (24*60*60*1000);\n      if (daysSince > 30) {\n        unusedPermissions.push({agent: payload.name, permission: perm, unused_days: Math.floor(daysSince)});\n      }\n    }\n  }\n}\n\n// Log review\nconst vec = await embed('permission review ' + unusedPermissions.length + ' unused');\nif (vec) {\n  await qdrantStore('audit_log', uuid(), vec, {\n    action: 'PERMISSION_REVIEW', timestamp: new Date().toISOString(),\n    details: {unused_count: unusedPermissions.length, items: unusedPermissions.slice(0, 20)},\n    sensitivity: 'internal', project: 'global'\n  });\n}\n\nreturn [{json: {agents_checked: agents.length, unused_permissions: unusedPermissions.length, details: unusedPermissions.slice(0,10)}}];\n"
+      }
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": {
+    "node:Schedule": {
+      "recurrenceRules": []
+    },
+    "node:Weekly Mon 6AM": {
+      "recurrenceRules": []
+    }
+  },
+  "tags": [],
+  "versionCounter": 50
+}

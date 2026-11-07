@@ -1,0 +1,1043 @@
+{
+  "id": "f27cb012eb98025a",
+  "_export_metadata": {
+    "exported_at": "2026-04-04T03:03:37.534Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "JrGtDLSontjqRw2Q",
+    "refreshed_at": "2026-08-17T18:02:56Z",
+    "refresh_note": "Refreshed from the current workflow body; its LLM steps call Ollama."
+  },
+  "active": true,
+  "activeVersion": {
+    "updatedAt": "2026-07-02T22:02:33.799Z",
+    "createdAt": "2026-07-02T22:02:33.799Z",
+    "versionId": "40fd3a79-7b45-412d-b939-5523a5c7c82e",
+    "workflowId": "JrGtDLSontjqRw2Q",
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Daily 1:30AM",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          0,
+          300
+        ],
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "cronExpression",
+                "expression": "30 1 * * *"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "scroll_memories",
+        "name": "Scroll All Memories",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          220,
+          300
+        ],
+        "parameters": {
+          "method": "POST",
+          "url": "http://qdrant:6333/collections/claude_memories/points/scroll",
+          "authentication": "none",
+          "sendHeaders": true,
+          "specifyHeaders": "keypair",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "{\"limit\":500,\"with_payload\":true,\"with_vector\":false}",
+          "options": {}
+        }
+      },
+      {
+        "id": "prepare",
+        "name": "Prepare for Analysis",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          440,
+          300
+        ],
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nif (!memories.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\n\nconst groups = {};\nfor (const m of memories) {\n  const p = m.payload || {};\n  if (p.status === 'pruned' || p.status === 'archived') continue;\n  const key = (p.project || 'global') + '/' + (p.type || 'unknown');\n  if (!groups[key]) groups[key] = [];\n  groups[key].push({\n    id: m.id,\n    content: (p.content || '').slice(0, 400),\n    type: p.type,\n    project: p.project || 'global',\n    created: p.created_at,\n    tags: (p.tags || []).join(','),\n    status: p.status || 'active',\n    relevance: p.relevance_score || 1.0\n  });\n}\n\nlet prompt = 'You are a memory hygiene analyst for a persistent AI memory system. Below are memories grouped by project/type.\\n\\n';\nprompt += 'Find HIGH CONFIDENCE issues only:\\n';\nprompt += '1. CONTRADICTIONS: Two memories that directly conflict about the same topic\\n';\nprompt += '2. DUPLICATES: Memories saying essentially the same thing (not just related)\\n';\nprompt += '3. SUPERSEDED: Older memories made obsolete by newer ones on the same topic\\n\\n';\n\nlet activeCount = 0;\nfor (const [group, mems] of Object.entries(groups)) {\n  prompt += `--- ${group} (${mems.length}) ---\\n`;\n  for (const m of mems) {\n    prompt += `[${m.id}] (${m.created || '?'} | rel:${m.relevance}) ${m.content}\\n`;\n    activeCount++;\n  }\n  prompt += '\\n';\n}\n\nprompt += '\\nRespond with ONLY a JSON array. Each element:\\n';\nprompt += '{\"action\":\"tag_outdated\"|\"tag_duplicate\"|\"tag_conflict\",\"memory_id\":\"<id>\",\"reason\":\"<brief explanation>\",\"related_id\":\"<id of the newer/conflicting memory>\",\"confidence\":\"high\"|\"medium\"}\\n';\nprompt += 'Only include HIGH confidence findings. If nothing found, return []\\n';\nprompt += 'For duplicates, tag the OLDER one. For conflicts, tag the one that appears wrong or outdated.';\n\nreturn [{ json: { _empty: false, prompt, total_memories: activeCount, groups: Object.keys(groups).length } }];"
+        }
+      },
+      {
+        "id": "check_empty_scroll",
+        "name": "Has Memories",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          660,
+          300
+        ],
+        "parameters": {
+          "conditions": {
+            "options": {
+              "version": 2,
+              "leftValue": "",
+              "caseSensitive": true,
+              "typeValidation": "strict"
+            },
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-empty",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                },
+                "leftValue": "={{ $json._empty }}",
+                "rightValue": ""
+              }
+            ]
+          },
+          "options": {}
+        }
+      },
+      {
+        "id": "log_no_memories",
+        "name": "Log No Memories",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          880,
+          200
+        ],
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "return [{ json: { status: 'skipped', reason: 'no active memories found', actions: 0 } }];"
+        }
+      },
+      {
+        "id": "claude_analyze",
+        "name": "Ollama Analyze Conflicts",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          880,
+          400
+        ],
+        "parameters": {
+          "method": "POST",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/chat",
+          "authentication": "none",
+          "sendHeaders": false,
+          "specifyHeaders": "keypair",
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({model:($env.MEMORY_LLM_MODEL || 'llama3.2:3b'), stream:false, think:false, messages:[{role:'user', content:$json.prompt}]}) }}",
+          "options": {
+            "timeout": 300000
+          }
+        }
+      },
+      {
+        "id": "parse_actions",
+        "name": "Parse Actions",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1100,
+          400
+        ],
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const response = $input.first().json;\nconst text = response.message?.content || '[]';\n\nlet actions = [];\ntry {\n  const match = text.match(/\\[[\\s\\S]*\\]/);\n  if (match) actions = JSON.parse(match[0]);\n} catch (e) {\n  return [{ json: { _empty: true, error: e.message, raw: text.slice(0, 500), total_actions: 0 } }];\n}\n\nif (!actions.length) {\n  return [{ json: { _empty: true, total_actions: 0 } }];\n}\n\n// Filter to high confidence only\nconst highConf = actions.filter(a => a.confidence !== 'low');\nif (!highConf.length) {\n  return [{ json: { _empty: true, total_actions: 0, filtered_out: actions.length } }];\n}\n\nreturn highConf.map(a => ({\n  json: { ...a, _empty: false, total_actions: highConf.length }\n}));"
+        }
+      },
+      {
+        "id": "has_actions",
+        "name": "Has Actions",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1320,
+          400
+        ],
+        "parameters": {
+          "conditions": {
+            "options": {
+              "version": 2,
+              "leftValue": "",
+              "caseSensitive": true,
+              "typeValidation": "strict"
+            },
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-actions",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                },
+                "leftValue": "={{ $json._empty }}",
+                "rightValue": ""
+              }
+            ]
+          },
+          "options": {}
+        }
+      },
+      {
+        "id": "log_clean",
+        "name": "Log Clean",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1540,
+          300
+        ],
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const prep = $('Prepare for Analysis').first().json;\nreturn [{ json: { status: 'clean', total_memories: prep.total_memories, conflicts: 0, duplicates: 0, outdated: 0 } }];"
+        }
+      },
+      {
+        "id": "loop_actions",
+        "name": "Loop Actions",
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3,
+        "position": [
+          1540,
+          500
+        ],
+        "parameters": {
+          "batchSize": 1
+        }
+      },
+      {
+        "id": "tag_memory",
+        "name": "Tag Memory in Qdrant",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1760,
+          500
+        ],
+        "parameters": {
+          "method": "POST",
+          "url": "http://qdrant:6333/collections/claude_memories/points/payload",
+          "authentication": "none",
+          "sendHeaders": true,
+          "specifyHeaders": "keypair",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({payload:{conflict_status:$json.action,conflict_reason:$json.reason,conflict_related_id:$json.related_id || null,conflict_detected_at:new Date().toISOString(),conflict_confidence:$json.confidence || 'high'},points:[$json.memory_id]}) }}",
+          "options": {}
+        }
+      },
+      {
+        "id": "summarize_results",
+        "name": "Summarize Results",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1760,
+          300
+        ],
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const actions = $('Parse Actions').all().filter(i => !i.json._empty);\nconst prep = $('Prepare for Analysis').first().json;\n\nconst conflicts = actions.filter(a => a.json.action === 'tag_conflict').length;\nconst duplicates = actions.filter(a => a.json.action === 'tag_duplicate').length;\nconst outdated = actions.filter(a => a.json.action === 'tag_outdated').length;\n\nconst details = actions.slice(0, 20).map(a => `${a.json.action}: ${a.json.reason} [${a.json.memory_id}]`);\n\nreturn [{ json: {\n  status: 'resolved',\n  total_memories_scanned: prep.total_memories,\n  groups_analyzed: prep.groups,\n  conflicts_found: conflicts,\n  duplicates_found: duplicates,\n  outdated_found: outdated,\n  total_tagged: actions.length,\n  details\n} }];"
+        }
+      },
+      {
+        "id": "embed_audit",
+        "name": "Embed Audit",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1980,
+          300
+        ],
+        "parameters": {
+          "method": "POST",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
+          "authentication": "none",
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'daily conflict resolution: ' + $json.total_tagged + ' issues found, ' + $json.conflicts_found + ' conflicts, ' + $json.duplicates_found + ' duplicates, ' + $json.outdated_found + ' outdated'}) }}",
+          "options": {}
+        }
+      },
+      {
+        "id": "build_audit",
+        "name": "Build Audit Point",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2200,
+          300
+        ],
+        "parameters": {
+          "mode": "runOnceForEachItem",
+          "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nlet summary;\ntry { summary = $('Summarize Results').first().json; } catch {}\nif (!summary) try { summary = $('Log Clean').first().json; } catch {}\nif (!summary) try { summary = $('Log No Memories').first().json; } catch {}\nif (!summary) summary = { status: 'unknown' };\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: 'CONFLICT_RESOLUTION_CYCLE',\n        timestamp: new Date().toISOString(),\n        details: summary,\n        sensitivity: 'internal',\n        project: 'global'\n      }\n    }\n  }\n};"
+        }
+      },
+      {
+        "id": "store_audit",
+        "name": "Store Audit",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2420,
+          300
+        ],
+        "parameters": {
+          "method": "PUT",
+          "url": "http://qdrant:6333/collections/audit_log/points",
+          "authentication": "none",
+          "sendHeaders": true,
+          "specifyHeaders": "keypair",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "contentType": "json",
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "options": {}
+        }
+      }
+    ],
+    "connections": {
+      "Daily 1:30AM": {
+        "main": [
+          [
+            {
+              "node": "Scroll All Memories",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Scroll All Memories": {
+        "main": [
+          [
+            {
+              "node": "Prepare for Analysis",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Prepare for Analysis": {
+        "main": [
+          [
+            {
+              "node": "Has Memories",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Has Memories": {
+        "main": [
+          [
+            {
+              "node": "Log No Memories",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Ollama Analyze Conflicts",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Ollama Analyze Conflicts": {
+        "main": [
+          [
+            {
+              "node": "Parse Actions",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse Actions": {
+        "main": [
+          [
+            {
+              "node": "Has Actions",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Has Actions": {
+        "main": [
+          [
+            {
+              "node": "Log Clean",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Loop Actions",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Loop Actions": {
+        "main": [
+          [
+            {
+              "node": "Summarize Results",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Tag Memory in Qdrant",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Tag Memory in Qdrant": {
+        "main": [
+          [
+            {
+              "node": "Loop Actions",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Clean": {
+        "main": [
+          [
+            {
+              "node": "Embed Audit",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log No Memories": {
+        "main": [
+          [
+            {
+              "node": "Embed Audit",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Summarize Results": {
+        "main": [
+          [
+            {
+              "node": "Embed Audit",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Embed Audit": {
+        "main": [
+          [
+            {
+              "node": "Build Audit Point",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build Audit Point": {
+        "main": [
+          [
+            {
+              "node": "Store Audit",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "nodeGroups": [],
+    "authors": "bulletproof-memory",
+    "name": null,
+    "description": null,
+    "autosaved": false,
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "40fd3a79-7b45-412d-b939-5523a5c7c82e",
+  "connections": {
+    "Daily 1:30AM": {
+      "main": [
+        [
+          {
+            "node": "Scroll All Memories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scroll All Memories": {
+      "main": [
+        [
+          {
+            "node": "Prepare for Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare for Analysis": {
+      "main": [
+        [
+          {
+            "node": "Has Memories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Memories": {
+      "main": [
+        [
+          {
+            "node": "Log No Memories",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ollama Analyze Conflicts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Analyze Conflicts": {
+      "main": [
+        [
+          {
+            "node": "Parse Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Actions": {
+      "main": [
+        [
+          {
+            "node": "Has Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Actions": {
+      "main": [
+        [
+          {
+            "node": "Log Clean",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Actions": {
+      "main": [
+        [
+          {
+            "node": "Summarize Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tag Memory in Qdrant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag Memory in Qdrant": {
+      "main": [
+        [
+          {
+            "node": "Loop Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Clean": {
+      "main": [
+        [
+          {
+            "node": "Embed Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log No Memories": {
+      "main": [
+        [
+          {
+            "node": "Embed Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Results": {
+      "main": [
+        [
+          {
+            "node": "Embed Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Audit": {
+      "main": [
+        [
+          {
+            "node": "Build Audit Point",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Audit Point": {
+      "main": [
+        [
+          {
+            "node": "Store Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Daily Conflict Resolver (1:30AM)",
+  "nodes": [
+    {
+      "id": "schedule",
+      "name": "Daily 1:30AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 1 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "scroll_memories",
+      "name": "Scroll All Memories",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/claude_memories/points/scroll",
+        "authentication": "none",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "{\"limit\":500,\"with_payload\":true,\"with_vector\":false}",
+        "options": {}
+      }
+    },
+    {
+      "id": "prepare",
+      "name": "Prepare for Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nif (!memories.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\n\nconst groups = {};\nfor (const m of memories) {\n  const p = m.payload || {};\n  if (p.status === 'pruned' || p.status === 'archived') continue;\n  const key = (p.project || 'global') + '/' + (p.type || 'unknown');\n  if (!groups[key]) groups[key] = [];\n  groups[key].push({\n    id: m.id,\n    content: (p.content || '').slice(0, 400),\n    type: p.type,\n    project: p.project || 'global',\n    created: p.created_at,\n    tags: (p.tags || []).join(','),\n    status: p.status || 'active',\n    relevance: p.relevance_score || 1.0\n  });\n}\n\nlet prompt = 'You are a memory hygiene analyst for a persistent AI memory system. Below are memories grouped by project/type.\\n\\n';\nprompt += 'Find HIGH CONFIDENCE issues only:\\n';\nprompt += '1. CONTRADICTIONS: Two memories that directly conflict about the same topic\\n';\nprompt += '2. DUPLICATES: Memories saying essentially the same thing (not just related)\\n';\nprompt += '3. SUPERSEDED: Older memories made obsolete by newer ones on the same topic\\n\\n';\n\nlet activeCount = 0;\nfor (const [group, mems] of Object.entries(groups)) {\n  prompt += `--- ${group} (${mems.length}) ---\\n`;\n  for (const m of mems) {\n    prompt += `[${m.id}] (${m.created || '?'} | rel:${m.relevance}) ${m.content}\\n`;\n    activeCount++;\n  }\n  prompt += '\\n';\n}\n\nprompt += '\\nRespond with ONLY a JSON array. Each element:\\n';\nprompt += '{\"action\":\"tag_outdated\"|\"tag_duplicate\"|\"tag_conflict\",\"memory_id\":\"<id>\",\"reason\":\"<brief explanation>\",\"related_id\":\"<id of the newer/conflicting memory>\",\"confidence\":\"high\"|\"medium\"}\\n';\nprompt += 'Only include HIGH confidence findings. If nothing found, return []\\n';\nprompt += 'For duplicates, tag the OLDER one. For conflicts, tag the one that appears wrong or outdated.';\n\nreturn [{ json: { _empty: false, prompt, total_memories: activeCount, groups: Object.keys(groups).length } }];"
+      }
+    },
+    {
+      "id": "check_empty_scroll",
+      "name": "Has Memories",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "check-empty",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "leftValue": "={{ $json._empty }}",
+              "rightValue": ""
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "log_no_memories",
+      "name": "Log No Memories",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { status: 'skipped', reason: 'no active memories found', actions: 0 } }];"
+      }
+    },
+    {
+      "id": "claude_analyze",
+      "name": "Ollama Analyze Conflicts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/chat",
+        "authentication": "none",
+        "sendHeaders": false,
+        "specifyHeaders": "keypair",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model:($env.MEMORY_LLM_MODEL || 'llama3.2:3b'), stream:false, think:false, messages:[{role:'user', content:$json.prompt}]}) }}",
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "parse_actions",
+      "name": "Parse Actions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $input.first().json;\nconst text = response.message?.content || '[]';\n\nlet actions = [];\ntry {\n  const match = text.match(/\\[[\\s\\S]*\\]/);\n  if (match) actions = JSON.parse(match[0]);\n} catch (e) {\n  return [{ json: { _empty: true, error: e.message, raw: text.slice(0, 500), total_actions: 0 } }];\n}\n\nif (!actions.length) {\n  return [{ json: { _empty: true, total_actions: 0 } }];\n}\n\n// Filter to high confidence only\nconst highConf = actions.filter(a => a.confidence !== 'low');\nif (!highConf.length) {\n  return [{ json: { _empty: true, total_actions: 0, filtered_out: actions.length } }];\n}\n\nreturn highConf.map(a => ({\n  json: { ...a, _empty: false, total_actions: highConf.length }\n}));"
+      }
+    },
+    {
+      "id": "has_actions",
+      "name": "Has Actions",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "check-actions",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "leftValue": "={{ $json._empty }}",
+              "rightValue": ""
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "log_clean",
+      "name": "Log Clean",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const prep = $('Prepare for Analysis').first().json;\nreturn [{ json: { status: 'clean', total_memories: prep.total_memories, conflicts: 0, duplicates: 0, outdated: 0 } }];"
+      }
+    },
+    {
+      "id": "loop_actions",
+      "name": "Loop Actions",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        500
+      ],
+      "parameters": {
+        "batchSize": 1
+      }
+    },
+    {
+      "id": "tag_memory",
+      "name": "Tag Memory in Qdrant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        500
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/claude_memories/points/payload",
+        "authentication": "none",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({payload:{conflict_status:$json.action,conflict_reason:$json.reason,conflict_related_id:$json.related_id || null,conflict_detected_at:new Date().toISOString(),conflict_confidence:$json.confidence || 'high'},points:[$json.memory_id]}) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "summarize_results",
+      "name": "Summarize Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const actions = $('Parse Actions').all().filter(i => !i.json._empty);\nconst prep = $('Prepare for Analysis').first().json;\n\nconst conflicts = actions.filter(a => a.json.action === 'tag_conflict').length;\nconst duplicates = actions.filter(a => a.json.action === 'tag_duplicate').length;\nconst outdated = actions.filter(a => a.json.action === 'tag_outdated').length;\n\nconst details = actions.slice(0, 20).map(a => `${a.json.action}: ${a.json.reason} [${a.json.memory_id}]`);\n\nreturn [{ json: {\n  status: 'resolved',\n  total_memories_scanned: prep.total_memories,\n  groups_analyzed: prep.groups,\n  conflicts_found: conflicts,\n  duplicates_found: duplicates,\n  outdated_found: outdated,\n  total_tagged: actions.length,\n  details\n} }];"
+      }
+    },
+    {
+      "id": "embed_audit",
+      "name": "Embed Audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
+        "authentication": "none",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'daily conflict resolution: ' + $json.total_tagged + ' issues found, ' + $json.conflicts_found + ' conflicts, ' + $json.duplicates_found + ' duplicates, ' + $json.outdated_found + ' outdated'}) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "build_audit",
+      "name": "Build Audit Point",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nlet summary;\ntry { summary = $('Summarize Results').first().json; } catch {}\nif (!summary) try { summary = $('Log Clean').first().json; } catch {}\nif (!summary) try { summary = $('Log No Memories').first().json; } catch {}\nif (!summary) summary = { status: 'unknown' };\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: 'CONFLICT_RESOLUTION_CYCLE',\n        timestamp: new Date().toISOString(),\n        details: summary,\n        sensitivity: 'internal',\n        project: 'global'\n      }\n    }\n  }\n};"
+      }
+    },
+    {
+      "id": "store_audit",
+      "name": "Store Audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        300
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "http://qdrant:6333/collections/audit_log/points",
+        "authentication": "none",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+        "options": {}
+      }
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "staticData": {
+    "node:Daily 1:30AM": {
+      "recurrenceRules": [
+        null
+      ],
+      "recurrenceRuleSignatures": [
+        null
+      ]
+    }
+  },
+  "tags": [],
+  "versionCounter": 141
+}

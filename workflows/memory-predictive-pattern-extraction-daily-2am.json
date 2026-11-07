@@ -1,0 +1,395 @@
+{
+  "id": "3c20062dce204005",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "predictive-patterns"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Build Pattern Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Pattern",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Daily 2AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Trajectories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed Pattern": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Pattern Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Extract Patterns": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Has Patterns",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Has Patterns": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Log Empty",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Loop Patterns",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Loop Patterns": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Summarize",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Embed Pattern",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll Trajectories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Extract Patterns",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store Pattern": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Loop Patterns",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-03-23T12:16:29.226Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Daily 2AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "0 2 * * *",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "scroll_trajectories",
+        "name": "Scroll Trajectories",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/trajectories/points/scroll"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "extract_patterns",
+        "name": "Extract Patterns",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst trajectories = response.result?.points || [];\nconst now = Date.now();\nconst recent = trajectories.filter(t => {\n  const created = new Date(t.payload?.created_at || 0).getTime();\n  return (now - created) < 30 * 24 * 60 * 60 * 1000;\n});\n\n// Extract patterns from task_type + tool chains in execution_trace\nconst patterns = {};\nfor (const t of recent) {\n  const p = t.payload || {};\n  const taskType = p.task_type || 'unknown';\n  const trace = p.execution_trace || [];\n  const tools = trace.map(s => s.tool || s.action || 'unknown').filter(Boolean);\n  const decisions = p.key_decisions || [];\n  const success = p.outcome?.success || false;\n\n  if (!patterns[taskType]) patterns[taskType] = { tools: {}, decisions: {}, count: 0, successes: 0 };\n  patterns[taskType].count++;\n  if (success) patterns[taskType].successes++;\n\n  // Track tool frequency per task type\n  for (const tool of tools) {\n    patterns[taskType].tools[tool] = (patterns[taskType].tools[tool] || 0) + 1;\n  }\n  // Track decision patterns\n  for (const d of decisions) {\n    const key = d.slice(0, 80);\n    patterns[taskType].decisions[key] = (patterns[taskType].decisions[key] || 0) + 1;\n  }\n}\n\nconst storable = [];\nfor (const [taskType, data] of Object.entries(patterns)) {\n  if (data.count < 1) continue;\n  const topTools = Object.entries(data.tools)\n    .sort((a, b) => b[1] - a[1])\n    .slice(0, 5)\n    .map(([tool, freq]) => ({ tool, frequency: freq }));\n  const topDecisions = Object.entries(data.decisions)\n    .sort((a, b) => b[1] - a[1])\n    .slice(0, 3)\n    .map(([decision, freq]) => ({ decision, frequency: freq }));\n  storable.push({\n    trigger_context: taskType,\n    top_tools: topTools,\n    top_decisions: topDecisions,\n    occurrence_count: data.count,\n    success_rate: data.count > 0 ? (data.successes / data.count) : 0\n  });\n}\n\nif (storable.length === 0) {\n  return [{ json: { _empty: true, analyzed: recent.length, patterns_found: 0 } }];\n}\nreturn storable.map(s => ({ json: { ...s, _empty: false, analyzed: recent.length } }));",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "has_patterns",
+        "name": "Has Patterns",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-empty",
+                "leftValue": "={{ $json._empty }}",
+                "operator": {
+                  "operation": "true",
+                  "singleValue": true,
+                  "type": "boolean"
+                },
+                "rightValue": ""
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            }
+          },
+          "options": {}
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2
+      },
+      {
+        "id": "log_empty",
+        "name": "Log Empty",
+        "parameters": {
+          "jsCode": "return [{ json: { analyzed: $input.first().json.analyzed || 0, stored: 0 } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          880,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "loop_patterns",
+        "name": "Loop Patterns",
+        "parameters": {
+          "batchSize": 1
+        },
+        "position": [
+          880,
+          400
+        ],
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3
+      },
+      {
+        "id": "embed_pattern",
+        "name": "Embed Pattern",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'predictive pattern: ' + $json.trigger_context}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1100,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_pattern",
+        "name": "Build Pattern Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nconst pattern = $('Loop Patterns').first().json;\nif (!embedding) return { json: { _skip: true } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        trigger_context: pattern.trigger_context,\n        top_tools: pattern.top_tools,\n        top_decisions: pattern.top_decisions,\n        occurrence_count: pattern.occurrence_count,\n        success_rate: pattern.success_rate,\n        updated_at: new Date().toISOString()\n      }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          1320,
+          400
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_pattern",
+        "name": "Store Pattern",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/predictive_patterns/points"
+        },
+        "position": [
+          1540,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "summarize",
+        "name": "Summarize",
+        "parameters": {
+          "jsCode": "const items = $('Extract Patterns').all();\nconst analyzed = items[0]?.json?.analyzed || 0;\nconst stored = items.filter(i => !i.json._empty).length;\nreturn [{ json: { analyzed, stored } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          1100,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      }
+    ],
+    "updatedAt": "2026-03-23T12:16:29.226Z",
+    "versionId": "4055e43a-e3eb-42ac-8c4c-1ce42c50424a",
+    "workflowId": "predictive-patterns",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "4055e43a-e3eb-42ac-8c4c-1ce42c50424a",
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Pattern Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Predictive Pattern Extraction",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code",
+      "name": "Pattern Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\nconst trajectories = await qdrantScroll('trajectories', null, 100);\nconst now = Date.now();\nconst recent = trajectories.filter(t => {\n  const created = new Date(t.payload?.created_at || 0).getTime();\n  return (now - created) < 7 * 24 * 60 * 60 * 1000;\n});\n\n// Extract context -> memories_accessed patterns\nconst patterns = {};\nfor (const t of recent) {\n  const context = t.payload?.trigger_context || t.payload?.task_type || 'unknown';\n  const memoriesAccessed = t.payload?.memories_accessed || t.payload?.recalled_ids || [];\n  if (!Array.isArray(memoriesAccessed) || memoriesAccessed.length === 0) continue;\n\n  if (!patterns[context]) patterns[context] = {memories: {}, count: 0};\n  patterns[context].count++;\n  for (const mid of memoriesAccessed) {\n    patterns[context].memories[mid] = (patterns[context].memories[mid] || 0) + 1;\n  }\n}\n\n// Store patterns with frequency >= 2\nlet stored = 0;\nfor (const [context, data] of Object.entries(patterns)) {\n  if (data.count < 2) continue;\n\n  // Top 3 most accessed memories for this context\n  const topMemories = Object.entries(data.memories)\n    .sort((a,b) => b[1] - a[1])\n    .slice(0, 3)\n    .map(([id, freq]) => ({memory_id: id, frequency: freq}));\n\n  const vec = await embed('predictive pattern: ' + context);\n  if (vec) {\n    await qdrantStore('predictive_patterns', uuid(), vec, {\n      trigger_context: context, top_memories: topMemories,\n      occurrence_count: data.count, updated_at: new Date().toISOString()\n    });\n    stored++;\n  }\n}\n\nreturn [{json: {trajectories_analyzed: recent.length, patterns_found: Object.keys(patterns).length, stored}}];\n"
+      }
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": {
+    "node:Schedule": {
+      "recurrenceRules": []
+    },
+    "node:Daily 2AM": {
+      "recurrenceRules": []
+    }
+  },
+  "tags": [],
+  "versionCounter": 75
+}

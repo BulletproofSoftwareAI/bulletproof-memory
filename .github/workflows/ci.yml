@@ -1,0 +1,53 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+permissions:
+  contents: read
+jobs:
+  mcp-server:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: packages/mcp-server } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with: { node-version: '22' }
+      - run: npm ci
+      - run: npm run build
+      # Hermetic subset: tests/memory-migration/** are integration suites that need a
+      # live Qdrant/Postgres/Memgraph and run against a real stack, not on a runner.
+      - run: npm run test:ci
+
+  postgres-schema:
+    # Proves packages/mcp-server/db/init applies cleanly (and idempotently) on the same
+    # image docker-compose.yml uses.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: memory
+          POSTGRES_PASSWORD: memory
+          POSTGRES_DB: memory
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U memory"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      CLAUDE_MEMORY_PG_HOST: 127.0.0.1
+      CLAUDE_MEMORY_PG_PORT: "5432"
+      CLAUDE_MEMORY_PG_USER: memory
+      CLAUDE_MEMORY_PG_DB: memory
+      CLAUDE_MEMORY_PG_PASSWORD: memory
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: bash packages/mcp-server/db/apply-schema.sh
+      - run: bash packages/mcp-server/db/apply-schema.sh   # second run must be a no-op
+      - name: Expected tables exist
+        env: { PGPASSWORD: memory }
+        run: |
+          n=$(psql -h 127.0.0.1 -U memory -d memory -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('audit','memory','operational')")
+          echo "tables=$n"
+          test "$n" -ge 19

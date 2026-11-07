@@ -1,0 +1,2370 @@
+"""Memory Dashboard — Visual interface for the Claude memory system."""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import time
+import unicodedata
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+import asyncpg
+import httpx
+import yaml
+from fastapi import FastAPI, Query, Request, Form
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from itsdangerous import URLSafeTimedSerializer
+
+import discovery
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger("memory-dashboard")
+
+
+def _lg(value: object, limit: int = 200) -> str:
+    """Render an untrusted value safe for a single log line.
+
+    Login form fields and memory ids reach the log. Written verbatim, a CR/LF
+    in one of them forges additional entries -- a failed login for
+    "bob\\nINFO: Login successful for admin" would otherwise appear in the log
+    as a successful admin login (CodeQL py/log-injection).
+    """
+    text = str(value)
+    text = text.replace("\r", "\\r").replace("\n", "\\n")
+    text = "".join(ch if ch.isprintable() else "\\x%02x" % ord(ch) for ch in text)
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+config = {}
+qdrant_url = ""
+qdrant_api_key = ""
+ollama_url = ""
+pg_pool: asyncpg.Pool | None = None
+http_client: httpx.AsyncClient | None = None
+
+# Decisions-log Postgres connection params (set during lifespan startup)
+_pg_params: dict = {}
+
+# memory Postgres pool (COLD tier, episodes, session_transcripts, operational)
+mempg_pool: asyncpg.Pool | None = None
+_mempg_params: dict = {}
+
+# Auth config
+DASH_USER = os.environ.get("DASHBOARD_USER", "admin")
+DASH_PASS_HASH = os.environ.get("DASHBOARD_PASS_HASH", "")
+_SESSION_SECRET_MIN_LEN = 32
+
+
+def _resolve_session_secret() -> str:
+    """Return the session-cookie signing key; never an empty or short one.
+
+    ``os.environ.get("SESSION_SECRET", default)`` returns ``""`` when the variable
+    is set but empty (compose ``${SESSION_SECRET:-}``, the shipped ``.env.example``),
+    which signed every cookie with an empty key: anyone could mint a valid
+    ``admin`` session. Unset or empty now means a random per-process key
+    (sessions end on restart); a set value shorter than 32 characters refuses
+    to start rather than sign with a guessable key. Whitespace does not count:
+    a whitespace-only value is treated as empty, and the length is measured
+    without surrounding whitespace.
+    """
+    value = os.environ.get("SESSION_SECRET") or ""
+    if not value.strip():
+        log.warning(
+            "SESSION_SECRET is not set; using a random per-process secret "
+            "(sessions will not survive a restart)"
+        )
+        return secrets.token_hex(32)
+    if len(value.strip()) < _SESSION_SECRET_MIN_LEN:
+        raise SystemExit(
+            f"SESSION_SECRET is shorter than {_SESSION_SECRET_MIN_LEN} characters; "
+            "refusing to start. Generate one with: "
+            'python3 -c "import secrets; print(secrets.token_hex(32))"'
+        )
+    return value
+
+
+SESSION_SECRET = _resolve_session_secret()
+_signer = URLSafeTimedSerializer(SESSION_SECRET)
+SESSION_MAX_AGE = 86400 * 7  # 7 days
+
+
+# Work factor for new-format hashes. OWASP's 2023 PBKDF2-HMAC-SHA256 floor is
+# 600k iterations; this is a login path hit by one operator, so the cost is
+# irrelevant to us and meaningful to an attacker with the hash.
+_PBKDF2_ITERATIONS = 600_000
+_PBKDF2_PREFIX = "pbkdf2_sha256$"
+
+
+def hash_password(password: str, *, iterations: int = _PBKDF2_ITERATIONS) -> str:
+    """Produce a DASHBOARD_PASS_HASH value: pbkdf2_sha256$<iters>$<salt>$<hash>."""
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), iterations)
+    return f"{_PBKDF2_PREFIX}{iterations}${salt}${dk.hex()}"
+
+
+def verify_password(password: str) -> bool:
+    """Check a login password against DASHBOARD_PASS_HASH.
+
+    Only ``pbkdf2_sha256$<iterations>$<salt>$<hash>`` is accepted: salted and
+    slow, so a leaked hash cannot be reversed with a rainbow table or
+    brute-forced at GPU speed. Generate one with ``hash_password`` — see
+    docs/INSTALL.md.
+
+    The bare 64-char SHA-256 digest this once accepted is no longer honoured.
+    It was unsalted and fast, which is exactly what an attacker holding the
+    env file wants, and keeping it meant a deployment could sit on the weak
+    format indefinitely. A deployment still carrying one must regenerate the
+    value; logins fail closed with a clear log line until it does.
+
+    Comparison is ``hmac.compare_digest``; a plain ``==`` leaked the position
+    of the first differing byte through timing.
+    """
+    if not DASH_PASS_HASH:
+        return False
+
+    if not DASH_PASS_HASH.startswith(_PBKDF2_PREFIX):
+        log.warning(
+            "DASHBOARD_PASS_HASH is not in pbkdf2_sha256 format; refusing all "
+            "logins. Regenerate it with the helper in docs/INSTALL.md."
+        )
+        return False
+
+    try:
+        _, iterations, salt, expected = DASH_PASS_HASH.split("$", 3)
+        dk = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), bytes.fromhex(salt), int(iterations)
+        )
+    except (ValueError, TypeError):
+        log.warning("DASHBOARD_PASS_HASH is malformed; refusing all logins")
+        return False
+    return hmac.compare_digest(dk.hex(), expected)
+
+
+def create_session_token(username: str) -> str:
+    return _signer.dumps(username)
+
+
+def get_session_user(request: Request) -> str | None:
+    token = request.cookies.get("session")
+    if not token:
+        return None
+    try:
+        user = _signer.loads(token, max_age=SESSION_MAX_AGE)
+    except Exception:
+        return None
+    # Only the configured operator account can hold a session.
+    if not isinstance(user, str) or not hmac.compare_digest(user.encode(), DASH_USER.encode()):
+        return None
+    return user
+
+
+# Resolve files next to this module, so the app also starts outside the container
+# (where it is not installed at /app). The image copies config.yaml into /app;
+# a source checkout keeps it one level up, in packages/dashboard/.
+_APP_DIR = Path(__file__).resolve().parent
+
+
+def _default_config_path() -> str:
+    for candidate in (_APP_DIR / "config.yaml", _APP_DIR.parent / "config.yaml"):
+        if candidate.is_file():
+            return str(candidate)
+    return str(_APP_DIR / "config.yaml")
+
+
+def load_config() -> dict:
+    config_path = os.environ.get("CONFIG_PATH") or _default_config_path()
+    with open(config_path) as f:
+        return yaml.safe_load(f)
+
+
+async def qdrant_request(
+    method: str, path: str, body: dict | None = None, timeout: float = 10
+) -> dict:
+    """Make a request to the Qdrant REST API using persistent client."""
+    # The target is built by concatenating qdrant_url and path, so path decides
+    # what the final URL means. The dangerous shape is a path beginning "@":
+    # "http://qdrant:6333" + "@evil.example/x" parses with qdrant:6333 demoted
+    # to userinfo and evil.example as the host, which would send the request --
+    # carrying the api-key header -- to that host. Verified with urlsplit; note
+    # that a leading "//" does NOT move the host here, because qdrant_url
+    # already supplies an authority. Rejected anyway, along with traversal and
+    # control characters, since none of them belong in a rooted API path.
+    # Callers always pass one, e.g. f"/collections/{collection}/points/search",
+    # so the invariant is asserted rather than assumed of every future caller
+    # (CodeQL py/partial-ssrf).
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError(f"qdrant path must be rooted: {path!r}")
+    if path.startswith("//") or path.startswith("/\\"):
+        raise ValueError(f"qdrant path must not carry an authority: {path!r}")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError("qdrant path must not contain control characters")
+    if any(seg == ".." for seg in path.split("/")):
+        raise ValueError(f"qdrant path must not traverse: {path!r}")
+
+    client = http_client
+    if client is None:
+        # Fallback if called before lifespan (shouldn't happen)
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            resp = await c.request(
+                method,
+                f"{qdrant_url}{path}",
+                headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
+                json=body,
+            )
+            return resp.json()
+    resp = await client.request(
+        method,
+        f"{qdrant_url}{path}",
+        headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
+        json=body,
+        timeout=timeout,
+    )
+    return resp.json()
+
+
+async def get_collection_count(collection: str, filter_: dict | None = None) -> int:
+    """Get point count for a collection with optional filter."""
+    body = {"exact": True}
+    if filter_:
+        body["filter"] = filter_
+    result = await qdrant_request("POST", f"/collections/{collection}/points/count", body)
+    return result.get("result", {}).get("count", 0)
+
+
+async def scroll_points(
+    collection: str,
+    limit: int = 100,
+    offset: str | None = None,
+    filter_: dict | None = None,
+    with_vector: bool = False,
+    order_by: dict | None = None,
+) -> tuple[list, str | None]:
+    """Scroll through collection points."""
+    body = {"limit": limit, "with_payload": True, "with_vector": with_vector}
+    if offset is not None:
+        body["offset"] = offset
+    if filter_:
+        body["filter"] = filter_
+    if order_by:
+        body["order_by"] = order_by
+    result = await qdrant_request("POST", f"/collections/{collection}/points/scroll", body)
+    res = result.get("result", {})
+    return res.get("points", []), res.get("next_page_offset")
+
+
+async def search_points(
+    collection: str,
+    vector: list,
+    limit: int = 20,
+    score_threshold: float = 0.5,
+    filter_: dict | None = None,
+) -> list:
+    """Search collection by vector similarity."""
+    body = {
+        "vector": vector,
+        "limit": limit,
+        "score_threshold": score_threshold,
+        "with_payload": True,
+    }
+    if filter_:
+        body["filter"] = filter_
+    result = await qdrant_request("POST", f"/collections/{collection}/points/search", body)
+    return result.get("result", [])
+
+
+async def embed_text(text: str) -> list | None:
+    """Embed text via Ollama using persistent client."""
+    model = config.get("embed_model", "nomic-embed-text")
+    try:
+        client = http_client
+        if client is None:
+            return None
+        resp = await client.post(
+            f"{ollama_url}/api/embed",
+            json={"model": model, "input": text},
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            embeddings = data.get("embeddings", [])
+            if embeddings:
+                return embeddings[0]
+    except Exception as e:
+        log.warning("Embed failed: %s", e)
+    return None
+
+
+async def ensure_pg_pool() -> asyncpg.Pool | None:
+    """Return the pg_pool, reconnecting if it's dead or None."""
+    global pg_pool
+    if pg_pool is not None:
+        try:
+            async with pg_pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+            return pg_pool
+        except Exception:
+            log.warning("Decisions DB pool health check failed, reconnecting")
+            try:
+                await pg_pool.close()
+            except Exception:
+                pass
+            pg_pool = None
+
+    if not _pg_params:
+        return None
+
+    try:
+        pg_pool = await asyncpg.create_pool(**_pg_params)
+        log.info("Decisions DB pool reconnected")
+        return pg_pool
+    except Exception as e:
+        log.warning("Decisions DB reconnect failed: %s", e)
+        pg_pool = None
+        return None
+
+
+async def ensure_mempg_pool() -> asyncpg.Pool | None:
+    """Return the memory Postgres pool, reconnecting if dead or None."""
+    global mempg_pool
+    if mempg_pool is not None:
+        try:
+            async with mempg_pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+            return mempg_pool
+        except Exception:
+            log.warning("memory Postgres pool health check failed, reconnecting")
+            try:
+                await mempg_pool.close()
+            except Exception:
+                pass
+            mempg_pool = None
+
+    if not _mempg_params:
+        return None
+
+    try:
+        mempg_pool = await asyncpg.create_pool(**_mempg_params)
+        log.info("memory Postgres pool reconnected")
+        return mempg_pool
+    except Exception as e:
+        log.warning("memory Postgres reconnect failed: %s", e)
+        mempg_pool = None
+        return None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global config, qdrant_url, qdrant_api_key, ollama_url, pg_pool, http_client, mempg_pool
+    config = load_config()
+    qdrant_url = os.environ.get("QDRANT_URL", config.get("qdrant_url", "http://qdrant:6333"))
+    qdrant_api_key = os.environ.get("QDRANT_API_KEY", "")
+    ollama_url = os.environ.get("OLLAMA_URL", config.get("ollama_url", "http://host.docker.internal:11434"))
+    log.info("Dashboard starting — Qdrant: %s, Ollama: %s", qdrant_url.split("@")[-1], ollama_url)
+    http_client = httpx.AsyncClient(timeout=30)
+
+    # Store connection params for reconnect and create initial pool
+    _pg_params.update(
+        host=os.environ.get("DECISIONS_PG_HOST", "localhost"),
+        port=int(os.environ.get("DECISIONS_PG_PORT", "5432")),
+        user=os.environ.get("DECISIONS_PG_USER", "postgres"),
+        password=os.environ.get("DECISIONS_PG_PASSWORD", ""),
+        database=os.environ.get("DECISIONS_PG_DB", "postgres"),
+        min_size=1,
+        max_size=3,
+    )
+    try:
+        pg_pool = await asyncpg.create_pool(**_pg_params)
+        log.info("Decisions DB pool created")
+    except Exception as e:
+        log.warning("Decisions DB connection failed: %s", e)
+        pg_pool = None
+
+    # memory Postgres (memory system relational backend)
+    _mempg_params.update(
+        host=os.environ.get("MEMPG_HOST", "postgres"),
+        port=int(os.environ.get("MEMPG_PORT", "5432")),
+        user=os.environ.get("MEMPG_USER", "memory"),
+        password=os.environ.get("MEMPG_PASSWORD", ""),
+        database=os.environ.get("MEMPG_DB", "memory"),
+        min_size=1,
+        max_size=3,
+    )
+    try:
+        mempg_pool = await asyncpg.create_pool(**_mempg_params)
+        log.info("memory Postgres pool created")
+    except Exception as e:
+        log.warning("memory Postgres connection failed: %s", e)
+        mempg_pool = None
+
+    yield
+
+    if http_client:
+        await http_client.aclose()
+    if pg_pool:
+        await pg_pool.close()
+    if mempg_pool:
+        await mempg_pool.close()
+    log.info("Dashboard shutting down")
+
+
+app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan)
+templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
+
+# Public paths that don't require auth
+_PUBLIC_PATHS = {"/health", "/login", "/logout"}
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path in _PUBLIC_PATHS or path.startswith("/static"):
+        return await call_next(request)
+    user = get_session_user(request)
+    if not user:
+        if path.startswith("/api/"):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return RedirectResponse("/login", status_code=307)
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# Auth: Login / Logout
+# ---------------------------------------------------------------------------
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request, error: str = Query(None)):
+    if get_session_user(request):
+        return RedirectResponse("/", status_code=307)
+    return templates.TemplateResponse(request, "login.html", {"request": request, "error": error})
+
+
+@app.post("/login")
+async def login_submit(username: str = Form(...), password: str = Form(...)):
+    if username == DASH_USER and verify_password(password):
+        token = create_session_token(username)
+        response = RedirectResponse("/", status_code=303)
+        response.set_cookie(
+            "session", token,
+            httponly=True,
+            samesite="strict",
+            max_age=SESSION_MAX_AGE,
+        )
+        log.info("Login successful for %s", _lg(username))
+        return response
+    log.warning("Login failed for %s", _lg(username))
+    return RedirectResponse("/login?error=invalid", status_code=303)
+
+
+@app.get("/logout")
+async def logout():
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie("session")
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+@app.get("/health")
+async def health():
+    qdrant_ok = False
+    try:
+        result = await qdrant_request("GET", "/collections")
+        qdrant_ok = "error" not in result and result.get("status") == "ok"
+    except Exception:
+        pass
+
+    ollama_ok = False
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            resp = await client.get(f"{ollama_url}/api/tags")
+            ollama_ok = resp.status_code == 200
+    except Exception:
+        pass
+
+    pool = await ensure_pg_pool()
+    decisions_ok = pool is not None
+
+    # Optional n8n health probe. Disabled unless N8N_HEALTH_URL is set.
+    n8n_ok = False
+    n8n_health_url = os.environ.get("N8N_HEALTH_URL", "")
+    if n8n_health_url:
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                resp = await client.get(n8n_health_url)
+                n8n_ok = resp.status_code == 200
+        except Exception:
+            pass
+
+    # memory Postgres + DRM canary
+    mempg_ok = (await ensure_mempg_pool()) is not None
+    canary_ok = False
+    if mempg_ok and mempg_pool is not None:
+        try:
+            async with mempg_pool.acquire() as conn:
+                await conn.fetchval("SELECT count(*) FROM audit.memory_health")
+            canary_ok = True
+        except Exception:
+            canary_ok = False
+
+    # Memgraph (bolt) reachability — TCP connect only
+    memgraph_ok = False
+    memgraph_host = os.environ.get("MEMGRAPH_HOST", "host.docker.internal")
+    memgraph_port = int(os.environ.get("MEMGRAPH_PORT", "7687"))
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(memgraph_host, memgraph_port), timeout=2
+        )
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        memgraph_ok = True
+    except Exception:
+        memgraph_ok = False
+
+    all_ok = qdrant_ok and decisions_ok and mempg_ok
+    return {
+        "status": "ok" if all_ok else "degraded",
+        "qdrant": "ok" if qdrant_ok else "unreachable",
+        "ollama": "ok" if ollama_ok else "unreachable",
+        "decisions_db": "ok" if decisions_ok else "unreachable",
+        "claude_memory_pg": "ok" if mempg_ok else "unreachable",
+        "drm_canary": "ok" if canary_ok else "unreachable",
+        "memgraph": "ok" if memgraph_ok else "unreachable",
+        "n8n": "ok" if n8n_ok else "unreachable",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+@app.get("/", response_class=HTMLResponse)
+async def home_page(request: Request):
+    return templates.TemplateResponse(request, "dashboard.html", {"request": request})
+
+
+@app.get("/memories", response_class=HTMLResponse)
+async def memories_page(request: Request):
+    return templates.TemplateResponse(request, "memories.html", {"request": request})
+
+
+@app.get("/search", response_class=HTMLResponse)
+async def search_page(request: Request):
+    return templates.TemplateResponse(request, "search.html", {"request": request})
+
+
+@app.get("/graph", response_class=HTMLResponse)
+async def graph_page(request: Request):
+    return templates.TemplateResponse(request, "graph.html", {"request": request})
+
+
+@app.get("/decisions", response_class=HTMLResponse)
+async def decisions_page(request: Request):
+    return templates.TemplateResponse(request, "decisions.html", {"request": request})
+
+
+@app.get("/analytics", response_class=HTMLResponse)
+async def analytics_page(request: Request):
+    return templates.TemplateResponse(request, "analytics.html", {"request": request})
+
+
+@app.get("/tiers", response_class=HTMLResponse)
+async def tiers_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "summary.html",
+        {"request": request, "active": "tiers", "page_title": "Tiers",
+         "api_endpoint": "/api/tiers"},
+    )
+
+
+@app.get("/knowledge", response_class=HTMLResponse)
+async def knowledge_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "summary.html",
+        {"request": request, "active": "knowledge", "page_title": "Knowledge",
+         "api_endpoint": "/api/knowledge"},
+    )
+
+
+@app.get("/governance", response_class=HTMLResponse)
+async def governance_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "summary.html",
+        {"request": request, "active": "governance", "page_title": "Governance",
+         "api_endpoint": "/api/governance"},
+    )
+
+
+@app.get("/sessions", response_class=HTMLResponse)
+async def sessions_page(request: Request):
+    return templates.TemplateResponse(request, "sessions.html", {"request": request})
+
+
+@app.get("/explorer", response_class=HTMLResponse)
+async def explorer_page(request: Request):
+    return templates.TemplateResponse(request, "explorer.html", {"request": request})
+
+
+@app.get("/system", response_class=HTMLResponse)
+async def system_page(request: Request):
+    return templates.TemplateResponse(request, "system.html", {"request": request})
+
+
+# ---------------------------------------------------------------------------
+# API: Stats
+# ---------------------------------------------------------------------------
+# Stats scrolls all of claude_memories (~22k points), so cache the result
+# briefly — Analytics + Dashboard both poll this on load.
+_stats_cache: dict = {"data": None, "ts": 0.0}
+_STATS_TTL = 60  # seconds
+
+
+@app.get("/api/stats")
+async def api_stats():
+    now = time.time()
+    if _stats_cache["data"] is not None and now - _stats_cache["ts"] < _STATS_TTL:
+        return _stats_cache["data"]
+    collections = config.get("collections", {})
+    counts = {}
+    for key, name in collections.items():
+        try:
+            counts[key] = await get_collection_count(name)
+        except Exception:
+            counts[key] = 0
+
+    # Merge in every live-discovered Qdrant collection keyed by its own name,
+    # so counts[<collection_name>] resolves for cards beyond the 5-key shim above.
+    try:
+        for col in await discovery.list_collections(qdrant_request, config.get("categories", {})):
+            if col["count"] >= 0:
+                counts.setdefault(col["name"], col["count"])
+    except Exception:
+        pass
+
+    # Type breakdown
+    long_term = collections.get("long_term", "claude_memories")
+    type_counts = {}
+    for mem_type in config.get("memory_types", []):
+        try:
+            type_counts[mem_type] = await get_collection_count(
+                long_term,
+                filter_={"must": [{"key": "type", "match": {"value": mem_type}}]},
+            )
+        except Exception:
+            type_counts[mem_type] = 0
+
+    # Top projects
+    project_counts = {}
+    points, offset = await scroll_points(long_term, limit=100)
+    all_points = list(points)
+    while offset is not None:
+        points, offset = await scroll_points(long_term, limit=100, offset=offset)
+        all_points.extend(points)
+
+    for pt in all_points:
+        project = pt.get("payload", {}).get("project", "unknown")
+        project_counts[project] = project_counts.get(project, 0) + 1
+
+    top_projects = sorted(project_counts.items(), key=lambda x: x[1], reverse=True)[:15]
+
+    # Sensitivity breakdown
+    sensitivity_counts = {}
+    for level in ["public", "internal", "sensitive", "restricted"]:
+        try:
+            sensitivity_counts[level] = await get_collection_count(
+                long_term,
+                filter_={"must": [{"key": "sensitivity", "match": {"value": level}}]},
+            )
+        except Exception:
+            sensitivity_counts[level] = 0
+
+    # Timeline (group by date from created_at)
+    timeline = {}
+    for pt in all_points:
+        payload = pt.get("payload", {})
+        created = payload.get("created_at", "")
+        if created:
+            try:
+                day = created[:10]
+                timeline[day] = timeline.get(day, 0) + 1
+            except Exception:
+                pass
+
+    timeline_sorted = sorted(timeline.items())[-30:]  # Last 30 days with data
+
+    # PRTM metrics: meta-memories, top accessed, stale, pipeline
+    meta_count = 0
+    stale_count = 0
+    conflict_count = 0
+    top_accessed = []
+    thirty_days_ago = datetime.now(timezone.utc).timestamp() - 30 * 86400
+    for pt in all_points:
+        payload = pt.get("payload", {})
+        if payload.get("is_meta_memory"):
+            meta_count += 1
+        cs = payload.get("conflict_status")
+        if cs and cs not in ("none", "resolved", "clear", ""):
+            conflict_count += 1
+        ac = payload.get("access_count", 0)
+        if ac > 0:
+            top_accessed.append({
+                "content": (payload.get("content", "") or "")[:150],
+                "type": payload.get("type", "fact"),
+                "project": payload.get("project", "global"),
+                "access_count": ac,
+                "is_meta": bool(payload.get("is_meta_memory")),
+            })
+        if ac == 0:
+            created_ts = 0
+            try:
+                created_ts = datetime.fromisoformat(
+                    payload.get("created_at", "2099-01-01").replace("Z", "+00:00")
+                ).timestamp()
+            except Exception:
+                pass
+            if created_ts < thirty_days_ago:
+                stale_count += 1
+
+    top_accessed.sort(key=lambda x: x["access_count"], reverse=True)
+    top_accessed = top_accessed[:15]
+
+    # Pipeline: unprocessed/processed transcript counts.
+    # session_transcripts lives in memory Postgres (memory.session_transcripts),
+    # not Qdrant. "Processed" = extraction_tier has been assigned.
+    unprocessed = 0
+    processed = 0
+    try:
+        mempg = await ensure_mempg_pool()
+        if mempg:
+            async with mempg.acquire() as conn:
+                unprocessed = await conn.fetchval(
+                    "SELECT count(*) FROM memory.session_transcripts WHERE extraction_tier IS NULL"
+                )
+                processed = await conn.fetchval(
+                    "SELECT count(*) FROM memory.session_transcripts WHERE extraction_tier IS NOT NULL"
+                )
+    except Exception:
+        pass
+
+    # Tier counts (live, across the hot/warm/cold pipeline)
+    tier_counts = {}
+    for key, col in [
+        ("hot", "memories_hot"), ("warm", "memories_warm"), ("cold", "memories_cold"),
+        ("long_term", long_term), ("short_term", "short_term_memory"),
+        ("working", "working_memory"),
+    ]:
+        try:
+            tier_counts[key] = await get_collection_count(col)
+        except Exception:
+            tier_counts[key] = 0
+    hot_count = tier_counts.get("hot", 0)
+
+    # RAG corpora (large document stores)
+    corpora = {}
+    for col in ["obsidian_docs", "file_search"]:
+        try:
+            corpora[col] = await get_collection_count(col)
+        except Exception:
+            corpora[col] = 0
+
+    result = {
+        "counts": counts,
+        "type_breakdown": type_counts,
+        "top_projects": top_projects,
+        "sensitivity": sensitivity_counts,
+        "timeline": timeline_sorted,
+        "meta_count": meta_count,
+        "stale_count": stale_count,
+        "conflict_count": conflict_count,
+        "hot_count": hot_count,
+        "tier_counts": tier_counts,
+        "corpora": corpora,
+        "top_accessed": top_accessed,
+        "pipeline": {
+            "unprocessed": unprocessed,
+            "processed": processed,
+        },
+    }
+    _stats_cache["data"] = result
+    _stats_cache["ts"] = time.time()
+    return result
+
+
+# ---------------------------------------------------------------------------
+# API: Memories (paginated)
+# ---------------------------------------------------------------------------
+@app.get("/api/memories")
+async def api_memories(
+    page: int = Query(1, ge=1),
+    mem_type: str = Query(None),
+    project: str = Query(None),
+    tag: str = Query(None),
+    temporal_class: str = Query(None),
+    sensitivity: str = Query(None),
+    sort: str = Query("created_at", pattern="^(created_at|type|project|temporal_class|sensitivity|access_count)$"),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
+):
+    collections = config.get("collections", {})
+    long_term = collections.get("long_term", "claude_memories")
+    page_size = config.get("page_size", 25)
+
+    must_filters = []
+    if mem_type:
+        must_filters.append({"key": "type", "match": {"value": mem_type}})
+    if project:
+        must_filters.append({"key": "project", "match": {"value": project}})
+    if tag:
+        must_filters.append({"key": "tags", "match": {"value": tag}})
+    if temporal_class:
+        must_filters.append({"key": "temporal_class", "match": {"value": temporal_class}})
+    if sensitivity:
+        must_filters.append({"key": "sensitivity", "match": {"value": sensitivity}})
+
+    filter_ = {"must": must_filters} if must_filters else None
+
+    total = await get_collection_count(long_term, filter_=filter_)
+
+    # Use order_by for timestamp sorting at Qdrant level when possible
+    order_by = None
+    if sort == "created_at":
+        order_by = {"key": "created_at", "direction": "desc" if order == "desc" else "asc"}
+
+    # Scroll to the right page offset
+    all_points = []
+    offset = None
+    needed = page * page_size
+    while len(all_points) < needed:
+        batch_size = min(100, needed - len(all_points))
+        points, next_offset = await scroll_points(
+            long_term, limit=batch_size, offset=offset, filter_=filter_,
+            order_by=order_by,
+        )
+        all_points.extend(points)
+        offset = next_offset
+        if offset is None:
+            break
+
+    # For non-timestamp sorts, do in-memory sort on the fetched page
+    if sort != "created_at" and all_points:
+        reverse = order == "desc"
+        if sort == "access_count":
+            all_points.sort(
+                key=lambda pt: pt.get("payload", {}).get("access_count", 0) or 0,
+                reverse=reverse,
+            )
+        else:
+            all_points.sort(
+                key=lambda pt: (pt.get("payload", {}).get(sort, "") or "").lower(),
+                reverse=reverse,
+            )
+
+    start = (page - 1) * page_size
+    page_points = all_points[start : start + page_size]
+
+    memories = []
+    for pt in page_points:
+        payload = pt.get("payload", {})
+        memories.append({
+            "id": pt.get("id"),
+            "content": payload.get("content", payload.get("text", ""))[:200],
+            "full_content": payload.get("content", payload.get("text", "")),
+            "type": payload.get("type", "unknown"),
+            "project": payload.get("project", ""),
+            "tags": payload.get("tags", []),
+            "sensitivity": payload.get("sensitivity", ""),
+            "created_at": payload.get("created_at", ""),
+            "temporal_class": payload.get("temporal_class", "permanent"),
+            "decay_halflife_days": payload.get("decay_halflife_days"),
+            "deadline_date": payload.get("deadline_date"),
+            "last_verified_date": payload.get("last_verified_date"),
+            "provenance_hash": payload.get("provenance_hash"),
+            "confidence_basis": payload.get("confidence_basis"),
+            "status": payload.get("status", "active"),
+            "jurisdiction": payload.get("jurisdiction"),
+            "access_count": payload.get("access_count", 0),
+            "is_meta_memory": bool(payload.get("is_meta_memory")),
+            "last_accessed_at": payload.get("last_accessed_at"),
+            "tier": payload.get("tier"),
+            "recall_count": payload.get("recall_count", 0),
+            "conflict_status": payload.get("conflict_status"),
+            "conflict_reason": payload.get("conflict_reason"),
+            "verification_count": len(payload.get("verification_history") or []),
+        })
+
+    total_pages = max(1, (total + page_size - 1) // page_size)
+
+    return {
+        "memories": memories,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": total_pages,
+        "sort": sort,
+        "order": order,
+    }
+
+
+# ---------------------------------------------------------------------------
+# API: Recent (last N memories)
+# ---------------------------------------------------------------------------
+@app.get("/api/recent")
+async def api_recent(limit: int = Query(10, ge=1, le=50)):
+    collections = config.get("collections", {})
+    long_term = collections.get("long_term", "claude_memories")
+
+    # Scroll all and sort by created_at descending
+    all_points = []
+    offset = None
+    while True:
+        points, offset = await scroll_points(long_term, limit=100, offset=offset)
+        all_points.extend(points)
+        if offset is None:
+            break
+
+    # Sort by created_at descending
+    def sort_key(pt):
+        return pt.get("payload", {}).get("created_at", "")
+
+    all_points.sort(key=sort_key, reverse=True)
+    recent = all_points[:limit]
+
+    return {
+        "memories": [
+            {
+                "id": pt.get("id"),
+                "content": pt.get("payload", {}).get(
+                    "content", pt.get("payload", {}).get("text", "")
+                )[:200],
+                "type": pt.get("payload", {}).get("type", "unknown"),
+                "project": pt.get("payload", {}).get("project", ""),
+                "created_at": pt.get("payload", {}).get("created_at", ""),
+            }
+            for pt in recent
+        ]
+    }
+
+
+# ---------------------------------------------------------------------------
+# API: Search
+# ---------------------------------------------------------------------------
+@app.post("/api/search")
+async def api_search(request: Request):
+    body = await request.json()
+    query = body.get("query", "").strip()
+    if not query:
+        return JSONResponse({"error": "Query required"}, status_code=400)
+
+    limit = body.get("limit", config.get("search_limit", 20))
+    threshold = body.get("threshold", config.get("search_threshold", 0.5))
+    default_col = config.get("collections", {}).get("long_term", "claude_memories")
+    req_collection = body.get("collection", default_col)
+    # Validate against the LIVE collection list (auto-updating; any real
+    # collection is searchable, including obsidian_docs / file_search).
+    try:
+        cols_res = await qdrant_request("GET", "/collections")
+        allowed_collections = {
+            c["name"] for c in cols_res.get("result", {}).get("collections", [])
+        }
+    except Exception:
+        allowed_collections = set()
+    if not allowed_collections:
+        allowed_collections = set(config.get("collections", {}).values()) or {default_col}
+    collection = req_collection if req_collection in allowed_collections else default_col
+
+    vector = await embed_text(query)
+    if not vector:
+        return JSONResponse({"error": "Embedding failed"}, status_code=503)
+
+    results = await search_points(collection, vector, limit=limit, score_threshold=threshold)
+
+    return {
+        "query": query,
+        "collection": collection,
+        "count": len(results),
+        "results": [
+            {
+                "id": r.get("id"),
+                "score": round(r.get("score", 0), 4),
+                "content": r.get("payload", {}).get(
+                    "content", r.get("payload", {}).get("text", "")
+                ),
+                "type": r.get("payload", {}).get("type", "unknown"),
+                "project": r.get("payload", {}).get("project", ""),
+                "tags": r.get("payload", {}).get("tags", []),
+                "created_at": r.get("payload", {}).get("created_at", ""),
+            }
+            for r in results
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# API: Graph data
+# ---------------------------------------------------------------------------
+# Simple in-process cache for project view (data changes slowly)
+_project_graph_cache: dict = {"data": None, "key": None, "ts": 0.0}
+_PROJECT_CACHE_TTL = 300  # 5 minutes
+
+
+async def _build_memory_view(
+    links_collection: str, long_term: str, min_strength: float, limit: int
+) -> dict:
+    strength_filter = {"must": [{"key": "strength", "range": {"gte": min_strength}}]}
+    all_links: list = []
+    offset = None
+    max_scroll = max(limit * 3, 5000)
+    while len(all_links) < max_scroll:
+        points, offset = await scroll_points(
+            links_collection, limit=200, offset=offset, filter_=strength_filter
+        )
+        all_links.extend(points)
+        if offset is None:
+            break
+
+    if not all_links:
+        return {"nodes": [], "edges": [], "count": 0, "view": "memory"}
+
+    edges = []
+    for link in all_links:
+        payload = link.get("payload", {})
+        src = payload.get("source_id", "")
+        tgt = payload.get("target_id", "")
+        if src and tgt:
+            edges.append({
+                "source": src,
+                "target": tgt,
+                "relationship": payload.get("relationship", "related"),
+                "strength": payload.get("strength", 0.5),
+            })
+    edges.sort(key=lambda e: e["strength"], reverse=True)
+    edges = edges[:limit]
+
+    memory_ids = set()
+    for e in edges:
+        memory_ids.add(e["source"])
+        memory_ids.add(e["target"])
+
+    nodes: list = []
+    id_list = list(memory_ids)
+    for i in range(0, len(id_list), 200):
+        chunk = id_list[i : i + 200]
+        result = await qdrant_request(
+            "POST",
+            f"/collections/{long_term}/points",
+            {"ids": chunk, "with_payload": True, "with_vector": False},
+        )
+        for pt in result.get("result", []) or []:
+            payload = pt.get("payload", {}) or {}
+            content = payload.get("content") or payload.get("text") or ""
+            nodes.append({
+                "id": str(pt.get("id", "")),
+                "type": payload.get("type", "unknown"),
+                "project": payload.get("project", ""),
+                "content": content[:100],
+            })
+
+    returned = {n["id"] for n in nodes}
+    for mid in memory_ids:
+        if mid not in returned:
+            nodes.append({"id": mid, "type": "unknown", "project": "", "content": ""})
+
+    # Collapse exact-duplicate memories (same project + content) into one canonical
+    # node so duplication in the store doesn't render as a wall of identical nodes.
+    # Edges are remapped to the canonical id, with self-loops and duplicate pairs
+    # removed (keeping the strongest link). dup_count exposes how many copies merged.
+    canonical: dict[tuple, str] = {}
+    remap: dict[str, str] = {}
+    dup_count: dict[str, int] = {}
+    collapsed_nodes: list = []
+    for n in nodes:
+        nid = n["id"]
+        if n["content"]:
+            key = (n["project"], n["content"])
+            cid = canonical.get(key)
+            if cid is None:
+                canonical[key] = nid
+                remap[nid] = nid
+                dup_count[nid] = 1
+                collapsed_nodes.append(n)
+            else:
+                remap[nid] = cid
+                dup_count[cid] += 1
+        else:
+            remap[nid] = nid
+            dup_count[nid] = 1
+            collapsed_nodes.append(n)
+    for n in collapsed_nodes:
+        n["dup_count"] = dup_count.get(n["id"], 1)
+
+    seen_edges: dict[tuple, dict] = {}
+    for e in edges:
+        s = remap.get(e["source"], e["source"])
+        t = remap.get(e["target"], e["target"])
+        if s == t:
+            continue
+        pair = (s, t) if s < t else (t, s)
+        cur = seen_edges.get(pair)
+        if cur is None or e["strength"] > cur["strength"]:
+            seen_edges[pair] = {
+                "source": s,
+                "target": t,
+                "relationship": e.get("relationship", "related"),
+                "strength": e["strength"],
+            }
+    collapsed_edges = list(seen_edges.values())
+
+    return {
+        "nodes": collapsed_nodes,
+        "edges": collapsed_edges,
+        "count": len(collapsed_edges),
+        "view": "memory",
+    }
+
+
+async def _build_project_view(
+    links_collection: str, long_term: str, min_strength: float
+) -> dict:
+    """Aggregate links by (source_project, target_project) for a project-level graph.
+
+    Returns project nodes (sized by memory count) and cross-project edges
+    (weighted by link count). Same-project links are counted as internal_links
+    on each node, not rendered as edges.
+    """
+    cache_key = (links_collection, long_term, round(min_strength, 3))
+    if (
+        _project_graph_cache["data"] is not None
+        and _project_graph_cache["key"] == cache_key
+        and time.time() - _project_graph_cache["ts"] < _PROJECT_CACHE_TTL
+    ):
+        return _project_graph_cache["data"]
+
+    # 1) Build memory_id -> project map by scrolling all memories
+    id_project: dict[str, str] = {}
+    project_counts: dict[str, int] = {}
+    offset = None
+    while True:
+        points, offset = await scroll_points(long_term, limit=1000, offset=offset)
+        for pt in points:
+            payload = pt.get("payload", {}) or {}
+            proj = payload.get("project") or "(none)"
+            mid = str(pt.get("id", ""))
+            if mid:
+                id_project[mid] = proj
+                project_counts[proj] = project_counts.get(proj, 0) + 1
+        if offset is None:
+            break
+
+    # 2) Scroll links with strength filter, aggregate by project pair
+    strength_filter = {"must": [{"key": "strength", "range": {"gte": min_strength}}]}
+    pair_counts: dict[tuple[str, str], dict] = {}
+    internal_links: dict[str, int] = {}
+    offset = None
+    while True:
+        points, offset = await scroll_points(
+            links_collection, limit=1000, offset=offset, filter_=strength_filter
+        )
+        for link in points:
+            payload = link.get("payload", {}) or {}
+            src = payload.get("source_id", "")
+            tgt = payload.get("target_id", "")
+            if not (src and tgt):
+                continue
+            sp = id_project.get(src)
+            tp = id_project.get(tgt)
+            if not sp or not tp:
+                continue
+            if sp == tp:
+                internal_links[sp] = internal_links.get(sp, 0) + 1
+                continue
+            # Order pair canonically so each edge counted once
+            a, b = (sp, tp) if sp < tp else (tp, sp)
+            key = (a, b)
+            entry = pair_counts.get(key)
+            strength = payload.get("strength", 0.0) or 0.0
+            if entry is None:
+                pair_counts[key] = {"count": 1, "max_strength": strength}
+            else:
+                entry["count"] += 1
+                if strength > entry["max_strength"]:
+                    entry["max_strength"] = strength
+        if offset is None:
+            break
+
+    nodes = [
+        {
+            "id": proj,
+            "project": proj,
+            "type": "project",
+            "memory_count": count,
+            "internal_links": internal_links.get(proj, 0),
+            "content": f"{count} memories · {internal_links.get(proj, 0)} internal links",
+        }
+        for proj, count in project_counts.items()
+    ]
+    edges = [
+        {
+            "source": a,
+            "target": b,
+            "relationship": "related",
+            "strength": data["max_strength"],
+            "count": data["count"],
+        }
+        for (a, b), data in pair_counts.items()
+    ]
+
+    result = {"nodes": nodes, "edges": edges, "count": len(edges), "view": "project"}
+    _project_graph_cache["data"] = result
+    _project_graph_cache["key"] = cache_key
+    _project_graph_cache["ts"] = time.time()
+    return result
+
+
+@app.get("/api/graph-data")
+async def api_graph_data(
+    view: str = Query("project", pattern="^(project|memory)$"),
+    min_strength: float = Query(0.8, ge=0.0, le=1.0),
+    limit: int = Query(2500, ge=1, le=10000),
+):
+    collections = config.get("collections", {})
+    links_collection = collections.get("links", "memory_links")
+    long_term = collections.get("long_term", "claude_memories")
+
+    if view == "project":
+        return await _build_project_view(links_collection, long_term, min_strength)
+    return await _build_memory_view(links_collection, long_term, min_strength, limit)
+
+
+# ---------------------------------------------------------------------------
+# API: Projects list (for filters)
+# ---------------------------------------------------------------------------
+@app.get("/api/projects")
+async def api_projects():
+    collections = config.get("collections", {})
+    long_term = collections.get("long_term", "claude_memories")
+
+    projects = set()
+    offset = None
+    while True:
+        points, offset = await scroll_points(long_term, limit=100, offset=offset)
+        for pt in points:
+            p = pt.get("payload", {}).get("project", "")
+            if p:
+                projects.add(p)
+        if offset is None:
+            break
+
+    return {"projects": sorted(projects)}
+
+
+# ---------------------------------------------------------------------------
+# API: Tags list (for filters)
+# ---------------------------------------------------------------------------
+@app.get("/api/tags")
+async def api_tags():
+    collections = config.get("collections", {})
+    long_term = collections.get("long_term", "claude_memories")
+
+    tags = set()
+    offset = None
+    while True:
+        points, offset = await scroll_points(long_term, limit=100, offset=offset)
+        for pt in points:
+            for t in pt.get("payload", {}).get("tags", []):
+                if isinstance(t, str):
+                    tags.add(t)
+        if offset is None:
+            break
+
+    return {"tags": sorted(tags)}
+
+
+# ---------------------------------------------------------------------------
+# API: Decisions (Postgres decisions log)
+# ---------------------------------------------------------------------------
+@app.get("/api/decisions")
+async def api_decisions(
+    project: str = Query(None),
+    status: str = Query(None),
+):
+    pool = await ensure_pg_pool()
+    if not pool:
+        return JSONResponse({"error": "Decisions DB not connected"}, status_code=503)
+    conditions = []
+    params = []
+    idx = 1
+    if project:
+        conditions.append(f"project = ${idx}")
+        params.append(project)
+        idx += 1
+    if status:
+        conditions.append(f"status = ${idx}")
+        params.append(status)
+        idx += 1
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    # `where` is composed only of hardcoded column predicates ("project = $1", ...);
+    # all user values are bound as $1/$2 params below, so no user input is interpolated
+    # into the SQL string. Safe by construction.
+    query = f"SELECT * FROM memory_decisions{where} ORDER BY decided_at DESC LIMIT 1000"  # nosec B608
+    count_query = f"SELECT count(*) FROM memory_decisions{where}"  # nosec B608
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(query, *params)
+        total = await conn.fetchval(count_query, *params)
+    return {
+        "decisions": [
+            {
+                "id": r["id"],
+                "project": r["project"],
+                "title": r["title"],
+                "decision": r["decision"],
+                "rationale": r["rationale"],
+                "alternatives_considered": r["alternatives_considered"] or [],
+                "impact": r["impact"],
+                "status": r["status"],
+                "tags": r["tags"] or [],
+                "decided_at": r["decided_at"].isoformat() if r["decided_at"] else None,
+                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            }
+            for r in rows
+        ],
+        "total": total,
+    }
+
+
+# ---------------------------------------------------------------------------
+# API: Edit Memory
+# ---------------------------------------------------------------------------
+@app.put("/api/memories/{memory_id}")
+async def api_edit_memory(memory_id: str, request: Request):
+    body = await request.json()
+    collections = config.get("collections", {})
+    long_term = collections.get("long_term", "claude_memories")
+
+    # Fetch current state for audit trail
+    try:
+        current = await qdrant_request("GET", f"/collections/{long_term}/points/{memory_id}")
+        old_payload = current.get("result", {}).get("payload", {})
+    except Exception:
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+
+    # Build update payload from allowed fields
+    allowed = {"content", "type", "project", "tags", "sensitivity", "temporal_class", "status"}
+    update = {k: v for k, v in body.items() if k in allowed}
+    if not update:
+        return JSONResponse({"error": "No valid fields to update"}, status_code=400)
+
+    update["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    # Apply update to Qdrant
+    await qdrant_request(
+        "POST",
+        f"/collections/{long_term}/points/payload",
+        {"payload": update, "points": [memory_id]},
+    )
+
+    # If content changed, regenerate embedding
+    if "content" in update and update["content"] != old_payload.get("content"):
+        new_vector = await embed_text(update["content"])
+        if new_vector:
+            await qdrant_request(
+                "PUT",
+                f"/collections/{long_term}/points/vectors",
+                {"points": [{"id": memory_id, "vector": new_vector}]},
+            )
+
+    # Audit trail
+    await _log_audit("edit", memory_id, long_term, old_payload, update)
+
+    return {"status": "ok", "updated_fields": list(update.keys())}
+
+
+# ---------------------------------------------------------------------------
+# API: Delete Memory
+# ---------------------------------------------------------------------------
+# Erasure overrides pins: an explicit delete removes every copy of a memory,
+# pinned or not, and the summaries built from it lose its section. This mirrors
+# packages/mcp-server/src/erasure.ts (the collections, the link fields and the
+# summary formats); keep the two in step.
+ERASURE_COLLECTIONS = [
+    "claude_memories", "short_term_memory", "working_memory", "memories_hot", "memories_warm",
+    "memories_cold", "learnings", "procedures", "trajectories", "episodes", "heuristics",
+]
+# A point id in canonical form (what _normalize_id returns for a valid id).
+_POINT_ID_RE = re.compile(r"[0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_UUID_HYPHENATED_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_UUID_SIMPLE_RE = re.compile(r"[0-9a-fA-F]{32}")
+_DIGITS_RE = re.compile(r"[0-9]+")
+# Payload fields naming the memory a copy was made from, and the memories a
+# derived point (a summary, an extracted fact) was built from.
+COPY_LINK_FIELDS = ("original_id", "original_ids", "source_memory_id")
+DERIVED_LINK_FIELDS = (
+    "summarized_from", "member_ids", "source_ids", "source_episode_ids", "source_fact_ids", "source_principle_ids",
+)
+# Audit stripping (erasure.ts stripAuditText): keys that hold point ids at any
+# depth, keys whose value is metadata, and the actions an erasure writes itself.
+_AUDIT_EXTRA_ID_KEYS = ("flagged_descendants", "deleted")
+_AUDIT_META_KEYS = frozenset((
+    "action", "timestamp", "time", "project", "sensitivity", "collection", "collection_name", "tier", "type", "status",
+    "jurisdiction", "edge_type", "relationship", "mode", "operation", "tool", "tool_name", "sector", "polarity",
+    "provenance_status", "label", "retention_policy", "retention_expires", "policy_decision", "outcome",
+))
+_ERASURE_AUDIT_ACTIONS = frozenset(("forget", "cascading_delete", "dashboard_delete"))
+# (flag, id field, header(n), separator, marker(i)): what memory_summarize and
+# memory_organize write (erasure.ts SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT).
+_SECTION_FORMATS = (
+    ("is_summary", "summarized_from", lambda n: f"[SUMMARIZED from {n} memories]\n\n", "\n\n---\n\n", lambda i: f"[{i}] "),
+    ("is_cluster_summary", "member_ids", lambda n: f"[CLUSTER SUMMARY - {n} memories]\n\n", "\n\n", lambda i: f"{i}. "),
+    ("is_merged", "source_ids", lambda n: "", "\n\n---\n\n", lambda i: ""),
+)
+_SCROLL_PAGE = 256
+_MAX_SPLITS = 1000
+_MAX_SCAN_PAGES = 100_000
+
+
+def _uuid_hex(s: str) -> str | None:
+    """The 32 hex digits of a UUID spelled any way Qdrant 1.20 accepts as a point id
+    (hyphenated or 32 digits in any case, a hyphenated UUID in braces, urn:uuid:
+    in lower case before a hyphenated UUID), else None."""
+    inner = s
+    if len(s) == 38 and s.startswith("{") and s.endswith("}"):
+        inner = s[1:-1]
+    elif s.startswith("urn:uuid:"):
+        inner = s[9:]
+    elif _UUID_SIMPLE_RE.fullmatch(s):
+        return s
+    return inner.replace("-", "") if _UUID_HYPHENATED_RE.fullmatch(inner) else None
+
+
+def _normalize_id(pid) -> str:
+    """The canonical form of a point id (erasure.ts normalizePointId), the one
+    function every id is written and matched with: a UUID in any spelling Qdrant
+    accepts in lower-case hyphenated form, an integer without leading zeros;
+    anything else unchanged (Qdrant refuses it as a point id)."""
+    s = str(pid)
+    h = _uuid_hex(s)
+    if h is not None:
+        h = h.lower()
+        return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+    if _DIGITS_RE.fullmatch(s):
+        return s.lstrip("0") or "0"
+    return s
+
+
+def _qid(key: str):
+    """The id to send to Qdrant: an integer id as a number."""
+    return int(key) if _DIGITS_RE.fullmatch(key) else key
+
+
+def _canonical_id_value(v):
+    """An id as a payload field stores it: a string id in canonical form; an integer stays an integer."""
+    return _normalize_id(v) if isinstance(v, str) else v
+
+
+def _canonicalize_id_fields(payload: dict) -> dict:
+    """payload with the link fields' ids in canonical form (erasure.ts canonicalizeIdFields)."""
+    out = dict(payload)
+    for f in (*COPY_LINK_FIELDS, *DERIVED_LINK_FIELDS):
+        if f in out:
+            v = out[f]
+            out[f] = [_canonical_id_value(x) for x in v] if isinstance(v, list) else _canonical_id_value(v)
+    return out
+
+
+def _named_ids(payload: dict | None, fields) -> list[str]:
+    """The canonical ids a payload's fields hold."""
+    out = []
+    for f in fields:
+        v = (payload or {}).get(f)
+        for x in (v if isinstance(v, list) else [v]):
+            if isinstance(x, (str, int)) and not isinstance(x, bool):
+                out.append(_normalize_id(x))
+    return out
+
+
+def _names_id(payload: dict | None, fields, key: str) -> bool:
+    return key in _named_ids(payload, fields)
+
+
+def _any_field_set(fields) -> dict:
+    """Every point with any of fields set. A Qdrant payload match is exact, and ids
+    written before 1.1.10 are stored as their writer spelled them, so erasure
+    reads every point with a link field and compares ids in canonical form."""
+    return {"should": [{"must_not": [{"is_empty": {"key": f}}]} for f in fields]}
+
+
+def _sha(v) -> str:
+    """sha256 of a string, or of the compact JSON of any other value (erasure.ts sha256)."""
+    s = v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+async def _scan_all(coll: str, flt: dict, with_payload):
+    """(points, error): every point in coll matching flt, page by page (the offset
+    is inclusive, as Qdrant's). A missing collection has none; another error is returned."""
+    out, offset = [], None
+    for _ in range(_MAX_SCAN_PAGES):
+        body = {"limit": _SCROLL_PAGE, "with_payload": with_payload, "with_vector": False}
+        if flt is not None:
+            body["filter"] = flt
+        if offset is not None:
+            body["offset"] = offset
+        resp = await qdrant_request("POST", f"/collections/{coll}/points/scroll", body)
+        err = _qdrant_error(resp)
+        if err:
+            return (out, None) if err == "missing" else (None, err)
+        pts = (resp.get("result") or {}).get("points") or []
+        for p in pts:
+            if p.get("id") is None or (offset is not None and _normalize_id(p["id"]) == _normalize_id(offset)):
+                continue
+            out.append(p)
+        last = pts[-1].get("id") if pts else None
+        if len(pts) < _SCROLL_PAGE or last is None or (offset is not None and _normalize_id(last) == _normalize_id(offset)):
+            return out, None
+        offset = last
+    return None, f"more than {_MAX_SCAN_PAGES} pages; not every point was read"
+
+
+def _build_sectioned(fmt, sections: list[str]) -> str:
+    _, _, header, sep, marker = fmt
+    return header(len(sections)) + "".join((sep if i else "") + marker(i + 1) + s for i, s in enumerate(sections))
+
+
+def _section_splits(fmt, content: str, n: int):
+    """Every way content reads as exactly n sections of fmt; None when there are too many."""
+    _, _, header, sep, marker = fmt
+    if n < 1 or not content.startswith(header(n)):
+        return []
+    body = content[len(header(n)):]
+    if not body.startswith(marker(1)):
+        return []
+
+    def lead(i):
+        return (sep if i > 1 else "") + marker(i)
+
+    splits: list[list[str]] = []
+
+    def walk(i, start, acc):
+        if len(splits) > _MAX_SPLITS:
+            return
+        frm = start + len(lead(i))
+        if i == n:
+            secs = acc + [body[frm:]]
+            if _build_sectioned(fmt, secs) == content:
+                splits.append(secs)
+            return
+        nxt = body.find(lead(i + 1), frm)
+        while nxt >= 0:
+            walk(i + 1, nxt, acc + [body[frm:nxt]])
+            nxt = body.find(lead(i + 1), nxt + 1)
+
+    walk(1, 0, [])
+    return None if len(splits) > _MAX_SPLITS else splits
+
+
+def _plan_derived(payload: dict, target: str, old: set, replacement: str | None) -> dict:
+    """Rewrite a derived point without (or with a replaced) target section, or delete it (erasure.ts planDerived)."""
+    fmt = next((f for f in _SECTION_FORMATS if payload.get(f[0]) is True and _names_id(payload, [f[1]], target)), None)
+    if fmt is None:
+        return {"kind": "delete", "reason": "derived content that cannot be split (not a sectioned summary)"}
+    ids = payload.get(fmt[1]) or []
+    pos = [i for i, v in enumerate(ids) if isinstance(v, (str, int)) and _normalize_id(v) == target]
+    if replacement is None and len(pos) == len(ids):
+        return {"kind": "delete", "reason": "nothing left once the erased memory's section is removed"}
+    content = payload.get("content") if isinstance(payload.get("content"), str) else ""
+    splits = _section_splits(fmt, content, len(ids))
+    if not splits:
+        return {"kind": "delete", "reason": "summary text cannot be split into one section per source"}
+    fitting = [s for s in splits if all(s[i] in old for i in pos)] if old else splits
+    if not fitting and replacement is not None and any(all(s[i] == replacement for i in pos) for s in splits):
+        return {"kind": "unchanged"}  # already updated through another copy of the same summary
+    if not fitting:
+        return {"kind": "delete", "reason": "summary section does not match the erased text, so it cannot be split safely"}
+    outcomes = []
+    for secs in fitting:
+        keep_ids, keep = [], []
+        for i, v in enumerate(ids):
+            if i not in pos:
+                keep_ids.append(v)
+                keep.append(secs[i])
+            elif replacement is not None:
+                keep_ids.append(v)
+                keep.append(replacement)
+        outcomes.append((keep_ids, _build_sectioned(fmt, keep)))
+    if len({t for _, t in outcomes}) != 1:
+        return {"kind": "delete", "reason": "summary text splits more than one way, so it cannot be split safely"}
+    keep_ids, text = outcomes[0]
+    new_payload = {**payload, "content": text, fmt[1]: keep_ids,
+                   "erasure_rewritten_at": datetime.now(timezone.utc).isoformat()}
+    return {"kind": "rewrite", "content": text, "payload": new_payload}
+
+
+def _qdrant_error(resp: dict) -> str | None:
+    """None for a successful Qdrant answer; "missing" for a collection that does not exist; else the error."""
+    if isinstance(resp, dict) and "result" in resp:
+        return None
+    err = (resp or {}).get("status", {}) if isinstance(resp, dict) else {}
+    msg = str(err.get("error", resp) if isinstance(err, dict) else err)[:300]
+    if msg.startswith("Not found: Collection"):
+        return "missing"
+    return msg or "unknown Qdrant error"
+
+
+async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
+    """Delete memory_id from every collection, plus every point that names it as
+    the source of a copy (and that copy's own id, transitively); re-scan once
+    more for copies made mid-erasure; rewrite or delete the summaries built from
+    the erased ids. Ids are compared in canonical form on this side (a Qdrant
+    payload match is exact), so links written in another spelling are found.
+    Returns the erased points, the summaries handled, Qdrant errors (a missing
+    collection is not one) and anything still readable."""
+    root = _normalize_id(memory_id)
+    erased, derived, errors, reported = [], [], [], set()
+
+    def fail(coll, pid, msg):
+        if (coll, pid) not in reported:
+            reported.add((coll, pid))
+            errors.append({"collection": coll, "id": pid, "error": msg})
+
+    async def read(coll, pid):
+        got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
+        err = _qdrant_error(got)
+        if err:
+            if err != "missing":
+                fail(coll, pid, err)
+            return None
+        return (got.get("result") or [None])[0]
+
+    async def index_links(fields):
+        """collection -> canonical id named in fields -> the canonical ids of the points naming it."""
+        index = {}
+        for coll in collections:
+            pts, err = await _scan_all(coll, _any_field_set(fields), list(fields))
+            if err:
+                fail(coll, root, err)
+            by_id = {}
+            for p in pts or []:
+                pid = _normalize_id(p["id"])
+                for k in _named_ids(p.get("payload"), fields):
+                    by_id.setdefault(k, set()).add(pid)
+            index[coll] = by_id
+        return index
+
+    seen, queue, contents = {root}, [root], {}
+
+    async def drain(copies):
+        while queue:
+            pid = queue.pop(0)
+            for coll in collections:
+                got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
+                err = _qdrant_error(got)
+                if err:
+                    if err != "missing":
+                        fail(coll, pid, err)
+                    continue
+                for point in got.get("result") or []:
+                    deleted = await qdrant_request("POST", f"/collections/{coll}/points/delete?wait=true", {"points": [_qid(pid)]})
+                    derr = _qdrant_error(deleted)
+                    if derr:
+                        fail(coll, pid, derr)
+                    else:
+                        payload = point.get("payload") or {}
+                        erased.append({"collection": coll, "id": pid, "payload": payload})
+                        if isinstance(payload.get("content"), str):
+                            contents.setdefault(pid, set()).add(payload["content"])
+                # Copies made under another id that name this one as their source.
+                for cid in sorted(copies.get(coll, {}).get(pid, ())):
+                    if cid not in seen:
+                        seen.add(cid)
+                        queue.append(cid)
+
+    async def rescan():
+        copies = await index_links(COPY_LINK_FIELDS)
+        late = []
+        for coll in collections:
+            for source, ids in copies.get(coll, {}).items():
+                if source not in seen:
+                    continue
+                for cid in sorted(ids):
+                    if cid not in seen and cid not in [lid for _, lid in late]:
+                        late.append((coll, cid))
+        return late, copies
+
+    await drain(await index_links(COPY_LINK_FIELDS))
+    unreached = []  # copies still found after the last pass were never erased
+    for rescan_pass in range(4):
+        late, copies = await rescan()
+        if not late:
+            break
+        if rescan_pass == 3:
+            unreached = late
+            break
+        for _, cid in late:
+            seen.add(cid)
+            queue.append(cid)
+        await drain(copies)
+
+    # Summaries and other derived points built from an erased id: every point
+    # with a derived link field is read once, and each one that names an erased
+    # (or rewritten) id is re-read before it is changed.
+    derived_index = await index_links(DERIVED_LINK_FIELDS)
+    work = [(pid, contents.get(pid, set()), None) for pid in sorted(seen)
+            if any(pid in derived_index.get(coll, {}) for coll in collections)]
+    handled, rewritten, deleted_derived = set(), [], []
+    step = 0
+    while step < len(work) and step < 10_000:
+        target, old, replacement = work[step]
+        for coll in collections:
+            for pid in sorted(derived_index.get(coll, {}).get(target, ())):
+                if (coll, pid, step) in handled:
+                    continue
+                handled.add((coll, pid, step))
+                p = await read(coll, pid)
+                if not p or not _names_id(p.get("payload"), DERIVED_LINK_FIELDS, target):
+                    continue
+                payload = p.get("payload") or {}
+                before = payload.get("content") if isinstance(payload.get("content"), str) else ""
+                plan = _plan_derived(payload, target, old, replacement)
+                if plan["kind"] == "unchanged":
+                    continue
+                if plan["kind"] == "rewrite":
+                    vector = await embed_text(plan["content"])
+                    if not vector:
+                        fail(coll, pid, "summary holds the erased text and could not be re-embedded for the rewrite; retry the erasure")
+                        continue
+                    put = await qdrant_request("PUT", f"/collections/{coll}/points?wait=true",
+                                               {"points": [{"id": _qid(pid), "vector": vector, "payload": _canonicalize_id_fields(plan["payload"])}]})
+                    perr = _qdrant_error(put)
+                    if perr:
+                        fail(coll, pid, perr)
+                        continue
+                    derived.append({"collection": coll, "id": pid, "action": "rewritten", "old_content": before})
+                    rewritten.append((coll, pid, target, replacement is None))
+                    work.append((pid, {before}, plan["content"]))
+                else:
+                    dresp = await qdrant_request("POST", f"/collections/{coll}/points/delete?wait=true", {"points": [_qid(pid)]})
+                    derr = _qdrant_error(dresp)
+                    if derr:
+                        fail(coll, pid, derr)
+                        continue
+                    derived.append({"collection": coll, "id": pid, "action": "deleted", "reason": plan["reason"], "old_content": before})
+                    deleted_derived.append((coll, pid))
+                    work.append((pid, {before}, None))
+        step += 1
+
+    # Re-read: a delete Qdrant accepted but that did not stick is not an erasure.
+    still_present = []
+    for pid in sorted(seen):
+        for coll in collections:
+            if await read(coll, pid):
+                still_present.append({"collection": coll, "id": pid})
+    for coll, pid in unreached:
+        still_present.append({"collection": coll, "id": pid})
+    for coll, pid in deleted_derived:
+        if await read(coll, pid):
+            still_present.append({"collection": coll, "id": pid})
+    for coll, pid, target, dropped in rewritten:
+        if dropped:
+            p = await read(coll, pid)
+            if p and _names_id(p.get("payload"), DERIVED_LINK_FIELDS, target):
+                still_present.append({"collection": coll, "id": pid})
+    return {"root": root, "erased": erased, "derived": derived, "errors": errors, "still_present": still_present}
+
+
+def _is_audit_id_key(key: str) -> bool:
+    """A key holding point ids in an audit entry, at any depth: id, any *_id / *_ids
+    key, the copy / derived link fields, deleted and flagged_descendants (erasure.ts isAuditIdKey)."""
+    return (key == "id" or key.endswith("_id") or key.endswith("_ids")
+            or key in COPY_LINK_FIELDS or key in DERIVED_LINK_FIELDS or key in _AUDIT_EXTRA_ID_KEYS)
+
+
+def _is_audit_meta_key(key: str) -> bool:
+    return key in _AUDIT_META_KEYS or key.endswith("_sha256") or key.endswith("_at") or key.endswith("_collection")
+
+
+def _names_any_id(obj: dict, ids: set) -> bool:
+    for k, v in obj.items():
+        if not _is_audit_id_key(k):
+            continue
+        for x in (v if isinstance(v, list) else [v]):
+            if isinstance(x, (str, int)) and not isinstance(x, bool) and _normalize_id(x) in ids:
+                return True
+    return False
+
+
+def _quotes_any_id(text: str, ids: set) -> bool:
+    """Free text that contains an erased UUID (any case; integer ids are not matched inside text)."""
+    t = text.lower()
+    return any(len(i) == 36 and i in t for i in ids)
+
+
+def _strip_text(v):
+    """v with every text-bearing string replaced by its sha256 (the key becomes
+    <key>_sha256); a change's from/to are hashed whatever their type, except a change to a metadata field (project, type, status, sensitivity), whose values stay; ids, numbers,
+    booleans and metadata are kept (erasure.ts stripText)."""
+    if isinstance(v, list):
+        return [_strip_text(e) for e in v]
+    if not isinstance(v, dict):
+        return v
+    out = {}
+    for k, x in v.items():
+        if k in ("from", "to"):
+            out[f"{k}_sha256"] = _sha(x)
+        elif _is_audit_id_key(k) or _is_audit_meta_key(k) or x is None or isinstance(x, (bool, int, float)):
+            out[k] = x
+        elif isinstance(x, str):
+            out[f"{k}_sha256"] = _sha(x)
+        elif isinstance(x, list) and not all(isinstance(e, dict) for e in x):
+            out[f"{k}_sha256"] = _sha(x)
+        else:
+            out[k] = _strip_text(x)
+    return out
+
+
+# Content matching (erasure.ts ContentMatcher): an audit string is also about an
+# erased memory when it holds the memory's text, named or not. Both sides are
+# normalized: Unicode NFKC, case-folded, whitespace collapsed, trimmed.
+# - window rule: a string holding any 12-character window of an erased text
+#   (or of the text with its quote characters removed) is about it;
+# - entity rule: a string equal to the detector's first-5-words entity;
+# - short rule: a content under 12 characters matches as whole words.
+AUDIT_CONTENT_WINDOW = 12   # the window length
+AUDIT_ENTITY_WORDS = 5      # the contradiction detector's entity fallback: the first 5 words
+_QUOTE_CHARS_RE = re.compile(r"['\"‘’“”]")
+# The erased texts are every string value anywhere in an erased copy's payload except
+# under a metadata key, at any depth (erasure.ts ERASED_TEXT_META_KEYS / isErasedTextMetaKey):
+# ids (_is_audit_id_key), times (timestamp, time, *_at, *_date), *_sha256, collection,
+# *_collection, project, and the vocabulary keys (values not validated) type, memory_type, tier, sensitivity,
+# provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status,
+# polarity*.
+_ERASED_TEXT_META_KEYS = frozenset({
+    "timestamp", "time", "collection", "project", "type", "memory_type", "tier", "sensitivity",
+    "provenance_status", "temporal_class", "sector", "status", "conflict_status", "gov_approval_status",
+})
+# The main text field, first present wins (erasure.ts MAIN_TEXT_FIELDS): it also gets the
+# entity rule and, under 12 characters, the whole-word rule.
+_MAIN_TEXT_FIELDS = ("content", "task", "name", "task_description")
+
+
+def _is_erased_text_meta_key(k: str) -> bool:
+    return (k in _ERASED_TEXT_META_KEYS or k.startswith("polarity") or k.endswith("_at") or k.endswith("_date")
+            or k.endswith("_sha256") or k.endswith("_collection") or _is_audit_id_key(k))
+
+
+def _norm_text(s: str) -> str:
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s).casefold()).strip()
+
+
+def _includes_as_words(hay: str, needle: str) -> bool:
+    i = hay.find(needle)
+    while i != -1:
+        before = hay[i - 1] if i > 0 else ""
+        after = hay[i + len(needle)] if i + len(needle) < len(hay) else ""
+        if not before.isalnum() and not after.isalnum():
+            return True
+        i = hay.find(needle, i + 1)
+    return False
+
+
+class _ContentMatcher:
+    """Matches audit strings against the erased texts and, per id, their tags."""
+
+    def __init__(self, texts=()):
+        self.windows, self.shorts, self.entities, self.tags_by_id = set(), [], set(), {}
+        for t in texts:
+            content = t.get("content")
+            if isinstance(content, str):
+                self._add_windows(content)
+                n = _norm_text(content)
+                if n and len(n) < AUDIT_CONTENT_WINDOW and n not in self.shorts:
+                    self.shorts.append(n)
+                entity = " ".join(content.split()[:AUDIT_ENTITY_WORDS])
+                for e in (_norm_text(entity), _norm_text(_QUOTE_CHARS_RE.sub("", entity))):
+                    if e:
+                        self.entities.add(e)
+            for x in t.get("texts") or []:
+                if isinstance(x, str):
+                    self._add_windows(x)
+            tags = [_norm_text(x) for x in (t.get("tags") if isinstance(t.get("tags"), list) else []) if isinstance(x, str)]
+            tags = [x for x in tags if x]
+            if tags:
+                self.tags_by_id.setdefault(_normalize_id(t["id"]), set()).update(tags)
+
+    def _add_windows(self, text: str):
+        w = AUDIT_CONTENT_WINDOW
+        for n in (_norm_text(text), _norm_text(_QUOTE_CHARS_RE.sub("", text))):
+            self.windows.update(n[i:i + w] for i in range(len(n) - w + 1))
+
+    def holds_content(self, s: str) -> bool:
+        if not (self.windows or self.shorts or self.entities):
+            return False
+        n = _norm_text(s)
+        if not n:
+            return False
+        if n in self.entities:
+            return True
+        w = AUDIT_CONTENT_WINDOW
+        if self.windows and any(n[i:i + w] in self.windows for i in range(len(n) - w + 1)):
+            return True
+        return any(_includes_as_words(n, p) for p in self.shorts)
+
+    def tags_of(self, named: set) -> set:
+        out = set()
+        for i in named:
+            out |= self.tags_by_id.get(i, set())
+        return out
+
+
+def _named_ids_in(v, ids: set, out=None) -> set:
+    """The erased ids an audit value names anywhere: in an id key, or quoted in free text."""
+    out = set() if out is None else out
+    if isinstance(v, str):
+        t = v.lower()
+        out.update(i for i in ids if len(i) == 36 and i in t)
+    elif isinstance(v, list):
+        for e in v:
+            _named_ids_in(e, ids, out)
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            if _is_audit_id_key(k):
+                for e in (x if isinstance(x, list) else [x]):
+                    if isinstance(e, (str, int)) and not isinstance(e, bool) and _normalize_id(e) in ids:
+                        out.add(_normalize_id(e))
+            _named_ids_in(x, ids, out)
+    return out
+
+
+def _text_about(s: str, ids: set, m: "_ContentMatcher", tags: set) -> bool:
+    return _quotes_any_id(s, ids) or m.holds_content(s) or (bool(tags) and _norm_text(s) in tags)
+
+
+def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set):
+    """v with the text stripped from every object, at any depth, that names an
+    erased id (and from everything under it), and every other string about an
+    erased memory (it quotes the id, holds the text, or is one of its tags in an
+    entry naming it) hashed; other text is kept (erasure.ts stripNaming)."""
+    if isinstance(v, str):
+        return f"sha256:{_sha(v)}" if _text_about(v, ids, m, tags) else v
+    if isinstance(v, list):
+        return [_strip_naming(e, ids, m, tags) for e in v]
+    if not isinstance(v, dict):
+        return v
+    if _names_any_id(v, ids):
+        return _strip_text(v)
+    out = {}
+    for k, x in v.items():
+        if isinstance(x, str) and not _is_audit_id_key(k):
+            # Metadata is never memory text: only a quoted id hashes it.
+            about = _quotes_any_id(x, ids) if _is_audit_meta_key(k) else _text_about(x, ids, m, tags)
+            if about:
+                out[f"{k}_sha256"] = _sha(x)
+            else:
+                out[k] = x
+        else:
+            out[k] = _strip_naming(x, ids, m, tags)
+    return out
+
+
+def _stripped_audit_embedding_text(payload: dict) -> str:
+    """What a stripped audit entry is embedded from: its action, project and sensitivity only."""
+    return " ".join(v for v in (payload.get("action"), payload.get("project"), payload.get("sensitivity")) if isinstance(v, str))
+
+
+def _strings_in(v, out=None) -> list:
+    out = [] if out is None else out
+    if isinstance(v, str):
+        out.append(v)
+    elif isinstance(v, list):
+        for e in v:
+            _strings_in(e, out)
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            if not _is_erased_text_meta_key(k):  # a metadata key holds no text of the memory
+                _strings_in(x, out)
+    return out
+
+
+def _payload_text(pid: str, payload: dict) -> dict:
+    """The text one payload holds (erasure.ts payloadText): its main text, every
+    other string in it except under a metadata key, and the tags."""
+    main_key = next((f for f in _MAIN_TEXT_FIELDS if isinstance(payload.get(f), str)), None)
+    content = payload[main_key] if main_key else None
+    texts = _strings_in({k: v for k, v in payload.items() if k != main_key})
+    tags = [t for t in payload.get("tags") if isinstance(t, str)] if isinstance(payload.get("tags"), list) else None
+    return {"id": pid, "content": content, "texts": texts, "tags": tags}
+
+
+def _erased_texts(root: str, erased: list) -> list:
+    """Each erased point's text, read before the delete (erasure.ts erasedTexts),
+    under its own id, and its tags under the root's too."""
+    out = []
+    for p in erased:
+        t = _payload_text(p["id"], p.get("payload") or {})
+        out.append(t)
+        if p["id"] != root:
+            out.append({"id": root, "tags": t["tags"]})
+    return out
+
+
+async def _pre_edit_texts(ids: set) -> tuple[list, str | None]:
+    """erasure.ts preEditTexts: an edit entry (dashboard_edit) naming an erased id
+    keeps changes.<field>.from, the text before the edit; each is returned as an
+    erased text. (texts, scan error)."""
+    ids = {_normalize_id(i) for i in ids}
+    audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
+    pts, err = await _scan_all(audit_collection, None, True)
+    if err:
+        return [], err
+    texts = []
+
+    def visit(v):
+        if isinstance(v, list):
+            for e in v:
+                visit(e)
+            return
+        if not isinstance(v, dict):
+            return
+        ch = v.get("changes")
+        if isinstance(ch, dict) and _names_any_id(v, ids):
+            before = {k: c.get("from") for k, c in ch.items() if isinstance(c, dict) and "from" in c}
+            for i in _named_ids_in({k: x for k, x in v.items() if _is_audit_id_key(k)}, ids):
+                texts.append(_payload_text(i, before))
+        for x in v.values():
+            visit(x)
+
+    for p in pts or []:
+        payload = p.get("payload") or {}
+        if payload.get("action") in _ERASURE_AUDIT_ACTIONS:
+            continue
+        visit(payload)
+    return texts, None
+
+
+async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
+    """recall-trace.ts stripRecallTraceQueries: every audit.recall_trace query in
+    the memory Postgres that quotes an erased id or holds an erased text becomes
+    sha256:<digest>. (configured, stripped, error): not configured when no memory
+    Postgres is set; unreachable or failing is an error; no table holds nothing."""
+    if not _mempg_params:
+        return False, 0, None
+    ids = {_normalize_id(i) for i in ids}
+    m = _ContentMatcher(texts)
+    pool = await ensure_mempg_pool()
+    if pool is None:
+        return True, 0, "audit.recall_trace: memory Postgres unreachable"
+    stripped = 0
+    try:
+        async with pool.acquire() as conn:
+            after = None
+            while True:
+                rows = await conn.fetch(
+                    "SELECT trace_id::text AS trace_id, query FROM audit.recall_trace"
+                    " WHERE ($1::uuid IS NULL OR trace_id > $1::uuid) ORDER BY trace_id LIMIT 500", after)
+                for r in rows:
+                    q = r["query"]
+                    if isinstance(q, str) and (_quotes_any_id(q, ids) or m.holds_content(q)):
+                        await conn.execute("UPDATE audit.recall_trace SET query = $2 WHERE trace_id = $1::uuid",
+                                           r["trace_id"], f"sha256:{_sha(q)}")
+                        stripped += 1
+                if len(rows) < 500:
+                    break
+                after = rows[-1]["trace_id"]
+    except Exception as e:  # noqa: BLE001 - reported, the delete is then incomplete
+        if getattr(e, "sqlstate", None) == "42P01":
+            return True, stripped, None
+        return True, stripped, f"audit.recall_trace: {e}"
+    return True, stripped, None
+
+
+async def _strip_audit_text(ids: set, texts=()) -> tuple[int, list]:
+    """Strip text, keep records (erasure.ts stripAuditText): every audit entry is
+    read and its payload walked at any depth, by id and by text. By id: an
+    object naming an erased id (in any spelling, in any id key: memory_id,
+    original_id, cold_id, existing_memory_id, an id list ...) loses every
+    text-bearing string under it (<key>_sha256), and free text that quotes an
+    erased id is hashed. By text (texts, read before the delete, pre-edit texts
+    included), named or not, at any depth and in lists: a string holding any
+    12-character window of an erased text, equal to the first-5-words entity, or
+    holding a content under 12 characters as whole words (_ContentMatcher). By
+    tag: in an entry naming an erased id, a string equal to one of its tags.
+    Ids, numbers, booleans and metadata stay; the entry is re-embedded from the
+    stripped entry only. An erasure's own entries are left as they are. An entry
+    that cannot be re-embedded, a page either pass cannot read, and an entry
+    still holding the text on the read-back are reported. Returns (entries
+    stripped, errors)."""
+    ids = {_normalize_id(i) for i in ids}
+    m = _ContentMatcher(texts)
+    audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
+
+    def rewrite(payload: dict):
+        if payload.get("action") in _ERASURE_AUDIT_ACTIONS:
+            return None
+        body = {k: v for k, v in payload.items() if k != "text_erased_at"}
+        nxt = _strip_naming(body, ids, m, m.tags_of(_named_ids_in(body, ids)))
+        return None if nxt == body else nxt
+
+    pts, err = await _scan_all(audit_collection, None, True)
+    if err:
+        return 0, [{"collection": audit_collection, "id": "*", "error": err}]
+    stripped, errors = 0, []
+    for p in pts or []:
+        nxt = rewrite(p.get("payload") or {})
+        if nxt is None:
+            continue
+        pid = _normalize_id(p["id"])
+        vector = await embed_text(_stripped_audit_embedding_text(nxt))
+        if not vector:
+            errors.append({"collection": audit_collection, "id": pid,
+                           "error": "audit entry holds the erased text and could not be re-embedded without it; retry the delete"})
+            continue
+        put = await qdrant_request("PUT", f"/collections/{audit_collection}/points?wait=true", {"points": [{
+            "id": _qid(pid), "vector": vector,
+            "payload": {**nxt, "text_erased_at": datetime.now(timezone.utc).isoformat()},
+        }]})
+        perr = _qdrant_error(put)
+        if perr:
+            errors.append({"collection": audit_collection, "id": pid, "error": perr})
+            continue
+        stripped += 1
+
+    # Read back: an entry still holding the text is an error, not a success.
+    failed = {e["id"] for e in errors}
+    pts, err = await _scan_all(audit_collection, None, True)
+    if err:
+        errors.append({"collection": audit_collection, "id": "*", "error": err})
+        return stripped, errors
+    for p in pts or []:
+        pid = _normalize_id(p["id"])
+        if pid not in failed and rewrite(p.get("payload") or {}) is not None:
+            errors.append({"collection": audit_collection, "id": pid, "error": "audit entry still holds the erased text after the rewrite"})
+    return stripped, errors
+
+
+async def _strip_conflict_reasons(ids: set, texts, collections) -> tuple[int, list]:
+    """erasure.ts stripConflictReasons: a surviving memory whose conflict_related_id
+    is an erased id has its conflict_reason replaced by sha256:<digest> when the
+    reason quotes an erased id or holds an erased text (the audit matcher). The
+    memory is kept; a scan or write error is returned."""
+    ids = {_normalize_id(i) for i in ids}
+    if not ids:
+        return 0, []
+    m = _ContentMatcher(texts)
+    strs = sorted(ids)
+    nums = [int(i) for i in strs if i.isdigit()]
+    flt = {"should": [{"key": "conflict_related_id", "match": {"any": strs}}]
+           + ([{"key": "conflict_related_id", "match": {"any": nums}}] if nums else [])}
+    stripped, errors = 0, []
+    for coll in collections:
+        pts, err = await _scan_all(coll, flt, True)
+        if err:
+            errors.append({"collection": coll, "id": "*", "error": err})
+            continue
+        for p in pts or []:
+            reason = (p.get("payload") or {}).get("conflict_reason")
+            if not isinstance(reason, str) or not (_quotes_any_id(reason, ids) or m.holds_content(reason)):
+                continue
+            pid = _normalize_id(p["id"])
+            resp = await qdrant_request("POST", f"/collections/{coll}/points/payload?wait=true",
+                                        {"payload": {"conflict_reason": f"sha256:{_sha(reason)}"}, "points": [_qid(pid)]})
+            perr = _qdrant_error(resp)
+            if perr:
+                errors.append({"collection": coll, "id": pid, "error": perr})
+                continue
+            stripped += 1
+    return stripped, errors
+
+
+@app.delete("/api/memories/{memory_id}")
+async def api_delete_memory(memory_id: str):
+    long_term = config.get("collections", {}).get("long_term", "claude_memories")
+    root = _normalize_id(memory_id)  # any spelling Qdrant accepts (braces, urn:uuid:, any case)
+    if not _POINT_ID_RE.fullmatch(root):
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+    collections = ERASURE_COLLECTIONS if long_term in ERASURE_COLLECTIONS else [long_term, *ERASURE_COLLECTIONS]
+
+    res = await _erase_everywhere(root, collections)
+
+    # Audit trail: one entry per erased point and per summary rewritten or
+    # deleted; each holds the id, collection, time and a sha256 of the content,
+    # never the text.
+    for p in res["erased"]:
+        await _log_audit("delete", p["id"], p["collection"], p["payload"], None)
+    for d in res["derived"]:
+        await _log_audit("delete", d["id"], d["collection"], {"content": d["old_content"]}, None)
+    # The erased texts: every copy's text fields, read before the delete, and the
+    # pre-edit texts the audit log's edit entries still hold. Any error from any
+    # step below makes the delete incomplete.
+    ids = {root, *(p["id"] for p in res["erased"]), *(d["id"] for d in res["derived"])}
+    pre_edit, pre_err = await _pre_edit_texts(ids)
+    if pre_err:
+        res["errors"].append({"collection": config.get("collections", {}).get("audit_log", "audit_log"), "id": "*", "error": pre_err})
+    texts = _erased_texts(root, res["erased"]) + pre_edit
+    # Strip text, keep records: earlier audit entries that name an erased point,
+    # or hold its text or (naming it) its tags, lose that text.
+    stripped, audit_errors = await _strip_audit_text(ids, texts)
+    res["errors"].extend(audit_errors)
+    # The conflict resolver's reason in a surviving memory's payload, about the erased one.
+    reasons, reason_errors = await _strip_conflict_reasons(
+        ids, texts,
+        # A collection the erasure already failed on is reported once, not scanned again.
+        [c for c in collections if c not in {e["collection"] for e in res["errors"]}],
+    )
+    res["errors"].extend(reason_errors)
+    # The recall-trace sink (audit.recall_trace in the memory Postgres) keeps every recall's query.
+    traced, traces, trace_err = await _strip_recall_traces(ids, texts)
+    if trace_err:
+        res["errors"].append({"collection": "audit.recall_trace", "id": "*", "error": trace_err})
+
+    body = {
+        "deleted": root,
+        "deleted_from": [p["collection"] for p in res["erased"] if p["id"] == root],
+        "copies_deleted": [{"collection": p["collection"], "id": p["id"]} for p in res["erased"] if p["id"] != root],
+        "audit_entries_stripped": stripped,
+        **({"conflict_reasons_stripped": reasons} if reasons else {}),
+        **({"recall_traces_stripped": traces} if traced else {}),
+    }
+    rewritten = [{"collection": d["collection"], "id": d["id"]} for d in res["derived"] if d["action"] == "rewritten"]
+    removed = [{"collection": d["collection"], "id": d["id"], "reason": d["reason"]} for d in res["derived"] if d["action"] == "deleted"]
+    if rewritten:
+        body["summaries_rewritten"] = rewritten
+    if removed:
+        body["summaries_deleted"] = removed
+    if res["errors"] or res["still_present"]:
+        return JSONResponse(
+            {"status": "incomplete", **body,
+             "error": f"erasure incomplete: {len(res['still_present'])} copies still readable, {len(res['errors'])} step errors (Qdrant or the memory Postgres)",
+             "errors": res["errors"], "still_present": res["still_present"]},
+            status_code=500,
+        )
+    if not res["erased"] and not res["derived"]:
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+    return {"status": "ok", **body}
+
+
+# ---------------------------------------------------------------------------
+# API: Audit Log
+# ---------------------------------------------------------------------------
+@app.get("/api/audit")
+async def api_audit(
+    memory_id: str = Query(None),
+    action: str = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+):
+    audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
+
+    must = []
+    if memory_id:
+        must.append({"key": "details.memory_id", "match": {"value": _normalize_id(memory_id)}})
+    if action:
+        must.append({"key": "action", "match": {"value": action}})
+
+    filter_ = {"must": must} if must else None
+    points, _ = await scroll_points(audit_collection, limit=limit, filter_=filter_)
+
+    # Sort by timestamp descending
+    points.sort(key=lambda p: p.get("payload", {}).get("timestamp", ""), reverse=True)
+
+    return {
+        "entries": [
+            {
+                "id": p.get("id"),
+                "action": p.get("payload", {}).get("action"),
+                "timestamp": p.get("payload", {}).get("timestamp"),
+                "details": p.get("payload", {}).get("details", {}),
+            }
+            for p in points
+        ],
+        "count": len(points),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Internal: Audit logging
+# ---------------------------------------------------------------------------
+async def _log_audit(
+    action: str,
+    memory_id: str,
+    collection: str,
+    old_payload: dict,
+    new_payload: dict | None,
+) -> None:
+    """Write an audit entry to the audit_log collection."""
+    audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
+    now = datetime.now(timezone.utc).isoformat()
+
+    details = {
+        "memory_id": _normalize_id(memory_id),  # canonical, so an erasure finds the entry
+        "collection": collection,
+    }
+    if action == "delete":
+        # An erasure audit entry keeps the id, collection, time and a sha256 of
+        # the content, never the text.
+        content = old_payload.get("content")
+        details["content_sha256"] = hashlib.sha256(content.encode()).hexdigest() if isinstance(content, str) else None
+    else:
+        details["content_preview"] = (old_payload.get("content", "") or "")[:200]
+
+    if action == "edit" and new_payload:
+        details["changes"] = {}
+        for key, new_val in new_payload.items():
+            if key == "updated_at":
+                continue
+            old_val = old_payload.get(key)
+            if old_val != new_val:
+                details["changes"][key] = {"from": old_val, "to": new_val}
+
+
+    # Embed the audit text for searchability
+    audit_text = f"dashboard_{action} {memory_id} {details.get('content_preview', '')[:100]}"
+    vector = await embed_text(audit_text)
+    if not vector:
+        log.warning("Failed to embed audit entry for %s/%s", _lg(action), _lg(memory_id))
+        return
+
+    point_id = str(uuid.uuid4())
+    try:
+        await qdrant_request(
+            "PUT",
+            f"/collections/{audit_collection}/points",
+            {
+                "points": [{
+                    "id": point_id,
+                    "vector": vector,
+                    "payload": {
+                        "action": f"dashboard_{action}",
+                        "timestamp": now,
+                        "session_id": "dashboard",
+                        "details": details,
+                    },
+                }]
+            },
+        )
+    except Exception as e:
+        log.warning("Audit log write failed: %s", e)
+
+
+# ---------------------------------------------------------------------------
+# Extended read-only routes (runtime discovery, generic browse, curated views)
+# ---------------------------------------------------------------------------
+import routes_extended  # noqa: E402
+
+routes_extended.bind({
+    "qdrant_request": qdrant_request,
+    "scroll_points": scroll_points,
+    "ensure_mempg_pool": ensure_mempg_pool,
+    "get_config": lambda: config,
+})
+app.include_router(routes_extended.router)

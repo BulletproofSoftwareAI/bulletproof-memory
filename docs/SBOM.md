@@ -1,0 +1,139 @@
+# Software Bill of Materials — bulletproof-memory
+
+This SBOM inventories the third-party software dependencies of `bulletproof-memory`,
+generated from the repository's **actual dependency manifests**, not hand-authored. It
+covers the two shipped packages:
+
+- **MCP server** (`packages/mcp-server/`) — Node.js / TypeScript
+- **Dashboard** (`packages/dashboard/`) — Python / FastAPI
+
+**Release: 1.1.0** (regenerated 2026-10-29 from `packages/mcp-server/package-lock.json` and
+`packages/dashboard/app/requirements.txt`).
+Releases 1.1.1, 1.1.2, 1.1.3, 1.1.4, 1.1.5 and 1.1.6 change no dependency (`package-lock.json` packages and `requirements.txt`
+are unchanged), so this SBOM also describes 1.1.1, 1.1.2, 1.1.3, 1.1.4, 1.1.5 and 1.1.6.
+Release 1.1.7 (2026-11-05) changes dev dependencies only (vitest 4.1.12 and its dev-only
+tree in `package-lock.json`); every runtime package and `requirements.txt` are unchanged, so
+this SBOM, which excludes dev dependencies, also describes 1.1.7.
+Releases 1.1.8, 1.1.9 (2026-11-05), 1.1.10 to 1.1.17 (2026-11-06) change no dependency, so this SBOM also describes 1.1.8 to 1.1.17.
+
+A machine-readable CycloneDX 1.6 SBOM covering both packages is committed alongside this
+document at [`mcp-server.cyclonedx.json`](mcp-server.cyclonedx.json) (Trivy 0.69.1; 147 npm
+runtime components and the 8 pinned Python dependencies). Every library component carries a
+publisher integrity hash: npm components the lockfile's `integrity` digest (SHA-512), Python
+components PyPI's published SHA-256 for one named artifact; the source of each hash is
+recorded in a `bulletproof:hash-source` property. Code Hardener's
+`syft`/`cdxgen` scanners also inventory the dependency graph during the security scan (see
+the [Scan Report](scan/scan-report.md)).
+
+> **Regenerate at any time:**
+> ```bash
+> # Both packages — CycloneDX (run npm ci in packages/mcp-server first so licences resolve)
+> trivy fs --format cyclonedx --skip-dirs packages/dashboard/.venv \
+>   --skip-dirs packages/mcp-server/dist --output docs/mcp-server.cyclonedx.json .
+> # then add the publisher hashes: npm from package-lock.json `integrity`, Python from
+> # https://pypi.org/pypi/<name>/<version>/json (digests.sha256), as described above
+> ```
+
+---
+
+## MCP server (Node.js)
+
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.0`. **5 direct runtime dependencies**,
+resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
+
+### Direct runtime dependencies
+
+| Package | Range (`package.json`) | Locked | License |
+|---------|---------|--------|---------|
+| `@modelcontextprotocol/sdk` | ^1.30.1 | 1.32.1 | MIT |
+| `better-sqlite3` | ^12.11.1 | 12.11.1 | MIT |
+| `neo4j-driver` | ^5.28.3 | 5.28.3 | Apache-2.0 |
+| `pg` | ^8.23.0 | 8.23.0 | MIT |
+| `zod` | ^4.6.7 | 4.6.7 | MIT |
+
+`overrides` pins `@hono/node-server` to `^2.0.5` (locked 2.1.5), a transitive dependency of the
+MCP SDK.
+
+`better-sqlite3` builds a native addon (needs a build toolchain at image build time —
+handled in the multi-stage `Dockerfile`). `pg` talks to the Postgres tiers; `neo4j-driver`
+to the optional Memgraph link graph; `zod` validates tool inputs; the MCP SDK provides the
+protocol server.
+
+### License distribution (147 runtime components, transitive)
+
+| Count | License |
+|-------|---------|
+| 122 | MIT |
+| 12 | ISC |
+| 6 | Apache-2.0 |
+| 3 | BSD-3-Clause |
+| 1 | BSD-2-Clause |
+| 1 | 0BSD |
+| 1 | (MIT OR WTFPL) |
+| 1 | (BSD-2-Clause OR MIT OR Apache-2.0) |
+
+**All permissive.** No copyleft (GPL/LGPL/AGPL), no source-available or commercial
+licenses. Compatible with the project's own Apache-2.0 license and with commercial
+redistribution.
+
+*Dev-only dependencies* (`typescript`, `vitest`, `tsx`, and `@types/*`) are excluded from
+this runtime inventory — they don't ship in the production image (`npm ci --omit=dev`)
+and aren't part of the deployed attack surface.
+
+---
+
+## Dashboard (Python)
+
+Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/requirements.txt).
+**8 direct dependencies, all exact-pinned** (`==`):
+
+| Package | Version | License | Role |
+|---------|---------|---------|------|
+| `fastapi` | 0.140.0 | MIT | Web framework |
+| `uvicorn` | 0.51.0 | BSD-3-Clause | ASGI server |
+| `httpx` | 0.28.1 | BSD-3-Clause | Async HTTP client (talks to Qdrant/Ollama) |
+| `jinja2` | 3.1.6 | BSD-3-Clause | HTML templating |
+| `pyyaml` | 6.0.3 | MIT | Config parsing (`config.yaml`) |
+| `asyncpg` | 0.31.0 | Apache-2.0 | Async Postgres driver |
+| `python-multipart` | 0.0.32 | Apache-2.0 | Form parsing |
+| `itsdangerous` | 2.2.0 | BSD-3-Clause | Session-cookie signing |
+
+**All permissive** (MIT / BSD-3-Clause / Apache-2.0). Exact pinning means reproducible
+builds — the same versions install every time.
+
+---
+
+## Base images
+
+The runtime is delivered as containers built on official upstream base images (see each
+package's `Dockerfile` and `docker-compose.yml`):
+
+| Image | Used by |
+|-------|---------|
+| `node:26-slim` | MCP server |
+| `python:3.14-slim` | Dashboard |
+| `qdrant/qdrant:latest` | Vector store |
+| `pgvector/pgvector:pg16` | Relational tiers (needs the `vector` extension) |
+| `ollama/ollama:latest` | Embeddings |
+| `n8nio/n8n:latest` | Scheduled workflows |
+| `memgraph/memgraph:latest` *(optional)* | Link graph |
+
+OS-level CVEs reported against these base images originate upstream, not from this
+project's code; keep them current with `docker compose pull` (see the
+[Administrator Guide](ADMINISTRATOR.md#upgrades)). For the 1.1.0 images, the OS-package
+findings with no upstream fix are listed in [SECURITY-ACCEPTED-RISK.md](SECURITY-ACCEPTED-RISK.md);
+the [Scan Report](scan/scan-report.md) covers the 1.0.0 tree.
+
+---
+
+## Provenance & integrity
+
+- Both packages' dependency graphs are captured in the committed CycloneDX SBOM
+  ([`mcp-server.cyclonedx.json`](mcp-server.cyclonedx.json)), with publisher integrity hashes.
+- Each security scan produces an **Ed25519 in-toto attestation** over the scanned
+  artifact — see [`scan/attestation.json`](scan/attestation.json).
+- Secret scanning (gitleaks) runs clean — **0 secrets** in the tree or history.
+
+---
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

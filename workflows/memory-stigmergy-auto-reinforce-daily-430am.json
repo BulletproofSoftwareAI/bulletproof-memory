@@ -1,0 +1,663 @@
+{
+  "id": "aaf308a9277c6d5c",
+  "_export_metadata": {
+    "exported_at": "2026-04-02T02:05:07.726Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "Jb1dBs3eYDdPEIAc"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Build Trail Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Trail",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Daily 4:30AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Trajectories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed Chain": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Trail Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Extract Tool Chains": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Has Chains",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Has Chains": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Summary",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Loop Chains",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Loop Chains": {
+        "main": [
+          [],
+          [
+            {
+              "index": 0,
+              "node": "Embed Chain",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll Trajectories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Extract Tool Chains",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store Trail": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Loop Chains",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Webhook Trigger": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Trajectories",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-04-02T02:05:07.727Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Daily 4:30AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "30 4 * * *",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "scroll_trajectories",
+        "name": "Scroll Trajectories",
+        "parameters": {
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/trajectories/points/scroll"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "extract_chains",
+        "name": "Extract Tool Chains",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst trajectories = response.result?.points || [];\nconst now = Date.now();\nconst recentWindow = 48 * 60 * 60 * 1000;\nconst chains = [];\n\nfor (const t of trajectories) {\n  const p = t.payload || {};\n  const created = new Date(p.started_at || p.created_at || 0).getTime();\n  if ((now - created) > recentWindow) continue;\n  \n  const tools = p.tools_used || [];\n  if (tools.length < 2) continue;\n  \n  chains.push({\n    tool_chain: tools,\n    task_context: (p.task || '').substring(0, 200),\n    project: p.project || 'unknown',\n    success: p.status === 'completed'\n  });\n}\n\nif (chains.length === 0) {\n  return [{ json: { _empty: true, chain_count: 0 } }];\n}\n\nreturn chains.map(c => ({ json: { ...c, _empty: false } }));",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "has_chains",
+        "name": "Has Chains",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check",
+                "leftValue": "={{ $json._empty }}",
+                "operator": {
+                  "operation": "true",
+                  "singleValue": true,
+                  "type": "boolean"
+                },
+                "rightValue": ""
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            }
+          }
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2
+      },
+      {
+        "id": "loop",
+        "name": "Loop Chains",
+        "parameters": {
+          "batchSize": 1
+        },
+        "position": [
+          880,
+          400
+        ],
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3
+      },
+      {
+        "id": "embed_chain",
+        "name": "Embed Chain",
+        "parameters": {
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.tool_chain.join(' -> ') + ' for ' + $json.task_context}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1100,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_trail",
+        "name": "Build Trail Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nconst chain = $('Loop Chains').first().json;\nif (!embedding || !chain.tool_chain) return { json: { _skip: true } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        tool_chain: chain.tool_chain,\n        task_context: chain.task_context,\n        project: chain.project,\n        pheromone_strength: chain.success ? 1.0 : 0.3,\n        reinforcement_count: 1,\n        created_at: new Date().toISOString(),\n        last_reinforced: new Date().toISOString(),\n        source: 'auto_trajectory'\n      }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          1320,
+          400
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_trail",
+        "name": "Store Trail",
+        "parameters": {
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/pheromone_trails/points"
+        },
+        "position": [
+          1540,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "summary",
+        "name": "Summary",
+        "parameters": {
+          "jsCode": "return [{ json: { reinforced: 0, skipped: 'no recent trajectories' } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          880,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "webhook",
+        "name": "Webhook Trigger",
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "stigmergy-reinforce",
+          "responseMode": "onReceived"
+        },
+        "position": [
+          0,
+          500
+        ],
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "webhookId": "b672ab42-a72a-474c-8eee-783fc9976458"
+      }
+    ],
+    "updatedAt": "2026-04-02T02:05:07.727Z",
+    "versionId": "5a8a7b4d-07ed-440d-9017-90d215d6de80",
+    "workflowId": "Jb1dBs3eYDdPEIAc",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "5a8a7b4d-07ed-440d-9017-90d215d6de80",
+  "connections": {
+    "Build Trail Point": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Store Trail",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Daily 4:30AM": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Scroll Trajectories",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Embed Chain": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Build Trail Point",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Extract Tool Chains": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Has Chains",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Has Chains": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Summary",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Loop Chains",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Loop Chains": {
+      "main": [
+        [],
+        [
+          {
+            "index": 0,
+            "node": "Embed Chain",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Scroll Trajectories": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Extract Tool Chains",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Store Trail": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Loop Chains",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Scroll Trajectories",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Stigmergy Auto-Reinforce (Daily 4:30AM)",
+  "nodes": [
+    {
+      "id": "schedule",
+      "name": "Daily 4:30AM",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "30 4 * * *",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        300
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
+    },
+    {
+      "id": "scroll_trajectories",
+      "name": "Scroll Trajectories",
+      "parameters": {
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/trajectories/points/scroll"
+      },
+      "position": [
+        220,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "extract_chains",
+      "name": "Extract Tool Chains",
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst trajectories = response.result?.points || [];\nconst now = Date.now();\nconst recentWindow = 48 * 60 * 60 * 1000;\nconst chains = [];\n\nfor (const t of trajectories) {\n  const p = t.payload || {};\n  const created = new Date(p.started_at || p.created_at || 0).getTime();\n  if ((now - created) > recentWindow) continue;\n  \n  const tools = p.tools_used || [];\n  if (tools.length < 2) continue;\n  \n  chains.push({\n    tool_chain: tools,\n    task_context: (p.task || '').substring(0, 200),\n    project: p.project || 'unknown',\n    success: p.status === 'completed'\n  });\n}\n\nif (chains.length === 0) {\n  return [{ json: { _empty: true, chain_count: 0 } }];\n}\n\nreturn chains.map(c => ({ json: { ...c, _empty: false } }));",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        440,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "has_chains",
+      "name": "Has Chains",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "check",
+              "leftValue": "={{ $json._empty }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        }
+      },
+      "position": [
+        660,
+        300
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "loop",
+      "name": "Loop Chains",
+      "parameters": {
+        "batchSize": 1
+      },
+      "position": [
+        880,
+        400
+      ],
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3
+    },
+    {
+      "id": "embed_chain",
+      "name": "Embed Chain",
+      "parameters": {
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.tool_chain.join(' -> ') + ' for ' + $json.task_context}) }}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+      },
+      "position": [
+        1100,
+        400
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "build_trail",
+      "name": "Build Trail Point",
+      "parameters": {
+        "jsCode": "const embedding = $json.embedding;\nconst chain = $('Loop Chains').first().json;\nif (!embedding || !chain.tool_chain) return { json: { _skip: true } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        tool_chain: chain.tool_chain,\n        task_context: chain.task_context,\n        project: chain.project,\n        pheromone_strength: chain.success ? 1.0 : 0.3,\n        reinforcement_count: 1,\n        created_at: new Date().toISOString(),\n        last_reinforced: new Date().toISOString(),\n        source: 'auto_trajectory'\n      }\n    }\n  }\n};",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        1320,
+        400
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "store_trail",
+      "name": "Store Trail",
+      "parameters": {
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+        "method": "PUT",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/pheromone_trails/points"
+      },
+      "position": [
+        1540,
+        400
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "summary",
+      "name": "Summary",
+      "parameters": {
+        "jsCode": "return [{ json: { reinforced: 0, skipped: 'no recent trajectories' } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        880,
+        200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "webhook",
+      "name": "Webhook Trigger",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stigmergy-reinforce",
+        "responseMode": "onReceived"
+      },
+      "position": [
+        0,
+        500
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "b672ab42-a72a-474c-8eee-783fc9976458"
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "availableInMCP": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "staticData": {
+    "node:Daily 4:30AM": {
+      "recurrenceRules": []
+    }
+  },
+  "tags": [],
+  "versionCounter": 37
+}

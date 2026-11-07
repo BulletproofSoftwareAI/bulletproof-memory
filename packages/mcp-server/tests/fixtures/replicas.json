@@ -1,0 +1,18 @@
+{
+  "replica1": {
+    "sshAlias": "replica1",
+    "localPort": 16334,
+    "remoteHost": "127.0.0.1",
+    "remotePort": 6334,
+    "keyFile": ".config/bulletproof-memory/replica1-qdrant.key",
+    "keyVar": "REPLICA1_QDRANT_API_KEY"
+  },
+  "replica2": {
+    "sshAlias": "replica2",
+    "localPort": 16335,
+    "remoteHost": "127.0.0.1",
+    "remotePort": 6334,
+    "keyFile": ".config/bulletproof-memory/replica2-qdrant.key",
+    "keyVar": "REPLICA2_QDRANT_API_KEY"
+  }
+}

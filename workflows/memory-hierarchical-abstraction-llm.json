@@ -1,0 +1,130 @@
+{
+  "id": "d047d5e724e444f5",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "hierarchical-abstraction",
+    "refreshed_at": "2026-08-17T18:02:56Z",
+    "refresh_note": "Refreshed from the current workflow body; its LLM steps call Ollama."
+  },
+  "active": true,
+  "activeVersion": {
+    "updatedAt": "2026-05-19T00:51:01.075Z",
+    "createdAt": "2026-05-19T00:51:01.075Z",
+    "versionId": "46b7685e-34e0-45b1-9057-a22b8431578f",
+    "workflowId": "hierarchical-abstraction",
+    "nodes": [
+      {
+        "id": "trigger",
+        "name": "Schedule",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          0,
+          0
+        ],
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "cronExpression",
+                "expression": "0 4 * * 0"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "code",
+        "name": "Abstraction Pipeline",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          220,
+          0
+        ],
+        "parameters": {
+          "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\n// Scan recent learnings (facts) from past 7 days\nconst learnings = await qdrantScroll('learnings', null, 200);\nconst now = Date.now();\nconst recent = learnings.filter(l => {\n  const created = new Date(l.payload?.created_at || 0).getTime();\n  return (now - created) < 7 * 24 * 60 * 60 * 1000;\n});\n\n// Group by tags/project for principle extraction\nconst groups = {};\nfor (const l of recent) {\n  const project = l.payload?.project || 'global';\n  if (!groups[project]) groups[project] = [];\n  groups[project].push(l);\n}\n\nlet principlesCreated = 0;\nfor (const [project, items] of Object.entries(groups)) {\n  if (items.length < 3) continue; // need 3+ facts to form a principle\n\n  // Store as a principle candidate\n  const contents = items.map(i => i.payload?.content || '').join(' | ');\n  const principleContent = 'Principle from ' + items.length + ' learnings in ' + project + ': ' + contents.slice(0, 500);\n  const vec = await embed(principleContent);\n  if (vec) {\n    const pid = uuid();\n    await qdrantStore('procedures', pid, vec, {\n      content: principleContent, type: 'principle', project,\n      source_count: items.length, source_ids: items.map(i => i.id),\n      created_at: new Date().toISOString(), abstraction_tier: 'principle',\n      auto_generated: true\n    });\n    principlesCreated++;\n  }\n}\n\nreturn [{json: {recent_learnings: recent.length, groups: Object.keys(groups).length, principles_created: principlesCreated}}];\n"
+        }
+      }
+    ],
+    "connections": {
+      "Schedule": {
+        "main": [
+          [
+            {
+              "node": "Abstraction Pipeline",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "nodeGroups": [],
+    "authors": "bulletproof-memory",
+    "name": null,
+    "description": null,
+    "autosaved": false,
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "46b7685e-34e0-45b1-9057-a22b8431578f",
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Abstraction Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Hierarchical Abstraction",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 4 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code",
+      "name": "Abstraction Pipeline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\n// Scan recent learnings (facts) from past 7 days\nconst learnings = await qdrantScroll('learnings', null, 200);\nconst now = Date.now();\nconst recent = learnings.filter(l => {\n  const created = new Date(l.payload?.created_at || 0).getTime();\n  return (now - created) < 7 * 24 * 60 * 60 * 1000;\n});\n\n// Group by tags/project for principle extraction\nconst groups = {};\nfor (const l of recent) {\n  const project = l.payload?.project || 'global';\n  if (!groups[project]) groups[project] = [];\n  groups[project].push(l);\n}\n\nlet principlesCreated = 0;\nfor (const [project, items] of Object.entries(groups)) {\n  if (items.length < 3) continue; // need 3+ facts to form a principle\n\n  // Store as a principle candidate\n  const contents = items.map(i => i.payload?.content || '').join(' | ');\n  const principleContent = 'Principle from ' + items.length + ' learnings in ' + project + ': ' + contents.slice(0, 500);\n  const vec = await embed(principleContent);\n  if (vec) {\n    const pid = uuid();\n    await qdrantStore('procedures', pid, vec, {\n      content: principleContent, type: 'principle', project,\n      source_count: items.length, source_ids: items.map(i => i.id),\n      created_at: new Date().toISOString(), abstraction_tier: 'principle',\n      auto_generated: true\n    });\n    principlesCreated++;\n  }\n}\n\nreturn [{json: {recent_learnings: recent.length, groups: Object.keys(groups).length, principles_created: principlesCreated}}];\n"
+      }
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "versionCounter": 156
+}

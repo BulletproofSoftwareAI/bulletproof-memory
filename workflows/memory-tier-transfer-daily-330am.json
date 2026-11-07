@@ -1,0 +1,557 @@
+{
+  "id": "6b81f902522e0764",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "tier-transfer"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Build Long-Term Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Long-Term",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Count Promoted": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Cold Memories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Daily 3:30AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Warm Memories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed for Promote": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Long-Term Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Filter Promotable": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Has Promotable",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Find Expired": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Has Expired",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Has Expired": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Delete Expired",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Has Promotable": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Skip to Cold Check",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Loop Promotable",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Loop Promotable": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Count Promoted",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Embed for Promote",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll Cold Memories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Find Expired",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll Warm Memories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Filter Promotable",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Skip to Cold Check": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Cold Memories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store Long-Term": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Loop Promotable",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-03-23T12:07:47.578Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Daily 3:30AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "30 3 * * *",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "scroll_warm",
+        "name": "Scroll Warm Memories",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/memories_warm/points/scroll"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "filter_promote",
+        "name": "Filter Promotable",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst warmMemories = response.result?.points || [];\nconst now = Date.now();\nconst promotable = [];\n\nfor (const m of warmMemories) {\n  const created = new Date(m.payload?.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  if (ageDays >= 7) {\n    promotable.push({\n      point_id: m.id,\n      content: m.payload?.content || '',\n      payload: m.payload\n    });\n  }\n}\n\nif (promotable.length === 0) {\n  return [{ json: { _empty: true, promoted: 0 } }];\n}\nreturn promotable.map(p => ({ json: { ...p, _empty: false } }));",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "has_promotable",
+        "name": "Has Promotable",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-empty",
+                "leftValue": "={{ $json._empty }}",
+                "operator": {
+                  "operation": "true",
+                  "singleValue": true,
+                  "type": "boolean"
+                },
+                "rightValue": ""
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            }
+          },
+          "options": {}
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2
+      },
+      {
+        "id": "skip_promote",
+        "name": "Skip to Cold Check",
+        "parameters": {
+          "jsCode": "return [{ json: { promoted: 0 } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          880,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "loop_promote",
+        "name": "Loop Promotable",
+        "parameters": {
+          "batchSize": 1
+        },
+        "position": [
+          880,
+          400
+        ],
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3
+      },
+      {
+        "id": "embed_promote",
+        "name": "Embed for Promote",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:$json.content}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1100,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_lt_point",
+        "name": "Build Long-Term Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nconst mem = $('Loop Promotable').first().json;\nif (!embedding) return { json: { _skip: true } };\n\n// pin_memory: Store Long-Term replaces the whole claude_memories payload under\n// this id, and the warm snapshot can predate a pin. Keep the long-term pin.\nconst existing = await helpers.httpRequest({\n  method: 'POST',\n  headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n  body: JSON.stringify({ ids: [mem.point_id], with_payload: ['pinned', 'pinned_at'], with_vector: false }),\n  url: 'http://qdrant:6333/collections/claude_memories/points',\n  json: true,\n});\nconst lt = (existing.result || [])[0];\nconst keepPin = lt?.payload?.pinned === true ? { pinned: true, pinned_at: lt.payload.pinned_at ?? null } : {};\n\nreturn {\n  json: {\n    point: {\n      id: mem.point_id,\n      vector: embedding,\n      payload: { ...mem.payload, ...keepPin, tier: 'long_term', promoted_at: new Date().toISOString() }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          1320,
+          400
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_lt",
+        "name": "Store Long-Term",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/claude_memories/points"
+        },
+        "position": [
+          1540,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "count_promoted",
+        "name": "Count Promoted",
+        "parameters": {
+          "jsCode": "const items = $('Filter Promotable').all();\nconst promoted = items.filter(i => !i.json._empty).length;\nreturn [{ json: { promoted } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          1100,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "scroll_cold",
+        "name": "Scroll Cold Memories",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/memories_cold/points/scroll"
+        },
+        "position": [
+          1320,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "find_expired",
+        "name": "Find Expired",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst coldMemories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) {\n    candidates.push(m.id);\n  }\n}\n\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on\n// this cold copy. A failed lookup throws, so nothing is deleted on error.\nconst pinnedElsewhere = new Set();\nif (candidates.length > 0) {\n  for (const collection of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    const d = await helpers.httpRequest({\n      method: 'POST',\n      headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: candidates, with_payload: ['pinned'], with_vector: false }),\n      url: `http://qdrant:6333/collections/${collection}/points`,\n      json: true,\n    });\n    for (const p of d.result || []) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n}\nconst expiredIds = candidates.filter((id) => !pinnedElsewhere.has(String(id)));\n\nlet promoted;\ntry { promoted = $('Count Promoted').first().json.promoted; } catch {}\nif (promoted === undefined) try { promoted = $('Skip to Cold Check').first().json.promoted; } catch {}\nif (promoted === undefined) promoted = 0;\n\nif (expiredIds.length === 0) {\n  return [{ json: { promoted, expired: 0, expired_ids: [] } }];\n}\nreturn [{ json: { promoted, expired: expiredIds.length, expired_ids: expiredIds } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          1540,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "delete_expired",
+        "name": "Delete Expired",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $json.expired_ids }], must_not: [{ key: 'pinned', match: { value: true } }] } }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/memories_cold/points/delete"
+        },
+        "position": [
+          1760,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "has_expired",
+        "name": "Has Expired",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-expired-count",
+                "leftValue": "={{ $json.expired }}",
+                "operator": {
+                  "operation": "gt",
+                  "type": "number"
+                },
+                "rightValue": 0
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            }
+          },
+          "options": {}
+        },
+        "position": [
+          1760,
+          100
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2
+      }
+    ],
+    "updatedAt": "2026-03-23T12:07:47.578Z",
+    "versionId": "602d80a7-e920-406c-9a36-f4f96653ca38",
+    "workflowId": "tier-transfer",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "602d80a7-e920-406c-9a36-f4f96653ca38",
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Tier Transfer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Tier Transfer",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 3 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code",
+      "name": "Tier Transfer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function qdrantDelete(collection, ids) {\n  // pin_memory: the delete itself re-checks `pinned`, so a pin set after the scroll holds.\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({filter: {must: [{has_id: ids}], must_not: [{key: 'pinned', match: {value: true}}]}}),\n    url: `${QDRANT_URL}/collections/${collection}/points/delete` });\n}\n\nasync function qdrantRetrieve(collection, ids, fields) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({ids, with_payload: fields, with_vector: false}), url: `${QDRANT_URL}/collections/${collection}/points`, json: true });\n  return d.result || [];\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\nconst now = Date.now();\n\n// warm -> long_term (7 days old + consolidated into learnings)\nconst warmMemories = await qdrantScroll('memories_warm', null, 100);\nlet promotedToLongTerm = 0;\n\nfor (const m of warmMemories) {\n  const created = new Date(m.payload?.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  if (ageDays >= 7) {\n    const vec = await embed(m.payload?.content || '');\n    if (vec) {\n      // pin_memory: this replaces the claude_memories payload under the same id,\n      // and the warm snapshot can predate a pin. Keep the long-term pin.\n      const [lt] = await qdrantRetrieve('claude_memories', [m.id], ['pinned', 'pinned_at']);\n      const keepPin = lt?.payload?.pinned === true ? { pinned: true, pinned_at: lt.payload.pinned_at ?? null } : {};\n      await qdrantStore('claude_memories', m.id, vec, {\n        ...m.payload, ...keepPin, tier: 'long_term', promoted_at: new Date().toISOString()\n      });\n      promotedToLongTerm++;\n    }\n  }\n}\n\n// Clean expired cold memories (>90 days)\nconst coldMemories = await qdrantScroll('memories_cold', null, 100);\nconst expiredIds = [];\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) expiredIds.push(m.id);\n}\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on this cold copy.\nif (expiredIds.length) {\n  const pinnedElsewhere = new Set();\n  for (const c of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    for (const p of await qdrantRetrieve(c, expiredIds, ['pinned'])) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n  for (let i = expiredIds.length - 1; i >= 0; i--) if (pinnedElsewhere.has(String(expiredIds[i]))) expiredIds.splice(i, 1);\n}\nlet expired = 0;\nif (expiredIds.length) {\n  await qdrantDelete('memories_cold', expiredIds);\n  expired = expiredIds.length;\n}\n\nreturn [{json: {warm_to_longterm: promotedToLongTerm, cold_expired: expired}}];\n"
+      }
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": {
+    "node:Schedule": {
+      "recurrenceRules": []
+    },
+    "node:Daily 3:30AM": {
+      "recurrenceRules": []
+    }
+  },
+  "tags": [],
+  "versionCounter": 64
+}

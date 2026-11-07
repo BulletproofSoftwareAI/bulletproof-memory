@@ -1,0 +1,503 @@
+{
+  "id": "4de2b246654d1416",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "active-pruning"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Build Audit Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Build Cold Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store to Cold",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed Audit": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Audit Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Find Prune Candidates": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Has Candidates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Get Embedding": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Cold Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Has Candidates": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Log Empty",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Loop Candidates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Log Empty": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Embed Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Loop Candidates": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Summarize Pruned",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Get Embedding",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll Memories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Find Prune Candidates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store to Cold": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Loop Candidates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Summarize Pruned": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Embed Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Weekly Sun 5AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Memories",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-03-23T02:21:05.120Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Weekly Sun 5AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "0 5 * * 0",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "scroll_memories",
+        "name": "Scroll Memories",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":500,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/claude_memories/points/scroll"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "find_candidates",
+        "name": "Find Prune Candidates",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of memories) {\n  const payload = m.payload || {};\n  const created = new Date(payload.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  const recallCount = payload.recall_count || 0;\n  const status = payload.status || 'active';\n  const confidence = payload.confidence || 1.0;\n\n  let reason = null;\n  if (status === 'superseded') reason = 'superseded by newer memory';\n  else if (confidence < 0.2) reason = 'low confidence (' + confidence + ')';\n  else if (ageDays > 180 && recallCount === 0) reason = 'unused for ' + Math.floor(ageDays) + ' days';\n\n  if (reason) {\n    candidates.push({\n      point_id: m.id,\n      content: (payload.content || '').slice(0, 200),\n      payload: payload,\n      reason: reason,\n      ageDays: Math.floor(ageDays)\n    });\n  }\n}\n\nconst capped = candidates.slice(0, 50);\nif (capped.length === 0) {\n  return [{ json: { _empty: true, total_candidates: 0 } }];\n}\nreturn capped.map(c => ({ json: { ...c, _empty: false, total_candidates: candidates.length } }));",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "has_candidates",
+        "name": "Has Candidates",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-empty",
+                "leftValue": "={{ $json._empty }}",
+                "operator": {
+                  "operation": "true",
+                  "singleValue": true,
+                  "type": "boolean"
+                },
+                "rightValue": ""
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            }
+          },
+          "options": {}
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2
+      },
+      {
+        "id": "log_empty",
+        "name": "Log Empty",
+        "parameters": {
+          "jsCode": "return [{ json: { candidates: 0, pruned: 0, reasons: [] } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          880,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "loop",
+        "name": "Loop Candidates",
+        "parameters": {
+          "batchSize": 1
+        },
+        "position": [
+          880,
+          400
+        ],
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3
+      },
+      {
+        "id": "embed",
+        "name": "Get Embedding",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:$json.content}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1100,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_cold_point",
+        "name": "Build Cold Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nconst mem = $('Loop Candidates').first().json;\nif (!embedding) return { json: { _skip: true } };\n\nconst now = Date.now();\nreturn {\n  json: {\n    point: {\n      id: mem.point_id,\n      vector: embedding,\n      payload: {\n        ...mem.payload,\n        pruned_at: new Date().toISOString(),\n        prune_reason: mem.reason,\n        original_collection: 'claude_memories',\n        retention_expires: new Date(now + 90 * 24 * 60 * 60 * 1000).toISOString()\n      }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          1320,
+          400
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_cold",
+        "name": "Store to Cold",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/memories_cold/points"
+        },
+        "position": [
+          1540,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "summarize",
+        "name": "Summarize Pruned",
+        "parameters": {
+          "jsCode": "const items = $('Find Prune Candidates').all();\nconst pruned = items.filter(i => !i.json._empty).length;\nconst reasons = items.slice(0, 10).map(i => i.json.reason).filter(Boolean);\nreturn [{ json: { candidates: items.length, pruned, reasons } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          1100,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "embed_audit",
+        "name": "Embed Audit",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'pruning cycle ' + $json.pruned + ' memories pruned'}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1320,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_audit",
+        "name": "Build Audit Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nlet summary;\ntry { summary = $('Summarize Pruned').first().json; } catch {}\nif (!summary) try { summary = $('Log Empty').first().json; } catch {}\nif (!summary) summary = { candidates: 0, pruned: 0, reasons: [] };\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: 'MEMORY_PRUNED_BATCH',\n        timestamp: new Date().toISOString(),\n        details: { candidates: summary.candidates, pruned: summary.pruned, reasons: summary.reasons },\n        sensitivity: 'internal',\n        project: 'global'\n      }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          1540,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_audit",
+        "name": "Store Audit",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/audit_log/points"
+        },
+        "position": [
+          1760,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      }
+    ],
+    "updatedAt": "2026-03-23T02:21:05.120Z",
+    "versionId": "29c441d9-a211-427f-add2-f0f354f29b83",
+    "workflowId": "active-pruning",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "29c441d9-a211-427f-add2-f0f354f29b83",
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Pruning Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Active Pruning",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 5 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code",
+      "name": "Pruning Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function qdrantDelete(collection, ids) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/delete` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\nconst memories = await qdrantScroll('claude_memories', null, 500);\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of memories) {\n  const payload = m.payload || {};\n  const created = new Date(payload.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  const recallCount = payload.recall_count || 0;\n  const status = payload.status || 'active';\n  const confidence = payload.confidence || 1.0;\n\n  // pin_memory: pinned memories persist until unpinned.\n  if (payload.pinned === true) continue;\n\n  let reason = null;\n  if (status === 'superseded') reason = 'superseded by newer memory';\n  else if (confidence < 0.2) reason = 'low confidence (' + confidence + ')';\n  else if (ageDays > 180 && recallCount === 0) reason = 'unused for ' + Math.floor(ageDays) + ' days';\n\n  if (reason) {\n    candidates.push({id: m.id, content: (payload.content || '').slice(0, 100), reason, ageDays: Math.floor(ageDays), recallCount});\n  }\n}\n\n// Soft delete: move to memories_cold\nconst prunedIds = [];\nfor (const c of candidates.slice(0, 50)) { // max 50 per run\n  const m = memories.find(m => m.id === c.id);\n  if (!m) continue;\n  const vec = await embed(m.payload?.content || '');\n  if (vec) {\n    await qdrantStore('memories_cold', m.id, vec, {\n      ...m.payload, pruned_at: new Date().toISOString(),\n      prune_reason: c.reason, original_collection: 'claude_memories',\n      retention_expires: new Date(now + 90 * 24 * 60 * 60 * 1000).toISOString()\n    });\n    prunedIds.push(m.id);\n  }\n}\n\nconst pruned = prunedIds.length;\n// Complete the move: remove pruned memories from active store (preserved in memories_cold)\nif (prunedIds.length) await qdrantDelete('claude_memories', prunedIds);\n\n// Log to audit\nconst auditVec = await embed('pruning cycle ' + pruned + ' memories pruned');\nif (auditVec) {\n  await qdrantStore('audit_log', uuid(), auditVec, {\n    action: 'MEMORY_PRUNED_BATCH', timestamp: new Date().toISOString(),\n    details: {candidates: candidates.length, pruned, reasons: candidates.slice(0,10).map(c=>c.reason)},\n    sensitivity: 'internal', project: 'global'\n  });\n}\n\nreturn [{json: {candidates: candidates.length, pruned}}];\n"
+      }
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": {
+    "node:Schedule": {
+      "recurrenceRules": []
+    },
+    "node:Weekly Sun 5AM": {
+      "recurrenceRules": []
+    }
+  },
+  "tags": [],
+  "versionCounter": 55
+}

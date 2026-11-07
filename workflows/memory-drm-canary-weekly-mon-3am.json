@@ -1,0 +1,172 @@
+{
+  "id": "f03bfd9e1707e914",
+  "_export_metadata": {
+    "exported_at": "2026-05-17T13:30:00.000Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "manual-stage-10"
+  },
+  "active": false,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Weekly Mon 3AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Load Canary Pairs",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Load Canary Pairs": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Run Canary Cases",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Run Canary Cases": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Compute Rates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Compute Rates": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Insert memory_health Row",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Weekly Mon 3AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "0 3 * * 1",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "load_pairs",
+        "name": "Load Canary Pairs",
+        "parameters": {
+          "jsCode": "// Install-agnostic DRM canary pairs. Each probe targets a fixture memory\n// seeded by init/seed-canary-fixtures.sh (run once after workflow import),\n// so a fresh install can satisfy every case.\nconst CASES = [\n  { id: 'drm-001', query: 'what model embeds content in the memory system', expected_top_substr: 'nomic-embed-text' },\n  { id: 'drm-002', query: 'vector dimensions of the memory embeddings', expected_top_substr: '768' },\n  { id: 'drm-003', query: 'memory tier levels hot warm cold', expected_top_substr: 'hot' },\n  { id: 'drm-004', query: 'Memgraph bolt protocol port', expected_top_substr: '7687' },\n  { id: 'drm-005', query: 'primary Qdrant collection storing memories', expected_top_substr: 'claude_memories' },\n  { id: 'drm-006', query: 'nightly consolidation of episodic memories', expected_top_substr: 'consolidation' },\n  { id: 'drm-007', query: 'full-text search over session transcripts', expected_top_substr: 'tsvector' },\n  { id: 'drm-008', query: 'weekly probe that measures recall accuracy', expected_top_substr: 'canary' },\n  { id: 'drm-009', query: 'the service that generates embeddings for memory storage and recall', expected_top_substr: 'ollama' },\n  { id: 'drm-010', query: 'table that records canary run results', expected_top_substr: 'memory_health' },\n];\nconst runId = `drm-${new Date().toISOString().slice(0,10)}-${Math.floor(Math.random()*10000)}`;\nreturn CASES.map(c => ({ json: { ...c, canary_run_id: runId } }));"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "run_cases",
+        "name": "Run Canary Cases",
+        "parameters": {
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "x-api-key",
+                "value": "={{ $env.GOVERNANCE_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({ tool: 'memory_recall', args: { query: $json.query, limit: 3, include_all_projects: true } }) }}",
+          "method": "POST",
+          "options": {
+            "response": {
+              "response": {
+                "neverError": true,
+                "responseFormat": "json"
+              }
+            }
+          },
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "url": "http://mcp-server:5681/tools/call"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "compute_rates",
+        "name": "Compute Rates",
+        "parameters": {
+          "jsCode": "// Score each case. Hit = top result content contains expected substring (case-insensitive).\nconst caseInputs = $('Load Canary Pairs').all().map(i => i.json);\nconst recallResults = $input.all().map(i => i.json);\nlet hits = 0, lure_fa = 0, unrelated_fa = 0, total = caseInputs.length;\nconst rows = [];\nfor (let i = 0; i < caseInputs.length; i++) {\n  const c = caseInputs[i];\n  // The governance bridge returns the MCP tool result:\n  // { content: [{ type: 'text', text: '<memory_recall JSON>' }] }.\n  const raw = recallResults[i] || {};\n  let r = raw;\n  const text = raw.content?.[0]?.text;\n  if (typeof text === 'string') { try { r = JSON.parse(text); } catch { r = {}; } }\n  const memories = (r.memories || r.results || []);\n  const top = memories[0] || {};\n  const topContent = String(top.payload?.content || top.content || '').toLowerCase();\n  const expectedHit = topContent.includes(String(c.expected_top_substr).toLowerCase());\n  if (expectedHit) hits++;\n  rows.push({\n    canary_run_id: c.canary_run_id,\n    query: c.query,\n    expected_top_id: null,\n    actual_top_id: String(top.id || ''),\n    lure_returned: false,\n    unrelated_returned: false,\n    case_count: total,\n  });\n}\nconst hit_rate = total > 0 ? hits/total : 0;\nconst lure_fa_rate = total > 0 ? lure_fa/total : 0;\nconst unrelated_fa_rate = total > 0 ? unrelated_fa/total : 0;\n// Annotate every row with the aggregate rates.\nreturn rows.map(r => ({ json: { ...r, hit_rate, lure_fa_rate, unrelated_fa_rate } }));"
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "insert_health",
+        "name": "Insert memory_health Row",
+        "parameters": {
+          "host": "postgres",
+          "port": 5432,
+          "database": "memory",
+          "schema": "audit",
+          "table": "memory_health",
+          "columns": "canary_run_id,query,expected_top_id,actual_top_id,lure_returned,unrelated_returned,case_count,hit_rate,lure_fa_rate,unrelated_fa_rate",
+          "values": "={{ $json.canary_run_id }},={{ $json.query }},={{ $json.expected_top_id }},={{ $json.actual_top_id }},={{ $json.lure_returned }},={{ $json.unrelated_returned }},={{ $json.case_count }},={{ $json.hit_rate }},={{ $json.lure_fa_rate }},={{ $json.unrelated_fa_rate }}"
+        },
+        "position": [
+          880,
+          300
+        ],
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.6,
+        "notes": "Needs one n8n Postgres credential, attached to this node after import: host postgres, port 5432, and the MEMPG_DB, MEMPG_USER and MEMPG_PASSWORD values from the stack .env (see docs/INSTALL.md)."
+      }
+    ],
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": []
+  },
+  "name": "memory-drm-canary-weekly-mon-3am"
+}

@@ -1,0 +1,169 @@
+# How To Use — bulletproof-memory
+
+Once the stack is running (see the [Install Guide](INSTALL.md)), this guide shows you how
+to actually *use* the memory system day to day: connecting a client, storing and recalling
+memories, browsing the dashboard, and the handful of tools you'll reach for most.
+
+---
+
+## The mental model
+
+Memory is **tiered** and **semantic**:
+
+- You **store** a memory (a fact, a decision, a preference, some context). It's embedded
+  into a vector and placed in a tier.
+- You **recall** by *meaning*, not exact keywords — "what did we decide about auth?" finds
+  the relevant memory even if it never used the word "auth".
+- Tiers move automatically: hot (recent/active) → warm → long-term, with a Postgres
+  **cold** tier for full-text fallback. Scheduled workflows handle consolidation, decay,
+  and promotion so you don't manage tiers by hand.
+
+The MCP server exposes **74 tools**, but 90% of use is two of them: `memory_store` and
+`memory_recall`.
+
+---
+
+## Connecting an MCP client
+
+Add the server to any [MCP](https://modelcontextprotocol.io) client (Claude Desktop,
+Claude Code, or your own). Point it at the built server and your running backends:
+
+```json
+{
+  "mcpServers": {
+    "bulletproof-memory": {
+      "command": "node",
+      "args": ["/absolute/path/to/bulletproof-memory/packages/mcp-server/dist/index.js"],
+      "env": {
+        "QDRANT_URL": "http://localhost:6333",
+        "QDRANT_API_KEY": "<QDRANT_API_KEY from .env>",
+        "OLLAMA_URL": "http://localhost:11434"
+      }
+    }
+  }
+}
+```
+
+Restart the client; the memory tools appear. (If you ran the turnkey stack, the server is
+also running in Docker — this config runs a second, client-attached stdio instance
+sharing the same Qdrant/Ollama. That's expected and fine.)
+
+### Claude Code hooks (optional)
+
+For automatic prompt-time recall and project-memory loading in Claude Code (no capture
+hooks ship yet), print the `settings.json` snippet for the bundled hooks and paste it into
+your Claude Code settings:
+
+```bash
+bash integrations/claude-code/install-hooks.sh
+```
+
+See [`integrations/claude-code/README.md`](../integrations/claude-code/README.md) for what
+each hook does.
+
+---
+
+## The two tools you need first
+
+### Store a memory
+
+```
+memory_store(
+  content: "The team decided to standardize on Apache-2.0 for all public repos.",
+  type: "decision",
+  tags: ["licensing", "oss"],
+  project: "bulletproof"
+)
+```
+
+`type` is one of `preference`, `fact`, `context` or `decision` (default `fact`); any other
+value is rejected. `project` scopes the memory so recall can filter to one project.
+
+### Recall a memory
+
+```
+memory_recall(
+  query: "what license did we pick for open source?",
+  limit: 5,
+  project: "bulletproof"     // optional filter
+)
+```
+
+Recall searches the vector tiers and the Postgres cold tier in parallel, and **promotes**
+any cold hit back to a warm tier so it's fast next time. Results come back ranked with
+scores. Memories that `memory_prune` moved to the Qdrant `memories_cold` collection are not
+searched, so they are not recallable. The scheduled active pruning only copies memories
+there, so its originals stay recallable.
+
+---
+
+## Everyday tasks
+
+| I want to… | Tool | Notes |
+|------------|------|-------|
+| Save something to remember | `memory_store` | The everyday write. |
+| Find something by meaning | `memory_recall` | The everyday read. |
+| Keep a memory from being deleted | `pin_memory` | Sets `pinned=true` on every copy of the id (hot, warm, cold, long-term and short-term collections); copies made later carry the flag, and `pinned: false` clears it on every copy. No automatic path deletes a pinned memory: the TTL sweep, exact dedup, the 6-hourly compaction, cold-tier expiry in `memory-tier-transfer` (which skips an id pinned in any tier), `memory_prune`, `memory_organize` prune and merge, `memory_recall` expiry and the `hippocampal_consolidation` cycle skip it, and `hippocampal_consolidation` `tier_transfer` refuses to move it. The scheduled active pruning and hippocampal consolidation only copy, and the copy keeps the pin; when `memory-tier-transfer` writes a warm copy back over the long-term one it keeps the long-term pin, and a `claude-memory-gateway` store that names an existing id keeps that point's pin. Erasure overrides a pin: `memory_forget` and `data_sovereignty` `cascading_delete` delete every copy in the memory collections, the id in every memory collection plus every copy made under another id that names it as its source, and rewrite the summaries built from it without its section (or delete them); neither touches Postgres cold-tier rows, Memgraph or `memory_links`, and in the audit log an earlier audit entry keeps its record (ids, collection, time, sha256s) but loses the erased memory's text: an entry that names the memory's id (in any id field at any depth, or quoted in free text) loses the text of the object that names it, and any string in it equal to one of the memory's tags; and in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the memory's text (every string in the memory except the listed metadata keys: ids (`id`, `*_id`, `*_ids`, the copy and derived link fields, `deleted` and `flagged_descendants`), times (`timestamp`, `time`, `*_at`, `*_date`), `*_sha256`, `collection`, `*_collection`, `project`, `type`, `memory_type`, `tier`, `sensitivity`, `provenance_status`, `temporal_class`, `sector`, `status`, `conflict_status`, `gov_approval_status`, `polarity*`; and its text before a dashboard edit; compared after Unicode NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the contradiction detector's first-5-words entity, or holds a content under 12 characters as whole words. The same rule hashes another memory's `conflict_reason` about it and matching queries in `audit.recall_trace` (the Postgres recall-trace sink). An error in any step, including a log or sink it cannot read whole, makes the erasure incomplete. Not covered: a paraphrase or a model's summary in other words; text under 12 characters (except a short content as whole words); a hyphen-less id inside free text; `pheromone_trails.task_context`; `recall_trace_result.ignore_reason`; text only the deleted memory held, after a failed step (a re-run still strips entries that name or quote the id, but the memory's own text went with the delete); the opt-in Postgres audit mirror; anything outside these stores (MCP-TOOLS.md `memory_forget` lists exactly what is and is not erased). `memory_promote` moves a pinned short-term memory to a new id with the pin. `pin_memory` does not update the Postgres cold tier, which only the manual stage-11 migration fills. Pins set before 1.1.6 may sit on one copy only: run `pin_memory` again for each. A pinned memory past `expires_at` is still returned by `memory_recall`, except when an unpinned expired memory with the same content ranks above it: recall keeps only the higher-ranked copy, so the pinned one is hidden from that recall, not deleted. |
+| Delete a wrong/stale memory | `memory_forget` | Two-step: search, then delete with `confirm:true`. Erases every copy in the memory collections, pinned or not: the id in every memory collection, every copy that names it as its source, and its section of any summary (the summary is rewritten, or deleted when it cannot be split). In the audit log an earlier audit entry keeps its record (ids, collection, time, sha256s) but loses the erased memory's text: an entry that names the memory's id (in any id field at any depth, or quoted in free text) loses the text of the object that names it, and any string in it equal to one of the memory's tags; and in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the memory's text (every string in the memory except the listed metadata keys: ids (`id`, `*_id`, `*_ids`, the copy and derived link fields, `deleted` and `flagged_descendants`), times (`timestamp`, `time`, `*_at`, `*_date`), `*_sha256`, `collection`, `*_collection`, `project`, `type`, `memory_type`, `tier`, `sensitivity`, `provenance_status`, `temporal_class`, `sector`, `status`, `conflict_status`, `gov_approval_status`, `polarity*`; and its text before a dashboard edit; compared after Unicode NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the contradiction detector's first-5-words entity, or holds a content under 12 characters as whole words. The same rule hashes another memory's `conflict_reason` about it and matching queries in `audit.recall_trace` (the Postgres recall-trace sink). An error in any step, including a log or sink it cannot read whole, makes the erasure incomplete. Not covered: a paraphrase or a model's summary in other words; text under 12 characters (except a short content as whole words); a hyphen-less id inside free text; `pheromone_trails.task_context`; `recall_trace_result.ignore_reason`; text only the deleted memory held, after a failed step (a re-run still strips entries that name or quote the id, but the memory's own text went with the delete); the opt-in Postgres audit mirror; anything outside these stores. Also not erased: Postgres cold-tier rows (recall can copy one back into the warm tier) and the other opt-in Postgres mirrors, Memgraph, `memory_links`. Erasure audit entries keep a sha256 of the content, not the text. Any id spelling Qdrant accepts works. `data_sovereignty` `cascading_delete` erases the same way and also the memories derived from the id through `memory_links`, in one direction only: `derived_from` and `caused_by` from target (origin) to source (derived), `informed` from source to target. Erasing a derived memory keeps its parent. A link `memory_store` inferred from a similarity score is never followed; the `derived_from` links consolidation writes are. |
+| Store a rich, multi-step episode | `episode` | Relational episode records (not just flat memories). |
+| Link two related memories | `graph_store` / `graph_neighbors` | Builds/queries the Memgraph `RELATED` graph via `docker exec <MEMGRAPH_CONTAINER> mgconsole`, so it works only from a host process with Docker access; inside the compose `mcp-server` container the graph tools fail. |
+| Record a reusable procedure | `procedure` / `trajectory` | For repeatable how-tos mined from successful runs. |
+| Check where a memory came from | `memory_provenance` | Provenance + confirmation status. `trace` lists what is downstream of a memory with the edge meanings `cascading_delete` uses: what was derived from it or caused by it (`derived_from`, `caused_by`, target to source) and what it informed (`informed`, source to target), plus on the first hop what it superseded or contradicted. |
+
+The core tools are documented with parameters in the MCP server's
+[`docs/MCP-TOOLS.md`](../packages/mcp-server/docs/MCP-TOOLS.md).
+
+---
+
+## Using the dashboard
+
+Open **http://localhost:8092** (log in with `DASHBOARD_USER` / your password). The
+dashboard is a read-and-explore UI over the same backends the MCP server writes to:
+
+- **Browse & search** memories across tiers.
+- **Visualize** tier distribution and memory-link graphs.
+- **Inspect** episodes, session transcripts, and audit events.
+- **Monitor** backend health (Qdrant, Postgres, Ollama, Memgraph, n8n `/healthz`) and the
+  DRM canary's result table. Per-workflow status is in the n8n UI, not the dashboard.
+
+Nothing you do in an MCP client is hidden from the dashboard — they share Qdrant and
+Postgres.
+
+---
+
+## What runs on a schedule
+
+You don't have to trigger maintenance manually. After install, 33 n8n workflows run on
+schedules (encoded in each workflow's filename) inside the n8n container — no host cron,
+so it's identical on macOS, Linux, and Windows. Examples:
+
+- **Daily:** contradiction check, exact-dedup, TTL sweep, hippocampal consolidation,
+  tier transfer, integrity verify.
+- **Weekly:** hot-tier rehydration, re-clustering, active pruning, DRM canary, red-team
+  scan, formal-verify sweep.
+
+The full schedule and the purpose of every workflow is documented in
+[`docs/operations.md`](operations.md). You can pause or edit any of them in the n8n UI.
+
+---
+
+## A quick end-to-end check
+
+```bash
+# 1. In your MCP client, store then recall:
+#    memory_store(content:"Ports default to 6333/5432/11434", type:"fact")
+#    memory_recall(query:"which ports does the memory stack use")
+#
+# 2. Confirm it landed in Qdrant:
+curl -s -H "api-key: $(grep '^QDRANT_API_KEY=' .env | cut -d= -f2)" \
+  http://localhost:6333/collections | python3 -m json.tool
+
+# 3. See it in the dashboard:
+open http://localhost:8092    # (macOS; use your browser otherwise)
+```
+
+If store→recall round-trips and the memory shows in the dashboard, you're fully wired.
+
+---
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

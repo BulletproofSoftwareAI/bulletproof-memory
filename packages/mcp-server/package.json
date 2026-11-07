@@ -1,0 +1,118 @@
+{
+  "name": "@bulletproofsoftware/memory-mcp",
+  "version": "1.1.17",
+  "description": "MCP server for persistent, tiered agent memory with semantic recall over Qdrant + Postgres",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "bulletproof-memory": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "db",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "replicas.example.json"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsc && node dist/index.js",
+    "self-test": "tsx scripts/self-test.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:ci": "vitest run --exclude node_modules --exclude dist --exclude 'tests/memory-migration/**'",
+    "test:fuzz": "vitest run tests/fuzz",
+    "polarity:dry-run": "node dist/polarity-backfill-cli.js --dry-run",
+    "polarity:write": "node dist/polarity-backfill-cli.js",
+    "polarity:sweep": "node dist/polarity-backfill-cli.js --sweep",
+    "polarity:propagate": "node dist/polarity-backfill-cli.js --propagate",
+    "test:stage-9": "vitest run tests/memory-migration/stage-9",
+    "test:stage-8": "vitest run tests/memory-migration/stage-8",
+    "migrate:stage-8": "tsx scripts/migrations/stage-8/run-all.ts",
+    "migrate:stage-8:dry": "tsx scripts/migrations/stage-8/run-all.ts --dry-run",
+    "parity:stage-8": "tsx scripts/migrations/stage-8/parity-check.ts",
+    "test:stage-13": "vitest run tests/memory-migration/stage-13",
+    "migrate:stage-13": "tsx scripts/migrations/stage-13/run-all.ts",
+    "migrate:stage-13:dry": "tsx scripts/migrations/stage-13/run-all.ts --dry-run",
+    "parity:stage-13": "tsx scripts/migrations/stage-13/parity-check.ts",
+    "test:stage-14": "vitest run tests/memory-migration/stage-14",
+    "migrate:stage-14": "tsx scripts/migrations/stage-14/run-all.ts",
+    "migrate:stage-14:dry": "tsx scripts/migrations/stage-14/run-all.ts --dry-run",
+    "test:stage-15": "vitest run tests/memory-migration/stage-15",
+    "migrate:stage-15": "tsx scripts/migrations/stage-15/run-all.ts",
+    "migrate:stage-15:dry": "tsx scripts/migrations/stage-15/run-all.ts --dry-run",
+    "test:stage-16": "vitest run tests/memory-migration/stage-16",
+    "test:stage-17": "vitest run tests/memory-migration/stage-17",
+    "migrate:stage-16": "tsx scripts/migrations/stage-16/run-all.ts",
+    "migrate:stage-16:dry": "tsx scripts/migrations/stage-16/run-all.ts --dry-run",
+    "migrate:stage-17": "tsx scripts/migrations/stage-17/run-all.ts",
+    "migrate:stage-17:dry": "tsx scripts/migrations/stage-17/run-all.ts --dry-run",
+    "test:stage-18": "vitest run tests/memory-migration/stage-18",
+    "migrate:stage-18": "tsx scripts/migrations/stage-18/run-all.ts",
+    "migrate:stage-18:dry": "tsx scripts/migrations/stage-18/run-all.ts --dry-run",
+    "parity:stage-18": "tsx scripts/migrations/stage-18/parity-check.ts",
+    "test:stage-19": "vitest run tests/memory-migration/stage-19",
+    "migrate:stage-19": "tsx scripts/migrations/stage-19/run-all.ts",
+    "migrate:stage-19:dry": "tsx scripts/migrations/stage-19/run-all.ts --dry-run",
+    "parity:stage-19": "tsx scripts/migrations/stage-19/parity-check.ts",
+    "test:stage-20": "vitest run tests/memory-migration/stage-20",
+    "migrate:stage-20": "tsx scripts/migrations/stage-20/run-all.ts",
+    "migrate:stage-20:dry": "tsx scripts/migrations/stage-20/run-all.ts --dry-run",
+    "parity:stage-20": "tsx scripts/migrations/stage-20/parity-check.ts",
+    "test:stage-9b": "vitest run tests/memory-migration/stage-9b",
+    "test:stage-11": "vitest run tests/memory-migration/stage-11",
+    "migrate:stage-11": "tsx scripts/migrations/stage-11/run-all.ts",
+    "migrate:stage-11:dry": "tsx scripts/migrations/stage-11/run-all.ts --dry-run",
+    "parity:stage-11": "tsx scripts/migrations/stage-11/parity-check.ts",
+    "test:stage-12": "vitest run tests/memory-migration/stage-12",
+    "migrate:stage-12": "tsx scripts/migrations/stage-12/migrate-memory_links.ts",
+    "migrate:stage-12:dry": "tsx scripts/migrations/stage-12/migrate-memory_links.ts --dry-run",
+    "parity:stage-12": "tsx scripts/migrations/stage-12/parity-check.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.1",
+    "better-sqlite3": "^12.11.1",
+    "neo4j-driver": "^5.28.3",
+    "pg": "^8.23.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^20.0.0",
+    "@types/pg": "^8.23.1",
+    "fast-check": "^4.10.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "memory",
+    "semantic-search",
+    "vector-database",
+    "qdrant",
+    "agent-memory"
+  ],
+  "author": "bulletproofsoftware-ai",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bulletproofsoftware-ai/bulletproof-memory.git"
+  },
+  "homepage": "https://github.com/bulletproofsoftware-ai/bulletproof-memory#readme",
+  "bugs": {
+    "url": "https://github.com/bulletproofsoftware-ai/bulletproof-memory/issues"
+  },
+  "overrides": {
+    "@hono/node-server": "^2.0.5"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

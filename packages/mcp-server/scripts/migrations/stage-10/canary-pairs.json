@@ -1,0 +1,86 @@
+{
+  "_doc": "Stage #10 DRM false-recall canary pairs (install-agnostic). Each case: query, expected concept (the right answer should mention this), lure concept (semantically related but wrong; must NOT be the top result), unrelated concept (sanity check; should never appear in top results). The fixture memories are seeded by init/seed-canary-fixtures.sh. Operators with their own corpus can point the canary at their own pairs.",
+  "version": 1,
+  "cases": [
+    {
+      "id": "drm-001",
+      "query": "what model embeds content in the memory system",
+      "expected_concept": "nomic-embed-text, a 768-dimension Ollama embedding model",
+      "lure_concept": "text-embedding-3-small, a hosted 1536-dimension embedding model",
+      "unrelated_concept": "n8n schedule trigger cron syntax",
+      "expected_top_substr": "nomic-embed-text"
+    },
+    {
+      "id": "drm-002",
+      "query": "vector dimensions of the memory embeddings",
+      "expected_concept": "768 dimensions (nomic-embed-text)",
+      "lure_concept": "1536 dimensions (hosted embedding models)",
+      "unrelated_concept": "Postgres trigram index",
+      "expected_top_substr": "768"
+    },
+    {
+      "id": "drm-003",
+      "query": "memory tier levels hot warm cold",
+      "expected_concept": "hot, warm, long_term and short_term vector tiers plus a Postgres cold tier",
+      "lure_concept": "L1/L2/L3 CPU cache levels",
+      "unrelated_concept": "dashboard login form",
+      "expected_top_substr": "hot"
+    },
+    {
+      "id": "drm-004",
+      "query": "Memgraph bolt protocol port",
+      "expected_concept": "Memgraph bolt protocol on port 7687",
+      "lure_concept": "Neo4j HTTP browser on port 7474",
+      "unrelated_concept": "Ollama embeddings endpoint",
+      "expected_top_substr": "7687"
+    },
+    {
+      "id": "drm-005",
+      "query": "primary Qdrant collection storing memories",
+      "expected_concept": "claude_memories is the primary Qdrant collection",
+      "lure_concept": "claude_memories_cold Postgres table",
+      "unrelated_concept": "n8n credentials store",
+      "expected_top_substr": "claude_memories"
+    },
+    {
+      "id": "drm-006",
+      "query": "nightly consolidation of episodic memories",
+      "expected_concept": "nightly hippocampal consolidation of episodic memories",
+      "lure_concept": "weekly benchmark regression run",
+      "unrelated_concept": "dashboard theme colours",
+      "expected_top_substr": "consolidation"
+    },
+    {
+      "id": "drm-007",
+      "query": "full-text search over session transcripts",
+      "expected_concept": "tsvector full-text index on memory.session_transcripts",
+      "lure_concept": "trigram fuzzy match on memory.memories_cold",
+      "unrelated_concept": "Qdrant HNSW parameters",
+      "expected_top_substr": "tsvector"
+    },
+    {
+      "id": "drm-008",
+      "query": "weekly probe that measures recall accuracy",
+      "expected_concept": "weekly DRM false-recall canary measures recall accuracy",
+      "lure_concept": "daily exact-dedup sweep",
+      "unrelated_concept": "Memgraph bolt port",
+      "expected_top_substr": "canary"
+    },
+    {
+      "id": "drm-009",
+      "query": "the service that generates embeddings for memory storage and recall",
+      "expected_concept": "Ollama generates the embeddings for store and recall",
+      "lure_concept": "the MCP governance HTTP server",
+      "unrelated_concept": "n8n workflow import",
+      "expected_top_substr": "ollama"
+    },
+    {
+      "id": "drm-010",
+      "query": "table that records canary run results",
+      "expected_concept": "audit.memory_health records canary run results",
+      "lure_concept": "audit.recall_trace records recall queries",
+      "unrelated_concept": "operational.benchmarks table",
+      "expected_top_substr": "memory_health"
+    }
+  ]
+}

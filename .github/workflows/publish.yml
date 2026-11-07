@@ -1,0 +1,75 @@
+name: Publish
+
+# Publishes packages/mcp-server to npm as @bulletproofsoftware/memory-mcp when a GitHub
+# release is published. The release tag must be v<package.json version>.
+
+on:
+  release:
+    types: [published]
+  # Manual escape hatch for re-running a failed publish without cutting a new
+  # release. Still gated by the `npm-publish` environment below.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-npm:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Protect the release path: configure `npm-publish` in repo settings with
+    # required reviewers and the NPM_TOKEN secret so a publish cannot happen
+    # without an explicit human approval.
+    environment: npm-publish
+    defaults: { run: { working-directory: packages/mcp-server } }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: packages/mcp-server/package-lock.json
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        # Hermetic subset only — see ci.yml: the memory-migration suites require the
+        # live tiered backend and cannot run on a runner.
+        run: npm run test:ci
+
+      - name: Verify package version matches release tag
+        # Guards against publishing a version that does not correspond to the
+        # tag that was released. Skipped for manual workflow_dispatch runs.
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          pkg_version=$(node -p "require('./package.json').version")
+          expected="${RELEASE_TAG#v}"
+          if [ "$pkg_version" != "$expected" ]; then
+            echo "::error::package.json version ($pkg_version) does not match release tag ($RELEASE_TAG)."
+            exit 1
+          fi
+          echo "Version $pkg_version matches release tag $RELEASE_TAG."
+
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public

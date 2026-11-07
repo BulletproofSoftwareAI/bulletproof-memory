@@ -1,0 +1,8 @@
+=== QDRANT MEMORY RECALL (auto-loaded for x) ===
+
+- [preference] Prefer blue accents in the UI.
+- [fact] The local API listens on port 8080.
+- [decision] Never deploy relay infrastructure on the production web host.
+- [gotcha] Auto-extracted constraint stays in score order.
+
+=== END AUTO-RECALL ===

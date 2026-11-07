@@ -1,0 +1,56 @@
+{
+  "_comment": "memory-polarity spec 8.2 (C-POL-1, C-POL-3, REQ-POL-018). Synthetic payloads only. boost_cases drive polarityBoost (src/polarity.ts) and its ports; most_restrictive_cases, least_trusted_cases, gov_cases and confirmation_cases drive mostRestrictive, leastTrusted, derivedGovFields and derivedConfirmationFields (review H2). An expected value of null in most_restrictive_cases means no polarity (undefined in TS, None in Python). least_trusted_cases inputs are source payloads. Consumers: tests/polarity.test.ts, tests/lifecycle/test_polarity_rules.py, tests/polarity-n8n.test.ts, tests/load-project-memory.test.ts (boost_cases only). This repo holds the only copy.",
+  "boost_constant": 1.5,
+  "boost_cases": [
+    { "name": "legacy constraint, no provenance, no source", "payload": { "polarity": "constraint" }, "expected_boost": 1.5, "expected_reason": "constraint" },
+    { "name": "auto-writer source derives generated", "payload": { "polarity": "constraint", "source": "session-analyzer-auto" }, "expected_boost": 1.0, "expected_reason": "ineligible:generated" },
+    { "name": "explicit polarity_source does not lift generated", "payload": { "polarity": "constraint", "provenance_status": "generated", "polarity_source": "explicit" }, "expected_boost": 1.0, "expected_reason": "ineligible:generated" },
+    { "name": "requires_user_confirmation true", "payload": { "polarity": "constraint", "requires_user_confirmation": true }, "expected_boost": 1.0, "expected_reason": "ineligible:requires_confirmation" },
+    { "name": "trailing space in polarity, numeric boost field ignored", "payload": { "polarity": "constraint ", "polarity_boost": 100 }, "expected_boost": 1.0, "expected_reason": "neutral" },
+    { "name": "directive is neutral", "payload": { "polarity": "directive" }, "expected_boost": 1.0, "expected_reason": "neutral" },
+    { "name": "missing polarity is neutral", "payload": {}, "expected_boost": 1.0, "expected_reason": "neutral" },
+    { "name": "capitalised Constraint is not the enum value", "payload": { "polarity": "Constraint" }, "expected_boost": 1.0, "expected_reason": "neutral" },
+    { "name": "inferred provenance", "payload": { "polarity": "constraint", "provenance_status": "inferred" }, "expected_boost": 1.0, "expected_reason": "ineligible:inferred" },
+    { "name": "user_confirmed provenance", "payload": { "polarity": "constraint", "provenance_status": "user_confirmed" }, "expected_boost": 1.5, "expected_reason": "constraint" },
+    { "name": "imported provenance", "payload": { "polarity": "constraint", "provenance_status": "imported" }, "expected_boost": 1.5, "expected_reason": "constraint" },
+    { "name": "source user derives user_confirmed", "payload": { "polarity": "constraint", "source": "user" }, "expected_boost": 1.5, "expected_reason": "constraint" },
+    { "name": "consolidation source derives generated", "payload": { "polarity": "constraint", "source": "consolidation_extraction" }, "expected_boost": 1.0, "expected_reason": "ineligible:generated" },
+    { "name": "abstraction loop source derives observed", "payload": { "polarity": "constraint", "source": "memory-abstraction-loop" }, "expected_boost": 1.5, "expected_reason": "constraint" },
+    { "name": "unknown provenance value", "payload": { "polarity": "constraint", "provenance_status": "bogus" }, "expected_boost": 1.0, "expected_reason": "ineligible:invalid_provenance" },
+    { "name": "non-string source derives observed", "payload": { "polarity": "constraint", "source": 42 }, "expected_boost": 1.5, "expected_reason": "constraint" },
+    { "name": "null provenance falls back to derivation", "payload": { "polarity": "constraint", "provenance_status": null, "source": "auto-x" }, "expected_boost": 1.0, "expected_reason": "ineligible:generated" },
+    { "name": "null payload is neutral", "payload": null, "expected_boost": 1.0, "expected_reason": "neutral" },
+    { "name": "string true is not boolean true", "payload": { "polarity": "constraint", "requires_user_confirmation": "true" }, "expected_boost": 1.5, "expected_reason": "constraint" },
+    { "name": "prefix of a provenance value is invalid (jq IN check)", "payload": { "polarity": "constraint", "provenance_status": "obs" }, "expected_boost": 1.0, "expected_reason": "ineligible:invalid_provenance" },
+    { "name": "numeric provenance value is invalid (jq IN check)", "payload": { "polarity": "constraint", "provenance_status": 42 }, "expected_boost": 1.0, "expected_reason": "ineligible:invalid_provenance" }
+  ],
+  "most_restrictive_cases": [
+    { "inputs": [], "expected": null },
+    { "inputs": ["preference", "constraint"], "expected": "constraint" },
+    { "inputs": ["directive", "preference"], "expected": "directive" },
+    { "inputs": ["Constraint", "preference"], "expected": "preference" },
+    { "inputs": [null, "directive"], "expected": "directive" }
+  ],
+  "least_trusted_cases": [
+    { "inputs": [{ "provenance_status": "user_confirmed" }, { "provenance_status": "generated" }], "expected": "generated" },
+    { "inputs": [{ "source": "user" }, {}], "expected": "observed" },
+    { "inputs": [{ "provenance_status": "imported" }, { "provenance_status": "user_confirmed" }], "expected": "imported" },
+    { "inputs": [], "expected": "generated" },
+    { "inputs": [{ "provenance_status": "inferred" }], "expected": "inferred" },
+    { "inputs": [{ "provenance_status": "inferred" }, { "provenance_status": "generated" }], "expected": "generated" },
+    { "inputs": [{ "provenance_status": "bogus" }], "expected": "generated" }
+  ],
+  "gov_cases": [
+    { "inputs": [], "expected": {} },
+    { "inputs": [{ "gov_approval_status": "pending_review" }, {}], "expected": { "gov_approval_status": "pending_review" } },
+    { "inputs": [{ "gov_approval_status": "approved" }], "expected": {} },
+    { "inputs": [{ "gov_approval_status": "Pending_Review" }], "expected": {} }
+  ],
+  "confirmation_cases": [
+    { "inputs": [], "expected": {} },
+    { "inputs": [{ "polarity": "constraint", "provenance_status": "user_confirmed", "requires_user_confirmation": true }, { "polarity": "directive", "provenance_status": "user_confirmed" }], "expected": { "requires_user_confirmation": true } },
+    { "inputs": [{}, { "requires_user_confirmation": true }], "expected": { "requires_user_confirmation": true } },
+    { "inputs": [{ "requires_user_confirmation": false }, {}], "expected": {} },
+    { "inputs": [{ "requires_user_confirmation": "true" }, { "requires_user_confirmation": 1 }], "expected": {} }
+  ]
+}

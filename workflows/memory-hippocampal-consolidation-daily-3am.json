@@ -1,0 +1,603 @@
+{
+  "id": "02c24ab9e3d4402d",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "hippocampal-consolidation"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Build Cycle Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Cycle",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Build Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Classify Memories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Has Candidates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Daily 3AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Episodes",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed Cycle": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Cycle Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Extract Episodes": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Hot Memories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Get Embedding": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Has Candidates": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Summarize Empty",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Loop Candidates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Loop Candidates": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Summarize Results",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Get Embedding",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Mark Source Tiered": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Loop Candidates",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll Episodes": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Extract Episodes",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Scroll Hot Memories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Classify Memories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Mark Source Tiered",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Summarize Empty": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Embed Cycle",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Summarize Results": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Embed Cycle",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-04-02T01:32:22.925Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Daily 3AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "0 3 * * *",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "scroll_episodes",
+        "name": "Scroll Episodes",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":50,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/episodes/points/scroll"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "extract_episodes",
+        "name": "Extract Episodes",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst points = response.result?.points || [];\nconst now = Date.now();\nconst recentCount = points.filter(p => {\n  const created = new Date(p.payload?.created_at || 0).getTime();\n  return (now - created) < 48 * 60 * 60 * 1000;\n}).length;\nreturn [{ json: { episode_count: recentCount } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "scroll_hot",
+        "name": "Scroll Hot Memories",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\":500,\"with_payload\":true,\"with_vector\":false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/claude_memories/points/scroll"
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "classify",
+        "name": "Classify Memories",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst allMemories = response.result?.points || [];\nconst episodeCount = $('Extract Episodes').first().json.episode_count;\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of allMemories) {\n  const payload = m.payload || {};\n  const created = new Date(payload.created_at || 0).getTime();\n  const ageHours = (now - created) / (60 * 60 * 1000);\n  const accessCount = payload.access_count || 0;\n  const currentTier = payload.tier || 'unset';\n\n  // Skip memories already in hot or already cold-pruned\n  if (currentTier === 'hot' || currentTier === 'cold') continue;\n\n  // Promote to warm: accessed 2+ times and older than 24h\n  if (ageHours >= 24 && accessCount >= 2 && currentTier !== 'warm') {\n    candidates.push({\n      point_id: m.id,\n      content: payload.content || '',\n      payload: payload,\n      action: 'warm',\n      reason: 'accessed ' + accessCount + 'x in ' + Math.floor(ageHours) + 'h'\n    });\n  }\n  // Prune to cold: never accessed and older than 7 days\n  else if (ageHours >= 168 && accessCount === 0) {\n    candidates.push({\n      point_id: m.id,\n      content: payload.content || '',\n      payload: payload,\n      action: 'cold',\n      reason: 'never accessed in ' + Math.floor(ageHours / 24) + ' days'\n    });\n  }\n}\n\nif (candidates.length === 0) {\n  return [{ json: { _empty: true, episode_count: episodeCount } }];\n}\n\nreturn candidates.map(c => ({\n  json: { ...c, _empty: false, episode_count: episodeCount }\n}));",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          880,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "has_candidates",
+        "name": "Has Candidates",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "check-empty",
+                "leftValue": "={{ $json._empty }}",
+                "operator": {
+                  "operation": "true",
+                  "singleValue": true,
+                  "type": "boolean"
+                },
+                "rightValue": ""
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            }
+          },
+          "options": {}
+        },
+        "position": [
+          1100,
+          300
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2
+      },
+      {
+        "id": "summarize_empty",
+        "name": "Summarize Empty",
+        "parameters": {
+          "jsCode": "const item = $input.first().json;\nreturn [{ json: { episode_count: item.episode_count || 0, transferred: 0, pruned: 0 } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          1320,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "loop",
+        "name": "Loop Candidates",
+        "parameters": {
+          "batchSize": 1
+        },
+        "position": [
+          1320,
+          400
+        ],
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3
+      },
+      {
+        "id": "embed",
+        "name": "Get Embedding",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:$json.content}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1540,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_point",
+        "name": "Build Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nconst mem = $('Loop Candidates').first().json;\nif (!embedding || !mem.content) return { json: { _skip: true } };\n\nconst isWarm = mem.action === 'warm';\nconst destCollection = isWarm ? 'memories_warm' : 'memories_cold';\nconst extraPayload = isWarm\n  ? { tier: 'warm', promoted_at: new Date().toISOString() }\n  : { tier: 'cold', pruned_at: new Date().toISOString(), prune_reason: 'never_recalled_48h' };\n\nreturn {\n  json: {\n    destination_url: 'http://qdrant:6333/collections/' + destCollection + '/points',\n    action: mem.action,\n    point: {\n      id: mem.point_id,\n      vector: embedding,\n      payload: { ...mem.payload, ...extraPayload }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          1760,
+          400
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_point",
+        "name": "Store Point",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "={{ $json.destination_url }}"
+        },
+        "position": [
+          1980,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "summarize_results",
+        "name": "Summarize Results",
+        "parameters": {
+          "jsCode": "const items = $('Classify Memories').all();\nconst episodeCount = items[0]?.json?.episode_count || 0;\nlet transferred = 0, pruned = 0;\nfor (const item of items) {\n  if (item.json.action === 'warm') transferred++;\n  else if (item.json.action === 'cold') pruned++;\n}\nreturn [{ json: { episode_count: episodeCount, transferred, pruned } }];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          1540,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "embed_cycle",
+        "name": "Embed Cycle",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'consolidation cycle ' + $json.transferred + ' transferred ' + $json.pruned + ' pruned'}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1760,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_cycle",
+        "name": "Build Cycle Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nlet summary;\ntry { summary = $('Summarize Results').first().json; } catch {}\nif (!summary) try { summary = $('Summarize Empty').first().json; } catch {}\nif (!summary) summary = { episode_count: 0, transferred: 0, pruned: 0 };\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        cycle_id: uuid,\n        timestamp: new Date().toISOString(),\n        episodes_reviewed: summary.episode_count,\n        transferred_to_warm: summary.transferred,\n        pruned: summary.pruned,\n        status: 'completed'\n      }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          1980,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_cycle",
+        "name": "Store Cycle",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/consolidation_cycles/points"
+        },
+        "position": [
+          2200,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "mark_source",
+        "name": "Mark Source Tiered",
+        "parameters": {
+          "authentication": "none",
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({payload: {tier: $('Loop Candidates').first().json.action, tiered_at: new Date().toISOString()}, points: [$('Loop Candidates').first().json.point_id]}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/claude_memories/points/payload"
+        },
+        "position": [
+          2200,
+          400
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      }
+    ],
+    "updatedAt": "2026-04-02T01:32:22.925Z",
+    "versionId": "32a153ce-faaa-4088-8c4d-0f7a90dd5c65",
+    "workflowId": "hippocampal-consolidation",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "32a153ce-faaa-4088-8c4d-0f7a90dd5c65",
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Consolidation Cycle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Hippocampal Consolidation",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 3 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code",
+      "name": "Consolidation Cycle",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function qdrantDelete(collection, ids) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/delete` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\n// Phase 1: Replay — scan recent episodes\nconst episodes = await qdrantScroll('episodes', null, 50);\nconst now = Date.now();\nconst recentEpisodes = episodes.filter(e => {\n  const created = new Date(e.payload?.created_at || 0).getTime();\n  return (now - created) < 48 * 60 * 60 * 1000; // last 48h\n});\n\n// Phase 2: Tier transfer\nconst hotMemories = await qdrantScroll('memories_hot', null, 100);\nconst transferredToWarm = [];\nconst pruned = [];\n\nfor (const m of hotMemories) {\n  // pin_memory: pinned memories are never drained out of HOT.\n  if (m.payload?.pinned === true) continue;\n  const created = new Date(m.payload?.created_at || 0).getTime();\n  const ageHours = (now - created) / (60 * 60 * 1000);\n  const recallCount = m.payload?.recall_count || 0;\n\n  if (ageHours >= 24 && recallCount >= 2) {\n    // hot -> warm\n    const vec = await embed(m.payload?.content || '');\n    if (vec) {\n      await qdrantStore('memories_warm', m.id, vec, {...m.payload, tier: 'warm', promoted_at: new Date().toISOString()});\n      transferredToWarm.push(m.id);\n    }\n  } else if (ageHours >= 48 && recallCount === 0) {\n    // hot -> pruned (never recalled)\n    const vec = await embed(m.payload?.content || '');\n    if (vec) {\n      await qdrantStore('memories_cold', m.id, vec, {...m.payload, tier: 'cold', pruned_at: new Date().toISOString(), prune_reason: 'never_recalled_48h'});\n      pruned.push(m.id);\n    }\n  }\n}\n\n// Complete the move: remove transferred points from hot tier\nconst movedFromHot = [...transferredToWarm, ...pruned];\nif (movedFromHot.length) await qdrantDelete('memories_hot', movedFromHot);\n\n// Phase 3: Log consolidation cycle\nconst cycleId = uuid();\nconst cycleVec = await embed('consolidation cycle ' + new Date().toISOString());\nif (cycleVec) {\n  await qdrantStore('consolidation_cycles', cycleId, cycleVec, {\n    cycle_id: cycleId, timestamp: new Date().toISOString(),\n    episodes_reviewed: recentEpisodes.length,\n    transferred_to_warm: transferredToWarm.length,\n    pruned: pruned.length,\n    status: 'completed'\n  });\n}\n\nreturn [{json: {episodes: recentEpisodes.length, transferred: transferredToWarm.length, pruned: pruned.length}}];\n"
+      }
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "versionCounter": 65
+}

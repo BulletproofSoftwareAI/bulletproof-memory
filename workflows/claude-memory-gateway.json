@@ -1,0 +1,1085 @@
+{
+  "id": "3855370de29b35ca",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "MSvaRPMrLFrDQ4jQ"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Generate RAG Embedding": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Search Obsidian Docs",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Generate Recall Embedding": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Search Qdrant",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Generate Store Embedding": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Prepare Store Request",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Memory Webhook": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Validate API Key",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Prepare Store Request": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store in Qdrant",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Route Action": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Generate Store Embedding",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Generate Recall Embedding",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Generate RAG Embedding",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Search Obsidian Docs": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "RAG Success Response",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Search Qdrant": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Recall Success Response",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store in Qdrant": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Success Response",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Validate API Key": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Route Action",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "Unauthorized Response",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-03-21T13:13:55.157Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "webhook",
+        "name": "Memory Webhook",
+        "parameters": {
+          "httpMethod": "POST",
+          "options": {},
+          "path": "memory",
+          "responseMode": "responseNode"
+        },
+        "position": [
+          250,
+          300
+        ],
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "webhookId": "claude-memory"
+      },
+      {
+        "id": "auth-check",
+        "name": "Validate API Key",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "api-key-check",
+                "leftValue": "={{ $json.headers['x-api-key'] }}",
+                "operator": {
+                  "operation": "equals",
+                  "type": "string"
+                },
+                "rightValue": "={{ $env.WEBHOOK_API_KEY }}"
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict"
+            }
+          },
+          "options": {}
+        },
+        "position": [
+          450,
+          300
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2
+      },
+      {
+        "id": "unauthorized-response",
+        "name": "Unauthorized Response",
+        "parameters": {
+          "options": {
+            "responseCode": 401,
+            "responseHeaders": {
+              "entries": [
+                {
+                  "name": "Content-Type",
+                  "value": "application/json"
+                }
+              ]
+            }
+          },
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ error: 'Unauthorized', message: 'Invalid or missing API key' }) }}"
+        },
+        "position": [
+          650,
+          500
+        ],
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1
+      },
+      {
+        "id": "action-router",
+        "name": "Route Action",
+        "parameters": {
+          "options": {},
+          "rules": {
+            "values": [
+              {
+                "conditions": {
+                  "combinator": "and",
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.body.action }}",
+                      "operator": {
+                        "operation": "equals",
+                        "type": "string"
+                      },
+                      "rightValue": "store"
+                    }
+                  ],
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "strict"
+                  }
+                },
+                "outputKey": "store",
+                "renameOutput": true
+              },
+              {
+                "conditions": {
+                  "combinator": "and",
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.body.action }}",
+                      "operator": {
+                        "operation": "equals",
+                        "type": "string"
+                      },
+                      "rightValue": "recall"
+                    }
+                  ],
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "strict"
+                  }
+                },
+                "outputKey": "recall",
+                "renameOutput": true
+              },
+              {
+                "conditions": {
+                  "combinator": "and",
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.body.action }}",
+                      "operator": {
+                        "operation": "equals",
+                        "type": "string"
+                      },
+                      "rightValue": "rag_search"
+                    }
+                  ],
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "strict"
+                  }
+                },
+                "outputKey": "rag_search",
+                "renameOutput": true
+              }
+            ]
+          }
+        },
+        "position": [
+          650,
+          300
+        ],
+        "type": "n8n-nodes-base.switch",
+        "typeVersion": 3
+      },
+      {
+        "id": "store-embedding",
+        "name": "Generate Store Embedding",
+        "parameters": {
+          "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.body.content }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          900,
+          150
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "recall-embedding",
+        "name": "Generate Recall Embedding",
+        "parameters": {
+          "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.body.query }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          900,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "rag-embedding",
+        "name": "Generate RAG Embedding",
+        "parameters": {
+          "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.body.query }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          900,
+          450
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "prepare-store",
+        "name": "Prepare Store Request",
+        "parameters": {
+          "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\n// Get ID from request body or generate new one\nconst pointId = webhookData.body.id || generateUUID();\n\n// pin_memory: \"Store in Qdrant\" replaces the whole payload of an existing id.\n// Keep that point's pin so an overwrite never unpins it (a failed read stops\n// the run, so nothing is written).\nlet keepPin = {};\nif (webhookData.body.id) {\n  const existing = await helpers.httpRequest({\n    method: 'POST',\n    headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ ids: [pointId], with_payload: ['pinned', 'pinned_at'], with_vector: false }),\n    url: 'http://qdrant:6333/collections/claude_memories/points',\n    json: true,\n  });\n  const cur = (existing.result || [])[0];\n  if (cur?.payload?.pinned === true) keepPin = { pinned: true, pinned_at: cur.payload.pinned_at ?? null };\n}\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString(),\n  keepPin: keepPin\n};"
+        },
+        "position": [
+          1050,
+          150
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store-qdrant",
+        "name": "Store in Qdrant",
+        "parameters": {
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: Object.assign({ content: $json.content, type: $json.type, created_at: $json.created_at, tags: $json.tags }, $json.keepPin || {}) }] }) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "url": "http://qdrant:6333/collections/claude_memories/points"
+        },
+        "position": [
+          1200,
+          150
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "search-qdrant",
+        "name": "Search Qdrant",
+        "parameters": {
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7 }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "url": "http://qdrant:6333/collections/claude_memories/points/search"
+        },
+        "position": [
+          1100,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "search-rag-qdrant",
+        "name": "Search Obsidian Docs",
+        "parameters": {
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 10, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.5 }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "url": "http://qdrant:6333/collections/obsidian_docs/points/search"
+        },
+        "position": [
+          1100,
+          450
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "store-response",
+        "name": "Store Success Response",
+        "parameters": {
+          "options": {
+            "responseCode": 200,
+            "responseHeaders": {
+              "entries": [
+                {
+                  "name": "Content-Type",
+                  "value": "application/json"
+                }
+              ]
+            }
+          },
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ success: true, message: \"Memory stored successfully\", id: $('Prepare Store Request').first().json.pointId }) }}"
+        },
+        "position": [
+          1400,
+          150
+        ],
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1
+      },
+      {
+        "id": "recall-response",
+        "name": "Recall Success Response",
+        "parameters": {
+          "options": {
+            "responseCode": 200,
+            "responseHeaders": {
+              "entries": [
+                {
+                  "name": "Content-Type",
+                  "value": "application/json"
+                }
+              ]
+            }
+          },
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ success: true, memories: $json.result.map(r => ({ id: r.id, score: r.score, content: r.payload.content, type: r.payload.type, created_at: r.payload.created_at, tags: r.payload.tags })) }) }}"
+        },
+        "position": [
+          1300,
+          300
+        ],
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1
+      },
+      {
+        "id": "rag-response",
+        "name": "RAG Success Response",
+        "parameters": {
+          "options": {
+            "responseCode": 200,
+            "responseHeaders": {
+              "entries": [
+                {
+                  "name": "Content-Type",
+                  "value": "application/json"
+                }
+              ]
+            }
+          },
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ success: true, documents: $json.result.map(r => ({ id: r.id, score: r.score, file_path: r.payload.file_path, title: r.payload.title, content: r.payload.content, chunk_index: r.payload.chunk_index, total_chunks: r.payload.total_chunks })) }) }}"
+        },
+        "position": [
+          1300,
+          450
+        ],
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1
+      }
+    ],
+    "updatedAt": "2026-03-21T13:13:55.157Z",
+    "versionId": "3248e9c9-bc66-4e5f-9e09-03b50c371ee9",
+    "workflowId": "MSvaRPMrLFrDQ4jQ",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "3248e9c9-bc66-4e5f-9e09-03b50c371ee9",
+  "connections": {
+    "Memory Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate API Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate API Key": {
+      "main": [
+        [
+          {
+            "node": "Route Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unauthorized Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Action": {
+      "main": [
+        [
+          {
+            "node": "Generate Store Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Recall Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate RAG Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Store Embedding": {
+      "main": [
+        [
+          {
+            "node": "Prepare Store Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Store Request": {
+      "main": [
+        [
+          {
+            "node": "Store in Qdrant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Recall Embedding": {
+      "main": [
+        [
+          {
+            "node": "Search Qdrant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate RAG Embedding": {
+      "main": [
+        [
+          {
+            "node": "Search Obsidian Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store in Qdrant": {
+      "main": [
+        [
+          {
+            "node": "Store Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Qdrant": {
+      "main": [
+        [
+          {
+            "node": "Recall Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Obsidian Docs": {
+      "main": [
+        [
+          {
+            "node": "RAG Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Claude Memory Gateway",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "memory",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Memory Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        250,
+        300
+      ],
+      "webhookId": "claude-memory"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "api-key-check",
+              "leftValue": "={{ $json.headers['x-api-key'] }}",
+              "rightValue": "={{ $env.WEBHOOK_API_KEY }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "auth-check",
+      "name": "Validate API Key",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        450,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Unauthorized', message: 'Invalid or missing API key' }) }}",
+        "options": {
+          "responseCode": 401,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "unauthorized-response",
+      "name": "Unauthorized Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        650,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "store",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "store"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "recall",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "recall"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.action }}",
+                    "rightValue": "rag_search",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "rag_search"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "action-router",
+      "name": "Route Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        650,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt:String($json.body.content).slice(0,6000)}) }}",
+        "options": {}
+      },
+      "id": "store-embedding",
+      "name": "Generate Store Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt:String($json.body.query).slice(0,6000)}) }}",
+        "options": {}
+      },
+      "id": "recall-embedding",
+      "name": "Generate Recall Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt:String($json.body.query).slice(0,6000)}) }}",
+        "options": {}
+      },
+      "id": "rag-embedding",
+      "name": "Generate RAG Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\n// Get ID from request body or generate new one\nconst pointId = webhookData.body.id || generateUUID();\n\n// pin_memory: \"Store in Qdrant\" replaces the whole payload of an existing id.\n// Keep that point's pin so an overwrite never unpins it (a failed read stops\n// the run, so nothing is written).\nlet keepPin = {};\nif (webhookData.body.id) {\n  const existing = await helpers.httpRequest({\n    method: 'POST',\n    headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ ids: [pointId], with_payload: ['pinned', 'pinned_at'], with_vector: false }),\n    url: 'http://qdrant:6333/collections/claude_memories/points',\n    json: true,\n  });\n  const cur = (existing.result || [])[0];\n  if (cur?.payload?.pinned === true) keepPin = { pinned: true, pinned_at: cur.payload.pinned_at ?? null };\n}\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString(),\n  keepPin: keepPin\n};"
+      },
+      "id": "prepare-store",
+      "name": "Prepare Store Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1050,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://qdrant:6333/collections/claude_memories/points",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: Object.assign({ content: $json.content, type: $json.type, created_at: $json.created_at, tags: $json.tags }, $json.keepPin || {}) }] }) }}",
+        "options": {}
+      },
+      "id": "store-qdrant",
+      "name": "Store in Qdrant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/claude_memories/points/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7 }) }}",
+        "options": {}
+      },
+      "id": "search-qdrant",
+      "name": "Search Qdrant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/obsidian_docs/points/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 10, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.5 }) }}",
+        "options": {}
+      },
+      "id": "search-rag-qdrant",
+      "name": "Search Obsidian Docs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, message: \"Memory stored successfully\", id: $('Prepare Store Request').first().json.pointId }) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "store-response",
+      "name": "Store Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1400,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, memories: $json.result.map(r => ({ id: r.id, score: r.score, content: r.payload.content, type: r.payload.type, created_at: r.payload.created_at, tags: r.payload.tags })) }) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "recall-response",
+      "name": "Recall Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, documents: $json.result.map(r => ({ id: r.id, score: r.score, file_path: r.payload.file_path, title: r.payload.title, content: r.payload.content, chunk_index: r.payload.chunk_index, total_chunks: r.payload.total_chunks })) }) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "rag-response",
+      "name": "RAG Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        450
+      ]
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "versionCounter": 148
+}

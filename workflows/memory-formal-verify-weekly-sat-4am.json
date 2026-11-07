@@ -1,0 +1,407 @@
+{
+  "id": "f04f050d62939eee",
+  "_export_metadata": {
+    "exported_at": "2026-04-04T03:16:54.568Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "FPnrJ73PaMs5nrZc"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Build Audit Point": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Call Formal Verify": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Parse Result",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed Audit": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Build Audit Point",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Parse Result": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Embed Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Weekly Sat 4AM": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Call Formal Verify",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-04-04T03:16:37.940Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule",
+        "name": "Weekly Sat 4AM",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "expression": "0 4 * * 6",
+                "field": "cronExpression"
+              }
+            ]
+          }
+        },
+        "position": [
+          0,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "call_formal_verify",
+        "name": "Call Formal Verify",
+        "parameters": {
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "x-api-key",
+                "value": "={{ $env.GOVERNANCE_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "{\"tool\":\"formal_verify\",\"args\":{\"operation\":\"list_verifications\"}}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://mcp-server:5681/tools/call"
+        },
+        "position": [
+          220,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "parse_result",
+        "name": "Parse Result",
+        "parameters": {
+          "jsCode": "const response = $input.first().json;\nconst result = response.content || response.result || response;\nconst summary = typeof result === 'string' ? result : JSON.stringify(result).substring(0, 500);\n\nreturn [{ json: {\n  action: 'FORMAL_VERIFY_LIST',\n  tool: 'formal_verify',\n  operation: 'list_verifications',\n  summary: summary,\n  timestamp: new Date().toISOString(),\n  source: 'n8n_scheduled'\n}}];",
+          "mode": "runOnceForAllItems"
+        },
+        "position": [
+          440,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "embed_audit",
+        "name": "Embed Audit",
+        "parameters": {
+          "contentType": "json",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: 'formal verification list weekly ' + $json.summary.substring(0, 200)}) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          660,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "build_audit",
+        "name": "Build Audit Point",
+        "parameters": {
+          "jsCode": "const embedding = $json.embedding;\nconst parsed = $('Parse Result').first().json;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: parsed.action,\n        tool: parsed.tool,\n        operation: parsed.operation,\n        summary: parsed.summary,\n        timestamp: parsed.timestamp,\n        source: parsed.source\n      }\n    }\n  }\n};",
+          "mode": "runOnceForEachItem"
+        },
+        "position": [
+          880,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store_audit",
+        "name": "Store Audit",
+        "parameters": {
+          "contentType": "json",
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "specifyHeaders": "keypair",
+          "url": "http://qdrant:6333/collections/audit_log/points"
+        },
+        "position": [
+          1100,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      }
+    ],
+    "updatedAt": "2026-04-04T03:16:37.940Z",
+    "versionId": "d13e3a06-0ae2-4934-ad18-5e795a82edac",
+    "workflowId": "FPnrJ73PaMs5nrZc",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "d13e3a06-0ae2-4934-ad18-5e795a82edac",
+  "connections": {
+    "Build Audit Point": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Store Audit",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Call Formal Verify": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Parse Result",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Embed Audit": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Build Audit Point",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Parse Result": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Embed Audit",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Weekly Sat 4AM": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Call Formal Verify",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory: Formal Verify (Weekly Sat 4AM)",
+  "nodes": [
+    {
+      "id": "schedule",
+      "name": "Weekly Sat 4AM",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "expression": "0 4 * * 6",
+              "field": "cronExpression"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        300
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
+    },
+    {
+      "id": "call_formal_verify",
+      "name": "Call Formal Verify",
+      "parameters": {
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.GOVERNANCE_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "{\"tool\":\"formal_verify\",\"args\":{\"operation\":\"list_verifications\"}}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://mcp-server:5681/tools/call"
+      },
+      "position": [
+        220,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "parse_result",
+      "name": "Parse Result",
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst result = response.content || response.result || response;\nconst summary = typeof result === 'string' ? result : JSON.stringify(result).substring(0, 500);\n\nreturn [{ json: {\n  action: 'FORMAL_VERIFY_LIST',\n  tool: 'formal_verify',\n  operation: 'list_verifications',\n  summary: summary,\n  timestamp: new Date().toISOString(),\n  source: 'n8n_scheduled'\n}}];",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        440,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "embed_audit",
+      "name": "Embed Audit",
+      "parameters": {
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: 'formal verification list weekly ' + $json.summary.substring(0, 200)}) }}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+      },
+      "position": [
+        660,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "build_audit",
+      "name": "Build Audit Point",
+      "parameters": {
+        "jsCode": "const embedding = $json.embedding;\nconst parsed = $('Parse Result').first().json;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: parsed.action,\n        tool: parsed.tool,\n        operation: parsed.operation,\n        summary: parsed.summary,\n        timestamp: parsed.timestamp,\n        source: parsed.source\n      }\n    }\n  }\n};",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        880,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "store_audit",
+      "name": "Store Audit",
+      "parameters": {
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+        "method": "PUT",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/audit_log/points"
+      },
+      "position": [
+        1100,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "availableInMCP": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "staticData": {
+    "node:Weekly Sat 4AM": {
+      "recurrenceRules": []
+    }
+  },
+  "tags": [],
+  "versionCounter": 33
+}

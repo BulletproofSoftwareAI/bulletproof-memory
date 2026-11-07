@@ -1,0 +1,596 @@
+# MCP Tools Reference
+
+The core tools of the memory MCP server (74 in total; an MCP client lists them all via `tools/list`).
+
+## Core Memory Tools
+
+### memory_store
+Store a preference, fact, context or decision with semantic metadata.
+
+**Signature:**
+```typescript
+memory_store(args: {
+  content: string;
+  type?: "preference" | "fact" | "context" | "decision";   // default "fact"
+  sector?: "episodic" | "semantic" | "procedural" | "emotional" | "reflective";
+  tags?: string[];
+  project?: string;
+  sensitivity?: string;
+  temporal_class?: "permanent" | "decaying" | "deadline" | "periodic";   // default "permanent"
+  decay_halflife_days?: number;
+  deadline_date?: string;
+  last_verified_date?: string;
+  verification_test?: string;  // How to check/falsify the claim, max 2000 chars (1.1.0)
+  unverified?: boolean;        // true = the claim has not been verified (1.1.0)
+  
+  // Feature 1 (v1.1): Provenance & Use-Policy
+  source?: string;  // e.g. "session-analyzer-auto", "user", "cli"
+  provenance_status?: "observed" | "inferred" | "user_confirmed" | "imported" | "generated";
+  can_use_as_instruction?: boolean;  // Enforced: true only if provenance is user_confirmed|imported (caller-supplied, see below)
+  can_use_as_evidence?: boolean;     // Default: true
+  requires_user_confirmation?: boolean;  // Safety floor: true for inferred|generated
+}) => {
+  success: boolean;
+  id: string;
+  sensitivity: string;
+  expires_at?: string;
+  classifier?: string;
+  project?: string;
+  message?: string;
+  
+  // Feature 1: echoed policy resolution
+  provenance_status: string;
+  can_use_as_instruction: boolean;
+  requires_user_confirmation: boolean;
+}
+```
+
+**Behavior:**
+- If `provenance_status` is omitted, derived server-side from `source`:
+  - Sources matching `/auto|analyz|extract|summari|generat|digest|consolidat/i` → `"generated"`
+  - Source `"user"` (case-insensitive) → `"user_confirmed"`
+  - Source `"import"` or `"imported"` → `"imported"`
+  - Everything else → `"observed"`
+- **Policy gate (Feature 1):** If `can_use_as_instruction=true` AND provenance is not `user_confirmed|imported`, the write is **REJECTED** (not stored, returns isError=true). `provenance_status` is caller-supplied and an explicit value wins over the derived one, so a client can declare `user_confirmed` itself: the gate trusts the caller.
+- **Safety floor:** `requires_user_confirmation` is floored to `true` for inferred/generated provenance (client cannot lower it)
+- Backward compatible: all new fields optional; existing calls work unchanged
+- **Strict input (1.1.0):** an argument that is not in the signature above (or in the polarity fields below) rejects the call with `isError=true` and `Unrecognized key: "<key>"`; nothing is stored. The same applies to every tool that takes arguments, except `session_recalled`, which is not strict.
+- **Verification metadata (1.1.0):** `verification_test` and `unverified` are stored as given in the memory's payload, next to `last_verified_date`, and come back in each `memory_recall` result's `payload`. The server does not interpret them. A key you omit is not written. Wrong types, or a `verification_test` longer than 2000 characters, reject the call.
+
+**Returns:** Success with ID and resolved policy flags, or error if policy violated.
+
+#### Polarity fields (memory_store, rev 3.6)
+
+Two more optional arguments carry rule polarity and the governance review tag. Both are
+validated by the schema, so a value outside the enum rejects the call.
+
+```typescript
+memory_store(args: {
+  // ...the fields above, plus:
+  polarity?: "constraint" | "directive" | "preference";
+  gov_approval_status?: "pending_review";
+}) => {
+  // ...the fields above, plus, when set:
+  polarity?: "constraint" | "directive" | "preference";
+  polarity_source?: "explicit" | "ollama" | "regex";
+  gov_approval_status?: "pending_review";
+}
+```
+
+| Field | Accepted values | Meaning |
+|-------|-----------------|---------|
+| `polarity` | `constraint` (a prohibition), `directive` (an instruction), `preference` (anything else) | An explicit value is stored as given with `polarity_source:"explicit"`. Omitted, the server classifies the content: in `ollama` mode with the local gemma model, with a regex fallback. The boost (below) follows from the stored value, not from who set it. |
+| `gov_approval_status` | `pending_review` only | Set by the memory hook for content the governance gate queued for review. Any other value fails validation. `memory_store` cannot clear, approve or change the tag, and it never updates an existing point. |
+
+Behaviour:
+- `polarity_source` is one of `explicit`, `ollama` or `regex`. It is returned in the response,
+  not in the recall output.
+- `fallback_reason` is written to the audit trail only. It is not returned to the caller.
+- Classification never fails a store. If the classifier times out or errors, the store
+  succeeds with the regex label.
+- `"rule"`, `"Constraint"`, `"approved"` and any other non-enum value are rejected by the
+  schema. Where the value reaches the server, that means the whole call is rejected.
+
+**Hosts with and without a pre-store hook.** A client-side pre-store hook (for example a
+Claude Code `PreToolUse` hook) can validate the caller's values before the server sees them:
+drop an invalid explicit `polarity` or `gov_approval_status`, add a notable message, and let
+the store proceed. Without such a hook the caller's keys reach the server unchanged, so **an
+invalid explicit value rejects the whole store**: nothing is written, and the caller gets a
+validation error.
+
+| Setup | Invalid explicit `polarity` or `gov_approval_status` |
+|-------|------------------------------------------------------|
+| Pre-store hook that strips invalid keys | Dropped by the hook; the store proceeds and is classified |
+| No hook (plain MCP client) | Whole store rejected |
+
+**Labelling modes (`CLAUDE_MEMORY_POLARITY_MODE`).** Read once when the server starts. It must
+match exactly, in lower case. Any other value, including unset, means `ollama`.
+
+| Mode | Typical use | Behaviour |
+|------|-------------|-----------|
+| `ollama` (default) | Primary host with the pinned polarity model pulled | Classifies with `gemma4:26b-32k` on the local Ollama, with a regex fallback |
+| `regex` | No polarity model available; kill switch | Labels with the regex only. No model call. `fallback_reason` is `mode_regex` |
+| `off` | Read replicas | Never labels. See below |
+
+**`off` mode on replicas.** A replica that receives its labels from a primary runs
+`CLAUDE_MEMORY_POLARITY_MODE=off`.
+- A store without an explicit `polarity` writes **no** `polarity` key and no `polarity_source`
+  key. The response has neither key. The audit detail is `polarity_mode:"off"`. The point is
+  unlabelled until the primary's sweep labels it.
+- An explicit `polarity` is still stored as given, with `polarity_source:"explicit"`.
+- `memory_promote` never classifies in `off` mode.
+- Startup makes no Ollama call. Self-test O3 reports PASS with the detail
+  `polarity off by configuration (OD-34)`. O4 reports SKIP with the same detail.
+- Replica labels arrive by mirror pull and propagation (`npm run polarity:propagate`), not by
+  a classifier on the replica.
+
+---
+
+### memory_recall
+Retrieve memories by semantic query using multiple strategies (vector, graph, hybrid).
+
+**Signature:**
+```typescript
+memory_recall(args: {
+  query: string;
+  limit?: number;  // default 5
+  include_short_term?: boolean;  // default true
+  project?: string;
+  sector?: string;
+  include_all_projects?: boolean;  // default false
+  created_after?: string;
+  last_accessed_after?: string;
+  verify_top?: boolean;  // touch last_verified_date on returned memories
+}) => {
+  success: boolean;
+  trace_id: string;  // Feature 2 (v1.1): durable trace ID for this recall
+  project: string;
+  strategy: string;  // "vector-first" | "graph-first"
+  memories: Array<{
+    id: string;
+    score: number;               // raw vector/graph similarity score
+    combined_score: number;      // score after temporal/coactivation/token-boost weighting
+    temporal_score?: number;
+    decay_score?: number;
+    tier: "hot" | "warm" | "cold" | "long_term" | "short_term" | "graph";
+    payload: {                   // the actual stored fields live here, NOT top-level
+      content: string;
+      type: string;
+      sector?: string;
+      tags?: string[];
+      project?: string;
+      created_at?: string;
+      last_accessed_at?: string;
+      provenance_status?: string;         // Feature 1
+      can_use_as_instruction?: boolean;   // Feature 1
+      can_use_as_evidence?: boolean;      // Feature 1
+      requires_user_confirmation?: boolean; // Feature 1
+      // ...plus every other field memory_store accepted for this memory
+    };
+  }>;
+  degraded?: Array<{            // present only when something did not answer — see below
+    component: "hot" | "warm" | "cold" | "rerank" | "coactivation" | "graph_first";
+    kind: "tier" | "ranking" | "routing";
+    status: "unavailable" | "unconfigured";
+    detail: string;             // closed classifier set, never free text — see below
+  }>;
+}
+```
+
+**`degraded[]` — what did NOT answer.**
+Every tier and ranking component on the recall path fails open, so a thin or unranked result
+set is indistinguishable from a healthy one. `degraded[]` makes the difference visible: an
+absent tier is reported, never inferred from silence.
+
+- `status: "unavailable"` — the component is configured on this host but could not be reached.
+  A fault. Investigate.
+- `status: "unconfigured"` — the component is not set up on this host at all (e.g. no COLD
+  Postgres), or its health is not yet known (the reranker's startup probe has not resolved).
+  A topology fact, not a fault.
+
+The key is **omitted only when nothing is degraded and every configured component answered**.
+Its presence is therefore not by itself a fault signal — on a host with no COLD tier it is
+present on every single recall, permanently, with `status:"unconfigured"`. **Branch on
+`status`, never on the presence of the key.**
+
+`detail` is a stable, closed classifier set. It is deliberately coarse: this field crosses the
+network to remote clients, so it must never carry driver text (which would disclose usernames,
+database and table names, and internal addresses). The full set:
+
+| `detail` | Meaning |
+|---|---|
+| `connection_refused` | The endpoint actively refused the connection |
+| `auth_failed` | Credentials or permissions were rejected |
+| `timeout` | The call exceeded its budget, or the peer never answered |
+| `not_configured` | This host has no such dependency (required configuration absent) |
+| `host_unreachable` | DNS or routing failure: the endpoint could not be addressed |
+| `upstream_error` | Anything else — the catch-all, never the underlying message |
+| `gate_unknown` | Reranker health probe has not resolved yet (paired with `unconfigured`) |
+| `gate_tripped` | Reranker circuit breaker is open |
+| `scorer_unavailable` | The reranker was called and did not answer |
+
+Operators get the full, unredacted error on the server's stderr; callers get the classifier.
+
+Deliberate configuration and benign no-ops are **not** degradation and are never reported:
+a disabled reranker, `RERANK_WEIGHT=0`, an empty-collection skip, `include_short_term:false`,
+a query with no candidates or no content, and a blank query (which issues no COLD query at
+all) all leave `degraded[]` untouched — and equally leave the component out of the audit
+trail's `collections_searched`, which names only tiers that genuinely ran.
+> The `content`/`type`/`sector`/`tags`/provenance fields live under `payload`, not at the
+> top level of each memory element, as a live `/tools/call` response shows.
+
+**Behavior:**
+- Searches HOT, WARM, LONG_TERM, SHORT_TERM and the Postgres COLD tier in parallel. Nothing in this release writes the Postgres COLD tier, and the Qdrant `memories_cold` collection that pruning fills is not searched
+- Graph-based expansion via Memgraph for entity coactivation
+- **Feature 2 (v1.1):** Persists a durable trace to `audit.recall_trace` with query, results, and tier info. Trace write is fire-and-forget (fail-open).
+- Returns `trace_id` so downstream code can report back which memories were used via `memory_trace_feedback`
+- If `verify_top=true`, touches `last_verified_date` on the returned memories
+- A result past its `expires_at` is left out of the results, deleted from its tier and audited as `expire`. A pinned memory (`pin_memory`) is never expired: past `expires_at` it is still returned, and it is neither deleted nor audited as expired. Results are deduplicated by content first, so a pinned expired memory whose content matches a higher-ranked unpinned expired one is hidden from that recall (not deleted)
+
+**Returns:** Ranked list of memories with scores and tiers.
+
+**Polarity fields on each result (rev 3.6).** Each element of `memories[]` carries three
+top-level polarity fields, next to `exact_token_boost` and `coactivation_boost`. They are not
+inside `payload`.
+
+| Field | Values | Meaning |
+|-------|--------|---------|
+| `polarity` | `constraint`, `directive`, `preference`, or `null` | The stored label. `null` means the point is unlabelled (for example a replica store in `off` mode, before propagation) |
+| `polarity_boost` | `1.5` or `1` | The multiplier applied to `combined_score`. `1.5` only for an eligible `constraint` |
+| `polarity_boost_reason` | `constraint`, `neutral`, `ineligible:requires_confirmation`, `ineligible:invalid_provenance`, `ineligible:inferred`, `ineligible:generated` | Why the boost is or is not applied |
+
+- The boost applies to `constraint` only, once, and only when the memory's provenance is eligible
+  (OD-2, C-POL-1). Eligibility excludes memories that are inferred or generated, memories that
+  require user confirmation, and memories with an invalid provenance.
+- `combined_score` already includes the factor, so a client that recomputes it must multiply by
+  `polarity_boost`.
+- The recall path calls the boost with the scoring knobs at their defaults. No caller can change
+  them through the MCP input.
+- `polarity_source` is stored with the memory. It is not a top-level field on recall results.
+
+---
+
+### memory_forget
+Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_forget(args: {
+  mode: "search" | "delete";  // search = find matches, delete = remove them
+  query?: string;  // Semantic search query (for mode=search)
+  memory_ids?: string[];  // IDs to delete (for mode=delete)
+  collection?: string;  // Collection to search/delete from (default: searches all)
+  confirm?: boolean;  // Must be true to actually delete; default false
+})
+```
+
+**Behavior:**
+- `mode: "search"` finds matches without deleting; `mode: "delete"` with `confirm: true` deletes `memory_ids`.
+- An id in any spelling Qdrant accepts names the same memory: any case, without hyphens, in braces (`{…}`) or as `urn:uuid:…`. From 1.1.10 every id a payload stores in a link field (a summary's sources, a copy's source, the ends of a `memory_links` entry, a `sovereignty_zones` record) is written in the canonical lower-case hyphenated form, and erasure compares ids in canonical form itself, so a link written earlier in another spelling is still found. To do that it reads every point that has a link field set, in each memory collection, page by page.
+- **What a delete erases** (the memory collections: long-term, short-term, working, hot, warm, cold, learnings, procedures, trajectories, episodes, heuristics):
+  - the id in every memory collection;
+  - every point that names the id as the source of a copy made under a new id (`original_id`, `original_ids` or the older `source_memory_id`: tier transfers, `memory_prune`, `memory_promote`, predictive preload, federation sync), and that copy's own id, transitively, including a copy of a copy whose intermediate copy was moved away (from 1.1.9; copies made before 1.1.9 record only their direct source);
+  - summaries built from it: a `memory_summarize` summary, a `memory_organize` cluster summary or merge is rewritten without the memory's section and re-embedded, or deleted when nothing is left; a derived point that cannot be split (a compacted summary, an extracted fact, principle, heuristic or consolidation item, or a summary whose section does not match the erased text) is deleted. A summary of a rewritten or deleted summary is handled the same way;
+  - after the erasure the collections are re-scanned once more for copies that landed while it ran.
+- **Earlier audit entries** about an erased point keep their record and lose its text, wherever in the entry it sits. Every audit entry is read and walked at any depth: an object that names an erased id in an id field (`memory_id`, `original_id`, `cold_id`, `existing_memory_id`, any other `*_id` / `*_ids` field or link list, in any spelling) has every text-bearing string under it replaced by `<field>_sha256`: `content_preview`, `existing_content_preview`, `content`, `text`, a recorded change's `from` / `to` (hashed whatever their type, except a change to a metadata field, below), and free text such as `memory_verify` notes, a `prune_explanation`, an LLM `explanation`. A free-text string that quotes an erased id (the conflict resolver's `"tag_conflict: <reason> [<id>]"`) is replaced by `sha256:<digest>`. In an entry that names an erased id, a string equal to one of that memory's tags is hashed too. **By text, named or not** (from 1.1.16): the erased texts are every string in the memory except the listed metadata keys (from 1.1.17): every string value anywhere in each erased copy's payload, at any depth and in lists, read before the delete, except under a metadata key at any depth (`ERASED_TEXT_META_KEYS` / `isErasedTextMetaKey`): ids (`id`, `*_id`, `*_ids` and the copy and derived link fields, `deleted` and `flagged_descendants`), times (`timestamp`, `time`, `*_at`, `*_date`), `*_sha256`, `collection`, `*_collection`, `project`, and the vocabulary keys (their values are not checked against a fixed list), `type`, `memory_type`, `tier`, `sensitivity`, `provenance_status`, `temporal_class`, `sector`, `status`, `conflict_status`, `gov_approval_status` and `polarity*`. That takes in `content`; an episode's `task`, `files_modified`, `tools_used`, `agents_invoked` and `learnings`; a procedure's `name`, `task_type`, `domain`, `steps` and `notes`; a trajectory's `task_description`, `task_type`, `execution_trace` and `outcome`; a learning's `domain`, `agent` and `error_type`; a memory's `verification_test`; and any string field a writer adds later. Numbers and booleans hold no text, and a string under 12 characters adds no window, so a short value such as `fact` or `ops` matches nothing. Only the main text (`MAIN_TEXT_FIELDS`: `content`, or without one an episode's `task`, a procedure's `name`, a trajectory's `task_description`) also gets the entity rule and, under 12 characters, the whole-word rule. Also its tags, and every pre-edit text the audit log's edit entries keep for it (`changes.<field>.from` of a `dashboard_edit` that names it). In every audit entry a string at any depth, in a list too, is hashed (`<key>_sha256` under a key, `sha256:<digest>` in a list) when, normalized (Unicode NFKC, lower-cased in TS and case-folded in the dashboard, whitespace collapsed), it holds ANY 12-character window of an erased text or of that text with its quote characters removed (`AUDIT_CONTENT_WINDOW`; a string holding the first 24 characters always does), equals the contradiction detector's first-5-words entity (`AUDIT_ENTITY_WORDS`, with or without quote marks), or holds a main text under 12 characters as whole words. The check is one pass over the string with a set lookup per position, linear in its length. Building the window set is linear in the erased text too: on the test machine a 1 MB memory took about 0.7 s and a 5 MB memory 2.7 s to 6.2 s, depending on load. This covers the `contradiction_check` call's 80-character preview of a joined batch wherever the memory sits in it, the detector's entity in another memory's `CONTRADICTION_CHECK_CYCLE` element (the model's entity is stored without quote marks), the weekly organize audit's `cluster_summary`, a conflict resolver's line quoting a passage from the middle, and a recall query that quotes the memory. Metadata values are never content-matched. Known limitations: the keys `deleted` and `flagged_descendants` are treated as id fields at any depth, so a string stored under either is not matched as the memory's text. A string stored under a metadata key is never matched as the memory's text, at any depth and whoever set it: a free-text `project`, a `deadline_date` or `last_verified_date` that is not a date, a scratch `task_id`, a `status`, `type` or `sensitivity` sent to the dashboard edit API, and any `outcome.metrics` entry under such a key; object key names (a metric's name) and numbers are never matched either, so an audit string quoting any of these is kept. In an audit entry about the erased memory, a recorded change to a metadata field (`project`, `type`, `status`, `sensitivity`) keeps its old and new values in plain text; only changes to other fields are hashed. An invisible format character inside an audit string (a zero-width space U+200B or a soft hyphen U+00AD) breaks the 12-character windows, so a query typed with one is kept. The rule can over-strip: an erased `ok` hashes every audit string holding the word `ok`, and an audit string about another memory that shares any 12-character run with an erased text (a stock phrase such as `the deploy key is`) is hashed too; audit text only, never memory data. Ids, numbers, booleans and metadata (action, time, project, sensitivity, collections, `retention_expires`) stay, and a sibling object about another memory (another contradiction in a `CONTRADICTION_CHECK_CYCLE` entry's `details.details[]`) keeps its text. The entry is re-embedded from its action, project and sensitivity only and gets `text_erased_at`. An erasure's own entries (`forget`, `cascading_delete`, `dashboard_delete`) hold no text and are left as they are. The response gives `audit_entries_stripped`. An entry that cannot be re-embedded is left as it is and reported in `errors` (`success: false`). The audit log is then read again: an entry that still holds the text (a rewrite Qdrant accepted but did not apply) is reported in `errors` and the delete is not a success. So is any step that fails: the pre-edit scan, either audit pass or the read-back cannot read a page, the scan cap (`MAX_SCAN_PAGES`) is reached with pages left, the conflict-reason scan or write fails, or the recall-trace sink fails.
+- **The recall-trace sink.** `audit.recall_trace` (Postgres, written on every `memory_recall` when `CLAUDE_MEMORY_PG_*` is set) keeps each query's full text. Every row is read and a query that quotes an erased id or holds an erased text by the rules above becomes `sha256:<digest>`; the row and its result rows (ids only) stay. The response gives `recall_traces_stripped` when the sink is configured. A configured sink that cannot be reached or read whole is an error and the delete is not a success; a missing table holds nothing. `recall_trace_result.ignore_reason` (feedback text) is not checked.
+- **Another memory's conflict reason.** The daily conflict resolver writes its reason into the other memory's payload (`conflict_reason`, next to `conflict_related_id`). A surviving memory whose `conflict_related_id` is an erased id (as stored) has its `conflict_reason` replaced by `sha256:<digest>` when the reason quotes the id or holds the text by the rules above (a verbatim passage from the middle included); the memory and its other fields stay. A memory whose `conflict_related_id` names another memory is not touched. The response gives `conflict_reasons_stripped` when there were any.
+- **What a delete does not erase:** rows in the Postgres cold tier (filled only by the manual stage-11 migration; until Postgres erasure exists, recall can copy such a row back into `memories_warm` after the erasure); the opt-in Postgres mirrors (`STAGE_13_DUAL_WRITE`, default off: `memory.episodes` and `memory.session_transcripts` rows; `STAGE_8_DUAL_WRITE`, default off: the audit-log mirror, which keeps the previews stripped from Qdrant); Memgraph nodes and edges; `memory_links` entries; audit text that neither names or quotes an erased id nor holds its text by the rules above (a paraphrase, a model's summary in other words, a hyphen-less id inside free text, text under 12 characters except a short content as whole words); `pheromone_trails.task_context` (a stigmergy trace holds a task's text with no source id); `recall_trace_result.ignore_reason`; text only the deleted memory held, after a failed step (a re-run still strips entries that name or quote the id and matches the pre-edit texts an unstripped edit entry still holds, but the memory's own text went with the delete, so it cannot find the rest); a `conflict_reason` that does not quote it, or that sits on a memory whose `conflict_related_id` is spelled differently from the stored id; the erasure audit entries' own record (id, collection, time, sha256 of the content); and any collection outside the memory set.
+- **A summary written while an erasure runs.** `memory_summarize` reads its sources again after it writes the summary: a source erased (or moved out of the tier) while the summary was being built is left out, and the summary is written again, or deleted when no source is left. Other derived points (a `memory_organize` cluster summary or merge, a compaction, a consolidation extraction, an n8n workflow summary) do not re-check: one written after the erasure read the derived points can still hold the erased text, so run the erasure again after such a job.
+- With `collection` (a label above or its collection name), only that memory collection. Any other collection, `audit_log` among them, is refused and nothing is deleted.
+- Erasure overrides a pin: pinned copies are deleted too (`pin_memory` blocks only automatic deletes). `data_sovereignty` `cascading_delete` erases the same way (earlier audit entries, other memories' conflict reasons and `audit.recall_trace` queries included, by id and by text, with the same honest errors), plus the memory's derived descendants (found by reading every `memory_links` entry and comparing both ends in canonical form; Only memories derived FROM it are followed, never what it was derived from: a `derived_from` or `caused_by` link (source = the derived memory, target = its origin) is followed from target to source, an `informed` link (source informed target) from source to target, and on down through each descendant; other link types are not followed. So erasing a derived memory keeps its parent. A link `memory_store` inferred from a similarity score is never followed, whatever its type: it writes causal links (`resolved_by`, `caused_by`, `supersedes`, `contradicts`, `derived_from`, `informed`) from the new memory to an older similar one, and a similar memory is not a derived one. From 1.1.13 such a link carries `inferred_from: "similarity"`; one stored earlier is recognised as an `auto_generated: true` link that carries `evidence`, which no other writer sets. The `derived_from` links consolidation writes (fact to episode, principle to fact, heuristic to principle; `auto_generated` without `evidence`) are followed, so a consolidated memory's copies and `sovereignty_zones` records go with its source. `supersedes` and `contradicts` (contradiction resolution) are not derivation and are not followed. The link type is read from `edge_type`, or from `relationship` on links `memory_organize link` wrote before 1.1.11.), deletes the `sovereignty_zones` records of every erased memory whatever spelling they hold, still erases the derived descendants of a root that `memory_forget` already erased (they are found through `memory_links`; an id with nothing left and nothing derived from it is "not found"), and also refuses a `collection` outside the memory collections.
+- The response lists `deleted_from` (collections that held the id), `copies_deleted` (copies under other ids), `summaries_rewritten` and `summaries_deleted` (with the reason). A Qdrant error other than a missing collection, a summary that could not be re-embedded, or a copy still readable afterwards, is returned in `errors` / `still_present` with `success: false`. An id that is not a valid point id in any spelling Qdrant accepts (surrounding spaces, partial hyphens, an upper-case `URN:UUID:` prefix) is listed in `invalid`; it is neither erased nor reported as not found, and the response is not a success. `cascading_delete` refuses such an id.
+- Each erased point and each summary rewritten or deleted gets an audit entry with its id, collection, time and a sha256 of its content; the entry keeps no text.
+
+**Returns:** an MCP text result (JSON).
+
+---
+### memory_verify
+Mark a memory as currently verified and accurate. Resets the temporal decay clock for periodic memories, boosting their recall score.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_verify(args: {
+  memory_id: string;  // Memory ID to mark as verified/current
+  collection?: string;  // Collection the memory is in; default "claude_memories"
+  notes?: string;  // Optional notes about the verification
+})
+```
+
+**Behavior:**
+- Resets the temporal decay clock (`last_verified_date`) for one memory; it does not check that the content is correct.
+
+**Returns:** an MCP text result (JSON).
+
+---
+### memory_trace_feedback (NEW in v1.1)
+Report which memories from a prior `memory_recall` were actually used, and why others were ignored.
+
+**Signature:**
+```typescript
+memory_trace_feedback(args: {
+  trace_id: string;  // from a prior memory_recall response, must be a UUID
+  used_memory_ids?: string[];  // IDs that were actually used (default [])
+  ignored?: Array<{
+    memory_id: string;
+    reason: string;  // max 500 chars, e.g. "not relevant to question"
+  }>;  // default []
+}) => {
+  success: boolean;     // false only on a real feedback-write failure; a trace_id
+                         // that doesn't exist still returns success:true, updated_rows:0
+  trace_id: string;
+  updated_rows: number;
+  error?: string;       // present only when success is false
+}
+```
+
+**Behavior:**
+- Finds the trace by `trace_id` (stored in `audit.recall_trace`)
+- Updates `audit.recall_trace_result` rows with `was_used=true/false` and `ignore_reason`
+- Returns immediately; never blocks on PostgreSQL issues (fail-open) — even on failure this
+  tool never sets `isError` on the MCP response, since feedback is non-fatal analytics
+- Enables recall-quality analytics and ranking feedback
+
+**Returns:** `success`, the echoed `trace_id`, and `updated_rows` (count of rows touched).
+
+---
+
+## Operational/Analytics Tools
+
+### memory_consolidate
+Consolidate episode memories into higher abstraction layers: Episodes → Facts → Principles → Heuristics. Each promotion creates derived_from causal edges.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_consolidate(args: {
+  operation: "consolidate" | "weight";  // consolidate = run full pipeline, weight = get tier weight
+  episode_ids?: string[];  // Episode IDs to consolidate (if omitted, fetches recent episodes)
+  max_episodes?: number;  // Max episodes to process if fetching automatically; default 20
+  collection?: string;  // Collection name to get abstraction weight for
+})
+```
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### memory_organize
+Self-organizing memory operations: link memories together, find clusters, prune stale memories. Enables knowledge graph relationships and intelligent memory management.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_organize(args: {
+  operation: "link" | "unlink" | "traverse" | "cluster" | "prune";  // Link operation
+  source_id?: string;  // Source memory ID
+  target_id?: string;  // Target memory ID
+  relationship?: "supports" | "contradicts" | "extends" | "supersedes" | "related" | "prerequisite" | "derived_from";  // Type of relationship
+  strength?: number;  // Relationship strength 0-1; default 1
+  start_id?: string;  // Starting memory ID for traversal
+  max_depth?: number;  // Maximum traversal depth; default 2
+  relationship_filter?: string[];  // Filter by relationship types
+  query?: string;  // Query to find memories to cluster
+  min_cluster_size?: number;  // Minimum cluster size; default 3
+  similarity_threshold?: number;  // Similarity threshold for clustering; default 0.85
+  action?: "identify" | "merge" | "summarize";  // What to do with clusters
+  criteria?: Record<string, unknown>;  // Pruning criteria
+  dry_run?: boolean;  // Preview without deleting; default true
+})
+```
+
+**Returns:** an MCP text result (JSON).
+
+`link` stores the relationship as both `edge_type` and `relationship` (links written before 1.1.11 have only `relationship`; `cascading_delete` reads either). These links are written without `auto_generated`, so the cascade follows them. A `derived_from` link says that `source_id` was derived from `target_id`, so `data_sovereignty` `cascading_delete` of the target also erases the source, and erasing the source keeps the target.
+
+---
+
+### memory_summarize
+Summarize multiple memories into a consolidated memory. Use to compress verbose memories while preserving key information.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_summarize(args: {
+  memory_ids: string[];  // IDs of memories to summarize
+  tier: "working" | "short_term" | "long_term";  // Which tier the memories are in
+})
+```
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### memory_impact
+Assess the downstream impact of a memory, one hop: the memories derived from it or caused by it (derived_from and caused_by links, followed from target to source) and those it informed or that any other link type points to from it (followed from source to target). Use before invalidating or deleting a memory.
+
+Every reader of `memory_links` uses the same edge meanings: `derived_from` and `caused_by` (source = the derived memory or the effect, target = its origin or cause) flow from target to source; `informed` (source informed target) and every other type flow from source to target. Downstream of a memory is what flows from it, upstream is what it flows from.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_impact(args: {
+  memory_id: string;  // Memory ID to assess downstream impact of
+  edge_types?: "caused_by" | "resolved_by" | "contradicts" | "supersedes" | "derived_from" | "informed"[];  // Filter to specific edge types (default: all)
+})
+```
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### memory_promote
+Promote memory from one tier to another (working -> short_term -> long_term). Use to preserve important working memory before it expires.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_promote(args: {
+  memory_id: string;  // ID of the memory to promote
+  from_tier: "working" | "short_term";  // Source tier
+  to_tier: "short_term" | "long_term";  // Destination tier
+  type?: "preference" | "fact" | "context" | "decision";  // Memory type (required when promoting to long_term)
+})
+```
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### memory_prune
+Identify and prune stale/superseded memories. Candidates are soft-deleted to memories_cold with 90-day retention.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_prune(args: {
+  operation: "identify" | "explain" | "execute";  // identify = find candidates, explain = get explanation, execute = prune
+  collection?: string;  // Collection to prune from; default "claude_memories"
+  limit?: number;  // Max candidates to return (for identify); default 20
+  candidate_id?: string;  // Candidate memory ID (for explain/execute)
+  candidate_ids?: string[];  // Batch of candidate IDs to prune (for execute)
+  dry_run?: boolean;  // Preview without actually pruning (for execute); default true
+})
+```
+
+**Behavior:**
+- Pinned memories (`pin_memory`) are never candidates, and `execute` refuses a pinned id.
+- `execute` copies the memory into `memories_cold` (90-day retention) before deleting it, and refuses when no vector can be stored there. `memory_recall` does not search `memories_cold`.
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### memory_boost
+Boost a memory's relevance score (Noguchi self-organizing). Call at SessionEnd for memories that were recalled AND actually influenced behavior.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_boost(args: {
+  memory_id: string;  // ID of the memory to boost
+  boost_reason?: string;  // Why this memory was useful (for audit)
+})
+```
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+## Graph & Analytics Tools
+
+### graph_query
+Run a Cypher query against the Memgraph knowledge graph. Use for complex multi-hop queries.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_query(args: {
+  query: string;  // Cypher query string
+  parameters?: Record<string, unknown>;  // Query parameters
+})
+```
+
+**Behavior:**
+- The `graph_*` tools reach Memgraph through `docker exec <MEMGRAPH_CONTAINER> mgconsole`: they need a host process with Docker access and fail inside the compose `mcp-server` container.
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### graph_neighbors
+Get immediate neighbors (1-hop) of a node with relationship types.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_neighbors(args: {
+  node_id: string;
+  direction?: "outgoing" | "incoming" | "both";
+  relationship_filter?: string;
+})
+```
+
+**Behavior:**
+- Same Memgraph access requirement as `graph_query`.
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### graph_path
+Find shortest path between two nodes in the knowledge graph.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_path(args: {
+  from_id: string;
+  to_id: string;
+  max_depth?: number;
+})
+```
+
+**Behavior:**
+- Same Memgraph access requirement as `graph_query`.
+
+**Returns:** an MCP text result (JSON).
+
+---
+
+### graph_time_travel
+Query the knowledge graph as it existed at a specific historical timestamp.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_time_travel(args: {
+  node_id?: string;
+  query?: string;
+  as_of: string;  // ISO8601 timestamp
+})
+```
+
+**Behavior:**
+- Same Memgraph access requirement as `graph_query`.
+
+**Returns:** an MCP text result (JSON).
+
+---
+## Tool Categories by Use Case
+
+### For Writing Memories
+- `memory_store` — primary write interface; includes Feature 1 provenance
+- `memory_verify` — update freshness
+
+### For Retrieving Memories
+- `memory_recall` — primary read interface; returns Feature 2 trace_id
+- `graph_query` — advanced graph queries
+- `graph_neighbors` — find related memories
+
+### For Analytics & Feedback
+- `memory_trace_feedback` — report which recalled memories were used (Feature 2)
+- `memory_impact` — measure influence
+- `graph_path` — trace decision chains
+
+### For Maintenance
+- `memory_forget` — delete stale memories (Qdrant tiers)
+- `memory_prune` — identify, explain and soft-delete stale memories into `memories_cold`
+- `memory_consolidate` — consolidate episodes into facts, principles and heuristics
+- `memory_promote` — move a memory from working → short_term → long_term
+
+### For Organization
+- `memory_organize` — link/unlink, traverse, cluster and prune related memories
+- `memory_summarize` — summarize several memories into one
+- `memory_boost` — boost a memory's relevance score
+
+---
+
+## Error Handling
+
+All tools return `{ success: boolean }` in the response. If `success: false`, check:
+- `error` or `message` field for details
+- Server logs (stderr) for debug info
+- `npm run self-test` to verify dependencies
+
+**Policy violations (Feature 1)** return `isError: true` from `memory_store` with a clear message about provenance mismatch.
+
+---
+
+## Backward Compatibility
+
+All new fields in v1.1 are **optional** on `memory_store` inputs. Existing code that doesn't supply `source`, `provenance_status`, etc. continues to work unchanged. The server computes sensible defaults.
+
+---
+
+**Last Updated:** 2026-11-05  
+**Version:** 1.1.17

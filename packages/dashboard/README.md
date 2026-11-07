@@ -1,0 +1,104 @@
+# bulletproof-memory — dashboard
+
+**A web dashboard for [bulletproof-memory](https://github.com/bulletproofsoftware-ai/bulletproof-memory) — browse, search, and visualize an AI agent's memory.**
+
+A FastAPI + server-rendered dashboard over the same Qdrant and Postgres backends
+the [bulletproof-memory](https://github.com/bulletproofsoftware-ai/bulletproof-memory)
+MCP server writes to. It auto-discovers your Qdrant collections at runtime, so new
+collections appear automatically without config changes.
+
+## Pages
+
+| Page | What it shows |
+|------|---------------|
+| **Dashboard** | Health of every backend + memory counts at a glance |
+| **Memories** | Browse & filter stored memories across tiers. **Delete** erases a memory, pinned or not, from the eleven memory collections (`claude_memories`, `short_term_memory`, `working_memory`, `memories_hot`, `memories_warm`, `memories_cold`, `learnings`, `procedures`, `trajectories`, `episodes`, `heuristics`), together with every copy made under another id that names it as its source. Summaries built from it are rewritten without its section, or deleted when nothing is left. In the audit log an earlier audit entry keeps its record (ids, collection, time, sha256s) but loses the erased memory's text: an entry that names the memory's id (in any id field at any depth, or quoted in free text) loses the text of the object that names it, and any string in it equal to one of the memory's tags; and in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the memory's text (every string in the memory except the listed metadata keys: ids (`id`, `*_id`, `*_ids`, the copy and derived link fields, `deleted` and `flagged_descendants`), times (`timestamp`, `time`, `*_at`, `*_date`), `*_sha256`, `collection`, `*_collection`, `project`, `type`, `memory_type`, `tier`, `sensitivity`, `provenance_status`, `temporal_class`, `sector`, `status`, `conflict_status`, `gov_approval_status`, `polarity*`; and its text before a dashboard edit; compared after Unicode NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the contradiction detector's first-5-words entity, or holds a content under 12 characters as whole words. The same rule hashes another memory's `conflict_reason` about it and matching queries in `audit.recall_trace` (the Postgres recall-trace sink). An error in any step, including a log or sink it cannot read whole, makes the erasure incomplete. Not covered: a paraphrase or a model's summary in other words; text under 12 characters (except a short content as whole words); a hyphen-less id inside free text; `pheromone_trails.task_context`; `recall_trace_result.ignore_reason`; text only the deleted memory held, after a failed step (a re-run still strips entries that name or quote the id, but the memory's own text went with the delete); the opt-in Postgres audit mirror; anything outside these stores. The response gives `audit_entries_stripped` (and `conflict_reasons_stripped`, `recall_traces_stripped` when there were any or the memory Postgres is configured). The response is `incomplete` (HTTP 500, with `errors` and `still_present`) when a copy is still readable or any step reported an error, in Qdrant or in the memory Postgres. It does not follow memory links to derived memories (the MCP server's `data_sovereignty` `cascading_delete` does). In Postgres it rewrites only `audit.recall_trace` queries; it does not touch the other Postgres tables (cold-tier rows, the opt-in mirrors), Memgraph or sovereignty-zone records. |
+| **Search** | Semantic search over collections (via Ollama embeddings) |
+| **Explorer** | Drill into any discovered Qdrant collection |
+| **Tiers** | Hot / warm / cold / long-term tier views |
+| **Knowledge** | Episodes, learnings, procedures, trajectories |
+| **Graph** | Memory-link graph, read from the Qdrant `memory_links` collection (`/api/graph-data`; links below a minimum `strength`, 0.8 by default, are left out), as a project view (cross-project link counts) or a memory view. It does not read Memgraph; the System page only checks that Memgraph answers |
+| **Governance** | Constitutional assessments, red-team, compliance |
+| **Sessions** | Session recordings & transcripts |
+| **Decisions** | Not implemented: the page reads a `memory_decisions` table that no schema in this repository creates and nothing writes, so it shows an error |
+| **Analytics** | Aggregate stats and trends |
+| **System** | Live backend health (Qdrant, Postgres, Ollama, Memgraph, n8n `/healthz`; per-workflow status is in the n8n UI) |
+
+---
+
+## Quickstart (Docker Compose — the whole stack)
+
+The dashboard runs as part of the full stack. From the **repo root**, one command
+brings up Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard:
+
+```bash
+git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+cd bulletproof-memory
+cp .env.example .env      # set DASHBOARD_PASS_HASH, review the rest
+./install.sh              # writes a random SESSION_SECRET, then brings the stack up
+```
+
+Open **http://localhost:8092** and log in. See the
+[root README](../../README.md) for the full stack.
+
+> **Bring your own Ollama.** The `ollama` service pulls `nomic-embed-text` on first
+> run (a multi-GB download). If you already run Ollama, comment out the `ollama`
+> service and set `OLLAMA_URL` in `.env` to your instance, at an address the containers
+> can reach (for example `http://host.docker.internal:11434`).
+
+### Set the login password
+
+Auth uses a salted PBKDF2-HMAC-SHA256 hash (`pbkdf2_sha256$600000$<salt>$<digest>`), not a
+plaintext password. Only that format is accepted; a bare SHA-256 digest refuses every login.
+
+```bash
+python3 -c "import hashlib,secrets;p='YOUR_PASSWORD';s=secrets.token_hex(16);print('pbkdf2_sha256\$600000\$'+s+'\$'+hashlib.pbkdf2_hmac('sha256',p.encode(),bytes.fromhex(s),600000).hex())"
+# put the result in .env as DASHBOARD_PASS_HASH (double each "$" there; see .env.example)
+```
+
+Session cookies are signed with `SESSION_SECRET`. Unset or empty means a random
+per-process secret (sessions end on restart); a value shorter than 32 characters makes the
+dashboard refuse to start. In the compose stack it is required (`install.sh` writes one).
+
+---
+
+## Manual install (dashboard only)
+
+```bash
+cd app
+pip install -r requirements.txt
+cp ../.env.example ../.env     # fill in backend URLs + DASHBOARD_PASS_HASH + SESSION_SECRET
+set -a; . ../.env; set +a      # the app reads the environment only; it does not load .env
+uvicorn main:app --host 127.0.0.1 --port 8092
+```
+
+The app finds `templates/` next to `main.py` and `config.yaml` next to it or one level up
+(`CONFIG_PATH` overrides), so it runs from a source checkout as well as in the image.
+
+You supply your own Qdrant, Ollama, and Postgres — see `.env.example` for every
+variable the app reads.
+
+---
+
+## Configuration
+
+- **Backends & auth** are configured via environment variables — see `.env.example`.
+- **Collection grouping/labels** are advisory and live in `config.yaml`. Collections
+  are *discovered* from live Qdrant at runtime; unknown ones still render (grouped as
+  "other"). The config never needs to be kept in sync with your collections.
+
+---
+
+## Development
+
+```bash
+cd app && pip install -r requirements.txt
+python3 -m pytest ../tests -q      # discovery, session-secret, page-render (source checkout) and delete/erasure tests
+python3 -m py_compile main.py discovery.py routes_extended.py
+```
+
+---
+
+## License
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

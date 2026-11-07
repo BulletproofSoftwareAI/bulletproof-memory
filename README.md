@@ -1,0 +1,111 @@
+# bulletproof-memory
+
+**Persistent, tiered memory for AI agents — the full system in one repo.**
+
+A complete, self-hostable memory system for AI agents: an MCP server with semantic
+recall, a web dashboard, and the scheduled maintenance workflows that keep it healthy.
+One clone, one command, and it runs.
+
+![bulletproof-memory — tiered memory system for AI agents](docs/media/infographic.png)
+
+> 📊 A [system-overview slide deck](media/system-overview-deck.pdf) and
+> [explainer video](media/system-overview.mp4) are in [`media/`](media/); full
+> documentation (install, admin, how-to, SBOM, signed scan report) is in [`docs/`](docs/).
+
+## What's in here
+
+| Path | What it is |
+|------|------------|
+| [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (npm `@bulletproofsoftware/memory-mcp`) — `memory_store` / `memory_recall` and 70+ tools over Qdrant + Postgres |
+| [`packages/mcp-server/db/`](packages/mcp-server/db/) | Postgres schema (audit / memory / operational), applied on first start |
+| [`packages/dashboard/`](packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
+| [`workflows/`](workflows/) | 33 scheduled n8n workflows (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
+| [`init/`](init/) | Qdrant/Postgres initialization scripts |
+| [`integrations/claude-code/`](integrations/claude-code/) | Optional Claude Code hooks (prompt-time recall and project-memory loading; no capture hooks ship yet) |
+| `docker-compose.yml`, `install.sh` | The turnkey stack |
+
+## Quickstart
+
+```bash
+git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+cd bulletproof-memory
+./install.sh
+```
+
+`install.sh` brings up **Qdrant + Postgres + Ollama + n8n + the MCP server + the
+dashboard**, creates the Postgres schema, initializes collections, and imports the 33 workflows. Then open the
+dashboard at **http://localhost:8092**.
+
+> **Bring your own Ollama.** The `ollama` service pulls `nomic-embed-text` and
+> `llama3.2:3b` on first run (multi-GB). Already have Ollama? Comment out that service and
+> set `OLLAMA_URL` in `.env` to an address the containers can reach (for example
+> `http://host.docker.internal:11434`); the MCP server, dashboard and workflows all read it.
+> No cloud API key is needed anywhere in the stack.
+>
+> The `qdrant`, `ollama`, `n8n` and `memgraph` images are unpinned (`:latest`); pin
+> digests in `docker-compose.yml` for reproducible deploys.
+
+## Architecture
+
+| Backend | Role |
+|---------|------|
+| **Qdrant** | Vector store — hot / warm / long-term / short-term tiers |
+| **Postgres** (pgvector) | Cold tier (full-text + trigram), episodes, transcripts, audit, recall traces |
+| **Ollama** | Local embeddings (`nomic-embed-text`, 768-dim) and local LLM for classification and workflows |
+| **n8n** | Runs the scheduled maintenance workflows |
+| **Memgraph** *(optional)* | Memory-link graph |
+
+Recall searches the vector tiers and the Postgres cold tier in parallel, and promotes
+cold hits back to a warm tier on access. Nothing in this release writes the Postgres cold
+tier, though: `memory_prune` moves memories into the Qdrant `memories_cold` collection (kept 90
+days), which recall does not search, so a pruned memory is not recallable. The scheduled
+active pruning only copies memories there and deletes nothing, so its originals stay recallable. The n8n
+workflows handle consolidation, decay, tier transitions, and integrity checks on a schedule.
+
+## The two packages
+
+Each package has its own README with standalone setup:
+
+- **[MCP server](packages/mcp-server/README.md)** — wire it into any MCP client
+  (Claude Desktop, Claude Code). Getting started focuses on `memory_store` /
+  `memory_recall`; see its `docs/MCP-TOOLS.md` for the core tools (the server lists all 74 at runtime via `tools/list`).
+- **[Dashboard](packages/dashboard/README.md)** — the web UI over the same backends.
+
+## Using it with an MCP client
+
+The stack above runs the MCP server for you. To wire it into an MCP client (Claude Desktop,
+Claude Code), build it from this checkout and point `node` at it:
+
+```bash
+cd packages/mcp-server && npm ci && npm run build
+```
+
+```json
+{
+  "mcpServers": {
+    "bulletproof-memory": {
+      "command": "node",
+      "args": ["/absolute/path/to/bulletproof-memory/packages/mcp-server/dist/index.js"],
+      "env": {
+        "QDRANT_URL": "http://localhost:6333",
+        "QDRANT_API_KEY": "<QDRANT_API_KEY from .env>",
+        "OLLAMA_URL": "http://localhost:11434"
+      }
+    }
+  }
+}
+```
+
+The npm package `@bulletproofsoftware/memory-mcp` is published at release time. Until a
+release is on npm, `npx -y @bulletproofsoftware/memory-mcp` returns `404 Not Found`; once it
+is published, `"command": "npx", "args": ["-y", "@bulletproofsoftware/memory-mcp"]` works
+instead of the source build.
+
+## Operations
+
+See [`docs/operations.md`](docs/operations.md) for what each scheduled workflow does
+and when it runs.
+
+## License
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

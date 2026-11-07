@@ -1,0 +1,985 @@
+# Changelog
+
+All notable changes to bulletproof-memory are documented here. The version source is
+`packages/mcp-server/package.json`; the compose stack, workflows and dashboard are
+released together under that version.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
+project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## 1.1.17 — 2026-11-06 the erased texts are every string in the memory except the listed metadata keys
+
+### Known limitations
+
+Found by the final independent re-verify of 1.1.17 and not fixed in this release; MCP-TOOLS.md
+(`memory_forget`) and both tool descriptions now state them:
+- the keys `deleted` and `flagged_descendants` are treated as id fields at any depth, so a string
+  stored under either is not matched as the memory's text;
+- a string stored under a metadata key is never matched as the memory's text, whoever set it (a
+  free-text `project`, a `*_date` that is not a date, a scratch `task_id`, a `status`, `type` or
+  `sensitivity` sent to the dashboard edit API, an `outcome.metrics` entry under such a key), and
+  object key names are never matched; the metadata keys are not checked against a fixed list;
+- in an audit entry about the erased memory, a recorded change to a metadata field (`project`,
+  `type`, `status`, `sensitivity`) keeps its old and new values in plain text;
+- a zero-width space (U+200B) or soft hyphen (U+00AD) inside an audit string breaks the
+  12-character windows;
+- matching lower-cases in the MCP server and applies full Unicode case folding in the dashboard,
+  so `ß` written as `SS` is kept by `memory_forget` and hashed by the dashboard Delete.
+
+### Fixed
+- **Text in a field the list left out survived an erasure that answered `success: true`.** 1.1.16
+  read a fixed list of text fields (`MAIN_TEXT_FIELDS` / `OTHER_TEXT_FIELDS`). Those lists left out
+  fields that real writers store:
+  - a procedure's and a trajectory's `task_type`, and a procedure's `domain`;
+  - a learning's `domain`, `agent` and `error_type`;
+  - an episode's `files_modified`, `tools_used` and `agents_invoked`;
+  - a memory's `verification_test`.
+
+  The rule is now inverted: the erased texts are every string value anywhere in each erased
+  copy's payload, at any depth and in lists, except under a metadata key at any depth
+  (`ERASED_TEXT_META_KEYS` / `isErasedTextMetaKey` in TS, `_is_erased_text_meta_key` in the
+  dashboard). The metadata keys are:
+  - ids: `id`, `*_id`, `*_ids`, and the copy and derived link fields, `deleted` and `flagged_descendants`;
+  - times: `timestamp`, `time`, `*_at`, `*_date`;
+  - `*_sha256`;
+  - where the point sits: `collection`, `*_collection`, `project`;
+  - vocabulary keys (their values are not checked against a fixed list): `type`, `memory_type`, `tier`,
+    `sensitivity`, `provenance_status`, `temporal_class`, `sector`, `status`, `conflict_status`,
+    `gov_approval_status`, `polarity*`.
+
+  A field a writer adds later is erased too. Numbers and booleans hold no text. A string under 12
+  characters adds no window, so a short value such as `fact` or `ops` matches nothing. The main
+  text (`content`, or without one an episode's `task`, a procedure's `name`, a trajectory's
+  `task_description`) keeps the entity rule and, under 12 characters, the whole-word rule, as in
+  1.1.16.
+- **The dashboard's HTTP 500 message** said "N Qdrant errors". `errors` also holds the audit,
+  conflict-reason, pre-edit and recall-trace step errors, including errors from the memory
+  Postgres, so the message now says "N step errors (Qdrant or the memory Postgres)".
+
+### Docs
+- One exact statement of the rule, "every string in the memory except the listed metadata keys",
+  in `packages/dashboard/README.md`, `HOW-TO-USE.md`, `OVERVIEW.md`, `media/system-overview.md`,
+  the `memory_forget` and `data_sovereignty` descriptions and `MCP-TOOLS.md`.
+- One not-covered list in each of them:
+  - a paraphrase or a model's summary in other words;
+  - text under 12 characters, except a short content as whole words;
+  - a hyphen-less id in free text;
+  - `pheromone_trails.task_context`;
+  - `recall_trace_result.ignore_reason`;
+  - text only the deleted memory held, after a failed step;
+  - the opt-in Postgres audit mirror;
+  - Postgres cold-tier rows and the other opt-in Postgres mirrors, Memgraph, `memory_links`;
+  - anything outside these stores.
+- **A re-run after a failed step.** The re-run still strips audit entries that name or quote the
+  id, and the pre-edit texts an unstripped edit entry still holds. The memory's own text went with
+  the delete, so the re-run cannot find text-only matches. This is documented, not fixed.
+- **Dashboard README.** The Delete rewrites `audit.recall_trace` in Postgres; it does not touch the
+  other Postgres tables. The `incomplete` (HTTP 500) sentence now matches the code: a copy is still
+  readable, or any step reported an error.
+- **`data_sovereignty` description.** It now gives the full rule, the not-covered list, and every
+  step that makes `success` / `gdpr_compliant` false.
+- **Window-set build time** is linear in the erased text: on the test machine a 1 MB memory took
+  about 0.7 s and a 5 MB memory 2.7 s to 6.2 s, depending on load.
+
+### Tests
+- New `tests/audit-strip-every-string.test.ts` (11 tests):
+  - the real procedure, trajectory, learning, episode and `memory_store` writers, one field
+    each that the round-11 re-verify found kept;
+  - an unknown string field, nested and in a list;
+  - every metadata key adds nothing (another memory's audit text holding the value is kept);
+  - a short closed-vocabulary value is not a short content;
+  - a procedure's short `name`, an episode's short `task` and a trajectory's short
+    `task_description` keep the whole-word rule;
+  - the quote-stripped entity of a short content (M3);
+  - the window boundary: an audit string ending in exactly the erased text's last 12
+    characters (M1 / M2).
+- Thirteen dashboard cases in six tests: the same writer fields and unknown field, the metadata
+  keys, the short main text, the quote-stripped entity (M16), the boundary (M14 / M15), and a
+  recall-trace query that quotes the erased id (M17).
+- At 1.1.16, 6 of the 11 new TS tests and 6 of the 13 new dashboard cases fail. The rest pin
+  behaviour 1.1.16 already had, which no test covered: the metadata keys, the short value, the
+  short main text, the entity and the boundary in TS; the metadata keys, the short main text,
+  the entity, the boundary and M17 in the dashboard.
+
+## 1.1.16 — 2026-11-06 the 12-character window rule; every text field; recall traces; every step honest
+
+### Fixed
+- **Erasure answered success with steps that had failed.** In 1.1.15 some failures were
+  dropped:
+  - a conflict-reason scan that failed (no test pinned the error);
+  - an audit pass or read-back that could not read the log;
+  - the scan cap (`MAX_SCAN_PAGES`), which ended the scan silently.
+
+  Now an error from any step is returned, and `success` / `gdpr_compliant` / `ok` are false.
+  The steps are: the pre-edit scan, both audit passes, the read-back, the conflict-reason
+  scan and write, and the recall-trace sink.
+- **A passage quoted from the middle of a memory survived.** The fragment rule hashed a
+  string only when the whole string, or one `" | "` part of it, was a fragment. Now every
+  12-character window of every erased text goes into a set. Any audit string, at any depth
+  and in lists, that holds any of those windows is hashed (`AUDIT_CONTENT_WINDOW`).
+  - Both sides are normalized: Unicode NFKC, case folding (lower case in TS, `casefold` in
+    the dashboard), whitespace collapsed.
+  - The text is also matched with its quote characters removed, as the detector stores a
+    model's entity.
+  - The check is one pass with a set lookup per position, linear in the string's length.
+  - The entity rule and the whole-word rule for contents under 12 characters stay. A string
+    holding the first 24 characters always holds a window.
+- **Procedures, trajectories and episodes had no text to match.** Erasure read only
+  `content` or `task`. It now reads every text field the writers store:
+  - `content`;
+  - an episode's `task`, `learnings` and `summary`;
+  - a procedure's `name`, `steps`, `notes`, `triggers` and `feedback_history`;
+  - a trajectory's `task_description`, `execution_trace`, `key_decisions` and `outcome`.
+
+  Every string inside those fields counts, except time fields.
+- **Text from before a dashboard edit survived.** The audit log is read first for each edit
+  entry that names an erased id. Its `changes.<field>.from` texts and tags join the erased
+  texts.
+- **Conflict reasons.** They use the same matcher, including a verbatim middle quote. The scan
+  touches only memories whose `conflict_related_id` names an erased id.
+- **`audit.recall_trace`, the default-on Postgres recall-trace sink, kept every query.**
+  `memory_forget`, `cascading_delete` and the dashboard Delete now read every row and hash a
+  matching query (`recall_traces_stripped`).
+  - A configured sink that is unreachable or cannot be read whole is an error.
+  - A missing table holds nothing.
+  - An unconfigured sink is skipped.
+
+### Docs
+- One exact statement of the rule and of what is not covered, in:
+  - `packages/dashboard/README.md`, `HOW-TO-USE.md`, `OVERVIEW.md` and
+    `media/system-overview.md`;
+  - the `memory_forget` and `data_sovereignty` descriptions;
+  - `MCP-TOOLS.md`.
+- Not covered:
+  - a paraphrase;
+  - text under 12 characters, except a short content as whole words;
+  - a hyphen-less id in free text;
+  - `pheromone_trails.task_context`;
+  - `recall_trace_result.ignore_reason`;
+  - the opt-in Postgres audit mirror;
+  - anything outside these stores.
+- Over-strip stated: an audit string about another memory that shares a 12-character run
+  with an erased text (a stock phrase) is hashed too. This affects audit text only.
+- "A procedure's task" corrected.
+
+### Tests
+- New `tests/audit-strip-windows.test.ts` (25 tests):
+  - each failing step (T20, T21, T27, T28, the pre-edit scan in forget and in the cascade,
+    the scan cap, the recall-trace sink);
+  - the recall-trace strip on a fake pg pool, with more than 2 pages, a failure, and a
+    missing table;
+  - the published conflict resolver quoting a middle passage (T26);
+  - `conflict_related_id` honoured (T24);
+  - the detector's quote-stripped entity;
+  - NFD and full-width text;
+  - quote marks removed, and doubled whitespace and newlines collapsed, on the erased side;
+  - a 1 MB string;
+  - text under 12 characters;
+  - the real episode, procedure and trajectory writers (T15, RV10-7);
+  - a point holding several main text fields;
+  - a tiered copy's tags counted for the root id (T17);
+  - a dashboard edit followed by the contradiction check, in forget and in the cascade (RV10-2).
+- Fourteen dashboard cases in twelve tests:
+  - D2, D12 (each delete checked on its own), D14, D18, D19, RV10D-1a, RV10D-2;
+  - whitespace and quote marks on the erased side;
+  - several main text fields;
+  - a copy's tags;
+  - the recall-trace sink on a fake pool, with a match on the second page.
+- At 1.1.15, 17 of the 25 new TS tests and 9 of the 14 new dashboard cases fail. The rest pin
+  behaviour 1.1.15 already had, which no test covered (T17, T20, T21, T24, T28, the pre-edit
+  scans and their twins).
+- Two R12/R13 tests use a KEEP text that shares no 12-character window with the erased
+  text. The window rule hashes shared phrasing too.
+- The stubs gained a scroll-failure hook.
+
+## 1.1.15 — 2026-11-06 audit text is stripped by content as well as by id; the redactor is killed on time
+
+### Fixed
+- **Erasure answered `success: true` while the daily contradiction check kept the erased
+  text.** Audit stripping matched ids only. The `contradiction_check` call stores an
+  80-character `content_preview` of the joined batch, which starts with a stored memory's
+  text. The detector's entity in the *other* memory's `CONTRADICTION_CHECK_CYCLE` element is
+  the first 5 words of the same text. Neither names the erased id, so both kept the text.
+
+  Now each erased copy's content (or a procedure's task) and tags are read before the
+  delete. In every audit entry, named or not, a string is hashed when it, normalized
+  (case-folded, whitespace collapsed):
+  - holds the first min(length, 24) characters of an erased content (`AUDIT_CONTENT_PREFIX`;
+    a content under 12 characters must stand as whole words);
+  - equals the detector's first-5-words entity form (`AUDIT_ENTITY_WORDS`);
+  - or is, or has a `" | "`-joined part that is (ellipses trimmed), a fragment of at least
+    12 characters inside an erased content (`AUDIT_CONTENT_MIN_FRAGMENT`).
+
+  In an entry that names the id, a string equal to one of the memory's tags is hashed too.
+  Metadata values are never content-matched. The id rules stay as they were.
+
+  After the rewrite the log is read again: an entry still holding the text is an error, and
+  the erasure is not a success. The dashboard Delete does the same.
+- **Another memory's conflict reason.** The daily conflict resolver writes its reason into
+  the other memory's payload (`conflict_reason`, next to `conflict_related_id`). It is now
+  hashed when it quotes the erased id or holds the erased text. The response gives
+  `conflict_reasons_stripped`. Same in the dashboard.
+- **A redactor that ignores SIGTERM kept its sample, and one that never exits hung the run.**
+  `CONFIGURATION.md` said a run longer than 10 s drops the sample, but the code only sent
+  SIGTERM. A run past 10 s is now dropped: SIGTERM, then SIGKILL 2 s later. A filter that
+  answers SIGTERM by printing and exiting 0 is dropped too. A script without a `#!` line
+  (ENOEXEC) is caught and gives no sample, as the comment now says.
+- **Stigmergy writes waited for nothing.** `stigmergy-tools.ts` writes, payload updates and
+  deletes now send `wait=true`.
+
+### Docs
+- `packages/dashboard/README.md`, `HOW-TO-USE.md`, `media/system-overview.md`, `OVERVIEW.md`,
+  `MCP-TOOLS.md`, the `memory_forget` and `data_sovereignty` descriptions: the audit rule is
+  stated exactly (id or content match), with what is still not covered: a paraphrase, a
+  fragment under 12 characters, a hyphen-less id in free text, the Postgres audit mirror.
+- `CONFIGURATION.md` (`BPM_REDACTOR_PATH`): SIGTERM, then SIGKILL, and ENOEXEC.
+
+### Tests
+- New `tests/audit-strip-content.test.ts` (16 tests):
+  - the contradiction check end to end, through the published Build Batches, Check
+    Contradictions body, Collect Results, Summarize and Build Audit nodes, the real `detect`
+    and the real `logAudit`;
+  - the organize workflow's Build Audit Point `cluster_summary` (N14);
+  - `memory_store`'s tags (N4) and the tag rule;
+  - the content rules, the short-content and entity forms, and metadata;
+  - reporting a rewrite that did not stick;
+  - `cascading_delete`;
+  - an integer id as a JSON number (N5), a second erasure later (N6), 600 entries (N7),
+    plural `*_ids` (N1), an upper-case quoted id (N3);
+  - a surviving memory's `conflict_reason` through the published resolver's "Tag Memory in
+    Qdrant" body;
+  - stigmergy `wait=true`.
+- Three redactor time-limit tests.
+- Twelve dashboard twins (D2-D8, the entity form, and the content, honesty and
+  conflict-reason tests). The dashboard's fake Qdrant now handles payload updates and sticky
+  writes.
+- At 1.1.14, 12 of the 19 new TS tests and 7 of the 12 new dashboard tests fail. The others
+  pin behaviour 1.1.14 already had, which no test covered (N1, N3-N7, N14 and their twins).
+
+## 1.1.14 — 2026-11-06 erased text leaves every audit entry; writes wait; cascade after forget
+
+### Fixed
+- **Audit text survived an erasure that reported success.** Audit stripping read only
+  entries with a top-level `details.content_preview` or `details.changes`, and matched the
+  id only in `memory_id`, `original_id` or `cold_id`. The daily contradiction check is active
+  by default, and its `CONTRADICTION_CHECK_CYCLE` entry keeps each contradiction in
+  `details.details[]` as `existing_memory_id` with `existing_content_preview` (200
+  characters of the memory). That entry kept the erased text while `memory_forget` answered
+  `success: true`. Free text was never stripped: `memory_verify` notes, a
+  `prune_explanation`, an LLM `explanation`, and the conflict resolver's
+  `"<action>: <reason> [<id>]"` lines.
+
+  Now every audit entry is read and walked at any depth:
+  - An object that names an erased id in any id field (`*_id`, `*_ids`, link lists), at any
+    depth and in any spelling, has every text-bearing string under it replaced by
+    `<field>_sha256`. A change's `from` / `to` are hashed whatever their type.
+  - A free-text string that quotes an erased id becomes `sha256:<digest>`.
+  - Ids, numbers, booleans and metadata (action, time, project, sensitivity, collections,
+    `retention_expires`) stay.
+  - A sibling object about another memory keeps its text.
+  - The entry is re-embedded from its action, project and sensitivity only.
+  - An erasure's own entries are left as they are.
+
+  The dashboard Delete does the same.
+- **A failed second `memory_summarize` pass kept the first.** When a source was erased while
+  the summary was written and the rewrite then failed, the first version, with the erased
+  text, stayed. The summary is now deleted before the error is returned.
+- **Writes did not wait.** The server sent Qdrant writes, deletes and payload updates
+  without `wait=true`. The read-back an erasure relies on (its re-scan and re-read, the
+  summarize re-check) could then miss a write Qdrant had accepted but not yet applied. All
+  three now send `wait=true`.
+- **`cascading_delete` after `memory_forget` stopped at "not found".** A root already erased
+  still has its derived descendants in `memory_links`. They are now erased. Only an id with
+  nothing left and nothing derived from it is "not found".
+- **`BPM_REDACTOR_PATH` is run as an executable.** The docs said it was an executable, but
+  the code ran it as `/usr/bin/python3 <path>`, so a shell-script filter silently kept no
+  samples. It is now run directly, with no arguments. A script needs a `#!` line and the
+  execute bit.
+
+### Docs
+- `HOW-TO-USE.md` and `media/system-overview.md` no longer say erasure leaves the audit log
+  alone.
+- `MCP-TOOLS.md`, the `memory_forget` and `data_sovereignty` descriptions and
+  `CONFIGURATION.md` (`BPM_REDACTOR_PATH`) state the rules exactly.
+- The report and code comments no longer name a private redactor script.
+
+### Tests
+- `tests/audit-strip-everywhere.test.ts` (12 tests) covers:
+  - the real contradiction writer, run through the published workflow's Code nodes;
+  - the real `MEMORY_PRUNED` writer and `memory_verify` notes;
+  - the conflict resolver's lines;
+  - nested lists;
+  - re-embedding;
+  - `cascading_delete` with a failed strip;
+  - `memory_summarize` with a failed re-read or a failed second pass;
+  - `wait=true`;
+  - the cascade after a forget.
+- Two redactor tests and four dashboard twins.
+- The Qdrant stubs in `polarity-store.test.ts` and `tool-input-strict.test.ts` now accept
+  `/points?wait=true`.
+- At 1.1.13, 10 of the 118 TS tests in the two changed files fail, and 3 of the 43
+  dashboard erasure tests fail.
+
+## 1.1.13 — 2026-11-06 only similarity links are skipped; heuristics are erased; every link reader agrees
+
+### Fixed
+- **1.1.12 skipped consolidation links too.** It skipped every link with
+  `auto_generated: true`, and consolidation sets that flag on its `derived_from` links:
+  fact to episode, principle to fact, heuristic to principle. Its outputs were still erased
+  through their payload sources, but no longer as cascade descendants, so their copies under
+  other ids and their `sovereignty_zones` records stayed. Now `cascading_delete` skips only
+  the links `memory_store` infers from a similarity score:
+  - from 1.1.13 the writer marks them `inferred_from: "similarity"`;
+  - one stored earlier is recognised as an `auto_generated: true` link carrying `evidence`,
+    a field no other writer sets.
+
+  Consolidation `derived_from` links are followed again. `supersedes` and `contradicts`
+  (contradiction resolution) are not derivation and stay unfollowed.
+- **Heuristics were never erased.** Consolidation writes heuristics to the `heuristics`
+  collection, which was not a memory collection. Erasing a principle left the heuristic
+  built from it, text included. `heuristics` is now a memory collection for `memory_forget`
+  (delete and search), `cascading_delete` and the dashboard Delete. A heuristic whose source
+  principle is erased is deleted, like any derived point that cannot be split.
+- **`memory_impact` and `memory_trace` walked `derived_from` the wrong way.** They read every
+  link from source to target, so a memory's origin showed as its impact, or downstream. Both
+  now read each link in the direction it flows:
+  - `derived_from` and `caused_by` from target to source;
+  - `informed` and every other type from source to target.
+  `memory_provenance` trace also walks `caused_by`. One function (`linkFlow` in
+  `src/erasure.ts`) gives every reader the same meaning.
+
+### Docs
+- `MCP-TOOLS.md`, `HOW-TO-USE.md`, the `data_sovereignty`, `memory_provenance`,
+  `memory_trace` and `memory_impact` tool descriptions, and the dashboard README
+  (eleven memory collections).
+
+### Tests
+- `tests/link-meanings.test.ts` (14 tests):
+  - the similarity marker, written by `memory_store` itself;
+  - old and new similarity links skipped;
+  - a consolidation link followed, its copy and zone record erased;
+  - the real consolidation writer, episode to heuristic;
+  - contradiction resolution not followed;
+  - heuristics erased by `memory_forget` and found by its search;
+  - `memory_impact` and `memory_trace` both ways.
+- One new `caused_by` trace test, and two dashboard heuristics tests.
+- 14 of the 67 TS tests in the four files changed, and both dashboard tests, fail at 1.1.12.
+
+## 1.1.12 — 2026-11-06 a similar memory is not a derived one; the provenance trace agrees with the cascade
+
+### Fixed
+- **Erasing a new memory could erase an older, similar one.** `memory_store` infers causal
+  links from a similarity score (`resolved_by`, `caused_by`, `supersedes`, `contradicts`,
+  `derived_from` or `informed`, from the new memory to an older one, marked
+  `auto_generated: true`). `cascading_delete` followed these links: in 1.1.11 an `informed`
+  link from the new memory to the old one, and a `derived_from` or `caused_by` link from the
+  old memory to the new one; before 1.1.11, all three both ways. It now never follows a link with
+  `auto_generated: true`, whatever its type. Explicitly written links (`memory_organize link`)
+  are followed as 1.1.11 defined. The facts and principles that consolidation writes with
+  auto-generated `derived_from` links still go with their sources, because they name them in
+  their payload (`source_episode_ids`, `source_fact_ids`).
+- **`memory_provenance` trace walked `derived_from` the wrong way.** It listed a memory's
+  origin as its downstream impact, and never the memories derived from it. It now walks the
+  edge meanings `cascading_delete` uses: `derived_from` from target to source, `informed` from
+  source to target, plus, on the first hop, `supersedes` and `contradicts` from source to
+  target. It reads `relationship` when `edge_type` is absent.
+
+### Docs
+- `MCP-TOOLS.md`, `HOW-TO-USE.md` and the `data_sovereignty` and `memory_provenance` tool
+  descriptions state both rules.
+- The dashboard README's Graph row says the page reads the Qdrant `memory_links` collection
+  through `/api/graph-data`, not Memgraph.
+
+### Tests
+- `tests/cascade-direction.test.ts` gains 20 tests:
+  - each of the six inferred types, both ways;
+  - each one written through `memory_store` itself;
+  - an explicit link next to an auto-generated one;
+  - consolidation outputs still erased through their payload sources.
+- `tests/provenance-trace-direction.test.ts` (7 tests) covers the trace.
+- 9 of the 44 tests in the two files fail at 1.1.11.
+
+## 1.1.11 — 2026-11-06 cascading erasure follows derivation one way only
+
+### Fixed
+- **Erasing a derived memory erased its parent.** `data_sovereignty` `cascading_delete`
+  followed every `derived_from`, `caused_by` and `informed` link in both directions, so
+  erasing a summary or an extracted fact also erased the memory it was derived from, and
+  everything else reachable from there. It now follows a link only from the origin to the
+  derived end:
+  - `derived_from` and `caused_by` (source = the derived memory, target = its origin):
+    from target to source;
+  - `informed` (source informed target): from source to target;
+  - and on down through each descendant. Other link types are not followed.
+
+  Erasing a memory erases what was derived from it, never what it was derived from.
+- **Links made with `memory_organize link` were never followed.** The tool wrote the type
+  in `relationship` only, and `cascading_delete` read `edge_type`. `link` now writes both
+  fields, and `cascading_delete` reads `relationship` when `edge_type` is absent, so links
+  written before 1.1.11 are followed too, in the same direction.
+
+### Docs
+- `MCP-TOOLS.md` (`data_sovereignty`, `memory_organize`), `HOW-TO-USE.md` and the
+  `data_sovereignty` tool description state the direction.
+- The dashboard README describes what the Memories page's Delete erases and what it leaves:
+  it does not follow memory links, and it does not touch Postgres, Memgraph or
+  sovereignty-zone records.
+
+### Tests
+- `tests/cascade-direction.test.ts` (17 tests): for each of the three link types,
+  erasing the parent erases the child and erasing the child keeps the parent; a
+  grandchild is reached while a second parent is kept; six other link types are not
+  followed; and a `memory_organize` link, new or written before 1.1.11, is followed.
+  8 of them fail at 1.1.10.
+- G-R5 and three other cascade tests modelled the derived memory as the link's target.
+  They now record it as the source of its `derived_from` link, which is how the server's
+  own writers record it.
+
+## 1.1.10 — 2026-11-06 one canonical id for every write and every erasure; erased text leaves the audit log
+
+### Fixed
+- **The id's spelling still decided what an erasure reached.** 1.1.9 matched an id in lower
+  case, upper case and the two hyphen-less forms only, and a Qdrant payload match is exact:
+  - `memory_summarize` stored the caller's spelling in `summarized_from`, so a summary made
+    with a mixed-case id kept the erased text after `memory_forget`, which answered
+    `success: true`. The dashboard Delete did the same.
+  - `cascading_delete` scrolled `memory_links` with the raw id and compared it exactly, so an
+    upper-case or hyphen-less id skipped the derived descendants and still reported
+    `gdpr_compliant: true`.
+  - `memory_forget(["{id}"])` and `memory_forget(["urn:uuid:id"])` answered `success: true`
+    and "not found" while the memory existed. So did an id Qdrant cannot parse at all (one
+    with surrounding spaces, say). Such an id is now listed in `invalid` and the response is
+    not a success; `cascading_delete` refuses it.
+
+  Now one function (`normalizePointId` in `src/erasure.ts`, `_normalize_id` in the dashboard)
+  gives every spelling Qdrant 1.20 accepts (any case, no hyphens, braces, `urn:uuid:`) the
+  lower-case hyphenated form; an integer stays an integer. Every point write stores the link
+  fields in that form (`summarized_from`, `member_ids`, `source_ids`, `source_episode_ids`,
+  `source_fact_ids`, `source_principle_ids`, `original_id`, `original_ids`,
+  `source_memory_id`, the `memory_links` `source_id` / `target_id` and the
+  `sovereignty_zones` `memory_id`). `getPoint`, `memory_forget`, `cascading_delete` and the
+  dashboard Delete read ids in it. Erasure no longer asks Qdrant to match an id: it reads
+  every point with a link field set (page by page) and compares ids in canonical form, so a
+  link written before 1.1.10 in any spelling is found. `cascading_delete` reads
+  `memory_links` and `sovereignty_zones` the same way.
+- **`getPoint` sent an integer id as a string.** Qdrant refuses the string `"42"` as a point
+  id, so reading point 42 threw. The id is now sent as a number.
+- **`memory_summarize` listed ids it had found no memory for** in `summarized_from`, so the
+  summary had more ids than sections and an erasure deleted it instead of removing one
+  section. It now lists the ids whose text it holds.
+- **A summary written while one of its sources was being erased kept that source's text.**
+  `memory_summarize` now reads its sources again after it writes the summary. A source that
+  is gone is left out: the summary is written again, or deleted when no source is left.
+- **Earlier audit entries kept the erased memory's text** (a store entry's 80-character
+  preview, a dashboard edit's 200-character preview and its `changes.content.from/to`).
+  `memory_forget`, `cascading_delete` and the dashboard Delete now strip the text and keep
+  the record. In an entry whose `memory_id`, `original_id` or `cold_id` names an erased point
+  (in any spelling), `content_preview` becomes `content_preview_sha256` and each recorded
+  change becomes the sha256 of each value. The entry is re-embedded without the text and
+  marked `text_erased_at`. Responses give `audit_entries_stripped`. An entry that cannot be
+  re-embedded is left as it is and reported as an error, so the erasure is not a success.
+- **`npm run polarity:dry-run`, `polarity:write` and `polarity:sweep` refused to start**
+  unless two fixed hook logs existed under `~/.claude/state/`, which no install creates. The
+  gate guard is now off unless `BPM_GATE_LOGS` names the logs to watch (a JSON array of
+  `{gate, path, needle}`). The sample redactor no longer defaults to a path under
+  `~/.claude`. It runs only when `BPM_REDACTOR_PATH` names it; when that is unset, no
+  samples are kept (fail closed).
+
+### Tests
+- `tests/erasure-canonical-ids.test.ts` (39 tests), 13 new dashboard tests in
+  `test_delete_erasure.py` and 3 in `polarity-backfill.test.ts` cover the above; 34 of these 42
+  TS tests and 9 of the 13 dashboard tests fail at 1.1.9. They also kill the round-7 mutants that survived both suites: the
+  re-read of a rewritten or deleted summary (TS and dashboard), a summary past the first
+  page of derived points, the consolidation `source_episode_ids` and federation-overwrite
+  lineage, the summary audit entry's digest (TS and dashboard), and the dashboard's
+  "nothing left" delete.
+- The Qdrant test doubles model what Qdrant 1.20 accepts as a point id (checked live), nested
+  filters, `is_empty`, dotted keys, `range` and inclusive scroll offsets.
+
+### Documentation
+- `MCP-TOOLS.md` `memory_forget` and `data_sovereignty`, the tool descriptions,
+  `HOW-TO-USE.md`, `OVERVIEW.md` and `media/system-overview.md` describe the accepted id
+  spellings and what happens to audit entries. They also list what is not erased: the
+  opt-in Postgres mirrors (`STAGE_13_DUAL_WRITE`: `memory.episodes`,
+  `memory.session_transcripts`; `STAGE_8_DUAL_WRITE`: the audit log), audit entries that
+  name no memory id (a recall's query), and derived points other than `memory_summarize`
+  summaries written while an erasure runs.
+- `CONFIGURATION.md`: `BPM_GATE_LOGS`, and `BPM_REDACTOR_PATH` with no default.
+- Owner history removed: two workflow exports' `refresh_note`, the stage-8 to stage-20
+  migration test and script comments about a past apply to a live database, and the
+  polarity backfill report text that named private tools and a synced vault.
+- The 1.1.9 entry below said every spelling was found. It covered the four spellings
+  above only, and not `cascading_delete`'s `memory_links` scan.
+
+## 1.1.9 — 2026-11-05 erasure finds upper-case and hyphen-less ids, every copy and every summary; audit entries keep no text
+
+### Fixed
+- **The id's spelling decided what an erasure found.** Qdrant treats an id in upper case or
+  without hyphens as the same point, but the `original_id` payload match is exact, so
+  `memory_forget`, `data_sovereignty` `cascading_delete` and the dashboard Delete erased the
+  point and left its copies while reporting success. Ids are now normalised (lower-case
+  hyphenated UUID; an integer id is sent as a number) before the erasure's scrolls, matches
+  and re-reads, and the payload match also tries the upper-case and hyphen-less spellings
+  (mixed case, braces, `urn:uuid:` and `cascading_delete`'s `memory_links` scan: 1.1.10).
+- **Copies made under a new id without a link survived erasure.** Predictive preload wrote
+  copies with `source_memory_id` only, or (query hits) with no link; `memory_promote`,
+  federation sync and the consolidation extraction wrote none. Every path that writes a
+  copy of a memory under a new id now records `original_id` and `original_ids` (the whole
+  lineage, so a copy of a copy is found after the copy in between was moved away):
+  `hippocampal_consolidation` `tier_transfer`, `memory_prune`, `memory_promote`, predictive
+  preload (both kinds), federation sync (new copy and overwrite). The consolidation
+  extraction records `source_episode_ids`. Erasure matches `original_id`, `original_ids`
+  and the older `source_memory_id`.
+- **Summaries kept the erased memory's text.** A `memory_summarize` summary, a
+  `memory_organize` cluster summary or merge is now rewritten without the erased memory's
+  section and re-embedded, or deleted when nothing is left; a summary of a rewritten
+  summary is updated the same way. A derived point that cannot be split safely (a compacted
+  summary, an extracted fact, principle or consolidation item, a summary whose section no
+  longer matches the erased text or reads more than one way) is deleted. Responses list
+  `summaries_rewritten` and `summaries_deleted` with the reason; a summary that cannot be
+  re-embedded is an error and the erasure is not a success. The summary builders and the
+  parser share one format definition (`src/erasure.ts`).
+- **Erasure audit entries kept the erased text.** The dashboard Delete stored the full
+  content (`deleted_payload`, plus a 200-character `content_preview`); `memory_forget`
+  stored an 80-character preview and the search query. Each erasure audit entry now keeps
+  the id, collection, time and a sha256 of the content (`content_sha256`), no text.
+- **`memory_forget` with `collection: "audit_log"` deleted audit entries**, while its
+  description said audit entries cannot be deleted. `collection` must now be a memory
+  collection (a label or its collection name); anything else is refused and nothing is
+  deleted. `data_sovereignty` `cascading_delete` refuses such a `collection` the same way (it
+  added it to the erasure).
+- **A copy written while an erasure ran could be missed.** After the erasure the memory
+  collections are re-scanned (up to three passes) for copies of any erased id.
+- **`cascading_delete` read only the first 100 `memory_links` entries and the first 10
+  `sovereignty_zones` records** of each memory; both are now paged to the end.
+
+### Tests
+- `tests/erasure-every-copy.test.ts` (with a Qdrant stub that normalises ids like the real
+  server) and `packages/dashboard/tests/test_delete_erasure.py` cover the above, and kill
+  the mutants of the 1.1.8 erasure that survived the suite: no re-read, no full-page
+  re-visit, direct copies only, every 4xx treated as missing, `gdpr_compliant` / `success`
+  ignoring `still_present`, root-only audit, and the dashboard page re-visit, re-read and
+  id-format check.
+
+### Documentation
+- `MCP-TOOLS.md` `memory_forget` lists exactly what a delete erases and what it does not;
+  the `pin_memory`, `memory_forget` and `data_sovereignty` descriptions,
+  `docs/HOW-TO-USE.md`, `docs/OVERVIEW.md` and `media/system-overview.md` match it.
+- Owner history (dated decisions, incident and review notes, host descriptions, private
+  paths, a personal preference in a fixture) removed from source comments, tests,
+  migration scripts and a workflow comment. Migration tests read the repo-root `.env` and
+  the repo's `db/init` schema files.
+
+### Not covered
+- Postgres cold-tier rows (`memory.memories_cold`) are not erased; until Postgres erasure
+  exists, a recall can copy such a row back into `memories_warm` after an erasure.
+  Memgraph nodes/edges, `memory_links` entries, audit-log entries (a store audit entry keeps
+  an 80-character preview) and collections outside the memory set are not erased either.
+- Copies made before 1.1.9 record only their direct source: a copy of a copy whose
+  intermediate copy was already moved away is not linked to the root.
+
+## 1.1.8 — 2026-11-05 erasure removes every copy; moves and overwrites keep pins
+
+### Fixed
+- **`data_sovereignty` `cascading_delete` left copies behind and still reported
+  `gdpr_compliant: true`.** It deleted the id from `claude_memories` (or the named
+  `collection`) only, so pinned or unpinned copies in `memories_hot`, `memories_warm`,
+  `memories_cold` and the other memory collections stayed readable and recall kept serving
+  them. Erasure overrides a pin: it now deletes, for the root and each derived descendant,
+  the id from every collection `memory_forget` covers plus every point whose payload
+  `original_id` is that id (and that copy's own id, transitively), pinned or not
+  (`src/erasure.ts`). A memory held only in a tier, or only by such copies, is found.
+  The result adds `deleted_copies`, `still_present` and `errors`; `success` and
+  `gdpr_compliant` are false when a Qdrant error (other than a missing collection) occurred
+  or a copy is still readable.
+- **`memory_forget` left copies made under a new id.** A `hippocampal_consolidation`
+  `tier_transfer` or `memory_prune` copy records the memory as `original_id`; forgetting the
+  original id did not find it. Without `collection`, forget now erases those copies too
+  (response field `copies_deleted`). A Qdrant error other than a missing collection is now
+  returned in `errors` with `success: false`; before, it was swallowed.
+- **The dashboard Delete (`DELETE /api/memories/{id}`) deleted the `claude_memories` copy
+  only** and answered 200 while hot, warm and cold copies stayed. It now erases the same
+  set as `memory_forget` (every memory collection plus `original_id` copies), answers 500
+  with `errors` / `still_present` when the erasure is incomplete, and 404 for an id held
+  nowhere (it answered 200 for an unknown id). The confirm dialog says every copy goes.
+- **`hippocampal_consolidation` `tier_transfer` moved pinned memories.** It re-created the
+  memory under a new id (or in `memories_cold`, which recall does not search) and deleted
+  the source. It now refuses a pinned memory with an error and writes nothing.
+- **A `claude-memory-gateway` store that named an existing id dropped its pin.** "Store in
+  Qdrant" replaces the whole payload, so `pinned` was lost and `memory_organize` prune could
+  then delete the memory. "Prepare Store Request" now reads the existing point's
+  `pinned`/`pinned_at` and the store keeps them (published and draft copies); a failed read
+  stops the run, so nothing is written. The overwrite itself is unchanged: the content and
+  other fields are replaced. Tested by running the Code node and the body expression in
+  node:vm, not in a live n8n.
+
+### Tests
+- New repo tests hold guards that only scratch probes covered: the draft "Tier Transfer"
+  delete re-checks `pinned` at delete time, the `hippocampal_consolidation` cycle skips a
+  warm-to-long-term move when the long-term read fails, recall auto-promote keeps the pin on
+  the hot copy, and exact dedup never deletes a pinned duplicate.
+
+### Documentation
+- `pin_memory`, `memory_forget`, `data_sovereignty` and `hippocampal_consolidation`
+  descriptions, `docs/HOW-TO-USE.md`, `media/system-overview.md`, `MCP-TOOLS.md`,
+  `docs/OVERVIEW.md` and `docs/operations.md` state the erasure scope and the
+  `tier_transfer` and gateway behaviour. `docs/OVERVIEW.md`: stigmergy decay also deletes
+  trails below strength 0.1. Owner-history wording removed from `MCP-TOOLS.md` and a test
+  header.
+
+### Not covered
+- Neither erasure deletes rows in the Postgres cold tier (`memory.memories_cold`, filled
+  only by the manual stage-11 migration), Memgraph nodes/edges or `memory_links` entries.
+
+## 1.1.7 — 2026-11-05 dev-dependency security update
+
+### Security
+- **vitest 4.1.11 → 4.1.12** (dev-only, `packages/mcp-server/package-lock.json`; the
+  `^4.1.11` range in `package.json` is unchanged). `@vitest/mocker` 4.1.11 carried
+  GHSA-qxg6-89mg-rqv8 (code injection via unauthenticated manual mock registration) and
+  GHSA-xp26-3454-mjgp (Windows backslash traversal of the redirect allowlist), both
+  moderate, both fixed in 4.1.12 (published 2026-10-15). The re-lock also moved the dev-only
+  `vite` 8.3.4 → 8.3.5, `rolldown` (and its platform bindings) 1.2.13 → 1.2.15, `postcss`
+  8.5.29 → 8.5.31 and `@oxc-project/types` 0.153.0 → 0.155.0, within their existing ranges.
+  Every version taken was published at least 14 days before this entry. No runtime
+  dependency changed: `npm audit --omit=dev` was and is 0; the full `npm audit` goes from
+  2 moderate to 0.
+
+## 1.1.6 — 2026-11-04 a pin covers every copy of a memory
+
+### Fixed
+- **`pin_memory` pinned only one copy, so the original could still be deleted.** Memories
+  are routinely copied under the same id into other tier collections (recall auto-promote
+  to hot, the scheduled active-pruning copy to `memories_cold`, the hippocampal copy to
+  `memories_warm`/`memories_cold`). Without `tier`, `pin_memory` pinned the first copy it
+  found (hot, warm and cold are scanned before long-term), the `claude_memories` original
+  stayed unpinned, and `memory_organize` prune (and every other automatic delete, each of
+  which tests the point it deletes) could delete it. `pin_memory` now sets or clears the
+  flag on every copy in all five tier collections, `tier` or not; `tier` now only requires
+  that tier to hold the id. All copies are looked up before anything is written: a tier
+  collection that does not exist is skipped, any other lookup failure is an error and
+  nothing is pinned. The response adds `collections`. Copies made after the pin carry it
+  (every copy path spreads the source payload).
+- **`memory-tier-transfer` wiped pins when it wrote a warm copy back.** "Store Long-Term"
+  replaces the whole `claude_memories` payload under the same id with the warm snapshot,
+  which can predate a pin, so a correctly pinned original lost `pinned` and could then be
+  deleted. The write now keeps `pinned`/`pinned_at` from the long-term copy (published
+  "Build Long-Term Point" and the draft "Tier Transfer" node). The `hippocampal_consolidation`
+  tool's warm-to-long-term move does the same, and skips the move if it cannot read the
+  long-term copy.
+- **`memory-tier-transfer` cold-tier expiry deleted pinned memories.** The published "Find
+  Expired" had no pinned test. It now skips a `memories_cold` point that is pinned, or whose
+  id is pinned in `claude_memories`, `memories_hot`, `memories_warm` or `short_term_memory`
+  (a failed lookup stops the run, so nothing is deleted), and "Delete Expired" deletes with
+  `must_not pinned`, so a pin set after the scroll holds. The draft "Tier Transfer" node
+  does the same.
+- `memory_promote` was already keeping `pinned` on the promoted copy (new id) when it
+  deletes the source; a test now holds it.
+
+### Upgrade note
+- Pins set before 1.1.6 may be on one copy only. Run `pin_memory` again for each memory you
+  pinned (to list them, scroll each tier collection with the filter `pinned = true`).
+
+### Documentation
+- `pin_memory` description: the flag goes on every copy; no automatic path deletes a pinned
+  memory; `memory_forget` and `data_sovereignty` cascading erasure are the explicit deletes
+  that do (until 1.1.8 cascading erasure deleted only the `claude_memories` copy and neither
+  deleted copies under another id; see 1.1.8); `memory_promote` moves the pin. The `pinned` argument no longer mentions
+  "consolidation drainage". `memory_forget` description and MCP-TOOLS.md: it deletes pinned
+  memories too.
+- `docs/operations.md`: the hippocampal row said it copies short-term memories to long-term.
+  It reads `claude_memories`, copies to `memories_warm` or `memories_cold` and relabels the
+  original (same fix in `docs/OVERVIEW.md` and `media/system-overview.md`). The tier-transfer
+  row states the write-back and the pinned rule.
+- `packages/mcp-server/README.md`: "Pruned memories move to `memories_cold`" now names
+  `memory_prune`; scheduled active pruning only copies.
+- `docs/OVERVIEW.md`: "scheduled consolidation that keeps the active set small" and "Small
+  active pool" replaced with what the scheduled jobs do (dedup, compaction and the TTL sweep
+  delete; consolidation and active pruning copy). Pin lists in `docs/HOW-TO-USE.md` and
+  `media/system-overview.md` rewritten; the 1.1.5 lines saying cold-tier expiry deletes
+  pinned copies no longer hold.
+
+## 1.1.5 — 2026-11-04 docs: active pruning copies, it does not prune
+
+### Documentation
+- **The docs said the scheduled `memory-active-pruning` workflow prunes memories and skips
+  pinned ones. It does neither.** The published version copies each candidate (superseded,
+  confidence < 0.2, or > 180 days with 0 recalls), pinned ones included, to `memories_cold`
+  with a 90-day `retention_expires`, and deletes nothing: the original stays in its tier
+  and stays recallable. Cold-tier expiry in `memory-tier-transfer` then deletes those
+  `memories_cold` copies after 90 days, pinned or not. No pinned original is lost.
+  `docs/operations.md` (active pruning, tier transfer), `docs/HOW-TO-USE.md`,
+  `docs/OVERVIEW.md`, `README.md` and `media/system-overview.md` now say this, and the
+  lists of paths that skip pinned memories no longer name active pruning or cold-tier
+  expiry (hippocampal consolidation is narrowed to the `hippocampal_consolidation` tool).
+- `docs/ADMINISTRATOR.md` disk-full runbook: active pruning frees no space. It now names
+  what does: `memory_forget`, `memory_organize` `operation: "prune"` with `dry_run: false`,
+  the TTL sweep, and `memory_prune` once cold-tier expiry deletes its copy.
+- `docs/HOW-TO-USE.md`, `media/system-overview.md` and `packages/mcp-server/docs/MCP-TOOLS.md`
+  (`memory_recall`): recall deduplicates by content before expiry, so a pinned expired
+  memory can be hidden from a recall, not deleted, when an unpinned expired memory with the
+  same content ranks above it.
+
+## 1.1.4 — 2026-11-04 recall expiry keeps pinned memories
+
+### Fixed
+- **`memory_recall` deleted pinned memories past `expires_at`.** Recall dropped every
+  expired result, deleted it from its tier (the Postgres COLD row or the Qdrant point) and
+  wrote an `expire` audit entry, pinned or not. Sensitive memories get a 90-day
+  `expires_at` and `pin_memory` does not clear it, so a pinned sensitive memory was lost
+  on the first recall after 90 days. A pinned memory is now never expired: recall returns
+  it and neither deletes it nor audits it as expired. Unpinned expired memories are still
+  dropped, deleted and audited.
+
+### Documentation
+- `docs/HOW-TO-USE.md` and `media/system-overview.md`: the list of paths that skip pinned
+  memories includes `memory_recall` expiry. `packages/mcp-server/docs/MCP-TOOLS.md`
+  (`memory_recall`): expired results are deleted and audited; pinned ones are returned.
+
+## 1.1.3 — 2026-11-04 merge keeps pinned memories
+
+### Fixed
+- **`memory_organize` `operation: "cluster"`, `action: "merge"` merged and deleted pinned
+  memories.** It folded every cluster member into one new memory and deleted them all,
+  pinned or not. Pinned members are now left out of the merged content, the merged
+  memory's `source_ids` and the delete. When fewer than 2 unpinned members remain, nothing
+  is written or deleted (`memories_merged: 0`). The response carries `pinned_skipped`.
+
+### Documentation
+- `docs/HOW-TO-USE.md`: the list of paths that skip pinned memories includes
+  `memory_organize` merge.
+
+## 1.1.2 — 2026-11-04 re-verify fix round
+
+### Security
+- **A whitespace-only `SESSION_SECRET` no longer signs dashboard cookies.** A quoted run of
+  32+ spaces or tabs passed the length check and became the signing key, so a cookie forged
+  with that whitespace key was accepted. Whitespace-only now counts as empty (random
+  per-process key), and the 32-character minimum is measured without surrounding
+  whitespace. `init/ensure-session-secret.sh` treats `SESSION_SECRET=   `,
+  `SESSION_SECRET=""` and a quoted run of whitespace as empty and generates a value,
+  instead of reporting "already set".
+
+### Fixed
+- **The 6-hourly compaction workflow deleted pinned memories.**
+  `memory-compaction-workflow` (imported active, schedule every 6 h) took the oldest half of
+  each type, pinned or not, summarised it and deleted the originals. "Identify Clusters" now
+  skips pinned memories, and "Archive Originals" deletes through a Qdrant filter that
+  excludes any point pinned at delete time.
+- **`memory_organize` `operation: "prune"` with `dry_run: false` deleted pinned memories.**
+  It now leaves them out of both the dry-run list and the delete.
+
+### Documentation
+- `docs/operations.md` and `docs/OVERVIEW.md` listed compaction, hierarchical abstraction,
+  benchmark regression, compliance report and skill discovery as on-demand / not scheduled.
+  All five are scheduled (every 6 h; Sun 04:00; Mon 07:00; the 1st of the month 09:00;
+  Sun 06:00), and the docs now say so. Only the gateway and the visual formatter are
+  webhook-only.
+- `docs/HOW-TO-USE.md`: the list of paths that skip pinned memories includes compaction and
+  `memory_organize` prune.
+- `media/system-overview.md`: historical banner added; the workflow count (33, not 34), the
+  cold-tier fallback (nothing writes the Postgres cold tier; `memories_cold` is not
+  searched), the `pin_memory` scope and the Postgres image (`pgvector/pgvector:pg16`) are
+  corrected. The deck and video are not regenerated.
+
+## 1.1.1 — 2026-11-04 release-audit fix round
+
+### Security
+- **Dashboard login bypass closed.** `docker-compose.yml` passed `SESSION_SECRET: ${SESSION_SECRET:-}`
+  and `.env.example` ships it empty; `os.environ.get("SESSION_SECRET", default)` returns `""`
+  for a set-but-empty variable, so session cookies were signed with an empty key and anyone
+  could mint an `admin` session. The dashboard now uses a random per-process secret when
+  the variable is unset or empty, refuses to start when it is shorter than 32 characters,
+  and only accepts a session for `DASHBOARD_USER`. Compose now requires the variable
+  (`${SESSION_SECRET:?...}`) and `install.sh` writes a random one through the new
+  `init/ensure-session-secret.sh`.
+
+### Fixed
+- **Governance workflows authenticated with the wrong key.** Ten nodes in eight workflows
+  sent `QDRANT_API_KEY` to the governance bridge, which accepts only `GOVERNANCE_API_KEY`,
+  so every run got `401`. They now send `$env.GOVERNANCE_API_KEY`, and compose passes it to n8n.
+- **Bring-your-own Ollama works.** `OLLAMA_URL` is overridable in compose for the MCP
+  server, the dashboard and n8n, and the workflows read `$env.OLLAMA_URL` (62 sites) and
+  embed with `$env.EMBED_MODEL` (60 sites) instead of hardcoding them.
+- **`pin_memory` is honoured.** Active pruning, hippocampal consolidation, cold-tier expiry,
+  the TTL sweep and `memory_prune` skip pinned memories.
+- **`memory_prune` no longer loses a memory** whose vector could not be stored in
+  `memories_cold`: it refuses instead of deleting the original.
+- **Dashboard pages rendered `500` in a fresh image.** Starlette 1.x (what `fastapi` resolves
+  to) removed `TemplateResponse(name, context)`; the calls now pass the request first. The
+  dashboard also finds its templates and `config.yaml` relative to `main.py`, so the
+  documented manual install starts outside the container, and it gets the stack's Postgres
+  credentials from compose.
+- **DRM canary wiring.** It recalls through `mcp-server:5681/tools/call` with the governance
+  key, parses the MCP tool result, writes to the `memory` database, and follows the stack
+  timezone. Its Postgres node still needs one n8n credential (now documented).
+- **`init/backup-qdrant.sh`** snapshots every collection the server lists (it covered one
+  real collection) and exits non-zero when one fails.
+- **`init/init-governance.sh`** writes the Ed25519 keys to `packages/mcp-server/keys`, where
+  the server reads them.
+- **The MCP server exits when its stdio client closes stdin** (pipe EOF), instead of living
+  on and holding `:5681`. With stdin on `/dev/null` (the compose service) it keeps running.
+- **serverInfo** reports `bulletproof-memory` and the package version (was `claude-memory`
+  2.0.0; the startup log said v6.0).
+- **self-test** no longer falls back to `QDRANT_API_KEY` for the governance key; N3 checks
+  the compose n8n container's `GENERIC_TIMEZONE` against `TZ` (default UTC).
+
+### Changed
+- `engines.node` is `>=20.0.0`, matching the documented Node.js 20+.
+- Removed the estate-specific `launchd` self-test category and
+  `packages/mcp-server/docs/DEPLOYMENT.md` (it described one operator's daemon deployment;
+  the Install and Administrator guides cover this stack).
+
+### Documentation
+- `docs/MCP-TOOLS.md` signatures for 13 tools regenerated from the advertised input
+  schemas; the non-existent `memory_recall_trace_cleanup` is gone. A test now compares every
+  documented signature with `tools/list`.
+- Docs now state what exists: recall searches the Postgres cold tier in parallel and
+  nothing writes it (pruned memories go to the Qdrant `memories_cold` collection, which
+  recall does not search); `STAGE_11_DUAL_WRITE` has no effect; the Decisions page reads a
+  table nothing creates; the `graph_*` tools need a host with Docker access; `ollama`
+  polarity mode falls back to regex in the stack; recall traces are never pruned
+  automatically; the server does not load `.env`; images are unpinned; the proof engine's
+  hourly Rekor publication; dashboard login needs a `pbkdf2_sha256` hash.
+- Removed personal paths, launchd labels, an owner timezone, owner-local model tags and an
+  estate container name from code defaults, comments, tests and docs.
+
+## 1.1.0 — 2026-10-29 dogfood port
+
+This release brings the repository up to the MCP server, data layer and workflows that
+run in production today.
+
+### Added
+- **Postgres schema ships with the repo** (`packages/mcp-server/db/init/`): extensions
+  (`pg_trgm`, `vector`, `pgcrypto`, `btree_gin`), the `audit`, `memory` and `operational`
+  schemas, 19 tables (cold tier, episodes, session transcripts, migration tracker, DRM
+  canary results, recall traces, 12 operational tables) and `audit.prune_recall_traces()`.
+  A fresh `docker compose up` creates it automatically; `db/apply-schema.sh` applies it to
+  an existing database (idempotent). CI applies it twice against `pgvector/pgvector:pg16`.
+- **Memory polarity** (`constraint` / `directive` / `preference`) with store-time labelling,
+  recall boosting of eligible constraints, a backfill / sweep / propagate CLI
+  (`npm run polarity:*`) and `scripts/polarity/memory-polarity-sweep.sh` for any scheduler.
+- **Provenance and use-policy gate** (`provenance_status`, `can_use_as_instruction`,
+  `can_use_as_evidence`, `requires_user_confirmation`) enforced on `memory_store`.
+- **Verification metadata on `memory_store`**: optional `verification_test` (string, max
+  2000 characters: how to check or falsify the claim) and `unverified` (boolean). Both are
+  stored in the memory's payload next to `last_verified_date` and returned in the recall
+  result's `payload`. Omitted keys are not written. Before 1.1.0 these keys were silently
+  dropped.
+- **Replica table is configuration** (`BULLETPROOF_MEMORY_REPLICAS`): polarity propagation
+  targets (ssh alias, tunnel ports, key file and key variable per replica) come from a JSON
+  file you point the variable at; see `packages/mcp-server/replicas.example.json` and
+  `packages/mcp-server/docs/CONFIGURATION.md`. Unset means no replicas. The file is validated as a whole
+  (names, aliases, ports, key paths, ownership and mode) and a bad file disables the
+  replica modes with the reason.
+- **Recall reranking** through an optional cross-encoder `/rerank` service (fail-open).
+- **Degradation reporting**: recall reports which tiers answered, were unconfigured or
+  unavailable, with closed-set reasons that never leak driver text.
+- **A2A delegate transport** for the `a2a_protocol` tools (`A2A_GATEWAY_URL`).
+- The TypeScript data migrations under `packages/mcp-server/scripts/migrations/`
+  (stages 8–20, recall traces) and their integration tests.
+- `packages/mcp-server/docs/CONFIGURATION.md` listing every variable; `.env.example`
+  entries for the new settings.
+- npm publishing workflow (`.github/workflows/publish.yml`) for
+  `@bulletproofsoftware/memory-mcp`, gated by a protected `npm-publish` environment.
+
+### Changed
+- **npm package renamed** to `@bulletproofsoftware/memory-mcp` (the unscoped
+  `claude-memory-mcp` name belongs to an unrelated package). The command is still
+  `bulletproof-memory`.
+- Compose `postgres` image is now `pgvector/pgvector:pg16` (was `postgres:16-alpine`,
+  which lacks the `vector` extension the schema creates).
+- **No cloud LLM API anywhere.** The two workflows that called the Anthropic API are gone:
+  `memory-daily-conflict-resolver-130am` now calls the local Ollama (`/api/chat`, model
+  `MEMORY_LLM_MODEL`, default `llama3.2:3b`) and `session-transcript-extraction-every-4h`
+  is removed (see "Not yet included"). The install docs no longer ask for an Anthropic key,
+  and the workflows need no n8n credentials (they read `QDRANT_API_KEY` from the
+  container environment).
+- Workflows refreshed from production (33 files). `workflows/import-workflows.sh` now
+  imports each workflow's published version via `workflows/prepare-import.mjs`.
+- Default ports are the upstream defaults: Qdrant `6333` (was `6334`) and Postgres `5432`.
+- The MCP server's governance HTTP bridge listens on `0.0.0.0` inside the compose network
+  and is published on host loopback only.
+- The Ollama service also pulls `MEMORY_LLM_MODEL`; the embedding model is configurable via
+  `EMBED_MODEL` in the server as well as the stack.
+- Dependencies follow the production lockfile (MCP SDK 1.32.1, vitest 4.1,
+  `@hono/node-server` override kept at `^2.0.5`) plus security upgrades: **zod 4.6.7**
+  (zod 3.x carries a HIGH advisory; all `z.record()` calls now name their key type) and
+  in-range fixes for body-parser, fast-uri, ip-address and qs. `npm audit --omit=dev`
+  reports 0 vulnerabilities. Images build with `npm ci`, upgrade OS packages at build
+  time, and drop npm (MCP image) and pip/setuptools/wheel (dashboard image) from the
+  runtime layer. Remaining base-OS HIGH findings with no upstream fix are listed in
+  `docs/SECURITY-ACCEPTED-RISK.md`.
+- **Behaviour change: tool input is strict. Clients that send extra keys now get an
+  error.** Every MCP tool with inputs (73 of 74; `session_recalled` takes none) now
+  rejects unknown argument keys instead of silently dropping them. The call returns an
+  MCP tool error (`isError: true`, text `MCP error -32602: Input validation error:
+  Invalid arguments for tool <name>: Unrecognized key: "<key>"`) and the tool does not
+  run, so nothing is stored. The advertised input schemas say
+  `additionalProperties: false` again, as they did under zod 3 (zod 4's converter had
+  dropped the flag; under zod 3 the flag was advertised but unknown keys were stripped).
+  **Migration:** remove any argument that is not in the tool's advertised schema, for
+  example a hook or prompt that adds its own metadata fields to `memory_store`
+  (`verification_test` and `unverified` are now real fields; see Added). The
+  governance HTTP bridge (`POST /tools/call`, used by the n8n sweeps) is unchanged and
+  still drops unknown keys.
+
+### Point ids
+- Scratch-pad (`working_memory`) and memory-link (`memory_links`) point ids are derived
+  with the md5-based `keyToUUID`, as in production. **Production ids are
+  unchanged.** The repository's 1.0.0 source briefly switched this derivation to sha256
+  (never published to npm or tagged); this release returns to md5 rather than re-keying
+  production data. See Migration step 4 if you ran 1.0.0 from source.
+
+### Kept from 1.0.x
+- Dashboard (unchanged in this release), its salted pbkdf2 password hash and error hygiene.
+
+### Migration (from 1.0.x)
+1. **Postgres image and schema.** Your existing `postgres_data` volume was created by
+   `postgres:16-alpine`. Switching to the Debian-based `pgvector/pgvector:pg16` image
+   reuses the volume, but text indexes built under the Alpine (musl) collation may need a
+   `REINDEX DATABASE memory;` afterwards; back up first (`pg_dump`). Then run
+   `bash packages/mcp-server/db/apply-schema.sh --compose` once — the init scripts only run
+   on an empty volume. Alternatively start from a fresh volume.
+2. **Qdrant port.** If you relied on the old host port, set `QDRANT_PORT=6334` in `.env`
+   (and `QDRANT_URL` for anything outside the stack).
+3. **Workflows.** Re-run `bash workflows/import-workflows.sh`. Workflow ids are unchanged,
+   so the import updates in place. Delete the `session-transcript-extraction-every-4h`
+   workflow and any Anthropic credential in n8n; neither is used any more.
+4. **One-time id note for installs built from the 1.0.0 source.** 1.0.0 derived
+   scratch-pad and link ids with sha256; 1.1.0 uses md5 (the production derivation).
+   - `working_memory` scratch-pad points expire on their TTL (default 60 minutes), so
+     nothing needs doing: old points age out and new writes use the new ids.
+   - `memory_links` points created under 1.0.0 keep their old ids. Re-creating the same
+     link adds a second point, and `link_id`s returned by 1.0.0 stay valid only for those
+     old points. If you created links on 1.0.0 and want them under the new ids, re-key them
+     once: for each point in `memory_links`, compute the new id from
+     `link_<source_id>_<target_id>` (payload fields), upsert the point (same vector and
+     payload) under that id, then delete the old id. Back up the collection first.
+     Deployments that never ran the 1.0.0 source are unaffected.
+5. **npm users.** Install `@bulletproofsoftware/memory-mcp` instead of a path to `dist/`
+   if you prefer; the binary name `bulletproof-memory` is unchanged.
+6. **Replica propagation.** If you ran `--propagate` or the hourly sweep against replicas
+   under 1.0.x source, write your replica table to a JSON file (same names, aliases,
+   ports, key files and key variables you used) and set `BULLETPROOF_MEMORY_REPLICAS` to
+   its path, in the sweep wrapper's `BPM_ENV_FILE` too. Keeping the same replica names
+   keeps your filter-probe records and run ids valid. The replica names are part of the
+   approved sweep config, so re-run `--sweep --dry-run` and `--approve-sweep`.
+7. New optional settings default to off (`STAGE_*_DUAL_WRITE=false`,
+   `RERANK_ENABLED=false` in the stack, `CLAUDE_MEMORY_POLARITY_MODE=regex` in the stack).
+
+### Not yet included
+- **Claude Code hook layer and plugin.** Session capture/recall hooks, the memory plugin
+  (commands, pre-store hook, consolidation cron) and the governance memory gates are being
+  consolidated upstream and will ship as their own package in a later release. The two
+  recall hooks under `integrations/claude-code/` are unchanged from 1.0.0.
+- **Transcript lifecycle / session-concept pipeline** (`scripts/lifecycle/`) and the
+  schema changes it needs (migrations stage 14–20 ship as TypeScript migrations but are
+  not part of the bootstrap SQL).
+- **Reranker service.** The server can use one (`RERANK_URL`); the service itself is not
+  packaged yet.
+- Image digests are not pinned yet (`qdrant`, `ollama`, `n8n`, `memgraph` use `:latest`).
+
+## 1.0.0 — 2026-07-24
+
+Initial public release.

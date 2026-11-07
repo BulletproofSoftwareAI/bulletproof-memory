@@ -1,0 +1,801 @@
+{
+  "id": "83133630bf2dfdd0",
+  "_export_metadata": {
+    "exported_at": "2026-06-17T14:47:33Z",
+    "note": "Exported from a running n8n instance; host endpoints rewritten to compose service names",
+    "source_id": "memory-compaction-wf"
+  },
+  "active": true,
+  "activeVersion": {
+    "authors": "bulletproof-memory",
+    "autosaved": false,
+    "connections": {
+      "Archive Originals": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Log Result",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Check Compaction Threshold": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Needs Compaction?",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Create Summary": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Embed Summary",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Embed Summary": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Prepare Summary Storage",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Every 6 Hours": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Get All Memories",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Get All Memories": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Check Compaction Threshold",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Identify Clusters": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Create Summary",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Needs Compaction?": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Identify Clusters",
+              "type": "main"
+            }
+          ],
+          [
+            {
+              "index": 0,
+              "node": "No Compaction Needed",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Prepare Summary Storage": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Store Summary",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store Summary": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Archive Originals",
+              "type": "main"
+            }
+          ]
+        ]
+      }
+    },
+    "createdAt": "2026-03-21T13:13:54.245Z",
+    "description": null,
+    "name": null,
+    "nodes": [
+      {
+        "id": "schedule-trigger",
+        "name": "Every 6 Hours",
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "hours",
+                "hoursInterval": 6
+              }
+            ]
+          }
+        },
+        "position": [
+          250,
+          300
+        ],
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2
+      },
+      {
+        "id": "get-all-memories",
+        "name": "Get All Memories",
+        "parameters": {
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "jsonBody": "{\"limit\": 1000, \"with_payload\": true, \"with_vector\": false}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "url": "http://qdrant:6333/collections/claude_memories/points/scroll"
+        },
+        "position": [
+          450,
+          300
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "check-threshold",
+        "name": "Check Compaction Threshold",
+        "parameters": {
+          "jsCode": "// Check if compaction is needed\nconst memories = $input.first().json.result?.points || [];\nconst threshold = 50;\n\n// Group by project\nconst byProject = {};\nfor (const mem of memories) {\n  const project = mem.payload?.project || 'global';\n  if (!byProject[project]) byProject[project] = [];\n  byProject[project].push(mem);\n}\n\n// Find projects exceeding threshold\nconst needsCompaction = [];\nfor (const [project, mems] of Object.entries(byProject)) {\n  if (mems.length > threshold) {\n    needsCompaction.push({\n      project,\n      count: mems.length,\n      memories: mems\n    });\n  }\n}\n\nreturn {\n  needsCompaction: needsCompaction.length > 0,\n  projects: needsCompaction,\n  totalMemories: memories.length,\n  threshold\n};"
+        },
+        "position": [
+          650,
+          300
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "if-needs-compaction",
+        "name": "Needs Compaction?",
+        "parameters": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "needs-compaction",
+                "leftValue": "={{ $json.needsCompaction }}",
+                "operator": {
+                  "operation": "equals",
+                  "type": "boolean"
+                },
+                "rightValue": true
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict"
+            }
+          },
+          "options": {}
+        },
+        "position": [
+          850,
+          300
+        ],
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2
+      },
+      {
+        "id": "identify-clusters",
+        "name": "Identify Clusters",
+        "parameters": {
+          "jsCode": "// For each project needing compaction, identify clusters\nconst projects = $input.first().json.projects || [];\nconst clustersToProcess = [];\n\nfor (const proj of projects) {\n  // Group memories by type. pin_memory: pinned memories persist until unpinned,\n  // so they are never compacted (summarised and deleted).\n  const byType = {};\n  for (const mem of proj.memories) {\n    if (mem.payload?.pinned === true) continue;\n    const type = mem.payload?.type || 'unknown';\n    if (!byType[type]) byType[type] = [];\n    byType[type].push(mem);\n  }\n  \n  // Find types with many similar memories\n  for (const [type, mems] of Object.entries(byType)) {\n    if (mems.length >= 5) {\n      // Get oldest memories for compaction\n      const sorted = mems.sort((a, b) => \n        new Date(a.payload?.created_at) - new Date(b.payload?.created_at)\n      );\n      \n      // Take oldest 50% for compaction\n      const toCompact = sorted.slice(0, Math.floor(sorted.length / 2));\n      \n      if (toCompact.length >= 3) {\n        clustersToProcess.push({\n          project: proj.project,\n          type,\n          memories: toCompact,\n          count: toCompact.length\n        });\n      }\n    }\n  }\n}\n\nreturn clustersToProcess;"
+        },
+        "position": [
+          1050,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "create-summary",
+        "name": "Create Summary",
+        "parameters": {
+          "jsCode": "// Create summary for each cluster\nconst cluster = $input.first().json;\n\n// Combine memory contents\nconst contents = cluster.memories\n  .map(m => m.payload?.content)\n  .filter(Boolean);\n\n// Create summary (in production, use LLM for better summarization)\nconst summary = `[COMPACTED: ${cluster.count} ${cluster.type} memories from ${cluster.project}]\\n\\n` +\n  contents.map((c, i) => `${i+1}. ${c.substring(0, 200)}...`).join('\\n\\n');\n\n// memory-polarity spec 5.2 row 7 (REQ-POL-009, C-POL-3, REQ-POL-018).\n// Inline copies of src/provenance.ts deriveProvenance (A-5, spec 13.1 copy 4) and\n// src/polarity.ts mostRestrictive / leastTrusted / derivedGovFields (spec 2.2.10).\n// This node is concat mode: the summary takes the most restrictive polarity and\n// ALWAYS the least-trusted provenance (finding 7), and inherits\n// gov_approval_status only as the literal \"pending_review\".\n// Parity: tests/polarity-n8n.test.ts runs this code in vm over\n// tests/fixtures/polarity-boost.json and tests/fixtures/provenance-derivation.json.\n// If you change the regex, change every copy listed in src/provenance.ts.\n// Both node copies in this file (activeVersion.nodes and nodes) must stay identical.\nconst POLARITY_RANK = { constraint: 3, directive: 2, preference: 1 };\nconst PROVENANCE_RANK = { generated: 0, inferred: 0, observed: 1, imported: 2, user_confirmed: 3 };\nconst hasOwn = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);\nconst asPayload = (p) => (p !== null && typeof p === 'object' && !Array.isArray(p)) ? p : {};\n\nfunction deriveProvenance(src) {\n  if (!src) return 'observed';\n  const s = src.toLowerCase();\n  if (/auto|analyz|extract|summari|generat|digest|consolidat/.test(s)) return 'generated';\n  if (s === 'user') return 'user_confirmed';\n  if (s === 'import' || s === 'imported') return 'imported';\n  return 'observed';\n}\n\nfunction mostRestrictive(values) {\n  let best;\n  let bestRank = 0;\n  for (const v of values) {\n    if (!hasOwn(POLARITY_RANK, v)) continue;\n    if (POLARITY_RANK[v] > bestRank) { best = v; bestRank = POLARITY_RANK[v]; }\n  }\n  return best;\n}\n\nfunction effectiveProvenance(payload) {\n  const p = asPayload(payload);\n  const ps = p.provenance_status;\n  if (ps === undefined || ps === null) return deriveProvenance(typeof p.source === 'string' ? p.source : null);\n  return hasOwn(PROVENANCE_RANK, ps) ? ps : 'generated';\n}\n\nfunction leastTrusted(sources) {\n  if (!Array.isArray(sources) || sources.length === 0) return 'generated';\n  let worst;\n  let worstRank = Infinity;\n  let anyGenerated = false;\n  for (const s of sources) {\n    const prov = effectiveProvenance(s);\n    if (prov === 'generated') anyGenerated = true;\n    if (PROVENANCE_RANK[prov] < worstRank) { worst = prov; worstRank = PROVENANCE_RANK[prov]; }\n  }\n  if (worstRank === 0) return anyGenerated ? 'generated' : 'inferred';\n  return worst;\n}\n\nfunction derivedGovFields(sources) {\n  return sources.some(s => asPayload(s).gov_approval_status === 'pending_review')\n    ? { gov_approval_status: 'pending_review' }\n    : {};\n}\n\n// Adversarial review H2: a source that needs confirmation keeps the summary\n// boost-ineligible (src/polarity.ts derivedConfirmationFields).\nfunction derivedConfirmationFields(sources) {\n  return sources.some(s => asPayload(s).requires_user_confirmation === true)\n    ? { requires_user_confirmation: true }\n    : {};\n}\n\nconst sourcePayloads = cluster.memories.map(m => asPayload(m && m.payload));\nconst polarity = mostRestrictive(sourcePayloads.map(p => p.polarity));\n\nreturn {\n  project: cluster.project,\n  type: cluster.type,\n  summary,\n  originalIds: cluster.memories.map(m => m.id),\n  originalCount: cluster.count,\n  ...(polarity ? { polarity } : {}),\n  provenance_status: leastTrusted(sourcePayloads),\n  ...derivedGovFields(sourcePayloads),\n  ...derivedConfirmationFields(sourcePayloads)\n};"
+        },
+        "position": [
+          1250,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "embed-summary",
+        "name": "Embed Summary",
+        "parameters": {
+          "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.summary }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "specifyBody": "json",
+          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+        },
+        "position": [
+          1450,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "prepare-summary-store",
+        "name": "Prepare Summary Storage",
+        "parameters": {
+          "jsCode": "const summaryData = $('Create Summary').first().json;\nconst embedding = $input.first().json.embedding;\n\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nreturn {\n  pointId: generateUUID(),\n  embedding,\n  summary: summaryData.summary,\n  project: summaryData.project,\n  type: summaryData.type,\n  originalIds: summaryData.originalIds,\n  originalCount: summaryData.originalCount,\n  // memory-polarity spec 5.2 row 7: carry the derived fields to Store Summary.\n  ...(summaryData.polarity ? { polarity: summaryData.polarity } : {}),\n  provenance_status: summaryData.provenance_status,\n  ...(summaryData.gov_approval_status === 'pending_review' ? { gov_approval_status: 'pending_review' } : {}),\n  ...(summaryData.requires_user_confirmation === true ? { requires_user_confirmation: true } : {})\n};"
+        },
+        "position": [
+          1650,
+          200
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "store-summary",
+        "name": "Store Summary",
+        "parameters": {
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: { content: $json.summary, type: $json.type, project: $json.project, created_at: new Date().toISOString(), tier: 'long_term', is_compacted: true, source_count: $json.originalCount, source_ids: $json.originalIds, ...($json.polarity ? {polarity: $json.polarity, polarity_source: 'derived'} : {}), provenance_status: $json.provenance_status, ...($json.gov_approval_status === 'pending_review' ? {gov_approval_status: 'pending_review'} : {}), ...($json.requires_user_confirmation === true ? {requires_user_confirmation: true} : {}) } }] }) }}",
+          "method": "PUT",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "url": "http://qdrant:6333/collections/claude_memories/points"
+        },
+        "position": [
+          1850,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "delete-originals",
+        "name": "Archive Originals",
+        "parameters": {
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "api-key",
+                "value": "={{ $env.QDRANT_API_KEY }}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $('Prepare Summary Storage').first().json.originalIds }], must_not: [{ key: 'pinned', match: { value: true } }] } }) }}",
+          "method": "POST",
+          "options": {},
+          "sendBody": true,
+          "sendHeaders": true,
+          "specifyBody": "json",
+          "url": "http://qdrant:6333/collections/claude_memories/points/delete"
+        },
+        "position": [
+          2050,
+          200
+        ],
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2
+      },
+      {
+        "id": "log-result",
+        "name": "Log Result",
+        "parameters": {
+          "assignments": {
+            "assignments": [
+              {
+                "id": "log",
+                "name": "message",
+                "type": "string",
+                "value": "={{ 'Compaction complete: ' + $('Prepare Summary Storage').first().json.originalCount + ' memories → 1 summary for ' + $('Prepare Summary Storage').first().json.project }}"
+              }
+            ]
+          },
+          "options": {}
+        },
+        "position": [
+          2250,
+          200
+        ],
+        "type": "n8n-nodes-base.set",
+        "typeVersion": 3.4
+      },
+      {
+        "id": "skip-compaction",
+        "name": "No Compaction Needed",
+        "parameters": {
+          "assignments": {
+            "assignments": [
+              {
+                "id": "skip",
+                "name": "message",
+                "type": "string",
+                "value": "No compaction needed"
+              }
+            ]
+          },
+          "options": {}
+        },
+        "position": [
+          1050,
+          400
+        ],
+        "type": "n8n-nodes-base.set",
+        "typeVersion": 3.4
+      }
+    ],
+    "updatedAt": "2026-03-21T13:13:54.245Z",
+    "versionId": "254fdbd2-b07c-4719-8471-0e0557214fa5",
+    "workflowId": "memory-compaction-wf",
+    "workflowPublishHistory": []
+  },
+  "activeVersionId": "254fdbd2-b07c-4719-8471-0e0557214fa5",
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Get All Memories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Memories": {
+      "main": [
+        [
+          {
+            "node": "Check Compaction Threshold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Compaction Threshold": {
+      "main": [
+        [
+          {
+            "node": "Needs Compaction?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Compaction?": {
+      "main": [
+        [
+          {
+            "node": "Identify Clusters",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Compaction Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Identify Clusters": {
+      "main": [
+        [
+          {
+            "node": "Create Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Summary": {
+      "main": [
+        [
+          {
+            "node": "Embed Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Summary": {
+      "main": [
+        [
+          {
+            "node": "Prepare Summary Storage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Summary Storage": {
+      "main": [
+        [
+          {
+            "node": "Store Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Summary": {
+      "main": [
+        [
+          {
+            "node": "Archive Originals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Archive Originals": {
+      "main": [
+        [
+          {
+            "node": "Log Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": null,
+  "isArchived": false,
+  "name": "Memory Compaction Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/claude_memories/points/scroll",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"limit\": 1000, \"with_payload\": true, \"with_vector\": false}",
+        "options": {}
+      },
+      "id": "get-all-memories",
+      "name": "Get All Memories",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        450,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if compaction is needed\nconst memories = $input.first().json.result?.points || [];\nconst threshold = 50;\n\n// Group by project\nconst byProject = {};\nfor (const mem of memories) {\n  const project = mem.payload?.project || 'global';\n  if (!byProject[project]) byProject[project] = [];\n  byProject[project].push(mem);\n}\n\n// Find projects exceeding threshold\nconst needsCompaction = [];\nfor (const [project, mems] of Object.entries(byProject)) {\n  if (mems.length > threshold) {\n    needsCompaction.push({\n      project,\n      count: mems.length,\n      memories: mems\n    });\n  }\n}\n\nreturn {\n  needsCompaction: needsCompaction.length > 0,\n  projects: needsCompaction,\n  totalMemories: memories.length,\n  threshold\n};"
+      },
+      "id": "check-threshold",
+      "name": "Check Compaction Threshold",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        650,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "needs-compaction",
+              "leftValue": "={{ $json.needsCompaction }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-needs-compaction",
+      "name": "Needs Compaction?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        850,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// For each project needing compaction, identify clusters\nconst projects = $input.first().json.projects || [];\nconst clustersToProcess = [];\n\nfor (const proj of projects) {\n  // Group memories by type. pin_memory: pinned memories persist until unpinned,\n  // so they are never compacted (summarised and deleted).\n  const byType = {};\n  for (const mem of proj.memories) {\n    if (mem.payload?.pinned === true) continue;\n    const type = mem.payload?.type || 'unknown';\n    if (!byType[type]) byType[type] = [];\n    byType[type].push(mem);\n  }\n  \n  // Find types with many similar memories\n  for (const [type, mems] of Object.entries(byType)) {\n    if (mems.length >= 5) {\n      // Get oldest memories for compaction\n      const sorted = mems.sort((a, b) => \n        new Date(a.payload?.created_at) - new Date(b.payload?.created_at)\n      );\n      \n      // Take oldest 50% for compaction\n      const toCompact = sorted.slice(0, Math.floor(sorted.length / 2));\n      \n      if (toCompact.length >= 3) {\n        clustersToProcess.push({\n          project: proj.project,\n          type,\n          memories: toCompact,\n          count: toCompact.length\n        });\n      }\n    }\n  }\n}\n\nreturn clustersToProcess;"
+      },
+      "id": "identify-clusters",
+      "name": "Identify Clusters",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1050,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Create summary for each cluster\nconst cluster = $input.first().json;\n\n// Combine memory contents\nconst contents = cluster.memories\n  .map(m => m.payload?.content)\n  .filter(Boolean);\n\n// Create summary (in production, use LLM for better summarization)\nconst summary = `[COMPACTED: ${cluster.count} ${cluster.type} memories from ${cluster.project}]\\n\\n` +\n  contents.map((c, i) => `${i+1}. ${c.substring(0, 200)}...`).join('\\n\\n');\n\n// memory-polarity spec 5.2 row 7 (REQ-POL-009, C-POL-3, REQ-POL-018).\n// Inline copies of src/provenance.ts deriveProvenance (A-5, spec 13.1 copy 4) and\n// src/polarity.ts mostRestrictive / leastTrusted / derivedGovFields (spec 2.2.10).\n// This node is concat mode: the summary takes the most restrictive polarity and\n// ALWAYS the least-trusted provenance (finding 7), and inherits\n// gov_approval_status only as the literal \"pending_review\".\n// Parity: tests/polarity-n8n.test.ts runs this code in vm over\n// tests/fixtures/polarity-boost.json and tests/fixtures/provenance-derivation.json.\n// If you change the regex, change every copy listed in src/provenance.ts.\n// Both node copies in this file (activeVersion.nodes and nodes) must stay identical.\nconst POLARITY_RANK = { constraint: 3, directive: 2, preference: 1 };\nconst PROVENANCE_RANK = { generated: 0, inferred: 0, observed: 1, imported: 2, user_confirmed: 3 };\nconst hasOwn = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);\nconst asPayload = (p) => (p !== null && typeof p === 'object' && !Array.isArray(p)) ? p : {};\n\nfunction deriveProvenance(src) {\n  if (!src) return 'observed';\n  const s = src.toLowerCase();\n  if (/auto|analyz|extract|summari|generat|digest|consolidat/.test(s)) return 'generated';\n  if (s === 'user') return 'user_confirmed';\n  if (s === 'import' || s === 'imported') return 'imported';\n  return 'observed';\n}\n\nfunction mostRestrictive(values) {\n  let best;\n  let bestRank = 0;\n  for (const v of values) {\n    if (!hasOwn(POLARITY_RANK, v)) continue;\n    if (POLARITY_RANK[v] > bestRank) { best = v; bestRank = POLARITY_RANK[v]; }\n  }\n  return best;\n}\n\nfunction effectiveProvenance(payload) {\n  const p = asPayload(payload);\n  const ps = p.provenance_status;\n  if (ps === undefined || ps === null) return deriveProvenance(typeof p.source === 'string' ? p.source : null);\n  return hasOwn(PROVENANCE_RANK, ps) ? ps : 'generated';\n}\n\nfunction leastTrusted(sources) {\n  if (!Array.isArray(sources) || sources.length === 0) return 'generated';\n  let worst;\n  let worstRank = Infinity;\n  let anyGenerated = false;\n  for (const s of sources) {\n    const prov = effectiveProvenance(s);\n    if (prov === 'generated') anyGenerated = true;\n    if (PROVENANCE_RANK[prov] < worstRank) { worst = prov; worstRank = PROVENANCE_RANK[prov]; }\n  }\n  if (worstRank === 0) return anyGenerated ? 'generated' : 'inferred';\n  return worst;\n}\n\nfunction derivedGovFields(sources) {\n  return sources.some(s => asPayload(s).gov_approval_status === 'pending_review')\n    ? { gov_approval_status: 'pending_review' }\n    : {};\n}\n\n// Adversarial review H2: a source that needs confirmation keeps the summary\n// boost-ineligible (src/polarity.ts derivedConfirmationFields).\nfunction derivedConfirmationFields(sources) {\n  return sources.some(s => asPayload(s).requires_user_confirmation === true)\n    ? { requires_user_confirmation: true }\n    : {};\n}\n\nconst sourcePayloads = cluster.memories.map(m => asPayload(m && m.payload));\nconst polarity = mostRestrictive(sourcePayloads.map(p => p.polarity));\n\nreturn {\n  project: cluster.project,\n  type: cluster.type,\n  summary,\n  originalIds: cluster.memories.map(m => m.id),\n  originalCount: cluster.count,\n  ...(polarity ? { polarity } : {}),\n  provenance_status: leastTrusted(sourcePayloads),\n  ...derivedGovFields(sourcePayloads),\n  ...derivedConfirmationFields(sourcePayloads)\n};"
+      },
+      "id": "create-summary",
+      "name": "Create Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1250,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: ($json.summary || '').slice(0, 6000) }) }}",
+        "options": {}
+      },
+      "id": "embed-summary",
+      "name": "Embed Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1450,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const summaryData = $('Create Summary').first().json;\nconst embedding = $input.first().json.embedding;\n\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nreturn {\n  pointId: generateUUID(),\n  embedding,\n  summary: summaryData.summary,\n  project: summaryData.project,\n  type: summaryData.type,\n  originalIds: summaryData.originalIds,\n  originalCount: summaryData.originalCount,\n  // memory-polarity spec 5.2 row 7: carry the derived fields to Store Summary.\n  ...(summaryData.polarity ? { polarity: summaryData.polarity } : {}),\n  provenance_status: summaryData.provenance_status,\n  ...(summaryData.gov_approval_status === 'pending_review' ? { gov_approval_status: 'pending_review' } : {}),\n  ...(summaryData.requires_user_confirmation === true ? { requires_user_confirmation: true } : {})\n};"
+      },
+      "id": "prepare-summary-store",
+      "name": "Prepare Summary Storage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1650,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://qdrant:6333/collections/claude_memories/points",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: { content: $json.summary, type: $json.type, project: $json.project, created_at: new Date().toISOString(), tier: 'long_term', is_compacted: true, source_count: $json.originalCount, source_ids: $json.originalIds, ...($json.polarity ? {polarity: $json.polarity, polarity_source: 'derived'} : {}), provenance_status: $json.provenance_status, ...($json.gov_approval_status === 'pending_review' ? {gov_approval_status: 'pending_review'} : {}), ...($json.requires_user_confirmation === true ? {requires_user_confirmation: true} : {}) } }] }) }}",
+        "options": {}
+      },
+      "id": "store-summary",
+      "name": "Store Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1850,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/claude_memories/points/delete",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $('Prepare Summary Storage').first().json.originalIds }], must_not: [{ key: 'pinned', match: { value: true } }] } }) }}",
+        "options": {}
+      },
+      "id": "delete-originals",
+      "name": "Archive Originals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2050,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "log",
+              "name": "message",
+              "value": "={{ 'Compaction complete: ' + $('Prepare Summary Storage').first().json.originalCount + ' memories → 1 summary for ' + $('Prepare Summary Storage').first().json.project }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "log-result",
+      "name": "Log Result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2250,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "skip",
+              "name": "message",
+              "value": "No compaction needed",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "skip-compaction",
+      "name": "No Compaction Needed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1050,
+        400
+      ]
+    }
+  ],
+  "pinData": null,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": {
+    "node:Every 6 Hours": {
+      "recurrenceRules": [
+        6
+      ]
+    }
+  },
+  "tags": [],
+  "versionCounter": 85
+}

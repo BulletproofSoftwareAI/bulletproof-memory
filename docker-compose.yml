@@ -1,0 +1,189 @@
+# bulletproof-memory — the full memory system in one compose file.
+#
+#   ./install.sh          # recommended: brings up everything + inits + imports workflows
+#   docker compose up -d  # or bring up the containers yourself
+#
+# Services: Qdrant (vectors), Postgres + pgvector (relational tiers), Ollama
+# (embeddings + local LLM), n8n (runs the 33 scheduled memory workflows), the MCP
+# server (governance HTTP + stdio), and the dashboard.
+#
+# BRING YOUR OWN OLLAMA: the ollama service pulls EMBED_MODEL (nomic-embed-text) and
+# MEMORY_LLM_MODEL (llama3.2:3b) on first run (multi-GB). Already run Ollama? Comment
+# out the service and set OLLAMA_URL in .env to an address the containers can reach
+# (e.g. http://host.docker.internal:11434); mcp-server, dashboard and n8n all read it.
+#
+# POSTGRES SCHEMA: packages/mcp-server/db/init/*.sql is mounted into
+# /docker-entrypoint-initdb.d, so a FRESH postgres volume gets the audit / memory /
+# operational schemas automatically. For an existing volume run
+# `bash packages/mcp-server/db/apply-schema.sh --compose` (idempotent).
+
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  postgres:
+    # pgvector image: db/000_init.sql creates the `vector` extension.
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${MEMPG_USER:-memory}
+      POSTGRES_PASSWORD: ${MEMPG_PASSWORD:-memory}
+      POSTGRES_DB: ${MEMPG_DB:-memory}
+    ports:
+      - "${MEMPG_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Schema bootstrap (runs once, on an empty data volume, in file-name order).
+      - ./packages/mcp-server/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${MEMPG_USER:-memory}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    entrypoint: >
+      sh -c "ollama serve & sleep 5 && ollama pull ${EMBED_MODEL:-nomic-embed-text} && ollama pull ${MEMORY_LLM_MODEL:-llama3.2:3b} && wait"
+
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    environment:
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-changeme-encryption-key}
+      # API key the Claude Memory Gateway webhook validates (x-api-key header).
+      WEBHOOK_API_KEY: ${WEBHOOK_API_KEY:-changeme-webhook-key}
+      # The gateway workflow reads $env.WEBHOOK_API_KEY in an expression;
+      # n8n 2.x denies $env access in expressions unless this is disabled.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # The gateway's Qdrant store/search nodes authenticate with this key.
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      # The governance workflows call mcp-server:5681 with this key (x-api-key).
+      # Must equal the mcp-server value below; the bridge does not accept QDRANT_API_KEY.
+      GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:-changeme-governance-key}
+      # Ollama endpoint and embedding model the workflows use (same values as mcp-server).
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+      # Local model the LLM-backed workflows call through Ollama (conflict resolver).
+      MEMORY_LLM_MODEL: ${MEMORY_LLM_MODEL:-llama3.2:3b}
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${MEMPG_DB:-memory}
+      DB_POSTGRESDB_USER: ${MEMPG_USER:-memory}
+      DB_POSTGRESDB_PASSWORD: ${MEMPG_PASSWORD:-memory}
+    ports:
+      - "${N8N_PORT:-5679}:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mcp-server:
+    build: ./packages/mcp-server
+    restart: unless-stopped
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      CLAUDE_MEMORY_PG_HOST: postgres
+      CLAUDE_MEMORY_PG_PORT: "5432"
+      CLAUDE_MEMORY_PG_USER: ${MEMPG_USER:-memory}
+      CLAUDE_MEMORY_PG_PASSWORD: ${MEMPG_PASSWORD:-memory}
+      CLAUDE_MEMORY_PG_DB: ${MEMPG_DB:-memory}
+      GOVERNANCE_HTTP_PORT: "5681"
+      GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:-changeme-governance-key}
+      # The server binds loopback by default; inside the compose network it must listen
+      # on all interfaces so n8n can reach it. The host publish below stays loopback-only.
+      GOVERNANCE_BIND_ADDR: "0.0.0.0"
+      # Models (Ollama tags). EMBED_MODEL must match the collection dimension (768).
+      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+      CLAUDE_MEMORY_CLASSIFIER_MODEL: ${MEMORY_LLM_MODEL:-llama3.2:3b}
+      # Polarity labelling: regex needs no model; ollama needs the pinned polarity model.
+      CLAUDE_MEMORY_POLARITY_MODE: ${CLAUDE_MEMORY_POLARITY_MODE:-regex}
+      # Postgres dual-write mirrors (the schema ships in packages/mcp-server/db).
+      STAGE_8_DUAL_WRITE: ${STAGE_8_DUAL_WRITE:-false}
+      STAGE_11_DUAL_WRITE: ${STAGE_11_DUAL_WRITE:-false}
+      STAGE_13_DUAL_WRITE: ${STAGE_13_DUAL_WRITE:-false}
+      # Optional cross-encoder reranker service (not part of this stack).
+      RERANK_ENABLED: ${RERANK_ENABLED:-false}
+      RERANK_URL: ${RERANK_URL:-}
+    ports:
+      - "127.0.0.1:${GOVERNANCE_HTTP_PORT:-5681}:5681"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  dashboard:
+    build: ./packages/dashboard
+    restart: unless-stopped
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      # Same credentials as the postgres service; the dashboard defaults do not match it.
+      MEMPG_HOST: postgres
+      MEMPG_PORT: "5432"
+      MEMPG_USER: ${MEMPG_USER:-memory}
+      MEMPG_PASSWORD: ${MEMPG_PASSWORD:-memory}
+      MEMPG_DB: ${MEMPG_DB:-memory}
+      DECISIONS_PG_HOST: postgres
+      DECISIONS_PG_PORT: "5432"
+      DECISIONS_PG_USER: ${MEMPG_USER:-memory}
+      DECISIONS_PG_PASSWORD: ${MEMPG_PASSWORD:-memory}
+      DECISIONS_PG_DB: ${MEMPG_DB:-memory}
+      DASHBOARD_USER: ${DASHBOARD_USER:-admin}
+      DASHBOARD_PASS_HASH: ${DASHBOARD_PASS_HASH:-}
+      # Signs the login cookie. Required: an empty value once signed sessions with an
+      # empty key (forgeable). install.sh writes a random one via init/ensure-session-secret.sh.
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is empty - run bash init/ensure-session-secret.sh or set 32+ random characters in .env}
+      N8N_HEALTH_URL: http://n8n:5678/healthz
+      MEMGRAPH_HOST: memgraph
+    ports:
+      - "${DASHBOARD_PORT:-8092}:8092"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # Optional graph tier. Comment out if you don't need memory-link graphs.
+  memgraph:
+    image: memgraph/memgraph:latest
+    restart: unless-stopped
+    ports:
+      - "${MEMGRAPH_PORT:-7687}:7687"
+    volumes:
+      - memgraph_data:/var/lib/memgraph
+
+volumes:
+  qdrant_data:
+  postgres_data:
+  ollama_data:
+  n8n_data:
+  memgraph_data:
