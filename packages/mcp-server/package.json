@@ -80,7 +80,7 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.0",
-    "@types/node": "^20.0.0",
+    "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
     "fast-check": "^4.10.2",
     "tsx": "^4.23.15",
