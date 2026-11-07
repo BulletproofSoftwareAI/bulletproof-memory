@@ -103,11 +103,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/bulletproofsoftware-ai/bulletproof-memory.git"
+    "url": "https://github.com/BulletproofSoftwareAI/bulletproof-memory.git"
   },
-  "homepage": "https://github.com/bulletproofsoftware-ai/bulletproof-memory#readme",
+  "homepage": "https://github.com/BulletproofSoftwareAI/bulletproof-memory#readme",
   "bugs": {
-    "url": "https://github.com/bulletproofsoftware-ai/bulletproof-memory/issues"
+    "url": "https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues"
   },
   "overrides": {
     "@hono/node-server": "^2.0.5"

@@ -35,7 +35,7 @@ There are two paths:
 ## 1. Turnkey stack (recommended)
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 ./install.sh
 ```
@@ -113,7 +113,7 @@ Run just the MCP server against infrastructure you already have (or intend to ho
 separately). You supply Qdrant, Ollama, and optionally Postgres.
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory/packages/mcp-server
 npm install
 npm run build            # tsc -> dist/

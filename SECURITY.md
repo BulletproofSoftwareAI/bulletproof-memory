@@ -6,7 +6,7 @@ If you discover a security vulnerability in bulletproof-memory, please report it
 responsibly. **Do not open a public issue for security problems.**
 
 Instead, use GitHub's private vulnerability reporting:
-**[Report a vulnerability](https://github.com/bulletproofsoftware-ai/bulletproof-memory/security/advisories/new)**
+**[Report a vulnerability](https://github.com/BulletproofSoftwareAI/bulletproof-memory/security/advisories/new)**
 
 Please include:
 

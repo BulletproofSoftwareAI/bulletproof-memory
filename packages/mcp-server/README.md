@@ -35,7 +35,7 @@ n8n, this server and the dashboard — with one command. The compose file lives 
 repository root:
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 ./install.sh               # or: cp .env.example .env && docker compose up -d
 ```
@@ -52,7 +52,7 @@ on the local Ollama.
 ## Install from source (primary)
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory/packages/mcp-server
 npm ci
 npm run build
