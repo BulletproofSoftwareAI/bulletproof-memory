@@ -171,6 +171,16 @@
             "combinator": "and",
             "conditions": [
               {
+                "id": "api-key-configured",
+                "leftValue": "={{ $env.WEBHOOK_API_KEY }}",
+                "operator": {
+                  "operation": "notEmpty",
+                  "singleValue": true,
+                  "type": "string"
+                },
+                "rightValue": ""
+              },
+              {
                 "id": "api-key-check",
                 "leftValue": "={{ $json.headers['x-api-key'] }}",
                 "operator": {
@@ -361,7 +371,7 @@
         "id": "prepare-store",
         "name": "Prepare Store Request",
         "parameters": {
-          "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\n// Get ID from request body or generate new one\nconst pointId = webhookData.body.id || generateUUID();\n\n// pin_memory: \"Store in Qdrant\" replaces the whole payload of an existing id.\n// Keep that point's pin so an overwrite never unpins it (a failed read stops\n// the run, so nothing is written).\nlet keepPin = {};\nif (webhookData.body.id) {\n  const existing = await helpers.httpRequest({\n    method: 'POST',\n    headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ ids: [pointId], with_payload: ['pinned', 'pinned_at'], with_vector: false }),\n    url: 'http://qdrant:6333/collections/claude_memories/points',\n    json: true,\n  });\n  const cur = (existing.result || [])[0];\n  if (cur?.payload?.pinned === true) keepPin = { pinned: true, pinned_at: cur.payload.pinned_at ?? null };\n}\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString(),\n  keepPin: keepPin\n};"
+          "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// The gateway only creates memories. \"Store in Qdrant\" replaces the whole\n// payload of the id it is given, so a caller-supplied id would let any key\n// holder overwrite an existing memory. Refuse it: the run stops here and\n// nothing is written. Change an existing memory through the MCP server.\nif (webhookData.body.id !== undefined && webhookData.body.id !== null) {\n  throw new Error('store does not accept an id: the gateway only creates new memories');\n}\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nconst pointId = generateUUID();\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString()\n};"
         },
         "position": [
           1050,
@@ -709,6 +719,16 @@
           },
           "conditions": [
             {
+              "id": "api-key-configured",
+              "leftValue": "={{ $env.WEBHOOK_API_KEY }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
               "id": "api-key-check",
               "leftValue": "={{ $json.headers['x-api-key'] }}",
               "rightValue": "={{ $env.WEBHOOK_API_KEY }}",
@@ -895,7 +915,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\n// Get ID from request body or generate new one\nconst pointId = webhookData.body.id || generateUUID();\n\n// pin_memory: \"Store in Qdrant\" replaces the whole payload of an existing id.\n// Keep that point's pin so an overwrite never unpins it (a failed read stops\n// the run, so nothing is written).\nlet keepPin = {};\nif (webhookData.body.id) {\n  const existing = await helpers.httpRequest({\n    method: 'POST',\n    headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n    body: JSON.stringify({ ids: [pointId], with_payload: ['pinned', 'pinned_at'], with_vector: false }),\n    url: 'http://qdrant:6333/collections/claude_memories/points',\n    json: true,\n  });\n  const cur = (existing.result || [])[0];\n  if (cur?.payload?.pinned === true) keepPin = { pinned: true, pinned_at: cur.payload.pinned_at ?? null };\n}\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString(),\n  keepPin: keepPin\n};"
+        "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// The gateway only creates memories. \"Store in Qdrant\" replaces the whole\n// payload of the id it is given, so a caller-supplied id would let any key\n// holder overwrite an existing memory. Refuse it: the run stops here and\n// nothing is written. Change an existing memory through the MCP server.\nif (webhookData.body.id !== undefined && webhookData.body.id !== null) {\n  throw new Error('store does not accept an id: the gateway only creates new memories');\n}\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nconst pointId = generateUUID();\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString()\n};"
       },
       "id": "prepare-store",
       "name": "Prepare Store Request",

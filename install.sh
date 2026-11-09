@@ -19,13 +19,13 @@ $DOCKER compose version >/dev/null 2>&1 || die "'docker compose' plugin not avai
 
 # 2. .env
 if [ ! -f .env ]; then
-  say "Creating .env from .env.example (review the values!)"
+  say "Creating .env from .env.example"
   cp .env.example .env
-  echo "   A default .env was created. For production, edit it and set:"
-  echo "     QDRANT_API_KEY, MEMPG_PASSWORD, DASHBOARD_PASS_HASH, SESSION_SECRET,"
-  echo "     N8N_ENCRYPTION_KEY, GOVERNANCE_API_KEY"
+  chmod 600 .env
 fi
-# The dashboard's session-signing secret is required (compose refuses an empty one).
+# No secret has a default (compose refuses an empty one). Write a random value for
+# each that is missing or empty; values that are already set are left alone.
+bash init/ensure-secrets.sh .env
 bash init/ensure-session-secret.sh .env
 
 # 3. Bring up the stack
@@ -71,6 +71,8 @@ cat <<EOF
   Dashboard:  http://localhost:${DASH_PORT}
   n8n:        http://localhost:${N8N_PORT}
   Qdrant:     http://localhost:${QDRANT_PORT:-6333}
+
+  All ports are published on 127.0.0.1 only (BIND_ADDR in .env).
 
   Next steps:
     1. Set your dashboard password hash in .env (DASHBOARD_PASS_HASH) and
