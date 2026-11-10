@@ -84,7 +84,7 @@
     "@types/pg": "^8.23.1",
     "fast-check": "^4.10.2",
     "tsx": "^4.23.15",
-    "typescript": "^5.9.3",
+    "typescript": "^7.0.2",
     "vitest": "^4.1.11"
   },
   "engines": {
