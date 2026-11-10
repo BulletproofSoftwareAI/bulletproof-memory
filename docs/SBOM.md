@@ -15,6 +15,14 @@ Release 1.1.7 (2026-11-05) changes dev dependencies only (vitest 4.1.12 and its 
 tree in `package-lock.json`); every runtime package and `requirements.txt` are unchanged, so
 this SBOM, which excludes dev dependencies, also describes 1.1.7.
 Releases 1.1.8, 1.1.9 (2026-11-05), 1.1.10 to 1.1.17 (2026-11-06) change no dependency, so this SBOM also describes 1.1.8 to 1.1.17.
+**Release 1.1.18 (2026-11-10) changes six runtime components**: npm `pg` 8.23.1,
+`pg-protocol` 1.16.1, `pg-connection-string` 2.14.1 and the optional `pg-cloudflare` 1.4.1;
+Python `uvicorn` 0.54.0 and `asyncpg` 0.32.0. This document and the CycloneDX file describe
+1.1.18. Those six entries were edited in place (version, purl, and the publisher hash from
+`package-lock.json` `integrity` or PyPI), not produced by a fresh Trivy run; the file's
+`metadata.properties` says so, its BOM `version` is 2, and the other 143 npm components
+were re-checked against the lock (version and SHA-512). The dev-only `typescript` 7.0.2 is
+outside this inventory.
 
 A machine-readable CycloneDX 1.6 SBOM covering both packages is committed alongside this
 document at [`mcp-server.cyclonedx.json`](mcp-server.cyclonedx.json) (Trivy 0.69.1; 147 npm
@@ -38,7 +46,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.0`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.18`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
@@ -48,7 +56,7 @@ resolving to **147 total runtime components** (transitive included; dev dependen
 | `@modelcontextprotocol/sdk` | ^1.30.1 | 1.32.1 | MIT |
 | `better-sqlite3` | ^12.11.1 | 12.11.1 | MIT |
 | `neo4j-driver` | ^5.28.3 | 5.28.3 | Apache-2.0 |
-| `pg` | ^8.23.0 | 8.23.0 | MIT |
+| `pg` | ^8.23.1 | 8.23.1 | MIT |
 | `zod` | ^4.6.7 | 4.6.7 | MIT |
 
 `overrides` pins `@hono/node-server` to `^2.0.5` (locked 2.1.5), a transitive dependency of the
@@ -90,11 +98,11 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 | Package | Version | License | Role |
 |---------|---------|---------|------|
 | `fastapi` | 0.140.0 | MIT | Web framework |
-| `uvicorn` | 0.51.0 | BSD-3-Clause | ASGI server |
+| `uvicorn` | 0.54.0 | BSD-3-Clause | ASGI server |
 | `httpx` | 0.28.1 | BSD-3-Clause | Async HTTP client (talks to Qdrant/Ollama) |
 | `jinja2` | 3.1.6 | BSD-3-Clause | HTML templating |
 | `pyyaml` | 6.0.3 | MIT | Config parsing (`config.yaml`) |
-| `asyncpg` | 0.31.0 | Apache-2.0 | Async Postgres driver |
+| `asyncpg` | 0.32.0 | Apache-2.0 | Async Postgres driver |
 | `python-multipart` | 0.0.32 | Apache-2.0 | Form parsing |
 | `itsdangerous` | 2.2.0 | BSD-3-Clause | Session-cookie signing |
 

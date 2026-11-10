@@ -3,9 +3,9 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 1,
+  "version": 2,
   "metadata": {
-    "timestamp": "2026-10-28T20:02:35+00:00",
+    "timestamp": "2026-11-10T14:21:36+00:00",
     "tools": {
       "components": [
         {
@@ -29,7 +29,13 @@
           "value": "2"
         }
       ]
-    }
+    },
+    "properties": [
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "1.1.18 (2026-11-10): npm pg-cloudflare 1.4.0 -> 1.4.1; npm pg-connection-string 2.14.0 -> 2.14.1; npm pg-protocol 1.16.0 -> 1.16.1; npm pg 8.23.0 -> 8.23.1; pypi asyncpg 0.31.0 -> 0.32.0; pypi uvicorn 0.51.0 -> 0.54.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+      }
+    ]
   },
   "components": [
     {
@@ -3157,10 +3163,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/pg-cloudflare@1.4.0",
+      "bom-ref": "pkg:npm/pg-cloudflare@1.4.1",
       "type": "library",
       "name": "pg-cloudflare",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "licenses": [
         {
           "license": {
@@ -3168,11 +3174,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/pg-cloudflare@1.4.0",
+      "purl": "pkg:npm/pg-cloudflare@1.4.1",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "pg-cloudflare@1.4.0"
+          "value": "pg-cloudflare@1.4.1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3186,15 +3192,15 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "568ef3ffaaeb418c69351ca5a784e5a1bd9e9736e1f8dfcc3906f1155582c52ee8131ea3179dc64c91712b6596a4ab814649a28a7e0cb7ec687c50e3c74f51d0"
+          "content": "e8f41bb05599729f44989130cb97064362daf80316a4fe3a9606dbf17f94fd7b07214c1e603342a5eb8a724e51c4bd8c755162ee4adb6c48b99d7e1987b261ad"
         }
       ]
     },
     {
-      "bom-ref": "pkg:npm/pg-connection-string@2.14.0",
+      "bom-ref": "pkg:npm/pg-connection-string@2.14.1",
       "type": "library",
       "name": "pg-connection-string",
-      "version": "2.14.0",
+      "version": "2.14.1",
       "licenses": [
         {
           "license": {
@@ -3202,11 +3208,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/pg-connection-string@2.14.0",
+      "purl": "pkg:npm/pg-connection-string@2.14.1",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "pg-connection-string@2.14.0"
+          "value": "pg-connection-string@2.14.1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3220,7 +3226,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "5f058319c2d11825c047c17f00ce5b1bb43e0375a6dace907848e538a64b947dd461c82e8aa0962b259755a8394cb4c88d1ee8389518f247000da66058fc8b7a"
+          "content": "a91de418d3c12e908db73d1ebdb280d18fcc4455f0492753fa94c9bd8a7f6d74dc45e65bbd7d64cc5d08c93735427c6a17b0196ce78184d2fc47999841957f30"
         }
       ]
     },
@@ -3293,10 +3299,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/pg-protocol@1.16.0",
+      "bom-ref": "pkg:npm/pg-protocol@1.16.1",
       "type": "library",
       "name": "pg-protocol",
-      "version": "1.16.0",
+      "version": "1.16.1",
       "licenses": [
         {
           "license": {
@@ -3304,11 +3310,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/pg-protocol@1.16.0",
+      "purl": "pkg:npm/pg-protocol@1.16.1",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "pg-protocol@1.16.0"
+          "value": "pg-protocol@1.16.1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3322,7 +3328,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "b082d7bad2d58c22e3703b8e9af857e5ed99e1c4b9a86ffa06edd592917075fffadf712518ba4487d6e09ae239238b2a2aa9227d0886ca209cc751ddb6b2bbb6"
+          "content": "a7d54e14c88707f65b2404deb5b83ef7d3f1b2c4d5490467cae3d243aee6375fb52813a365a67cdd943396d9f13e12704ac0b79f0563275d0354995eadb1732e"
         }
       ]
     },
@@ -3361,10 +3367,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/pg@8.23.0",
+      "bom-ref": "pkg:npm/pg@8.23.1",
       "type": "library",
       "name": "pg",
-      "version": "8.23.0",
+      "version": "8.23.1",
       "licenses": [
         {
           "license": {
@@ -3372,11 +3378,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/pg@8.23.0",
+      "purl": "pkg:npm/pg@8.23.1",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "pg@8.23.0"
+          "value": "pg@8.23.1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3390,7 +3396,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "229d844029e0a3024b18e7c2c241613d753bfe58e5867e91c659b2e1761f2f663ebf244ce7dfbcb91db1a9158a75899b5e6c4214e0262b106e49409d177e2a2e"
+          "content": "68bf7a00700db568cf2c338baa7871fa7829f7e50aec44c453c549ac3086bec4928bf9862dc598b12e877ab83b96668125ee2ec2b7eab1aee04c415a4a2cc3a1"
         }
       ]
     },
@@ -5059,10 +5065,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/asyncpg@0.31.0",
+      "bom-ref": "pkg:pypi/asyncpg@0.32.0",
       "type": "library",
       "name": "asyncpg",
-      "version": "0.31.0",
+      "version": "0.32.0",
       "licenses": [
         {
           "license": {
@@ -5070,7 +5076,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/asyncpg@0.31.0",
+      "purl": "pkg:pypi/asyncpg@0.32.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -5078,13 +5084,13 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:asyncpg-0.31.0.tar.gz"
+          "value": "pypi:asyncpg-0.32.0.tar.gz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "c989386c83940bfbd787180f2b1519415e2d3d6277a70d9d0f0145ac73500735"
+          "content": "45e64e56714d888330b884aad1dfb363d0bf43fb343e3d1a8968525f3bade478"
         }
       ]
     },
@@ -5273,11 +5279,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/uvicorn@0.51.0",
+      "bom-ref": "pkg:pypi/uvicorn@0.54.0",
       "type": "library",
       "name": "uvicorn",
-      "version": "0.51.0",
-      "purl": "pkg:pypi/uvicorn@0.51.0",
+      "version": "0.54.0",
+      "purl": "pkg:pypi/uvicorn@0.54.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -5285,17 +5291,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:uvicorn-0.51.0-py3-none-any.whl"
+          "value": "pypi:uvicorn-0.54.0-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:uvicorn-0.51.0 info"
+          "value": "pypi:uvicorn-0.54.0 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5d38af6cd620f2ae3849fb44fd4879e0890aa1febe8d47eb355fb45d93fe6a5b"
+          "content": "505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf"
         }
       ],
       "licenses": [
@@ -5318,14 +5324,14 @@
     {
       "ref": "3043bfb7-c411-432f-8cf8-5e09cac59ceb",
       "dependsOn": [
-        "pkg:pypi/asyncpg@0.31.0",
+        "pkg:pypi/asyncpg@0.32.0",
         "pkg:pypi/fastapi@0.140.0",
         "pkg:pypi/httpx@0.28.1",
         "pkg:pypi/itsdangerous@2.2.0",
         "pkg:pypi/jinja2@3.1.6",
         "pkg:pypi/python-multipart@0.0.32",
         "pkg:pypi/pyyaml@6.0.3",
-        "pkg:pypi/uvicorn@0.51.0"
+        "pkg:pypi/uvicorn@0.54.0"
       ]
     },
     {
@@ -5334,7 +5340,7 @@
         "pkg:npm/%40modelcontextprotocol/sdk@1.32.1",
         "pkg:npm/better-sqlite3@12.11.1",
         "pkg:npm/neo4j-driver@5.28.3",
-        "pkg:npm/pg@8.23.0",
+        "pkg:npm/pg@8.23.1",
         "pkg:npm/zod@4.6.7"
       ]
     },
@@ -5864,11 +5870,11 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/pg-cloudflare@1.4.0",
+      "ref": "pkg:npm/pg-cloudflare@1.4.1",
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/pg-connection-string@2.14.0",
+      "ref": "pkg:npm/pg-connection-string@2.14.1",
       "dependsOn": []
     },
     {
@@ -5878,11 +5884,11 @@
     {
       "ref": "pkg:npm/pg-pool@3.14.0",
       "dependsOn": [
-        "pkg:npm/pg@8.23.0"
+        "pkg:npm/pg@8.23.1"
       ]
     },
     {
-      "ref": "pkg:npm/pg-protocol@1.16.0",
+      "ref": "pkg:npm/pg-protocol@1.16.1",
       "dependsOn": []
     },
     {
@@ -5896,12 +5902,12 @@
       ]
     },
     {
-      "ref": "pkg:npm/pg@8.23.0",
+      "ref": "pkg:npm/pg@8.23.1",
       "dependsOn": [
-        "pkg:npm/pg-cloudflare@1.4.0",
-        "pkg:npm/pg-connection-string@2.14.0",
+        "pkg:npm/pg-cloudflare@1.4.1",
+        "pkg:npm/pg-connection-string@2.14.1",
         "pkg:npm/pg-pool@3.14.0",
-        "pkg:npm/pg-protocol@1.16.0",
+        "pkg:npm/pg-protocol@1.16.1",
         "pkg:npm/pg-types@2.2.0",
         "pkg:npm/pgpass@1.0.5"
       ]
@@ -6217,7 +6223,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/asyncpg@0.31.0",
+      "ref": "pkg:pypi/asyncpg@0.32.0",
       "dependsOn": []
     },
     {
@@ -6245,7 +6251,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/uvicorn@0.51.0",
+      "ref": "pkg:pypi/uvicorn@0.54.0",
       "dependsOn": []
     }
   ],

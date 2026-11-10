@@ -7,9 +7,73 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.1.18 — 2026-11-10 no default secrets, loopback ports, a Decisions page that works
+
+Security fixes from the 2026-11-10 review, two bug fixes and dependency updates. Several
+of the changes can stop an existing install from starting or from being reached: read
+**Upgrade notes** first.
+
+### Upgrade notes: changes that break an existing setup
+- **The stack refuses to start while a secret is empty.** `docker-compose.yml` no longer
+  has a default for `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `N8N_ENCRYPTION_KEY`,
+  `WEBHOOK_API_KEY` or `GOVERNANCE_API_KEY`; `docker compose up` stops with
+  `required variable ... is missing a value` (`SESSION_SECRET` was already required). On an
+  install whose `.env` leaves one of them out, put the value the stack was created with
+  into `.env` **before** you run `bash init/ensure-secrets.sh`: earlier releases used
+  `memory` for `MEMPG_PASSWORD` and `changeme-encryption-key` for `N8N_ENCRYPTION_KEY`, and
+  Postgres and n8n reject a newly generated value for data they already hold. The script
+  writes a random value only for a line that is missing or empty, and names each value
+  that is still a published placeholder so you can rotate it (docs/ADMINISTRATOR.md).
+- **Every published port binds `127.0.0.1`.** Qdrant, Postgres, Ollama, n8n, the
+  dashboard and Memgraph were published on all interfaces (the MCP governance HTTP port
+  already bound loopback). A client on another machine no longer connects until you set
+  `BIND_ADDR` in `.env` (`0.0.0.0` or one interface address) and run
+  `docker compose up -d`. Do that only behind a firewall or a TLS reverse proxy: Memgraph
+  and Ollama have no authentication.
+- **The gateway webhook refuses a store that names an id.** `claude-memory-gateway` only
+  creates memories now; a request body with `id` fails and nothing is written. Change an
+  existing memory through the MCP server. The webhook also rejects every request while
+  `WEBHOOK_API_KEY` is empty. Re-import the workflow on an existing install:
+  `bash workflows/import-workflows.sh`.
+- **A redactor script without a `#!` line no longer runs on Linux.** See Fixed. Add the
+  `#!` line to a `BPM_REDACTOR_PATH` script that relied on `/bin/sh` picking it up.
+- **Delegation tokens are verified against their claims.** A token whose claims were
+  edited after signing, whose `expires_at` does not parse, or whose revocation status
+  cannot be read from Qdrant is now invalid. Tokens issued by `signDelegationToken` and
+  left unchanged still verify.
+
+### Security
+- **No default secrets.** The compose file shipped working defaults (`memory`,
+  `changeme-*`) and `.env.example` a published Qdrant key, so an install that never edited
+  `.env` ran on values anyone can read. Compose now requires each secret, `.env.example`
+  leaves them empty, and `install.sh` creates `.env` with mode 600 and calls the new
+  `init/ensure-secrets.sh`, which writes a random 64-hex value for each missing or empty
+  one. A value that is already set is never replaced.
+- **Loopback by default.** Every `ports:` mapping is `${BIND_ADDR:-127.0.0.1}:...`.
+- **Delegation token verification trusted the token's own hash.**
+  `verifyDelegationToken` checked the signature against `payload_hash` as sent by the
+  caller, so the holder of one genuine token could keep `payload_hash` and
+  `signed_payload` and rewrite `scope`, `permissions` or `expires_at`. The digest is now
+  recomputed from the token's six claims in the order `signDelegationToken` serialises
+  them. Revocation is read from the stored token record instead of the caller's copy, and
+  a failed read fails closed (`Revocation status unavailable`); an `expires_at` that does
+  not parse counts as expired; a malformed token is rejected before any lookup.
+- **Stored XSS in the dashboard.** The Explorer, Sessions and System pages built table
+  rows from stored values as HTML. They now build them with `createElement` and
+  `textContent`, as the Decisions page does.
+- **Gateway webhook.** The key check also requires `WEBHOOK_API_KEY` to be non-empty, so
+  an unset key matches nothing, and a caller-supplied `id` is refused: the
+  store node replaces the whole payload of the id it is given, so any key holder could
+  overwrite an existing memory.
 
 ### Fixed
+- **A redactor file the kernel cannot exec is refused on every platform.**
+  `spawnRedactor` relied on the OS to reject a `BPM_REDACTOR_PATH` file with no `#!` line.
+  macOS does (ENOEXEC); on Linux the C library falls back to running the file with
+  `/bin/sh`, so a file that is not a program was run as shell commands and its output was
+  used as a redacted sample. The file's first bytes are now checked before the spawn
+  (`#!`, ELF or Mach-O) and anything else is refused, so macOS and Linux both give no
+  sample. This was the 1.1.17 known issue and the `mcp-server` CI failure on Linux.
 - **The dashboard's Decisions page failed on every install.** `GET /api/decisions` selected from
   a Postgres table `memory_decisions` that no schema in this repository creates and nothing
   writes, so on the compose stack it answered 500 (`relation "memory_decisions" does not exist`)
@@ -21,9 +85,48 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The dashboard still opens the `DECISIONS_PG_*` connection and reports it as `decisions_db` in
   `/health`; nothing queries it.
 
+### Changed
+- **Dependencies.** MCP server: `pg` 8.23.0 → 8.23.1 (with `pg-protocol` 1.16.1,
+  `pg-connection-string` 2.14.1 and the optional `pg-cloudflare` 1.4.1); dev-only
+  `typescript` 5.9.3 → 7.0.2, which now builds `dist/`. Dashboard: `uvicorn` 0.51.0 →
+  0.54.0 and `asyncpg` 0.31.0 → 0.32.0. Workflows: `actions/setup-node` v7.0.0 → v7.1.0.
+  In asyncpg 0.32.0 a pool's `min_size` is a floor the pool keeps (the initial size is
+  the new `init_size`, which defaults to it), so the dashboard's two pools
+  (`min_size=1`) now hold at least one connection open each instead of only starting
+  with one.
+- **Repository links** point at the `BulletproofSoftwareAI` organization (README, install
+  docs, `package.json` `repository` / `homepage` / `bugs`).
+
+### Tests
+- **CI job `dashboard`** runs the whole `packages/dashboard/tests` suite in
+  `python:3.14-slim`, the image the dashboard's Dockerfile builds from, with Debian's
+  `nodejs` for the template DOM harness. Nothing ran these tests on GitHub before.
+  `packages/dashboard/tests/requirements.txt` pins pytest 9.1.1 and what it pulls in.
+- New: `tests/delegation-token-verify.test.ts` (rewritten claims, stored revocation,
+  invalid expiry), `packages/dashboard/tests/test_stack_secrets.py` (no default secret, every
+  port on `BIND_ADDR`, `ensure-secrets.sh`), `test_template_xss.py` with
+  `template_dom_harness.mjs` (each page renders hostile stored values as text nodes only) and
+  `test_decisions.py` (11 cases). `pin-moves-and-overwrites.test.ts` now proves the
+  gateway refuses any caller-supplied id; `polarity-backfill.test.ts` proves the refused
+  redactor file never ran, and covers an empty file, a native binary and a missing path.
+- **CodeQL is skipped, not failed, while code scanning is unavailable.** It needs a
+  public repository or Advanced Security. A `gate` job asks the API whether the repository
+  is private; the analysis starts by itself once it is public, and the repository variable
+  `CODEQL_ON_PRIVATE=true` forces it on.
+
+### Docs
+- `docs/INSTALL.md`, `docs/ADMINISTRATOR.md`, `docs/operations.md` and `.env.example`
+  describe the required secrets, `BIND_ADDR` and the create-only gateway;
+  `packages/dashboard/README.md`, its `.env.example` and `config.yaml` describe the
+  Decisions page as it now works.
+- **SBOM.** `docs/SBOM.md` and `docs/mcp-server.cyclonedx.json` list the versions this
+  release locks. The six changed components were edited in place from
+  `package-lock.json` and PyPI rather than by a fresh Trivy run; the other 143 npm
+  components were re-checked against the lock (version and SHA-512).
+
 ## 1.1.17 — 2026-11-06 the erased texts are every string in the memory except the listed metadata keys
 
-Known issue found after release: a `BPM_REDACTOR_PATH` script without a `#!` line fails to start (ENOEXEC) only on macOS; on Linux the system runs it with `/bin/sh`. The test `R13 … a script without a #! line fails to start (ENOEXEC)` therefore fails on the Linux CI runner. `CONFIGURATION.md` now says so. Fixed since: `spawnRedactor` now refuses, before the spawn, a file that starts with neither `#!` nor a native binary header (ELF, Mach-O), so macOS and Linux both give no sample and Linux no longer runs the file with `/bin/sh`.
+Known issue found after release: a `BPM_REDACTOR_PATH` script without a `#!` line fails to start (ENOEXEC) only on macOS; on Linux the system runs it with `/bin/sh`. The test `R13 … a script without a #! line fails to start (ENOEXEC)` therefore fails on the Linux CI runner. Fixed in 1.1.18: `spawnRedactor` refuses, before the spawn, a file that starts with neither `#!` nor a native binary header (ELF, Mach-O), so macOS and Linux both give no sample and Linux no longer runs the file with `/bin/sh`.
 
 ### Known limitations
 
