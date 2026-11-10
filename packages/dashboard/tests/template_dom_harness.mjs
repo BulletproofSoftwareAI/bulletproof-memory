@@ -6,6 +6,8 @@
 // Any write to innerHTML/outerHTML or call to insertAdjacentHTML/document.write is
 // recorded in `html_sinks` (with the value written) instead of being parsed; every
 // textContent/title set on an element is collected in `texts`. Prints one JSON object.
+// With "__click": true in responses.json, every click listener the page registered is
+// then called once, so what a row renders when it is opened (a modal) is covered too.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -17,6 +19,7 @@ const responses = JSON.parse(readFileSync(responsesPath, "utf8"));
 
 const htmlSinks = [];
 const all = [];
+const clickListeners = [];
 
 function el(tag) {
   const node = {
@@ -26,7 +29,8 @@ function el(tag) {
     get firstChild() { return this.children[0] ?? null; },
     insertAdjacentHTML(_pos, v) { htmlSinks.push(String(v)); },
     setAttribute(k, v) { this["attr_" + k] = String(v); },
-    addEventListener() {},
+    addEventListener(type, fn) { if (type === "click") clickListeners.push([this, fn]); },
+    get options() { return this.children; },
   };
   Object.defineProperty(node, "textContent", { get() { return this._text; }, set(v) { this._text = String(v); } });
   Object.defineProperty(node, "title", { get() { return this._title; }, set(v) { this._title = String(v); } });
@@ -59,12 +63,16 @@ async function fetch(url) {
   return { ok: true, json: async () => structuredClone(responses[key]) };
 }
 
-const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, JSON, Object, String, Array, setTimeout, setInterval: () => 0 });
+const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0 });
 vm.runInContext(m[1], ctx, { filename: templatePath });
 // Let the async loaders (and the loaders they chain to) settle.
 for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
 if (typeof ctx.render === "function") { await ctx.render(); }
 for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+if (responses.__click) {
+  for (const [node, fn] of clickListeners.slice()) fn.call(node, { target: null });
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+}
 
 const texts = [];
 for (const n of all) {
