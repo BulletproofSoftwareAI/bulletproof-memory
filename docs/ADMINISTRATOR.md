@@ -35,7 +35,7 @@ ships a `HEALTHCHECK`. Qdrant and Postgres have compose-level healthchecks that 
 All configuration is environment-driven via `.env` (from
 [`.env.example`](../.env.example)).
 
-### Must-change for production
+### Secrets
 
 | Variable | Purpose | How to generate |
 |----------|---------|-----------------|
@@ -43,12 +43,15 @@ All configuration is environment-driven via `.env` (from
 | `MEMPG_PASSWORD` | Postgres password | strong random |
 | `N8N_ENCRYPTION_KEY` | Encrypts n8n's stored credentials | `openssl rand -hex 24` |
 | `GOVERNANCE_API_KEY` | Guards the MCP governance HTTP endpoint (`:5681`) | `openssl rand -hex 32` |
+| `WEBHOOK_API_KEY` | Guards the Claude Memory Gateway webhook (`x-api-key`) | `openssl rand -hex 32` |
 | `DASHBOARD_PASS_HASH` | Dashboard login (salted PBKDF2-HMAC-SHA256, 600k iterations) | see [INSTALL](INSTALL.md) for the generator. Only `pbkdf2_sha256$...` is accepted; a bare SHA-256 digest refuses every login |
 | `SESSION_SECRET` | Dashboard session signing. Required: compose refuses an empty value and the dashboard refuses one shorter than 32 characters | `bash init/ensure-session-secret.sh` (install.sh runs it), or `python3 -c "import secrets;print(secrets.token_hex(32))"` |
 
-> **Do not ship the defaults.** `QDRANT_API_KEY=bpm-dev-local-key-change-me` and the
-> `changeme-*` values exist only so a local first-run works. Any internet-reachable
-> deployment must replace all of them.
+> **There are no default secrets.** Compose refuses to start while any of these is
+> empty, and `install.sh` generates the missing ones (`bash init/ensure-secrets.sh`). An
+> install created by an older release may still hold the published placeholders (a
+> `bpm-dev-...` Qdrant key, `memory`, `changeme-*`); `init/ensure-secrets.sh` names each
+> one it finds. Rotate them: they are public.
 
 ### Ports
 
@@ -154,9 +157,10 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
 - **Rotate `QDRANT_API_KEY` periodically.** All services read it from `.env`; update the
   value and `docker compose up -d` to roll it. Empty is *not* the same as unset — Qdrant
   enables auth whenever the key is non-empty.
-- **Don't expose ports you don't need.** For a single-host deploy, bind the compose ports
-  to `127.0.0.1` (edit the `ports:` mappings) and reach them via SSH tunnel or a reverse
-  proxy with TLS.
+- **Ports are loopback-only by default.** Every `ports:` mapping binds `BIND_ADDR`
+  (`127.0.0.1`). Reach the stack from elsewhere via SSH tunnel or a reverse proxy with
+  TLS; set `BIND_ADDR` to another address only on a firewalled host. Memgraph and Ollama
+  have no authentication of their own.
 - **Governance HTTP (`:5681`)** requires `GOVERNANCE_API_KEY` for `/tools/call`. Keep this
   key secret; it fronts privileged memory operations.
 - **Containers run non-root** and the dashboard is behind a login (`DASHBOARD_PASS_HASH`).

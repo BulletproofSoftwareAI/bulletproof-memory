@@ -1,9 +1,9 @@
 # bulletproof-memory — dashboard
 
-**A web dashboard for [bulletproof-memory](https://github.com/bulletproofsoftware-ai/bulletproof-memory) — browse, search, and visualize an AI agent's memory.**
+**A web dashboard for [bulletproof-memory](https://github.com/BulletproofSoftwareAI/bulletproof-memory) — browse, search, and visualize an AI agent's memory.**
 
 A FastAPI + server-rendered dashboard over the same Qdrant and Postgres backends
-the [bulletproof-memory](https://github.com/bulletproofsoftware-ai/bulletproof-memory)
+the [bulletproof-memory](https://github.com/BulletproofSoftwareAI/bulletproof-memory)
 MCP server writes to. It auto-discovers your Qdrant collections at runtime, so new
 collections appear automatically without config changes.
 
@@ -20,7 +20,7 @@ collections appear automatically without config changes.
 | **Graph** | Memory-link graph, read from the Qdrant `memory_links` collection (`/api/graph-data`; links below a minimum `strength`, 0.8 by default, are left out), as a project view (cross-project link counts) or a memory view. It does not read Memgraph; the System page only checks that Memgraph answers |
 | **Governance** | Constitutional assessments, red-team, compliance |
 | **Sessions** | Session recordings & transcripts |
-| **Decisions** | Not implemented: the page reads a `memory_decisions` table that no schema in this repository creates and nothing writes, so it shows an error |
+| **Decisions** | The decisions in long-term memory: every memory in the Qdrant `claude_memories` collection stored with type `decision` (`memory_store`) or tagged `decision`, newest first (`/api/decisions`; the newest 1000 are listed), with project and status filters. A row opens the full text. It reads Qdrant only; no Postgres table is involved |
 | **Analytics** | Aggregate stats and trends |
 | **System** | Live backend health (Qdrant, Postgres, Ollama, Memgraph, n8n `/healthz`; per-workflow status is in the n8n UI) |
 
@@ -32,7 +32,7 @@ The dashboard runs as part of the full stack. From the **repo root**, one comman
 brings up Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard:
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 cp .env.example .env      # set DASHBOARD_PASS_HASH, review the rest
 ./install.sh              # writes a random SESSION_SECRET, then brings the stack up

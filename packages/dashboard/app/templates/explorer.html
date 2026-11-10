@@ -24,7 +24,21 @@
 <script>
 var page = 1, kind = 'qdrant', total = 0;
 
+// Stored rows are untrusted (a memory can hold any text). Tables are built with
+// createElement + textContent, never innerHTML: nothing from a row is parsed as HTML.
 function esc(s) { return (s == null ? '' : String(s)); }
+function setRows(tbody, trs) { tbody.replaceChildren.apply(tbody, trs); }
+function textRow(cells) {
+    var tr = document.createElement('tr');
+    cells.forEach(function(c) {
+        var td = document.createElement(c.th ? 'th' : 'td');
+        td.textContent = c.text;
+        if (c.title != null) td.title = c.title;
+        if (c.colspan) td.colSpan = c.colspan;
+        tr.appendChild(td);
+    });
+    return tr;
+}
 
 async function loadList() {
     kind = document.getElementById('kind').value;
@@ -72,19 +86,19 @@ async function render() {
             : (d.rows || []);
         total = d.total || 0;
         var cols = rows.length ? Object.keys(rows[0]).slice(0, 8) : [];
-        document.querySelector('#tbl thead').innerHTML =
-            '<tr>' + cols.map(function(c) { return '<th>' + c + '</th>'; }).join('') + '</tr>';
-        document.querySelector('#tbl tbody').innerHTML = rows.length
+        setRows(document.querySelector('#tbl thead'),
+            [textRow(cols.map(function(c) { return { th: true, text: c }; }))]);
+        setRows(document.querySelector('#tbl tbody'), rows.length
             ? rows.map(function(r) {
-                return '<tr>' + cols.map(function(c) {
-                    var cell = esc(typeof r[c] === 'object' ? JSON.stringify(r[c]) : r[c]).slice(0, 140);
-                    return '<td title="' + esc(typeof r[c] === 'object' ? JSON.stringify(r[c]) : r[c]).replace(/"/g, '&quot;').slice(0, 500) + '">' + cell + '</td>';
-                }).join('') + '</tr>';
-            }).join('')
-            : '<tr><td>No rows</td></tr>';
+                return textRow(cols.map(function(c) {
+                    var full = esc(typeof r[c] === 'object' ? JSON.stringify(r[c]) : r[c]);
+                    return { text: full.slice(0, 140), title: full.slice(0, 500) };
+                }));
+            })
+            : [textRow([{ text: 'No rows' }])]);
         document.getElementById('pginfo').textContent = 'Page ' + page + ' · ' + total.toLocaleString() + ' total';
     } catch (e) {
-        document.querySelector('#tbl tbody').innerHTML = '<tr><td>Error loading rows</td></tr>';
+        setRows(document.querySelector('#tbl tbody'), [textRow([{ text: 'Error loading rows' }])]);
     }
 }
 

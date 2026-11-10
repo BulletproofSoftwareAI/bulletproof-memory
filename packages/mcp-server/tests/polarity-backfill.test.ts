@@ -16,7 +16,7 @@ import {
   parseCollections, createGuardedQdrant, checkStateDir, nodeBackfillFs, BACKFILL_ALLOWLIST, COLLECTION_DENYLIST,
   canonicalJson, acquireLock,
 } from "../src/polarity-backfill-io.js";
-import { parseArgs, runCli, filterRunnerArgv, spawnRedactor, redactorEnv } from "../src/polarity-backfill-cli.js";
+import { parseArgs, runCli, filterRunnerArgv, spawnRedactor, redactorEnv, isDirectlyExecutable } from "../src/polarity-backfill-cli.js";
 import { checkPolarityModelChain, POLARITY_MODEL_MANIFEST_DIGEST, POLARITY_MODEL_LAYER_DIGEST, POLARITY_MODEL_PROJECTOR_DIGEST } from "../src/polarity.js";
 import { COLD_POLARITY_SQL } from "../src/postgres-cold.js";
 import { makeHarness, fakeClassifier, type Harness } from "./helpers/polarity-backfill-fakes.js";
@@ -1433,15 +1433,29 @@ describe("R13: a redactor run past its time limit drops the sample", () => {
     }
   });
 
+  // macOS fails such a spawn with ENOEXEC; on Linux execvp would fall back to /bin/sh and
+  // run the file. The product refuses it before the spawn, so neither platform runs it.
   it("a script without a #! line fails to start (ENOEXEC) and gives no sample", async () => {
     const dir = mkdtempSync(join(tmpdir(), "redactor-noexec-"));
     try {
       const bare = join(dir, "bare");
-      writeFileSync(bare, "cat\n", { mode: 0o755 });
+      const ran = join(dir, "ran");
+      writeFileSync(bare, `: > '${ran}'\ncat\n`, { mode: 0o755 });
+      expect(isDirectlyExecutable(bare)).toBe(false);
       await expect(spawnRedactor(bare)("x")).resolves.toBeNull();
+      expect(existsSync(ran)).toBe(false);
+      const empty = join(dir, "empty");
+      writeFileSync(empty, "", { mode: 0o755 });
+      await expect(spawnRedactor(empty)("x")).resolves.toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("a native binary and a #! script are both still run", async () => {
+    expect(isDirectlyExecutable("/bin/cat")).toBe(true);
+    await expect(spawnRedactor("/bin/cat")("kept")).resolves.toBe("kept");
+    expect(isDirectlyExecutable(join(tmpdir(), "redactor-does-not-exist"))).toBe(false);
   });
 });
 

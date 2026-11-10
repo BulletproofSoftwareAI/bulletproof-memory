@@ -15,8 +15,8 @@
     <select id="status-filter" style="background: var(--bg-card); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px;">
         <option value="">All Statuses</option>
         <option value="active">Active</option>
+        <option value="contested">Contested</option>
         <option value="superseded">Superseded</option>
-        <option value="reversed">Reversed</option>
     </select>
 </div>
 
@@ -25,8 +25,7 @@
         <thead>
             <tr>
                 <th>Project</th>
-                <th>Title</th>
-                <th>Impact</th>
+                <th>Decision</th>
                 <th>Status</th>
                 <th>Decided</th>
                 <th>Tags</th>
@@ -35,7 +34,7 @@
         <tbody id="decisions-body"></tbody>
     </table>
     <div id="decisions-empty" style="display: none; padding: 32px; text-align: center; color: var(--text-muted);">
-        No decisions tracked yet. Store memories with type <code>decision</code> or tag <code>decision</code> to populate.
+        No decisions yet. A decision is a memory stored with type <code>decision</code> (<code>memory_store</code>) or tagged <code>decision</code>.
     </div>
 </div>
 
@@ -53,6 +52,12 @@ var statusFilter = document.getElementById('status-filter');
 var modal = document.getElementById('decision-modal');
 var modalClose = document.getElementById('modal-close');
 
+// The empty-state hint as written in the page; an error message replaces it and
+// a later successful load puts it back.
+var emptyNodes = Array.from(document.getElementById('decisions-empty').childNodes || []);
+
+// Stored rows are untrusted (a memory can hold any text). Everything from a row
+// is set with createElement + textContent, never innerHTML.
 modalClose.addEventListener('click', function() { modal.style.display = 'none'; });
 modal.addEventListener('click', function(e) { if (e.target === modal) modal.style.display = 'none'; });
 
@@ -88,18 +93,23 @@ async function loadDecisions() {
         var data = await resp.json();
 
         if (data.error) {
-            statusEl.textContent = 'Decisions DB not connected';
+            statusEl.textContent = 'Could not load decisions';
             statusEl.style.color = '#f87171';
+            tbody.replaceChildren();
             emptyEl.style.display = 'block';
             emptyEl.textContent = data.error;
             return;
         }
 
         var decisions = data.decisions || [];
-        statusEl.textContent = decisions.length + ' decisions';
+        statusEl.style.color = '';
+        statusEl.textContent = (data.total > decisions.length)
+            ? 'newest ' + decisions.length + ' of ' + data.total + ' decisions'
+            : decisions.length + (decisions.length === 1 ? ' decision' : ' decisions');
 
         if (decisions.length === 0) {
             emptyEl.style.display = 'block';
+            emptyEl.replaceChildren.apply(emptyEl, emptyNodes);
             tbody.replaceChildren();
             return;
         }
@@ -123,15 +133,6 @@ async function loadDecisions() {
             var titleTd = document.createElement('td');
             titleTd.textContent = (d.title || '').substring(0, 80);
             tr.appendChild(titleTd);
-
-            var impactTd = document.createElement('td');
-            var impactSpan = document.createElement('span');
-            impactSpan.className = 'tag';
-            impactSpan.textContent = d.impact || 'medium';
-            if (d.impact === 'critical') impactSpan.style.background = '#7f1d1d';
-            else if (d.impact === 'high') impactSpan.style.background = '#78350f';
-            impactTd.appendChild(impactSpan);
-            tr.appendChild(impactTd);
 
             var statusTd = document.createElement('td');
             var statusSpan = document.createElement('span');
@@ -158,21 +159,16 @@ async function loadDecisions() {
 
             (function(dec) {
                 tr.addEventListener('click', function() {
-                    document.getElementById('modal-title').textContent = dec.title || 'Decision';
+                    document.getElementById('modal-title').textContent = (dec.title || 'Decision').substring(0, 120);
                     var body = document.getElementById('modal-body');
                     body.textContent = '';
 
                     addRow(body, 'Project', dec.project);
                     addRow(body, 'Status', dec.status);
-                    addRow(body, 'Impact', dec.impact);
                     addRow(body, 'Decided', dec.decided_at ? dec.decided_at.split('T')[0] : '');
                     addRow(body, 'Decision', dec.decision);
-                    addRow(body, 'Rationale', dec.rationale);
-
-                    var alts = dec.alternatives_considered || [];
-                    if (alts.length > 0) {
-                        addRow(body, 'Alternatives', alts.join(', '));
-                    }
+                    addRow(body, 'Memory type', dec.type);
+                    addRow(body, 'Memory ID', dec.id);
 
                     var tags = dec.tags || [];
                     if (tags.length > 0) {
@@ -213,7 +209,7 @@ async function loadDecisions() {
         }
 
     } catch (err) {
-        statusEl.textContent = 'Error';
+        statusEl.textContent = 'Could not load decisions';
         statusEl.style.color = '#f87171';
     }
 }

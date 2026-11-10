@@ -1,0 +1,82 @@
+// Run one dashboard template's <script> against a fake DOM and report what it did.
+//
+//   node template_dom_harness.mjs <template.html> <responses.json>
+//
+// responses.json maps a URL prefix to the JSON body fetch() returns for it.
+// Any write to innerHTML/outerHTML or call to insertAdjacentHTML/document.write is
+// recorded in `html_sinks` (with the value written) instead of being parsed; every
+// textContent/title set on an element is collected in `texts`. Prints one JSON object.
+// With "__click": true in responses.json, every click listener the page registered is
+// then called once, so what a row renders when it is opened (a modal) is covered too.
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const [templatePath, responsesPath] = process.argv.slice(2);
+const html = readFileSync(templatePath, "utf8");
+const m = html.match(/<script>([\s\S]*?)<\/script>/);
+if (!m) throw new Error("no inline <script> in " + templatePath);
+const responses = JSON.parse(readFileSync(responsesPath, "utf8"));
+
+const htmlSinks = [];
+const all = [];
+const clickListeners = [];
+
+function el(tag) {
+  const node = {
+    tagName: tag, children: [], style: {}, className: "", value: "", _text: "", _title: undefined,
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren(...cs) { this.children = cs; },
+    get firstChild() { return this.children[0] ?? null; },
+    insertAdjacentHTML(_pos, v) { htmlSinks.push(String(v)); },
+    setAttribute(k, v) { this["attr_" + k] = String(v); },
+    addEventListener(type, fn) { if (type === "click") clickListeners.push([this, fn]); },
+    get options() { return this.children; },
+  };
+  Object.defineProperty(node, "textContent", { get() { return this._text; }, set(v) { this._text = String(v); } });
+  Object.defineProperty(node, "title", { get() { return this._title; }, set(v) { this._title = String(v); } });
+  for (const sink of ["innerHTML", "outerHTML"]) {
+    Object.defineProperty(node, sink, { get() { return ""; }, set(v) { htmlSinks.push(String(v)); } });
+  }
+  all.push(node);
+  return node;
+}
+
+const byKey = new Map();
+const lookup = (key) => { if (!byKey.has(key)) byKey.set(key, el("stub:" + key)); return byKey.get(key); };
+// Explorer reads these two <select> values before it fetches rows.
+lookup("kind").value = responses.__kind ?? "qdrant";
+lookup("target").value = responses.__target ?? "claude_memories";
+
+const document = {
+  createElement: (t) => el(t),
+  getElementById: (id) => lookup(id),
+  querySelector: (sel) => lookup(sel),
+  write: (v) => htmlSinks.push(String(v)),
+};
+
+const fetched = [];
+async function fetch(url) {
+  fetched.push(String(url));
+  const key = Object.keys(responses).filter((k) => !k.startsWith("__") && String(url).startsWith(k))
+    .sort((a, b) => b.length - a.length)[0];
+  if (key === undefined) throw new Error("unexpected fetch " + url);
+  return { ok: true, json: async () => structuredClone(responses[key]) };
+}
+
+const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0 });
+vm.runInContext(m[1], ctx, { filename: templatePath });
+// Let the async loaders (and the loaders they chain to) settle.
+for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+if (typeof ctx.render === "function") { await ctx.render(); }
+for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+if (responses.__click) {
+  for (const [node, fn] of clickListeners.slice()) fn.call(node, { target: null });
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+}
+
+const texts = [];
+for (const n of all) {
+  if (n._text) texts.push(n._text);
+  if (n._title) texts.push(n._title);
+}
+console.log(JSON.stringify({ html_sinks: htmlSinks, texts, fetched, elements: all.length }));
