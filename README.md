@@ -27,7 +27,7 @@ One clone, one command, and it runs.
 ## Quickstart
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 ./install.sh
 ```
