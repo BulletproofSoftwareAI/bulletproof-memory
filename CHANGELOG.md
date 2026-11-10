@@ -7,6 +7,20 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+- **The dashboard's Decisions page failed on every install.** `GET /api/decisions` selected from
+  a Postgres table `memory_decisions` that no schema in this repository creates and nothing
+  writes, so on the compose stack it answered 500 (`relation "memory_decisions" does not exist`)
+  and the page showed "Error". The page now lists what the product stores: the memories in the
+  long-term Qdrant collection with type `decision` (`memory_store`) or the tag `decision`, newest
+  first, with the project and status filters. A stack with no decisions, or whose collections are
+  not created yet, shows the empty state; a Qdrant error is reported as an error. The Impact
+  column and the rationale and alternatives rows are gone: a memory has no such fields.
+  The dashboard still opens the `DECISIONS_PG_*` connection and reports it as `decisions_db` in
+  `/health`; nothing queries it.
+
 ## 1.1.17 — 2026-11-06 the erased texts are every string in the memory except the listed metadata keys
 
 Known issue found after release: a `BPM_REDACTOR_PATH` script without a `#!` line fails to start (ENOEXEC) only on macOS; on Linux the system runs it with `/bin/sh`. The test `R13 … a script without a #! line fails to start (ENOEXEC)` therefore fails on the Linux CI runner. `CONFIGURATION.md` now says so. Fixed since: `spawnRedactor` now refuses, before the spawn, a file that starts with neither `#!` nor a native binary header (ELF, Mach-O), so macOS and Linux both give no sample and Linux no longer runs the file with `/bin/sh`.
