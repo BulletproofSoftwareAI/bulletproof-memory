@@ -72,8 +72,9 @@ memory_types:
   - context
   - decision
 
-# Decisions log. Not implemented in this release: the page reads a memory_decisions
-# table that no schema in this repository creates and nothing writes.
+# "Decisions DB" connection. Nothing queries it: the Decisions page reads decision
+# memories (type or tag `decision`) from the long_term Qdrant collection. The dashboard
+# still opens this connection and reports it as `decisions_db` in /health.
 # Connection values come from env DECISIONS_PG_*; these keys are documentation only.
 decisions_pg_host: localhost
 decisions_pg_port: 5432

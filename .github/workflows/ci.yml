@@ -19,6 +19,23 @@ jobs:
       # live Qdrant/Postgres/Memgraph and run against a real stack, not on a runner.
       - run: npm run test:ci
 
+  dashboard:
+    # The whole packages/dashboard suite, on the image packages/dashboard/Dockerfile builds
+    # from. Hermetic: the tests fake Qdrant and Postgres, so no service is started. node
+    # runs the template DOM harness (tests/test_template_xss.py skips those tests without
+    # it, so the step that installs it also proves it is there).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: python:3.14-slim
+    defaults: { run: { working-directory: packages/dashboard } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: Install node for the template DOM harness
+        run: apt-get update && apt-get install -y --no-install-recommends nodejs && node --version
+      - run: pip install --no-cache-dir --root-user-action=ignore -r app/requirements.txt -r tests/requirements.txt
+      - run: python3 -m pytest tests -q -rs
+
   postgres-schema:
     # Proves packages/mcp-server/db/init applies cleanly (and idempotently) on the same
     # image docker-compose.yml uses.

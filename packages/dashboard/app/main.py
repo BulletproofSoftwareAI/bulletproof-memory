@@ -1294,55 +1294,80 @@ async def api_tags():
 
 
 # ---------------------------------------------------------------------------
-# API: Decisions (Postgres decisions log)
+# API: Decisions (memories stored as decisions)
 # ---------------------------------------------------------------------------
+# A decision is a memory: memory_store(type: "decision") writes it to the
+# long-term collection, and a memory of another type can be tagged "decision".
+# This endpoint once selected from a Postgres table `memory_decisions` that no
+# schema in this repository creates and nothing writes, so it answered 500.
+DECISIONS_LIMIT = 1000
+
+
+def _decision_view(pt: dict) -> dict:
+    payload = pt.get("payload") or {}
+    content = payload.get("content", payload.get("text"))
+    content = content if isinstance(content, str) else ""
+    tags = payload.get("tags")
+    created = payload.get("created_at")
+    return {
+        "id": pt.get("id"),
+        "project": payload.get("project") if isinstance(payload.get("project"), str) else "",
+        # The first non-empty line; the page shortens it for the table.
+        "title": next((line.strip() for line in content.splitlines() if line.strip()), ""),
+        "decision": content,
+        "type": payload.get("type") if isinstance(payload.get("type"), str) else "unknown",
+        # memory_store writes no status; only a dashboard edit sets one.
+        "status": payload.get("status") if isinstance(payload.get("status"), str) and payload.get("status") else "active",
+        "tags": [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else [],
+        "decided_at": created if isinstance(created, str) and created else None,
+    }
+
+
 @app.get("/api/decisions")
 async def api_decisions(
     project: str = Query(None),
     status: str = Query(None),
 ):
-    pool = await ensure_pg_pool()
-    if not pool:
-        return JSONResponse({"error": "Decisions DB not connected"}, status_code=503)
-    conditions = []
-    params = []
-    idx = 1
+    collections = config.get("collections", {})
+    long_term = collections.get("long_term", "claude_memories")
+
+    must: list = [{"should": [
+        {"key": "type", "match": {"value": "decision"}},
+        {"key": "tags", "match": {"value": "decision"}},
+    ]}]
     if project:
-        conditions.append(f"project = ${idx}")
-        params.append(project)
-        idx += 1
+        must.append({"key": "project", "match": {"value": project}})
+
+    # No order_by: created_at carries a keyword index (init-collections-v3.sh),
+    # which Qdrant refuses to order by. Every match is read, then sorted here.
+    points: list = []
+    offset = None
+    while True:
+        body = {"limit": 250, "with_payload": True, "with_vector": False, "filter": {"must": must}}
+        if offset is not None:
+            body["offset"] = offset
+        try:
+            resp = await qdrant_request("POST", f"/collections/{long_term}/points/scroll", body)
+        except Exception as e:
+            log.warning("Decisions: Qdrant request failed: %s", _lg(e))
+            return JSONResponse({"error": "Qdrant is not reachable"}, status_code=503)
+        err = _qdrant_error(resp)
+        if err == "missing":  # a stack whose collections are not initialised yet holds no decisions
+            break
+        if err:
+            log.warning("Decisions: Qdrant answered an error: %s", _lg(err))
+            return JSONResponse({"error": f"Qdrant error: {err}"}, status_code=502)
+        result = resp["result"] if isinstance(resp["result"], dict) else {}
+        points.extend(result.get("points") or [])
+        offset = result.get("next_page_offset")
+        if offset is None:
+            break
+
+    decisions = [_decision_view(pt) for pt in points]
     if status:
-        conditions.append(f"status = ${idx}")
-        params.append(status)
-        idx += 1
-    where = " WHERE " + " AND ".join(conditions) if conditions else ""
-    # `where` is composed only of hardcoded column predicates ("project = $1", ...);
-    # all user values are bound as $1/$2 params below, so no user input is interpolated
-    # into the SQL string. Safe by construction.
-    query = f"SELECT * FROM memory_decisions{where} ORDER BY decided_at DESC LIMIT 1000"  # nosec B608
-    count_query = f"SELECT count(*) FROM memory_decisions{where}"  # nosec B608
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(query, *params)
-        total = await conn.fetchval(count_query, *params)
-    return {
-        "decisions": [
-            {
-                "id": r["id"],
-                "project": r["project"],
-                "title": r["title"],
-                "decision": r["decision"],
-                "rationale": r["rationale"],
-                "alternatives_considered": r["alternatives_considered"] or [],
-                "impact": r["impact"],
-                "status": r["status"],
-                "tags": r["tags"] or [],
-                "decided_at": r["decided_at"].isoformat() if r["decided_at"] else None,
-                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
-            }
-            for r in rows
-        ],
-        "total": total,
-    }
+        decisions = [d for d in decisions if d["status"] == status]
+    decisions.sort(key=lambda d: d["decided_at"] or "", reverse=True)
+    return {"decisions": decisions[:DECISIONS_LIMIT], "total": len(decisions)}
 
 
 # ---------------------------------------------------------------------------
