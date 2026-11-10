@@ -267,7 +267,14 @@ export class AgentIdentityManager {
   }
 
   /**
-   * Verify a delegation token's signature and expiry.
+   * Verify a delegation token: signature over its claims, expiry, revocation.
+   *
+   * The signature is checked against a hash RECOMPUTED from the token's six
+   * claims, in the order signDelegationToken serialises them. The token's own
+   * payload_hash is never trusted: a holder of one genuine token could
+   * otherwise keep payload_hash and signed_payload and rewrite scope,
+   * permissions or expires_at. Revocation is read from the stored record, not
+   * from the caller's copy, and an expiry that does not parse counts as expired.
    */
   async verifyDelegationToken(token: DelegationToken): Promise<{
     valid: boolean;
@@ -276,17 +283,36 @@ export class AgentIdentityManager {
     agent_active: boolean;
     error?: string;
   }> {
+    const malformed = (error: string) =>
+      ({ valid: false, expired: false, signature_valid: false, agent_active: false, error });
+
+    if (!token || typeof token !== "object") return malformed("Malformed token");
+    const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+    if (
+      !isStr(token.token_id) || !isStr(token.agent_id) || typeof token.scope !== "string" ||
+      !Array.isArray(token.permissions) || !token.permissions.every((x) => typeof x === "string") ||
+      !isStr(token.issued_at) || !isStr(token.expires_at) || !isStr(token.signed_payload)
+    ) {
+      return malformed("Malformed token");
+    }
+
     const identity = await this.getIdentity(token.agent_id);
     if (!identity) {
       return { valid: false, expired: false, signature_valid: false, agent_active: false, error: "Agent not found" };
     }
 
     const agentActive = identity.status === "active" || identity.status === "deprecated";
-    const expired = new Date(token.expires_at) < new Date();
 
-    if (token.revoked) {
-      return { valid: false, expired, signature_valid: false, agent_active: agentActive, error: "Token revoked" };
-    }
+    // Same field order as signDelegationToken: the canonical form is JSON.stringify of this object.
+    const payload: DelegationTokenPayload = {
+      token_id: token.token_id,
+      agent_id: token.agent_id,
+      scope: token.scope,
+      permissions: token.permissions,
+      issued_at: token.issued_at,
+      expires_at: token.expires_at,
+    };
+    const digest = crypto.createHash("sha256").update(JSON.stringify(payload)).digest();
 
     // Verify signature against current or deprecated keys
     let signatureValid = false;
@@ -297,7 +323,7 @@ export class AgentIdentityManager {
         const publicKey = crypto.createPublicKey(keyPem);
         signatureValid = crypto.verify(
           null,
-          Buffer.from(token.payload_hash, "hex"),
+          digest,
           publicKey,
           Buffer.from(token.signed_payload, "base64")
         );
@@ -307,8 +333,34 @@ export class AgentIdentityManager {
       }
     }
 
+    const expiresMs = Date.parse(token.expires_at);
+    if (Number.isNaN(expiresMs)) {
+      return { valid: false, expired: true, signature_valid: signatureValid, agent_active: agentActive, error: "Invalid expires_at" };
+    }
+    const expired = expiresMs < Date.now();
+
+    // Revocation comes from the stored record. A token that was never stored
+    // (signing skips storage when no embedding is available) has no record; a
+    // failed read is not "not revoked", so it fails closed.
+    let revoked = token.revoked === true;
+    try {
+      const stored = await this.deps.qdrantRequest(
+        "POST",
+        `/collections/${TOKEN_COLLECTION}/points`,
+        { ids: [token.token_id], with_payload: ["revoked"], with_vector: false }
+      ) as { result?: Array<{ payload?: Record<string, unknown> }> };
+      const record = (stored?.result ?? [])[0];
+      if (record?.payload?.revoked === true) revoked = true;
+    } catch {
+      return { valid: false, expired, signature_valid: signatureValid, agent_active: agentActive, error: "Revocation status unavailable" };
+    }
+
+    if (revoked) {
+      return { valid: false, expired, signature_valid: signatureValid, agent_active: agentActive, error: "Token revoked" };
+    }
+
     return {
-      valid: signatureValid && !expired && agentActive && !token.revoked,
+      valid: signatureValid && !expired && agentActive,
       expired,
       signature_valid: signatureValid,
       agent_active: agentActive,

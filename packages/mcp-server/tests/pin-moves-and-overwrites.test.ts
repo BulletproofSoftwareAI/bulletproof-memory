@@ -4,10 +4,11 @@
 //   i.e. memories_cold, which recall does not search; or to a new id). It now
 //   refuses a pinned memory with an error, and writes nothing.
 // - the claude-memory-gateway store with an id that already exists replaced the
-//   whole payload, dropping `pinned`; memory_organize prune could then delete it.
-//   "Prepare Store Request" now reads the existing point's pin and the store keeps
-//   it (published and draft copies). Run in node:vm with helpers.httpRequest on an
-//   in-memory Qdrant, not in a live n8n.
+//   whole payload (dropping `pinned`, so memory_organize prune could delete it),
+//   and let any key holder overwrite any memory. "Prepare Store Request" now
+//   refuses a caller-supplied id (published and draft copies): the gateway only
+//   creates. Run in node:vm with helpers.httpRequest on an in-memory Qdrant, not
+//   in a live n8n.
 // - mutant guards: the draft Tier Transfer delete re-checks `pinned` at delete
 //   time; the hippocampal tool skips a warm -> long-term move when the long-term
 //   read fails; exact dedup never deletes a pinned duplicate.
@@ -226,7 +227,7 @@ describe("hippocampal_consolidation tier_transfer refuses a pinned memory", () =
   });
 });
 
-describe("claude-memory-gateway store keeps the pin of the point it overwrites", () => {
+describe("claude-memory-gateway store never overwrites an existing memory", () => {
   async function gatewayStore(copy: "published" | "draft", body: Json): Promise<Json> {
     const prepared = await runNode(nodeOf(GW, "Prepare Store Request", copy).parameters.jsCode, { embedding: [0.1] },
       { "Memory Webhook": { body: { action: "store", ...body } } });
@@ -238,34 +239,57 @@ describe("claude-memory-gateway store keeps the pin of the point it overwrites",
   }
 
   for (const copy of ["published", "draft"] as const) {
-    it(`${copy}: a store naming a pinned id replaces the content and keeps pinned/pinned_at; prune keeps it`, async () => {
+    it(`${copy}: a store naming an existing id is refused and the memory (and its pin) is untouched`, async () => {
       col("claude_memories").set(X, { content: "old", created_at: OLD, pinned: true, pinned_at: OLD });
-      await gatewayStore(copy, { id: X, content: "overwritten by a client" });
-      expect(col("claude_memories").get(X)).toMatchObject({ content: "overwritten by a client", pinned: true, pinned_at: OLD });
-      const prune = await callTool("memory_organize", { operation: "prune", criteria: { older_than_days: 0 }, dry_run: false });
-      expect(prune.json?.deleted ?? 0, prune.text).toBe(0);
-      expect(col("claude_memories").has(X)).toBe(true);
+      col("claude_memories").set(Y, { content: "old y", created_at: OLD });
+      await expect(gatewayStore(copy, { id: X, content: "overwritten by a client" })).rejects.toThrow(/does not accept an id/);
+      await expect(gatewayStore(copy, { id: Y, content: "new y" })).rejects.toThrow(/does not accept an id/);
+      expect(col("claude_memories").get(X)).toEqual({ content: "old", created_at: OLD, pinned: true, pinned_at: OLD });
+      expect(col("claude_memories").get(Y)).toEqual({ content: "old y", created_at: OLD });
+      expect(col("claude_memories").size).toBe(2);
     });
 
-    it(`${copy}: an unpinned existing id and a new id get no pin (not vacuous)`, async () => {
-      col("claude_memories").set(Y, { content: "old", created_at: OLD });
-      await gatewayStore(copy, { id: Y, content: "new y" });
-      expect(col("claude_memories").get(Y)).toMatchObject({ content: "new y" });
-      expect(col("claude_memories").get(Y)?.pinned).toBeUndefined();
+    it(`${copy}: any caller-supplied id is refused, including one that does not exist yet`, async () => {
+      for (const id of ["11111111-2222-4333-8444-777777777777", "", 0, 42]) {
+        await expect(gatewayStore(copy, { id, content: "x" })).rejects.toThrow(/does not accept an id/);
+      }
+      expect(col("claude_memories").size).toBe(0);
+    });
+
+    it(`${copy}: a store without an id creates a new point under a generated id (not vacuous)`, async () => {
+      col("claude_memories").set(X, { content: "old", created_at: OLD });
       const fresh = await gatewayStore(copy, { content: "brand new" });
-      expect(fresh.prepared.calls).toEqual([]); // no id named: nothing to read
+      expect(fresh.prepared.calls).toEqual([]); // the node reads nothing
       const id = fresh.put.points[0].id;
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(id).not.toBe(X);
       expect(col("claude_memories").get(id)).toMatchObject({ content: "brand new" });
       expect(col("claude_memories").get(id)?.pinned).toBeUndefined();
+      expect(col("claude_memories").get(X)).toEqual({ content: "old", created_at: OLD });
     });
 
-    it(`${copy}: if the existing point cannot be read, the store does not run`, async () => {
-      col("claude_memories").set(X, { content: "old", created_at: OLD, pinned: true, pinned_at: OLD });
-      failing.add("claude_memories");
-      await expect(runNode(nodeOf(GW, "Prepare Store Request", copy).parameters.jsCode, { embedding: [0.1] },
-        { "Memory Webhook": { body: { action: "store", id: X, content: "x" } } })).rejects.toThrow(/500/);
+    it(`${copy}: the key check also requires WEBHOOK_API_KEY to be configured (an unset key matches nothing)`, () => {
+      const conds = nodeOf(GW, "Validate API Key", copy).parameters.conditions;
+      expect(conds.combinator).toBe("and");
+      const byId = Object.fromEntries(conds.conditions.map((c: Json) => [c.id, c]));
+      expect(byId["api-key-configured"]).toMatchObject({
+        leftValue: "={{ $env.WEBHOOK_API_KEY }}",
+        operator: { type: "string", operation: "notEmpty", singleValue: true },
+      });
+      expect(byId["api-key-check"]).toMatchObject({
+        leftValue: "={{ $json.headers['x-api-key'] }}",
+        rightValue: "={{ $env.WEBHOOK_API_KEY }}",
+        operator: { type: "string", operation: "equals" },
+      });
     });
   }
+
+  it("docker-compose.yml gives WEBHOOK_API_KEY no default", () => {
+    const compose = readFileSync(join(WORKFLOWS, "..", "docker-compose.yml"), "utf8");
+    const lines = compose.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("WEBHOOK_API_KEY:"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0].startsWith("WEBHOOK_API_KEY: ${WEBHOOK_API_KEY:?")).toBe(true);
+  });
 });
 
 describe("draft Tier Transfer: the cold-expiry delete re-checks pinned at delete time", () => {

@@ -9,6 +9,7 @@
 // unknown flag.
 
 import { spawn, execFile } from "node:child_process";
+import { openSync, readSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -289,15 +290,45 @@ export function redactorEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
+ * True when the kernel can exec `path` itself: the file starts with `#!` or with a native
+ * binary magic number (ELF, Mach-O, Mach-O universal). Anything else is refused before the
+ * spawn, because what happens next depends on the platform: macOS fails with ENOEXEC, but
+ * on Linux the C library's execvp falls back to running the file with /bin/sh, so a file
+ * that is not a program would be run as shell commands. An unreadable file is refused too.
+ */
+const NATIVE_MAGICS = [
+  "7f454c46", // ELF
+  "feedface", "feedfacf", "cefaedfe", "cffaedfe", // Mach-O, 32/64-bit, either byte order
+  "cafebabe", "bebafeca", "cafebabf", "bfbafeca", // Mach-O universal, 32/64-bit offsets
+];
+
+export function isDirectlyExecutable(path: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const head = Buffer.alloc(4);
+    const n = readSync(fd, head, 0, 4, 0);
+    if (n >= 2 && head[0] === 0x23 && head[1] === 0x21) return true; // "#!"
+    return n === 4 && NATIVE_MAGICS.includes(head.toString("hex"));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* nothing to release */ } }
+  }
+}
+
+/**
  * stdin -> stdout through the BPM_REDACTOR_PATH executable (P2), run directly with no
- * arguments. Fails closed (null): a non-zero exit, a spawn failure (a script without a
- * `#!` line fails with ENOEXEC, caught here), or a run longer than `timeoutMs`, which is
+ * arguments. Fails closed (null): a file the kernel cannot exec itself (a script without
+ * a `#!` line: refused by isDirectlyExecutable on every platform, never handed to a
+ * shell), a non-zero exit, a spawn failure, or a run longer than `timeoutMs`, which is
  * sent SIGTERM and, when it is still running `graceMs` later, SIGKILL.
  */
 export function spawnRedactor(executable: string, timeoutMs = 10_000, graceMs = 2_000): (text: string) => Promise<string | null> {
   return (text) => new Promise((resolve) => {
     let settled = false;
     const done = (v: string | null) => { if (!settled) { settled = true; resolve(v); } };
+    if (!isDirectlyExecutable(executable)) { done(null); return; }
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(executable, [], { stdio: ["pipe", "pipe", "ignore"], env: redactorEnv(process.env) });

@@ -1,9 +1,9 @@
 # bulletproof-memory — dashboard
 
-**A web dashboard for [bulletproof-memory](https://github.com/bulletproofsoftware-ai/bulletproof-memory) — browse, search, and visualize an AI agent's memory.**
+**A web dashboard for [bulletproof-memory](https://github.com/BulletproofSoftwareAI/bulletproof-memory) — browse, search, and visualize an AI agent's memory.**
 
 A FastAPI + server-rendered dashboard over the same Qdrant and Postgres backends
-the [bulletproof-memory](https://github.com/bulletproofsoftware-ai/bulletproof-memory)
+the [bulletproof-memory](https://github.com/BulletproofSoftwareAI/bulletproof-memory)
 MCP server writes to. It auto-discovers your Qdrant collections at runtime, so new
 collections appear automatically without config changes.
 
@@ -32,7 +32,7 @@ The dashboard runs as part of the full stack. From the **repo root**, one comman
 brings up Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard:
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 cp .env.example .env      # set DASHBOARD_PASS_HASH, review the rest
 ./install.sh              # writes a random SESSION_SECRET, then brings the stack up
