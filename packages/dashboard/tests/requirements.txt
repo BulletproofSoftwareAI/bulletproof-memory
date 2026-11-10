@@ -1,0 +1,7 @@
+# Test-only dependencies of the dashboard suite (the CI `dashboard` job installs these
+# after ../app/requirements.txt). pytest and everything it pulls in, pinned exactly.
+pytest==9.1.1
+iniconfig==2.3.1
+packaging==26.3
+pluggy==1.7.0
+Pygments==2.21.0
