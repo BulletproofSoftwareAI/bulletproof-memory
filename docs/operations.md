@@ -64,7 +64,7 @@ the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC
 
 | Workflow | Purpose |
 |----------|---------|
-| `claude-memory-gateway` | HTTP gateway that fronts memory operations (a store that names an existing id replaces its payload but keeps its pin) |
+| `claude-memory-gateway` | HTTP gateway that fronts memory operations (a store always creates a new memory; a request that names an id is refused) |
 | `agent-output-visual-formatter` | Format agent output for display |
 
 ## Credentials the workflows expect

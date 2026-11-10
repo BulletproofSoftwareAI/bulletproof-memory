@@ -47,19 +47,33 @@ async function loadHealth() {
     }
 }
 
+// Table and schema names come from the database: build rows with textContent,
+// never innerHTML.
+function textRow(cells) {
+    var tr = document.createElement('tr');
+    cells.forEach(function(c) {
+        var td = document.createElement('td');
+        td.textContent = c.text;
+        if (c.colspan) td.colSpan = c.colspan;
+        tr.appendChild(td);
+    });
+    return tr;
+}
+
 async function loadPg() {
     try {
         var d = await (await fetch('/api/pg2/tables')).json();
         var tb = document.querySelector('#pg tbody');
         var rows = d.tables || [];
-        tb.innerHTML = rows.length
+        tb.replaceChildren.apply(tb, rows.length
             ? rows.map(function(r) {
-                return '<tr><td>' + r.schema + '</td><td>' + r.table + '</td><td>' +
-                       (r.rows != null ? r.rows.toLocaleString() : '?') + '</td></tr>';
-            }).join('')
-            : '<tr><td colspan="3">memory Postgres unavailable</td></tr>';
+                return textRow([{ text: String(r.schema) }, { text: String(r.table) },
+                                { text: (r.rows != null ? r.rows.toLocaleString() : '?') }]);
+            })
+            : [textRow([{ text: 'memory Postgres unavailable', colspan: 3 }])]);
     } catch (e) {
-        document.querySelector('#pg tbody').innerHTML = '<tr><td colspan="3">Error</td></tr>';
+        var pgBody = document.querySelector('#pg tbody');
+        pgBody.replaceChildren(textRow([{ text: 'Error', colspan: 3 }]));
     }
 }
 loadHealth();

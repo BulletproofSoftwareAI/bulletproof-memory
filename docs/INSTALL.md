@@ -35,7 +35,7 @@ There are two paths:
 ## 1. Turnkey stack (recommended)
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 ./install.sh
 ```
@@ -44,10 +44,12 @@ cd bulletproof-memory
 
 1. **Preflight** — verifies Docker is installed, the daemon is reachable, and the
    `compose` plugin is present. Fails fast with a clear message if not.
-2. **`.env` bootstrap** — copies `.env.example` → `.env` if you don't have one yet, and
-   prints the values you should set for production (see [Configuration](#configuration)).
-   It then runs `init/ensure-session-secret.sh`, which writes a random `SESSION_SECRET`
-   when the line is empty (compose refuses to start without one).
+2. **`.env` bootstrap** — copies `.env.example` → `.env` (mode 600) if you don't have one
+   yet. It then runs `init/ensure-secrets.sh` and `init/ensure-session-secret.sh`, which
+   write a random 64-hex value for each secret whose line is missing or empty
+   (`QDRANT_API_KEY`, `MEMPG_PASSWORD`, `N8N_ENCRYPTION_KEY`, `WEBHOOK_API_KEY`,
+   `GOVERNANCE_API_KEY`, `SESSION_SECRET`). Compose refuses to start without them. Values
+   that are already set are left alone (see [Configuration](#configuration)).
 3. **`docker compose up -d --build`** — builds and starts Qdrant, Postgres, Ollama, n8n,
    the MCP server, and the dashboard. On a fresh data volume Postgres runs
    `packages/mcp-server/db/init/*.sql`, creating the `audit`, `memory` and `operational`
@@ -113,7 +115,7 @@ Run just the MCP server against infrastructure you already have (or intend to ho
 separately). You supply Qdrant, Ollama, and optionally Postgres.
 
 ```bash
-git clone https://github.com/bulletproofsoftware-ai/bulletproof-memory.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory/packages/mcp-server
 npm install
 npm run build            # tsc -> dist/
@@ -138,15 +140,17 @@ npm run self-test
 ## Configuration
 
 All configuration is environment-driven via `.env` (copied from
-[`.env.example`](../.env.example)). The values you should change for any non-local
-deployment:
+[`.env.example`](../.env.example)). No secret has a default: `docker compose` refuses to
+start while one is empty, and `install.sh` generates each one that is missing.
 
-| Variable | Default | Change for production? |
-|----------|---------|------------------------|
-| `QDRANT_API_KEY` | `bpm-dev-local-key-change-me` | **Yes** — set a strong key. Read by init, server, and dashboard. |
-| `MEMPG_PASSWORD` | `memory` | **Yes** — Postgres password. |
-| `N8N_ENCRYPTION_KEY` | `changeme-encryption-key` | **Yes** — encrypts stored n8n credentials. |
-| `GOVERNANCE_API_KEY` | `changeme-governance-key` | **Yes** — guards the MCP governance HTTP endpoint (`:5681`). |
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `BIND_ADDR` | `127.0.0.1` | Address every published port binds. Leave it on loopback unless the host is firewalled or fronted by a TLS reverse proxy. |
+| `QDRANT_API_KEY` | *(empty; generated)* | Required. Read by init, server, dashboard and n8n. |
+| `MEMPG_PASSWORD` | *(empty; generated)* | Required. Postgres password; stored in the data volume on first start, so keep it with the volume. |
+| `N8N_ENCRYPTION_KEY` | *(empty; generated)* | Required. Encrypts stored n8n credentials; keep it with the n8n data. |
+| `WEBHOOK_API_KEY` | *(empty; generated)* | Required. The Claude Memory Gateway webhook rejects requests without it. |
+| `GOVERNANCE_API_KEY` | *(empty; generated)* | Required. Guards the MCP governance HTTP endpoint (`:5681`). |
 | `DASHBOARD_PASS_HASH` | *(empty)* | **Yes** — salted pbkdf2 hash of your dashboard password (see post-install step 2). |
 | `SESSION_SECRET` | *(empty in `.env.example`)* | Signs dashboard session cookies. `install.sh` writes a random 64-hex value when it is empty; `docker compose` refuses to start while it is empty, and the dashboard refuses a value shorter than 32 characters. |
 | `DASHBOARD_USER` | `admin` | Optional — dashboard login username. |
@@ -173,6 +177,8 @@ Full administration (backups, upgrades, scaling, security hardening) is covered 
 | Ollama pull is slow / stalls | The models are multi-GB. Watch `docker compose logs ollama`; or bring your own Ollama and comment out the service. |
 | Dashboard shows 401 / can't log in | `DASHBOARD_PASS_HASH` unset. Set it (see post-install step 2) and `docker compose up -d`. |
 | `required variable SESSION_SECRET is missing a value` | Run `bash init/ensure-session-secret.sh` (writes a random value into `.env`), then retry. |
+| `required variable ... is missing a value` for `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `N8N_ENCRYPTION_KEY`, `WEBHOOK_API_KEY` or `GOVERNANCE_API_KEY` | Run `bash init/ensure-secrets.sh`. On an install from before these became required, first put the value the stack was created with into `.env` (older releases used `memory` for `MEMPG_PASSWORD` and `changeme-encryption-key` for `N8N_ENCRYPTION_KEY`), or Postgres and n8n will reject the new one. |
+| A service is no longer reachable from another machine | Published ports now bind `127.0.0.1`. Set `BIND_ADDR` in `.env` (see Configuration) and `docker compose up -d`. |
 
 More runbooks are in the [Administrator Guide](ADMINISTRATOR.md#runbooks).
 
