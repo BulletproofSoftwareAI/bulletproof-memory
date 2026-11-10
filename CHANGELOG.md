@@ -9,7 +9,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## 1.1.17 — 2026-11-06 the erased texts are every string in the memory except the listed metadata keys
 
-Known issue found after release: a `BPM_REDACTOR_PATH` script without a `#!` line fails to start (ENOEXEC) only on macOS; on Linux the system runs it with `/bin/sh`. The test `R13 … a script without a #! line fails to start (ENOEXEC)` therefore fails on the Linux CI runner. `CONFIGURATION.md` now says so.
+Known issue found after release: a `BPM_REDACTOR_PATH` script without a `#!` line fails to start (ENOEXEC) only on macOS; on Linux the system runs it with `/bin/sh`. The test `R13 … a script without a #! line fails to start (ENOEXEC)` therefore fails on the Linux CI runner. `CONFIGURATION.md` now says so. Fixed since: `spawnRedactor` now refuses, before the spawn, a file that starts with neither `#!` nor a native binary header (ELF, Mach-O), so macOS and Linux both give no sample and Linux no longer runs the file with `/bin/sh`.
 
 ### Known limitations
 

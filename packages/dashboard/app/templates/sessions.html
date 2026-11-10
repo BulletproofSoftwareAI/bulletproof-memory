@@ -15,7 +15,21 @@
 {% endblock %}
 {% block scripts %}
 <script>
+// Stored rows are untrusted (a memory can hold any text). Tables are built with
+// createElement + textContent, never innerHTML: nothing from a row is parsed as HTML.
 function esc(s) { return (s == null ? '' : String(s)); }
+function setRows(tbody, trs) { tbody.replaceChildren.apply(tbody, trs); }
+function textRow(cells) {
+    var tr = document.createElement('tr');
+    cells.forEach(function(c) {
+        var td = document.createElement(c.th ? 'th' : 'td');
+        td.textContent = c.text;
+        if (c.title != null) td.title = c.title;
+        if (c.colspan) td.colSpan = c.colspan;
+        tr.appendChild(td);
+    });
+    return tr;
+}
 function summarize(p) {
     var keys = ['user_msg', 'assistant_msg', 'content', 'text', 'title', 'name'];
     for (var i = 0; i < keys.length; i++) { if (p[keys[i]]) return esc(p[keys[i]]); }
@@ -49,10 +63,10 @@ async function load() {
         var thead = document.querySelector('#tx thead');
         var tbody = document.querySelector('#tx tbody');
         var cols = rows.length ? Object.keys(rows[0]).slice(0, 6) : [];
-        thead.innerHTML = '<tr>' + cols.map(function(c) { return '<th>' + c + '</th>'; }).join('') + '</tr>';
-        tbody.innerHTML = rows.length
-            ? rows.map(function(r) { return '<tr>' + cols.map(function(c) { return '<td>' + esc(r[c]).slice(0, 120) + '</td>'; }).join('') + '</tr>'; }).join('')
-            : '<tr><td>' + (tx.available ? 'No transcripts' : 'memory Postgres unavailable') + '</td></tr>';
+        setRows(thead, [textRow(cols.map(function(c) { return { th: true, text: c }; }))]);
+        setRows(tbody, rows.length
+            ? rows.map(function(r) { return textRow(cols.map(function(c) { return { text: esc(r[c]).slice(0, 120) }; })); })
+            : [textRow([{ text: tx.available ? 'No transcripts' : 'memory Postgres unavailable' }])]);
 
         // qdrant session sections
         var sc = document.getElementById('sections');
@@ -63,7 +77,10 @@ async function load() {
             var h = document.createElement('h3'); h.textContent = s.label + ' · ' + (s.count || 0).toLocaleString(); box.appendChild(h);
             var wrap = document.createElement('div'); wrap.className = 'table-wrap';
             var t = document.createElement('table');
-            t.innerHTML = '<thead><tr><th style="width:160px">When</th><th>Summary</th></tr></thead>';
+            var th = document.createElement('thead');
+            var hr = textRow([{ th: true, text: 'When' }, { th: true, text: 'Summary' }]);
+            hr.firstChild.style.width = '160px';
+            th.appendChild(hr); t.appendChild(th);
             var tb = document.createElement('tbody');
             s.recent.forEach(function(r) {
                 var p = r.payload || {};
