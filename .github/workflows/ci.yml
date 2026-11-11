@@ -6,7 +6,9 @@ permissions:
   contents: read
 jobs:
   mcp-server:
-    runs-on: ubuntu-latest
+    # Self-hosted when the repository variable BP_RUNNER_LINUX is set (value: the runner
+    # label, bp-gha-linux-arm64); GitHub-hosted when it is not. Delete the variable to go back.
+    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
     defaults: { run: { working-directory: packages/mcp-server } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -24,6 +26,8 @@ jobs:
     # from. Hermetic: the tests fake Qdrant and Postgres, so no service is started. node
     # runs the template DOM harness (tests/test_template_xss.py skips those tests without
     # it, so the step that installs it also proves it is there).
+    # Stays GitHub-hosted: the self-hosted runner offers no Docker, so `container:` here and
+    # `services:` in postgres-schema below cannot run on it.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container: python:3.14-slim
