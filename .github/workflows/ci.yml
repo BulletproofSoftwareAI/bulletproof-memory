@@ -22,39 +22,40 @@ jobs:
       - run: npm run test:ci
 
   dashboard:
-    # The whole packages/dashboard suite, on the image packages/dashboard/Dockerfile builds
-    # from. Hermetic: the tests fake Qdrant and Postgres, so no service is started. node
-    # runs the template DOM harness (tests/test_template_xss.py skips those tests without
-    # it, so the step that installs it also proves it is there).
-    # Stays GitHub-hosted: the self-hosted runner offers no Docker, so `container:` here and
-    # `services:` in postgres-schema below cannot run on it.
-    runs-on: ubuntu-latest
+    # The whole packages/dashboard suite, on the runner itself with actions/setup-python
+    # 3.14 and actions/setup-node 22. It no longer runs in python:3.14-slim, the image
+    # packages/dashboard/Dockerfile builds from (the self-hosted runner offers no Docker, so
+    # `container:` cannot run on it): same Python minor, but not that image's OS packages.
+    # Hermetic: the tests fake Qdrant and Postgres, so no service is started. node runs the
+    # template DOM harness (tests/test_template_xss.py skips those tests without it, so the
+    # `node --version` step proves it is there).
+    runs-on: ${{ vars.BP_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 10
-    container: python:3.14-slim
     defaults: { run: { working-directory: packages/dashboard } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - name: Install node for the template DOM harness
-        run: apt-get update && apt-get install -y --no-install-recommends nodejs && node --version
-      - run: pip install --no-cache-dir --root-user-action=ignore -r app/requirements.txt -r tests/requirements.txt
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: '3.14' }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with: { node-version: '22' }
+      - name: Node is present for the template DOM harness
+        run: node --version
+      - run: pip install --no-cache-dir -r app/requirements.txt -r tests/requirements.txt
       - run: python3 -m pytest tests -q -rs
 
   postgres-schema:
-    # Proves packages/mcp-server/db/init applies cleanly (and idempotently) on the same
-    # image docker-compose.yml uses.
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: memory
-          POSTGRES_PASSWORD: memory
-          POSTGRES_DB: memory
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U memory"
-          --health-interval 5s --health-timeout 5s --health-retries 20
+    # Proves packages/mcp-server/db/init applies cleanly (and idempotently) on PostgreSQL 16
+    # with pgvector, both from Ubuntu 24.04's packages, in a throwaway cluster started inside
+    # the job. This is NOT the pgvector/pgvector:pg16 image docker-compose.yml uses (the
+    # self-hosted runner offers no Docker, so `services:` cannot run on it): same PostgreSQL
+    # major, but Ubuntu's build and Ubuntu's pgvector, not the image's. The "versions under
+    # test" step prints what the schema was applied to.
+    # Needs sudo for apt and the cluster, so it uses the sudo runner profile: self-hosted when
+    # the repository variable BP_RUNNER_LINUX_SUDO is set, GitHub-hosted when it is not. The
+    # fallback is pinned to ubuntu-24.04 because the postgresql-16 packages are noble's.
+    runs-on: ${{ vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-24.04' }}
+    timeout-minutes: 10
     env:
       CLAUDE_MEMORY_PG_HOST: 127.0.0.1
       CLAUDE_MEMORY_PG_PORT: "5432"
@@ -64,8 +65,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
+      - name: Install PostgreSQL 16 and pgvector
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-16 postgresql-16-pgvector postgresql-client-16
+      - name: Start a throwaway cluster on 127.0.0.1:5432
+        run: |
+          # No systemd on the self-hosted runner: drive the cluster with postgresql-common.
+          # Always a fresh cluster, so the first apply-schema.sh run starts from empty.
+          if pg_lsclusters -h | grep -q '^16  *main '; then sudo pg_dropcluster --stop 16 main; fi
+          sudo pg_createcluster --locale C.UTF-8 -p 5432 16 main
+          sudo pg_ctlcluster 16 main start
+          for _ in $(seq 1 30); do
+            if pg_isready -q -h 127.0.0.1 -p 5432; then break; fi
+            sleep 1
+          done
+          pg_isready -h 127.0.0.1 -p 5432
+          # SUPERUSER, like POSTGRES_USER in the compose image: 000_init.sql creates extensions.
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE memory LOGIN SUPERUSER PASSWORD 'memory'" \
+            -c "CREATE DATABASE memory OWNER memory"
       - run: bash packages/mcp-server/db/apply-schema.sh
       - run: bash packages/mcp-server/db/apply-schema.sh   # second run must be a no-op
+      - name: Server and pgvector versions under test
+        env: { PGPASSWORD: memory }
+        run: |
+          psql -h 127.0.0.1 -U memory -d memory -v ON_ERROR_STOP=1 -At \
+            -c "SELECT version()" \
+            -c "SELECT 'pgvector available: ' || default_version FROM pg_available_extensions WHERE name = 'vector'" \
+            -c "SELECT 'pgvector installed: ' || extversion FROM pg_extension WHERE extname = 'vector'"
       - name: Expected tables exist
         env: { PGPASSWORD: memory }
         run: |
