@@ -25,7 +25,7 @@
 
 services:
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.20.0@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2
     restart: unless-stopped
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
@@ -60,7 +60,7 @@ services:
       retries: 10
 
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.13@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429
     restart: unless-stopped
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"
@@ -70,7 +70,7 @@ services:
       sh -c "ollama serve & sleep 5 && ollama pull ${EMBED_MODEL:-nomic-embed-text} && ollama pull ${MEMORY_LLM_MODEL:-llama3.2:3b} && wait"
 
   n8n:
-    image: n8nio/n8n:latest
+    image: n8nio/n8n:2.45.7@sha256:9a8d8dcea75667496695d7810d7e1fe018a65efb36cc499d347f3931b3957b5d
     restart: unless-stopped
     environment:
       N8N_HOST: ${N8N_HOST:-localhost}
@@ -180,7 +180,7 @@ services:
 
   # Optional graph tier. Comment out if you don't need memory-link graphs.
   memgraph:
-    image: memgraph/memgraph:latest
+    image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
     restart: unless-stopped
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${MEMGRAPH_PORT:-7687}:7687"

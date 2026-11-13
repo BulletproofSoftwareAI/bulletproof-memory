@@ -140,9 +140,10 @@ bash init/run-init.sh          # idempotent; Qdrant collections and indexes only
 bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres schema
 ```
 
-- `qdrant`, `ollama`, `n8n` and `memgraph` are unpinned (`:latest`), so `docker compose pull`
-  can move them to a new major version. Pin digests in `docker-compose.yml` for
-  reproducible deploys.
+- `qdrant`, `ollama`, `n8n` and `memgraph` are pinned in `docker-compose.yml` to a version
+  and its registry digest, so `docker compose pull` does not move them. To update one,
+  change its tag and digest there. An n8n data volume written by a newer n8n than the
+  pinned one may not start on the older version.
 
 - The `init/*` scripts are idempotent — safe to re-run.
 - Re-run `workflows/import-workflows.sh` if a release adds/changes workflows.

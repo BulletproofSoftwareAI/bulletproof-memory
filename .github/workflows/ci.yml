@@ -100,3 +100,48 @@ jobs:
           n=$(psql -h 127.0.0.1 -U memory -d memory -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('audit','memory','operational')")
           echo "tables=$n"
           test "$n" -ge 19
+
+  graph-integration:
+    # neo4j-driver against a live Memgraph: the Bolt round trip in
+    # tests/memory-migration/stage-12/memgraph-bolt.integration.test.ts (connect, write two
+    # nodes and a relationship through scripts/migrations/stage-12/lib/memgraph-driver.ts,
+    # read back, delete). The other jobs never open a Bolt connection, so they stay green
+    # whatever the driver does on the wire.
+    # GitHub-hosted on purpose: `services:` needs Docker, which the self-hosted runner does
+    # not offer. The image is memgraph/memgraph:3.14.0 (pushed 2026-10-21), pinned by digest;
+    # docker-compose.yml runs memgraph/memgraph:latest, which was that digest on 2026-11-13.
+    # Covers the driver only: the graph_* tools (src/graph-tools.ts) use
+    # `docker exec … mgconsole`, not Bolt, and are not exercised here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults: { run: { working-directory: packages/mcp-server } }
+    services:
+      memgraph:
+        image: memgraph/memgraph@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e # 3.14.0
+        ports: ['7687:7687']
+    env:
+      MEMGRAPH_URI: bolt://127.0.0.1:7687
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with: { node-version: '22' }
+      - run: npm ci
+      - name: Driver version under test
+        run: npm ls neo4j-driver
+      - name: Wait for Bolt on 127.0.0.1:7687
+        run: |
+          for _ in $(seq 1 60); do
+            if (exec 3<>/dev/tcp/127.0.0.1/7687) 2>/dev/null; then echo "bolt port open"; exit 0; fi
+            sleep 1
+          done
+          echo "Memgraph did not open 7687 within 60s" >&2
+          exit 1
+      - run: npx vitest run tests/memory-migration/stage-12/memgraph-bolt.integration.test.ts --reporter=default --reporter=json --outputFile.json=graph-integration.json
+      - name: Graph tests executed (a skip is not a pass)
+        run: |
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("graph-integration.json", "utf8"));
+            console.log("graph tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
+            if (!(r.numPassedTests > 0) || r.numPassedTests !== r.numTotalTests) process.exit(1);
+          '

@@ -120,11 +120,11 @@ package's `Dockerfile` and `docker-compose.yml`):
 |-------|---------|
 | `node:26-slim` | MCP server |
 | `python:3.14-slim` | Dashboard |
-| `qdrant/qdrant:latest` | Vector store |
+| `qdrant/qdrant:v1.20.0` | Vector store |
 | `pgvector/pgvector:pg16` | Relational tiers (needs the `vector` extension) |
-| `ollama/ollama:latest` | Embeddings |
-| `n8nio/n8n:latest` | Scheduled workflows |
-| `memgraph/memgraph:latest` *(optional)* | Link graph |
+| `ollama/ollama:0.40.13` | Embeddings |
+| `n8nio/n8n:2.45.7` | Scheduled workflows |
+| `memgraph/memgraph:3.14.0` *(optional)* | Link graph |
 
 OS-level CVEs reported against these base images originate upstream, not from this
 project's code; keep them current with `docker compose pull` (see the

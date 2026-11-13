@@ -1,0 +1,167 @@
+// integrations/claude-code/hooks: load-project-memory.sh and prompt-memory-recall.sh.
+//
+// Both hooks query Qdrant directly. They once sent no filter, so a memory stored under
+// any project was injected into every session. They now send the filter memory_recall
+// applies: payload.project is the current project or "global".
+//
+// Runs the real scripts against a fake Ollama + Qdrant on 127.0.0.1:<ephemeral>. The
+// fake applies a `should` filter the way Qdrant does (a point matches when at least
+// one clause matches; a point with no payload.project matches none) and returns every
+// point when no filter is sent.
+
+import { describe, it, expect, afterEach } from "vitest";
+import { createServer, type Server } from "node:http";
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import type { AddressInfo } from "node:net";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const HOOKS = join(__dirname, "..", "..", "..", "integrations", "claude-code", "hooks");
+const temps: string[] = [];
+let server: Server | null = null;
+
+afterEach(async () => {
+  if (server) await new Promise<void>((r) => server!.close(() => r()));
+  server = null;
+  for (const d of temps.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+interface Search { collection: string; body: any; key: string }
+
+function matches(payload: Record<string, unknown>, filter: any): boolean {
+  if (!filter) return true;
+  const should = Array.isArray(filter.should) ? filter.should : [];
+  return should.some((c: any) => payload[c.key] !== undefined && payload[c.key] === c.match?.value);
+}
+
+/** Fake Ollama (/api/embeddings) and Qdrant (/collections/<name>/points/search). */
+async function fakeStack(mine: string, other: string) {
+  const points: Record<string, Record<string, unknown>[]> = {
+    claude_memories: [
+      { type: "fact", content: "MINE-MEMORY", project: mine },
+      { type: "fact", content: "GLOBAL-MEMORY", project: "global" },
+      { type: "fact", content: "OTHER-MEMORY", project: other },
+      { type: "fact", content: "UNSCOPED-MEMORY" },
+    ],
+    // One point each: the hook asks for limit 1, and must never be handed the other project's.
+    episodes: [{ task: "OTHER-EPISODE", status: "done", project: other }],
+    trajectories: [{ task_description: "OTHER-TRAJECTORY", execution_trace: ["step"], project: other }],
+  };
+  const searches: Search[] = [];
+  server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      const send = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+      if (req.url === "/api/embeddings") return send(200, { embedding: [0.1, 0.2, 0.3] });
+      const m = (req.url ?? "").match(/^\/collections\/([^/]+)\/points\/search$/);
+      if (!m || req.method !== "POST") return send(404, {});
+      let body: any;
+      try { body = JSON.parse(raw); } catch { return send(400, { status: { error: "body is not JSON" } }); }
+      searches.push({ collection: m[1], body, key: String(req.headers["api-key"] ?? "") });
+      const result = (points[m[1]] ?? []).filter((p) => matches(p, body.filter)).map((payload, i) => ({ id: i, score: 0.9, payload }));
+      send(200, { result, status: "ok" });
+    });
+  });
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", () => r()));
+  const { port } = server!.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}`, searches };
+}
+
+function runHook(script: string, url: string, input: unknown, extraEnv: Record<string, string> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "bpm-hook-"));
+  temps.push(dir);
+  const key = randomBytes(16).toString("hex");
+  writeFileSync(join(dir, "env"), `QDRANT_API_KEY=${key}\n`);
+  // The hooks read /dev/stdin, which Linux cannot open when stdin is the socket pair
+  // node gives a child, so the payload is redirected from a file.
+  writeFileSync(join(dir, "input.json"), JSON.stringify(input));
+  return new Promise<{ code: number; stdout: string; stderr: string; key: string }>((resolve) => {
+    execFile("bash", ["-c", 'exec bash "$1" < "$2"', "bash", join(HOOKS, script), join(dir, "input.json")], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir, BPM_ENV_FILE: join(dir, "env"), OLLAMA_URL: url, QDRANT_URL: url, ...extraEnv },
+    }, (err, stdout, stderr) => resolve({ code: err ? ((err as any).code ?? 1) : 0, stdout, stderr, key }));
+  });
+}
+
+function scopeOf(project: string) {
+  return { should: [{ key: "project", match: { value: project } }, { key: "project", match: { value: "global" } }] };
+}
+
+function names() {
+  const tag = randomBytes(4).toString("hex");
+  return { mine: `mine-${tag}`, other: `other-${tag}` };
+}
+
+describe("load-project-memory.sh project scope", () => {
+  it("loads the current project's and global memories, not another project's", async () => {
+    const { mine, other } = names();
+    const { url, searches } = await fakeStack(mine, other);
+    const r = await runHook("load-project-memory.sh", url, { cwd: `/srv/work/${mine}` });
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.collection)).toEqual(["claude_memories"]);
+    expect(searches[0].key).toBe(r.key);
+    expect(searches[0].body.filter).toEqual(scopeOf(mine));
+    expect(r.stdout).toContain("MINE-MEMORY");
+    expect(r.stdout).toContain("GLOBAL-MEMORY");
+    expect(r.stdout).not.toContain("OTHER-MEMORY");
+    expect(r.stdout).not.toContain("UNSCOPED-MEMORY");
+  });
+
+  it("uses CLAUDE_PROJECT over the directory name, as the MCP server does", async () => {
+    const { mine, other } = names();
+    const { url, searches } = await fakeStack(mine, other);
+    const r = await runHook("load-project-memory.sh", url, { cwd: `/srv/work/${other}` }, { CLAUDE_PROJECT: mine });
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches[0].body.filter).toEqual(scopeOf(mine));
+    expect(r.stdout).toContain("MINE-MEMORY");
+    expect(r.stdout).not.toContain("OTHER-MEMORY");
+  });
+
+  it("sends a directory name holding a quote and a backslash as data, not as JSON", async () => {
+    const { other } = names();
+    const mine = `we"ird\\${randomBytes(3).toString("hex")}`;
+    const { url, searches } = await fakeStack(mine, other);
+    const r = await runHook("load-project-memory.sh", url, { cwd: `/srv/work/${mine}` });
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches).toHaveLength(1);
+    expect(searches[0].body.filter).toEqual(scopeOf(mine));
+    expect(r.stdout).toContain("MINE-MEMORY");
+    expect(r.stdout).not.toContain("OTHER-MEMORY");
+  });
+});
+
+describe("prompt-memory-recall.sh project scope", () => {
+  it("scopes the memory, episode and trajectory searches to the current project and global", async () => {
+    const { mine, other } = names();
+    const { url, searches } = await fakeStack(mine, other);
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${mine}`, message: { content: "how is the stack deployed" } });
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.collection).sort()).toEqual(["claude_memories", "episodes", "trajectories"]);
+    for (const s of searches) expect(s.body.filter, s.collection).toEqual(scopeOf(mine));
+    const context: string = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    expect(context).toContain("MINE-MEMORY");
+    expect(context).toContain("GLOBAL-MEMORY");
+    expect(context).not.toContain("OTHER-MEMORY");
+    expect(context).not.toContain("UNSCOPED-MEMORY");
+    expect(context).not.toContain("OTHER-EPISODE");
+    expect(context).not.toContain("OTHER-TRAJECTORY");
+  });
+
+  it("still surfaces an episode and a trajectory of the current project", async () => {
+    const { mine, other } = names();
+    // The fake's episode and trajectory belong to `other`; run the hook from that project.
+    const { url } = await fakeStack(mine, other);
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } });
+    expect(r.code, r.stderr).toBe(0);
+    const context: string = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    expect(context).toContain("OTHER-EPISODE");
+    expect(context).toContain("OTHER-TRAJECTORY");
+    expect(context).toContain("OTHER-MEMORY");
+    expect(context).not.toContain("MINE-MEMORY");
+  });
+});

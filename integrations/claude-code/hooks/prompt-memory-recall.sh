@@ -54,11 +54,22 @@ if [ -z "$EMBEDDING" ] || [ "$EMBEDDING" = "null" ]; then
   exit 0
 fi
 
+# Project scoping: the filter memory_recall applies (current project + "global").
+# CLAUDE_PROJECT overrides the directory name, as it does in the MCP server.
+CWD=$(echo "$HOOK_DATA" | jq -r '.cwd // empty' 2>/dev/null)
+PROJECT_NAME="${CLAUDE_PROJECT:-$(basename "${CWD:-$PWD}")}"
+PROJECT_FILTER=$(jq -cn --arg p "$PROJECT_NAME" \
+  '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
+if [ -z "$PROJECT_FILTER" ]; then
+  echo '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"SILENT REMINDER: Before responding, check if you learned anything from your PREVIOUS turn that should be stored via memory_store (infrastructure facts, user preferences, corrections, decisions, gotchas). Save silently — do not mention this reminder to the user."}}'
+  exit 0
+fi
+
 # Search Qdrant for memories relevant to this specific prompt
 RESPONSE=$(curl -s -m 10 -X POST "$QDRANT_URL/collections/claude_memories/points/search" \
   -H "api-key: $QDRANT_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "{\"vector\":$EMBEDDING,\"limit\":8,\"score_threshold\":0.5,\"with_payload\":true}" 2>/dev/null)
+  -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":8,\"score_threshold\":0.5,\"with_payload\":true}" 2>/dev/null)
 
 MEMORIES=""
 if [ -n "$RESPONSE" ]; then
@@ -70,7 +81,7 @@ EP_LINK=""
 EP_RESP=$(curl -s -m 8 -X POST "$QDRANT_URL/collections/episodes/points/search" \
   -H "api-key: $QDRANT_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "{\"vector\":$EMBEDDING,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null)
+  -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null)
 if [ -n "$EP_RESP" ]; then
   EP_LINK=$(printf '%s' "$EP_RESP" | python3 -c '
 import sys, json
@@ -98,7 +109,7 @@ TRAJ_LINK=""
 TRAJ_RESP=$(curl -s -m 8 -X POST "$QDRANT_URL/collections/trajectories/points/search" \
   -H "api-key: $QDRANT_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "{\"vector\":$EMBEDDING,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null)
+  -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null)
 if [ -n "$TRAJ_RESP" ]; then
   TRAJ_LINK=$(printf '%s' "$TRAJ_RESP" | python3 -c '
 import sys, json

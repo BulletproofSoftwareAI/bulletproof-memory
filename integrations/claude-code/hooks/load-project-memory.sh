@@ -29,6 +29,15 @@ QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
 # Extract project name from CWD for the query
 PROJECT_NAME=$(basename "$CWD")
 
+# Project scoping: the filter memory_recall applies (current project + "global").
+# CLAUDE_PROJECT overrides the directory name, as it does in the MCP server.
+PROJECT_FILTER=$(jq -cn --arg p "${CLAUDE_PROJECT:-$PROJECT_NAME}" \
+  '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
+
+if [ -z "$PROJECT_FILTER" ]; then
+  exit 0
+fi
+
 # Generate embedding via Ollama for semantic search
 EMBED_TEXT="project $PROJECT_NAME context preferences workflow decisions corrections"
 EMBEDDING=$(curl -s -m 15 "$OLLAMA_URL/api/embeddings" \
@@ -43,7 +52,7 @@ fi
 RESPONSE=$(curl -s -m 10 -X POST "$QDRANT_URL/collections/claude_memories/points/search" \
   -H "api-key: $QDRANT_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "{\"vector\":$EMBEDDING,\"limit\":10,\"score_threshold\":0.4,\"with_payload\":true}" 2>/dev/null)
+  -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":10,\"score_threshold\":0.4,\"with_payload\":true}" 2>/dev/null)
 
 if [ -z "$RESPONSE" ]; then
   exit 0

@@ -42,8 +42,8 @@ dashboard at **http://localhost:8092**.
 > `http://host.docker.internal:11434`); the MCP server, dashboard and workflows all read it.
 > No cloud API key is needed anywhere in the stack.
 >
-> The `qdrant`, `ollama`, `n8n` and `memgraph` images are unpinned (`:latest`); pin
-> digests in `docker-compose.yml` for reproducible deploys.
+> The `qdrant`, `ollama`, `n8n` and `memgraph` images are pinned in `docker-compose.yml`
+> to a version and its registry digest; change both there to move to a newer release.
 
 ## Architecture
 
