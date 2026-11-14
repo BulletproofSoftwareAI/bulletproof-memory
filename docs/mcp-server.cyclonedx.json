@@ -3,9 +3,9 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 2,
+  "version": 3,
   "metadata": {
-    "timestamp": "2026-11-10T14:21:36+00:00",
+    "timestamp": "2026-11-14T00:07:38+00:00",
     "tools": {
       "components": [
         {
@@ -34,6 +34,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "1.1.18 (2026-11-10): npm pg-cloudflare 1.4.0 -> 1.4.1; npm pg-connection-string 2.14.0 -> 2.14.1; npm pg-protocol 1.16.0 -> 1.16.1; npm pg 8.23.0 -> 8.23.1; pypi asyncpg 0.31.0 -> 0.32.0; pypi uvicorn 0.51.0 -> 0.54.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "1.1.19 (2026-11-14): npm neo4j-driver-bolt-connection 5.28.3 -> 6.3.0; npm neo4j-driver-core 5.28.3 -> 6.3.0; npm neo4j-driver 5.28.3 -> 6.3.0. Entries edited from package-lock.json; not a fresh Trivy run."
       }
     ]
   },
@@ -2789,10 +2793,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/neo4j-driver-bolt-connection@5.28.3",
+      "bom-ref": "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
       "type": "library",
       "name": "neo4j-driver-bolt-connection",
-      "version": "5.28.3",
+      "version": "6.3.0",
       "licenses": [
         {
           "license": {
@@ -2800,11 +2804,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/neo4j-driver-bolt-connection@5.28.3",
+      "purl": "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "neo4j-driver-bolt-connection@5.28.3"
+          "value": "neo4j-driver-bolt-connection@6.3.0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2818,15 +2822,15 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "c2a1c161c53415544399db2867e164d12fc89d89aef7fe014fa7cf621e392629a0fc9eef40151c764887194ee7a29ec745bd5980998bdf4e6625bea0e41bf7e5"
+          "content": "505284ed397ff44570efdaad6e726c53e0436cadce5d2767400f8f951cd3a2133ea4575061c13bfa93fbeec5d4afb5152a85d63f9b59fa3af74c09e4085b0488"
         }
       ]
     },
     {
-      "bom-ref": "pkg:npm/neo4j-driver-core@5.28.3",
+      "bom-ref": "pkg:npm/neo4j-driver-core@6.3.0",
       "type": "library",
       "name": "neo4j-driver-core",
-      "version": "5.28.3",
+      "version": "6.3.0",
       "licenses": [
         {
           "license": {
@@ -2834,11 +2838,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/neo4j-driver-core@5.28.3",
+      "purl": "pkg:npm/neo4j-driver-core@6.3.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "neo4j-driver-core@5.28.3"
+          "value": "neo4j-driver-core@6.3.0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2852,15 +2856,15 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "264fa10268c598ee58cd51ff53b1722978a0a2df739887cbcfa499432d317ebe337d313f4bc7ce605386a8a4131c113ce871ce587d916d3b256f121bf97b54da"
+          "content": "1d2dc9d5dab36e9a5e552842bdbe3c35813d37ea9c015bc6c54d792c5eee2e50b4f42767d66535d141d8d00532509eda7981a940c47d7782b7b74c663e50b27c"
         }
       ]
     },
     {
-      "bom-ref": "pkg:npm/neo4j-driver@5.28.3",
+      "bom-ref": "pkg:npm/neo4j-driver@6.3.0",
       "type": "library",
       "name": "neo4j-driver",
-      "version": "5.28.3",
+      "version": "6.3.0",
       "licenses": [
         {
           "license": {
@@ -2868,11 +2872,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/neo4j-driver@5.28.3",
+      "purl": "pkg:npm/neo4j-driver@6.3.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "neo4j-driver@5.28.3"
+          "value": "neo4j-driver@6.3.0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2886,7 +2890,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "93b734c048771e838dbf5bf90322e9f7f04301b607261cf64d9bf35acb52114de0decb9071798a11a6017eb2b650ccf1732ddb093d03ae77d16f3b0e5b91bf02"
+          "content": "932ec4b27f6c770cf02978108ae277bde2b93493695a16432ba4288b427329c84981ec40e5fca5d56302d08bc414d20447f06b650fd47ef475245cf59b5d1945"
         }
       ]
     },
@@ -5339,7 +5343,7 @@
       "dependsOn": [
         "pkg:npm/%40modelcontextprotocol/sdk@1.32.1",
         "pkg:npm/better-sqlite3@12.11.1",
-        "pkg:npm/neo4j-driver@5.28.3",
+        "pkg:npm/neo4j-driver@6.3.0",
         "pkg:npm/pg@8.23.1",
         "pkg:npm/zod@4.6.7"
       ]
@@ -5812,22 +5816,22 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/neo4j-driver-bolt-connection@5.28.3",
+      "ref": "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
       "dependsOn": [
         "pkg:npm/buffer@6.0.3",
-        "pkg:npm/neo4j-driver-core@5.28.3",
+        "pkg:npm/neo4j-driver-core@6.3.0",
         "pkg:npm/string_decoder@1.3.0"
       ]
     },
     {
-      "ref": "pkg:npm/neo4j-driver-core@5.28.3",
+      "ref": "pkg:npm/neo4j-driver-core@6.3.0",
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/neo4j-driver@5.28.3",
+      "ref": "pkg:npm/neo4j-driver@6.3.0",
       "dependsOn": [
-        "pkg:npm/neo4j-driver-bolt-connection@5.28.3",
-        "pkg:npm/neo4j-driver-core@5.28.3",
+        "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
+        "pkg:npm/neo4j-driver-core@6.3.0",
         "pkg:npm/rxjs@7.8.2"
       ]
     },

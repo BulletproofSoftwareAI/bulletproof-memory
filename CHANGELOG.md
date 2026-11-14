@@ -7,6 +7,91 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.19 — 2026-11-14 project-scoped hooks, four images pinned by digest, neo4j-driver 6
+
+The two Low findings assigned to this repository in the 2026-11-13 triage of the 2026-11-10
+security review, a major-version update of `neo4j-driver`, and CI changes. The hooks
+recall less than before and the pinned n8n can be older than the one an install runs:
+read **Upgrade notes** first.
+
+### Upgrade notes: changes that break an existing setup
+- **The Claude Code hooks recall less.** A memory, episode or trajectory whose `project`
+  is another project's, or that has no `project` field at all, is no longer injected by
+  either hook. Entries stored with `project: "global"` or under the current project still
+  are. If you relied on the hooks to surface everything in every directory you will see
+  fewer results; the `memory_recall` tool with `include_all_projects` still reaches the
+  rest.
+- **The hooks read `CLAUDE_PROJECT`.** When it is set it names the project, as it does in
+  the MCP server; otherwise the directory name is used (`prompt-memory-recall.sh` takes it
+  from the hook payload's `cwd`).
+- **`docker compose pull` no longer moves qdrant, ollama, n8n or memgraph.** They stay on
+  the pinned versions until `docker-compose.yml` is edited.
+- **n8n may be older than the one an install is running.** An install that pulled
+  `:latest` after 2026-10-30 runs a newer n8n than 2.45.7 (2.47.x was `latest` on
+  2026-11-12). Recreating the `n8n` service from this file puts an older n8n on a data
+  volume a newer one has migrated, and n8n may refuse to start. Such an install should set
+  the tag and digest of the version it already runs. The same applies to ollama (0.40.16
+  was `latest` on 2026-11-09), where no stored data depends on the version. qdrant v1.20.0
+  and memgraph 3.14.0 are what `:latest` still pointed at on 2026-11-13.
+- **d3 is 7.9.0.** The dashboard's graph page loaded d3 from a URL that has served 7.9.2
+  since 2026-11-03. The script now comes from `cdn.jsdelivr.net` (already used for
+  chart.js) instead of `d3js.org`, which has no per-version URL.
+
+### Security
+- **Triage row 8: the Claude Code hooks searched Qdrant with no project filter** (#17), so
+  a memory, episode or trajectory stored under any project was injected into every
+  session. `integrations/claude-code/hooks/load-project-memory.sh` and
+  `prompt-memory-recall.sh` now send, on every search (one in the first, three in the
+  second), the filter `memory_recall` applies: `payload.project` is the current project or
+  `global`.
+- **Triage row 11: four images ran from `:latest` and d3 was loaded with no integrity
+  hash** (#17). `docker-compose.yml` names a version and its registry digest for qdrant
+  (`v1.20.0`), ollama (`0.40.13`), n8n (`2.45.7`) and memgraph (`3.14.0`).
+  `packages/dashboard/app/templates/graph.html` loads d3 by exact version with a sha384
+  hash and `crossorigin="anonymous"`. `pgvector/pgvector:pg16` is a moving tag too; it was
+  not one of the four in the finding and is unchanged.
+
+### Changed
+- **Dependencies** (#8). MCP server: `neo4j-driver` 5.28.3 → 6.3.0 (with
+  `neo4j-driver-bolt-connection` 6.3.0 and `neo4j-driver-core` 6.3.0). The driver is
+  imported by two files only, `scripts/self-test.ts` and
+  `scripts/migrations/stage-12/lib/memgraph-driver.ts`; the runtime `graph_*` tools use
+  `docker exec … mgconsole` and never load it.
+
+### Tests
+- **CI runs on the organization's self-hosted runner, without Docker** (#14), when the
+  repository variables `BP_RUNNER_LINUX` and `BP_RUNNER_LINUX_SUDO` are set; deleting them
+  returns CI to GitHub-hosted runners. `dashboard` no longer runs in a `python:3.14-slim`
+  container: it sets up Python 3.14 and Node 22 and runs the same suite. `postgres-schema`
+  no longer uses a `services:` container: it installs PostgreSQL 16 and pgvector from
+  Ubuntu 24.04's packages and starts a throwaway cluster. The schema is therefore proven
+  on Ubuntu's PostgreSQL 16 with pgvector 0.6.0, not on the `pgvector/pgvector:pg16` image
+  `docker-compose.yml` uses, and the dashboard suite runs on Ubuntu rather than on the
+  Dockerfile's base image. CodeQL `analyze` stays GitHub-hosted.
+- **CI job `graph-integration`** (#15) runs
+  `tests/memory-migration/stage-12/memgraph-bolt.integration.test.ts` (4 tests) on
+  GitHub-hosted `ubuntu-24.04` against a Memgraph `3.14.0` service container pinned by
+  digest: a Bolt round trip through the repository's driver wrapper. No CI job opened a
+  Bolt connection before. The tests run only when `MEMGRAPH_URI` is set; in the job a skip
+  fails. It covers the driver, not the runtime `graph_*` tools, and not authentication
+  against a Memgraph with users.
+- New (#17): `packages/mcp-server/tests/hook-project-scope.test.ts` (5 tests; runs both
+  hook scripts against a fake Ollama and Qdrant) and
+  `packages/dashboard/tests/test_supply_chain_pins.py` (8 tests).
+
+### Docs
+- `README.md`, `docs/ADMINISTRATOR.md` and `docs/SBOM.md` describe the four pinned images
+  (#17).
+- **SBOM.** `docs/SBOM.md` and `docs/mcp-server.cyclonedx.json` list the versions this
+  release locks. The three changed components were edited in place from
+  `package-lock.json` rather than by a fresh Trivy run; the other 144 npm components were
+  re-checked against the lock (version and SHA-512).
+
+### Not verified
+- The stack was not started with the pinned images, and the 33 workflows were not imported
+  into n8n 2.45.7 (#17).
+- The graph page was not opened in a browser with the new script tag (#17).
+
 ## 1.1.18 — 2026-11-10 no default secrets, loopback ports, a Decisions page that works
 
 Security fixes from the 2026-11-10 review, two bug fixes and dependency updates. Several
