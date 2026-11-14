@@ -23,6 +23,13 @@ Python `uvicorn` 0.54.0 and `asyncpg` 0.32.0. This document and the CycloneDX fi
 `metadata.properties` says so, its BOM `version` is 2, and the other 143 npm components
 were re-checked against the lock (version and SHA-512). The dev-only `typescript` 7.0.2 is
 outside this inventory.
+**Release 1.1.19 (2026-11-14) changes three runtime components**: npm `neo4j-driver`,
+`neo4j-driver-bolt-connection` and `neo4j-driver-core`, each 5.28.3 → 6.3.0. This document
+and the CycloneDX file describe 1.1.19. Those three entries were edited in place (version,
+purl, and the publisher hash from `package-lock.json` `integrity`), not produced by a fresh
+Trivy run; the file's `metadata.properties` says so, its BOM `version` is 3, and the other
+144 npm components were re-checked against the lock (version and SHA-512). `requirements.txt`
+is unchanged.
 
 A machine-readable CycloneDX 1.6 SBOM covering both packages is committed alongside this
 document at [`mcp-server.cyclonedx.json`](mcp-server.cyclonedx.json) (Trivy 0.69.1; 147 npm
@@ -46,7 +53,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.18`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.19`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
@@ -55,7 +62,7 @@ resolving to **147 total runtime components** (transitive included; dev dependen
 |---------|---------|--------|---------|
 | `@modelcontextprotocol/sdk` | ^1.30.1 | 1.32.1 | MIT |
 | `better-sqlite3` | ^12.11.1 | 12.11.1 | MIT |
-| `neo4j-driver` | ^5.28.3 | 5.28.3 | Apache-2.0 |
+| `neo4j-driver` | ^6.3.0 | 6.3.0 | Apache-2.0 |
 | `pg` | ^8.23.1 | 8.23.1 | MIT |
 | `zod` | ^4.6.7 | 4.6.7 | MIT |
 
