@@ -87,10 +87,37 @@ read **Upgrade notes** first.
   `package-lock.json` rather than by a fresh Trivy run; the other 144 npm components were
   re-checked against the lock (version and SHA-512).
 
-### Not verified
-- The stack was not started with the pinned images, and the 33 workflows were not imported
-  into n8n 2.45.7 (#17).
-- The graph page was not opened in a browser with the new script tag (#17).
+### Measured after the merges (2026-11-13, throwaway stack, near-empty stores)
+- The stack was started with the four pinned images. `workflows/import-workflows.sh`
+  imported and activated 33 of 33 workflows on n8n 2.45.7, and each was run once (31 from
+  their schedule trigger in manual mode, 2 by webhook): 24 ended without a node error, 9
+  ended in error (see **Known issues**). No output was compared with an expected value and
+  no schedule fired by itself.
+- The dashboard was opened in headless Chromium, signed in: all 12 pages answered 200 with
+  no console error and no failed request, the graph page with the new d3 script tag
+  included. The graph had no nodes, so nothing was drawn with it.
+
+### Known issues (found by that run, not fixed in this release)
+- **The Memories page shows no rows on a fresh install.** `/memories` reports the total
+  and an empty table until a column header is clicked. `init/init-collections-v3.sh`
+  creates the `created_at` index as `keyword`, and Qdrant refuses to order by it.
+- **Nine workflows end in error when run from their trigger:**
+  - `memory-benchmark-regression`, `memory-compliance-report`, `memory-skill-discovery`:
+    the Code node reads `process.env`, which n8n 2.45.7 does not provide.
+  - `memory-identity-auto-register-weekly-mon-7am`,
+    `memory-nhi-lifecycle-tracker-weekly-mon-730am`,
+    `memory-session-recording-sync-daily-6am`: started from the schedule trigger, a Code
+    node reads a node that has not run yet. Started from their webhook, all three ended
+    without error.
+  - `memory-contradiction-check-daily-100am`: `invalid syntax` in the `Check
+    Contradictions` request body.
+  - `memory-drm-canary-weekly-mon-3am`: stops at the Postgres node until the credential
+    from `docs/INSTALL.md` post-install step 1 exists.
+  - `agent-output-visual-formatter`: the caller gets its HTML, then the `Save HTML File`
+    node fails with `Module 'fs' is disallowed`.
+- **`workflows/import-workflows.sh` can pick the wrong container.** When
+  `docker compose ps -q n8n` fails and `N8N_CONTAINER` is not set, it falls back to a
+  container literally named `n8n`, which may belong to another n8n on the same host.
 
 ## 1.1.18 — 2026-11-10 no default secrets, loopback ports, a Decisions page that works
 
