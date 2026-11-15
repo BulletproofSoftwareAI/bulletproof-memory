@@ -276,6 +276,8 @@ import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetai
 import { writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
 // *_FILE credentials: values read from files, never copied into process.env.
 import { SecretConfigError, configValue, loadServerFileSettings } from "./secret-env.js";
+// Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
+import { ProofConfigError, proofConfigFromEnv, type ProofEngineConfig } from "./proof-config.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -11634,6 +11636,19 @@ export function _connectServerForTests(transport: Parameters<typeof server.conne
 }
 
 async function main() {
+  // REKOR_ENABLED / PROOF_STATE_DIR (src/proof-config.ts): an unrecognised value stops
+  // the server before anything starts, rather than guessing whether to publish.
+  let proofConfig: ProofEngineConfig;
+  try {
+    proofConfig = proofConfigFromEnv(process.env, join(__dirname, ".."));
+  } catch (err) {
+    if (err instanceof ProofConfigError) {
+      console.error(`${SERVER_NAME}: refusing to start: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
+  }
+
   const transport = new StdioServerTransport();
 
   const qdrantReady = await waitForQdrant();
@@ -11651,16 +11666,12 @@ async function main() {
 
   // REQ-EVO-013: Initialize proof engine (non-fatal if keys not present)
   try {
-    proofEngine = await initGuardrailProofs({
-      dbPath: process.env.PROOF_DB_PATH || join(__dirname, "..", "data", "guardrail-proofs.db"),
-      privateKeyPath: process.env.ED25519_PRIVATE_KEY_PATH || join(__dirname, "..", "keys", "ed25519-private.pem"),
-      publicKeyPath: process.env.ED25519_PUBLIC_KEY_PATH || join(__dirname, "..", "keys", "ed25519-public.pem"),
-      policyVersion: "1.0.0",
-      rekorUrl: process.env.REKOR_URL || "https://rekor.sigstore.dev",
-    });
-    console.error("REQ-EVO-013: Proof-of-Guardrail engine initialized");
+    proofEngine = await initGuardrailProofs({ ...proofConfig, policyVersion: "1.0.0" });
+    console.error(
+      `REQ-EVO-013: Proof-of-Guardrail engine initialized (Rekor publication ${proofConfig.rekorUrl === null ? "off" : "on"})`
+    );
 
-    // Hourly Merkle batch + Rekor publication
+    // Hourly Merkle batch + Rekor publication (when on)
     setInterval(() => {
       proofEngine?.batchAndPublish().catch((err) =>
         console.error("Merkle batch error:", err)

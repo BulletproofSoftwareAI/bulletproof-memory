@@ -133,6 +133,24 @@ _READ_TOKEN_DIGEST = _resolve_read_token_digest()
 READ_TOKEN_CONFIGURED = _READ_TOKEN_DIGEST is not None
 
 
+def _switch(name: str, default: bool) -> bool:
+    """An on/off setting: true/1/on/yes or false/0/off/no (any case); empty is the default.
+    Anything else refuses to start rather than guess (same rule as the server's REKOR_ENABLED)."""
+    raw = (os.environ.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("true", "1", "on", "yes"):
+        return True
+    if raw in ("false", "0", "off", "no"):
+        return False
+    raise SystemExit(f"memory-dashboard: refusing to start: {name} must be true or false")
+
+
+# /health's Memgraph probe. Off where no graph tier runs (it dialled
+# host.docker.internal:7687 by default whether or not anything listened there).
+MEMGRAPH_PROBE_ENABLED = _switch("MEMGRAPH_PROBE_ENABLED", True)
+
+
 def _presents_read_token(request: Request) -> bool:
     """True only for ``Authorization: Bearer <the read token>``. Anything else (no header,
     another scheme such as a proxy's Basic auth, a wrong token) is not this class and is
@@ -573,22 +591,24 @@ async def health():
         except Exception:
             canary_ok = False
 
-    # Memgraph (bolt) reachability — TCP connect only
+    # Memgraph (bolt) reachability — TCP connect only. MEMGRAPH_PROBE_ENABLED=false (no
+    # graph tier) skips it: nothing is dialled and the field reads "disabled".
     memgraph_ok = False
-    memgraph_host = os.environ.get("MEMGRAPH_HOST", "host.docker.internal")
-    memgraph_port = int(os.environ.get("MEMGRAPH_PORT", "7687"))
-    try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(memgraph_host, memgraph_port), timeout=2
-        )
-        writer.close()
+    if MEMGRAPH_PROBE_ENABLED:
+        memgraph_host = os.environ.get("MEMGRAPH_HOST", "host.docker.internal")
+        memgraph_port = int(os.environ.get("MEMGRAPH_PORT", "7687"))
         try:
-            await writer.wait_closed()
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(memgraph_host, memgraph_port), timeout=2
+            )
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            memgraph_ok = True
         except Exception:
-            pass
-        memgraph_ok = True
-    except Exception:
-        memgraph_ok = False
+            memgraph_ok = False
 
     all_ok = qdrant_ok and decisions_ok and mempg_ok
     return {
@@ -598,7 +618,7 @@ async def health():
         "decisions_db": "ok" if decisions_ok else "unreachable",
         "claude_memory_pg": "ok" if mempg_ok else "unreachable",
         "drm_canary": "ok" if canary_ok else "unreachable",
-        "memgraph": "ok" if memgraph_ok else "unreachable",
+        "memgraph": ("ok" if memgraph_ok else "unreachable") if MEMGRAPH_PROBE_ENABLED else "disabled",
         "n8n": "ok" if n8n_ok else "unreachable",
     }
 

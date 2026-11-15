@@ -7,8 +7,8 @@
  */
 
 import crypto from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType, Statement } from "better-sqlite3";
@@ -218,7 +218,8 @@ export class GuardrailProofEngine {
   private publicKey: crypto.KeyObject;
   private publicKeyPem: string;
   private policyVersion: string;
-  private rekorUrl: string;
+  /** null: Rekor publication is off (REKOR_ENABLED=false); no request is ever made. */
+  private rekorUrl: string | null;
 
   // Prepared statements — parameterless vs parameterized
   private stmtInsertProof!: BindStatement;
@@ -241,7 +242,7 @@ export class GuardrailProofEngine {
     publicKey: crypto.KeyObject,
     publicKeyPem: string,
     policyVersion: string,
-    rekorUrl: string
+    rekorUrl: string | null
   ) {
     this.db = db;
     this.privateKey = privateKey;
@@ -453,6 +454,8 @@ export class GuardrailProofEngine {
   private async publishToRekor(
     merkleRoot: string
   ): Promise<{ uuid: string; logIndex: number } | null> {
+    // Publication off (REKOR_ENABLED=false, src/proof-config.ts): nothing leaves the host.
+    if (this.rekorUrl === null) return null;
     // Use 'rekord' type which sends raw data + signature. Rekor computes
     // the hash itself and verifies the Ed25519 signature against the raw data.
     // This avoids the hashedrekord incompatibility with Node.js Ed25519.
@@ -672,13 +675,49 @@ export class GuardrailProofEngine {
 // Factory function
 // ---------------------------------------------------------------------------
 
+/**
+ * Generate an Ed25519 pair in the formats init/init-governance.sh writes with openssl
+ * (PKCS#8 and SPKI PEM), with Node's crypto. Only when BOTH files are absent: one half
+ * on its own is refused, so an existing key is never replaced. Files are created
+ * exclusively ("wx"); a concurrent start that wrote them first wins and is reused.
+ */
+function generateKeyPairIfAbsent(keysDir: string, privatePath: string, publicPath: string): void {
+  const havePrivate = existsSync(privatePath);
+  const havePublic = existsSync(publicPath);
+  if (havePrivate && havePublic) return;
+  if (havePrivate !== havePublic) {
+    const missing = havePrivate ? publicPath : privatePath;
+    throw new Error(`Ed25519 key pair is incomplete (${basename(missing)} is missing); refusing to generate a new pair over the existing half`);
+  }
+  mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519", {
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  try {
+    writeFileSync(privatePath, privateKey, { mode: 0o600, flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return; // another process generated it
+    throw err;
+  }
+  writeFileSync(publicPath, publicKey, { mode: 0o644, flag: "wx" });
+  console.error(`[guardrail-proofs] generated a new Ed25519 key pair in ${keysDir}`);
+}
+
 export async function initGuardrailProofs(opts: {
   dbPath: string;
   privateKeyPath: string;
   publicKeyPath: string;
   policyVersion: string;
-  rekorUrl?: string;
+  /** Rekor log URL; null turns publication off (no request is ever made). Default https://rekor.sigstore.dev. */
+  rekorUrl?: string | null;
+  /** Key paths must lie inside this directory. Default: the package's keys/ (src/proof-config.ts, PROOF_STATE_DIR). */
+  keysDir?: string;
+  /** Generate the key pair when both halves are absent (PROOF_STATE_DIR set). Default false. */
+  generateKeysIfAbsent?: boolean;
 }): Promise<GuardrailProofEngine> {
+  // On a state directory (a fresh volume) the database's directory may not exist yet.
+  if (opts.generateKeysIfAbsent) mkdirSync(dirname(resolve(opts.dbPath)), { recursive: true, mode: 0o700 });
   const db = new Database(opts.dbPath);
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA_SQL);
@@ -686,7 +725,7 @@ export async function initGuardrailProofs(opts: {
   // Validate key paths are within the allowed keys directory
   const __filename = fileURLToPath(import.meta.url);
   const __dirname = dirname(__filename);
-  const allowedKeysDir = resolve(join(__dirname, "..", "keys"));
+  const allowedKeysDir = resolve(opts.keysDir ?? join(__dirname, "..", "keys"));
   const resolvedPrivateKeyPath = resolve(opts.privateKeyPath);
   const resolvedPublicKeyPath = resolve(opts.publicKeyPath);
 
@@ -697,13 +736,17 @@ export async function initGuardrailProofs(opts: {
     throw new Error(`Public key path must be within ${allowedKeysDir}, got: ${resolvedPublicKeyPath}`);
   }
 
+  if (opts.generateKeysIfAbsent) {
+    generateKeyPairIfAbsent(allowedKeysDir, resolvedPrivateKeyPath, resolvedPublicKeyPath);
+  }
+
   const privatePem = readFileSync(resolvedPrivateKeyPath, "utf-8");
   const publicPem = readFileSync(resolvedPublicKeyPath, "utf-8");
 
   const privateKey = crypto.createPrivateKey(privatePem);
   const publicKey = crypto.createPublicKey(publicPem);
 
-  const rekorUrl = opts.rekorUrl ?? "https://rekor.sigstore.dev";
+  const rekorUrl = opts.rekorUrl === undefined ? "https://rekor.sigstore.dev" : opts.rekorUrl;
 
   return new GuardrailProofEngine(
     db,
