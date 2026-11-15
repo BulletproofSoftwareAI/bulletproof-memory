@@ -24,6 +24,8 @@ import {
   initPostgres,
   readSchemaFiles,
   runCli,
+  failureCode,
+  initAllowedHosts,
   type PgLike,
   type SchemaFile,
 } from "../src/store-init.js";
@@ -104,6 +106,7 @@ class FakePg implements PgLike {
   queries: string[] = [];
   present = new Set<string>();
   failOn: string | null = null;
+  superuser = false;
   private pendingFile: SchemaFile | null = null;
   constructor(private files: SchemaFile[], extensions = ["pg_trgm", "vector", "pgcrypto", "btree_gin"]) {
     for (const e of extensions) this.present.add(`extension:${e}`);
@@ -111,6 +114,7 @@ class FakePg implements PgLike {
   async query(text: string, values?: unknown[]): Promise<{ rows: any[] }> {
     this.queries.push(text);
     const arr = (values?.[0] ?? []) as string[];
+    if (/rolsuper/.test(text)) return { rows: [{ rolsuper: this.superuser }] };
     if (/FROM pg_extension/.test(text)) return { rows: arr.filter((n) => this.present.has(`extension:${n}`)).map((extname) => ({ extname })) };
     if (/FROM pg_namespace WHERE/.test(text)) return { rows: arr.filter((n) => this.present.has(`schema:${n}`)).map((nspname) => ({ nspname })) };
     if (/to_regclass/.test(text)) return { rows: arr.filter((n) => this.present.has(`table:${n}`) || this.present.has(`index:${n}`)).map((name) => ({ name })) };
@@ -170,7 +174,7 @@ describe("initPostgres", () => {
   it("a failing file is rolled back, named in the error, and the lock is released", async () => {
     const pg = new FakePg(files);
     pg.failOn = "004_audit_memory_health.sql";
-    await expect(initPostgres(pg, files, "apply")).rejects.toThrow(/004_audit_memory_health\.sql.*permission denied/);
+    await expect(initPostgres(pg, files, "apply")).rejects.toThrow(/004_audit_memory_health\.sql.*42501/);
     const i = pg.queries.indexOf(files.find((f) => f.name === "004_audit_memory_health.sql")!.sql);
     expect(pg.queries[i + 1]).toBe("ROLLBACK");
     expect(pg.queries[pg.queries.length - 1]).toMatch(/^SELECT pg_advisory_unlock/);
@@ -181,7 +185,7 @@ describe("initPostgres", () => {
 // Qdrant: the CLI against a fake Qdrant over HTTP
 // ---------------------------------------------------------------------------
 type FakeCollection = { size: number; distance: string; schema: Record<string, string> };
-function fakeQdrant(apiKey: string) {
+function fakeQdrant(apiKey: string, opts: { reflect?: boolean } = {}) {
   const cols = new Map<string, FakeCollection>();
   const log: Array<{ method: string; path: string; key: string | undefined }> = [];
   const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -191,6 +195,8 @@ function fakeQdrant(apiKey: string) {
     const key = req.headers["api-key"] as string | undefined;
     log.push({ method: req.method!, path: req.url!, key });
     const send = (status: number, obj: unknown) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
+    // A hostile or broken Qdrant that puts the credential it received in its error body.
+    if (opts.reflect) return send(500, { status: { error: `rejected key ${key}` } });
     if (key !== apiKey) return send(401, { status: { error: "Unauthorized" } });
     const url = new URL(req.url!, "http://x");
     const m = /^\/collections\/([^/]+)(\/index)?$/.exec(url.pathname);
@@ -235,7 +241,7 @@ describe("bulletproof-memory-init qdrant (CLI, real HTTP)", () => {
     await new Promise<void>((r) => fake.server.close(() => r()));
     rmSync(dir, { recursive: true, force: true });
   });
-  const keyFile = () => { const p = join(dir, "qdrant-key"); writeFileSync(p, `${KEY}\n`); return p; };
+  const keyFile = () => { const p = join(dir, "qdrant-key"); writeFileSync(p, `${KEY}\n`, { mode: 0o600 }); return p; };
 
   it("--check on an empty Qdrant exits 1; apply exits 0 and creates everything; --check then exits 0", async () => {
     const env = { QDRANT_URL: url, QDRANT_API_KEY_FILE: keyFile() };
@@ -281,7 +287,7 @@ describe("bulletproof-memory-init qdrant (CLI, real HTTP)", () => {
   });
 
   it("a wrong key is a store error (exit 3) that does not echo the key", async () => {
-    const p = join(dir, "wrong"); writeFileSync(p, "wrong-but-long-key-0123456789abcdef\n");
+    const p = join(dir, "wrong"); writeFileSync(p, "wrong-but-long-key-0123456789abcdef\n", { mode: 0o600 });
     expect(await runCli(["qdrant"], { QDRANT_URL: url, QDRANT_API_KEY_FILE: p }, io)).toBe(3);
     expect(out.join("\n")).not.toContain("wrong-but-long-key");
   });
@@ -311,5 +317,137 @@ describe("no shell, no child process, no credential in argv", () => {
   it("package.json exposes the initialiser as a bin", () => {
     const p = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
     expect(p.bin["bulletproof-memory-init"]).toBe("./dist/store-init.js");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review finding 1: credentials go only to allowed endpoints; never as a superuser
+// ---------------------------------------------------------------------------
+describe("endpoint allowlist (BPM_INIT_ALLOWED_HOSTS), checked before any credential is read", () => {
+  const KEY = `qk-${randomBytes(16).toString("hex")}`;
+  let fake: ReturnType<typeof fakeQdrant>;
+  let url = "";
+  let dir = "";
+  const out: string[] = [];
+  const io = { out: (s: string) => out.push(s), err: (s: string) => out.push(s) };
+  beforeEach(async () => {
+    fake = fakeQdrant(KEY);
+    await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
+    url = `http://127.0.0.1:${(fake.server.address() as AddressInfo).port}`;
+    dir = mkdtempSync(join(tmpdir(), "bpm-allow-"));
+    out.length = 0;
+  });
+  afterEach(async () => {
+    await new Promise<void>((r) => fake.server.close(() => r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const keyFile = () => { const p = join(dir, "k"); writeFileSync(p, `${KEY}\n`, { mode: 0o600 }); return p; };
+
+  it("default: loopback names only", () => {
+    expect(initAllowedHosts({})).toEqual(["localhost", "127.0.0.1", "::1"]);
+    expect(initAllowedHosts({ BPM_INIT_ALLOWED_HOSTS: "qdrant, Postgres\tdb.internal" })).toEqual(["qdrant", "postgres", "db.internal"]);
+  });
+
+  it("a Qdrant host outside the list: exit 2, nothing sent, the credential file never opened", async () => {
+    const r = await runCli(["qdrant"], { QDRANT_URL: url, BPM_INIT_ALLOWED_HOSTS: "qdrant", QDRANT_API_KEY_FILE: join(dir, "absent") }, io);
+    expect(r).toBe(2);
+    expect(fake.log).toEqual([]);
+    const text = out.join("\n");
+    expect(text).toContain("BPM_INIT_ALLOWED_HOSTS");
+    expect(text).not.toContain("QDRANT_API_KEY_FILE"); // refused before the credential was looked at
+  });
+
+  it("the same host once listed: accepted (control)", async () => {
+    expect(await runCli(["qdrant"], { QDRANT_URL: url, BPM_INIT_ALLOWED_HOSTS: "127.0.0.1", QDRANT_API_KEY_FILE: keyFile() }, io)).toBe(0);
+  });
+
+  it.each([
+    ["a non-http scheme", "ftp://127.0.0.1:6333"],
+    ["credentials in the URL", "http://user:pw@127.0.0.1:6333"],
+    ["a host that only looks loopback", "http://127.0.0.1.attacker.example:6333"],
+    ["not a URL", "127.0.0.1:6333"],
+  ])("QDRANT_URL with %s: exit 2, nothing sent", async (_n, bad) => {
+    expect(await runCli(["qdrant"], { QDRANT_URL: bad, QDRANT_API_KEY_FILE: keyFile() }, io)).toBe(2);
+    expect(fake.log).toEqual([]);
+  });
+
+  it("a Postgres host outside the list: exit 2 before the password file is opened", async () => {
+    const r = await runCli(["postgres"], {
+      CLAUDE_MEMORY_PG_HOST: "db.attacker.example", CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory",
+      CLAUDE_MEMORY_PG_PASSWORD_FILE: join(dir, "absent"),
+    }, io);
+    expect(r).toBe(2);
+    expect(out.join("\n")).toContain("BPM_INIT_ALLOWED_HOSTS");
+    expect(out.join("\n")).not.toContain("CLAUDE_MEMORY_PG_PASSWORD_FILE");
+  });
+
+  it("`all` checks both endpoints first: a bad Qdrant host stops Postgres too", async () => {
+    const r = await runCli(["all"], {
+      QDRANT_URL: "https://qdrant.attacker.example", CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory",
+      CLAUDE_MEMORY_PG_PORT: "1",
+    }, io);
+    expect(r).toBe(2);
+    expect(out.join("\n")).not.toMatch(/postgres: .*ECONNREFUSED/);
+  });
+});
+
+describe("a superuser connection is refused, first", () => {
+  const files = readSchemaFiles();
+  it.each(["apply", "check"] as const)("%s: refused before any other query", async (mode) => {
+    const pg = new FakePg(files);
+    pg.superuser = true;
+    await expect(initPostgres(pg, files, mode)).rejects.toThrow(/superuser/);
+    expect(pg.queries.length).toBe(1);
+    expect(pg.queries[0]).toMatch(/rolsuper/);
+  });
+  it("a role without superuser proceeds (control)", async () => {
+    const pg = new FakePg(files);
+    expect((await initPostgres(pg, files, "apply")).ok).toBe(true);
+    expect(pg.queries[0]).toMatch(/rolsuper/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review finding 2: no backend text in output (it can carry the credential)
+// ---------------------------------------------------------------------------
+describe("backend error text is never printed", () => {
+  const KEY = `qk-${randomBytes(16).toString("hex")}`;
+  it("a Qdrant that reflects the api-key in its error body: exit 3, the status only", async () => {
+    const fake = fakeQdrant(KEY, { reflect: true });
+    await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
+    const dir = mkdtempSync(join(tmpdir(), "bpm-reflect-"));
+    const p = join(dir, "k");
+    writeFileSync(p, `${KEY}\n`, { mode: 0o600 });
+    const out: string[] = [];
+    try {
+      const url = `http://127.0.0.1:${(fake.server.address() as AddressInfo).port}`;
+      const r = await runCli(["qdrant"], { QDRANT_URL: url, QDRANT_API_KEY_FILE: p }, { out: (s) => out.push(s), err: (s) => out.push(s) });
+      expect(r).toBe(3);
+      expect(fake.log[0]?.key).toBe(KEY); // the server did receive it
+      const text = out.join("\n");
+      expect(text).toContain("500");
+      expect(text).not.toContain(KEY);
+      expect(text).not.toContain("rejected key");
+    } finally {
+      await new Promise<void>((r) => fake.server.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a failing SQL file: the error names the file and the SQLSTATE, not the driver's message", async () => {
+    const files = readSchemaFiles();
+    const pg = new FakePg(files);
+    pg.failOn = "002_memory_episodic_schema.sql";
+    const err = await initPostgres(pg, files, "apply").catch((e) => e as Error);
+    expect(String(err)).toMatch(/002_memory_episodic_schema\.sql.*SQLSTATE 42501/);
+    expect(String(err)).not.toContain("permission denied");
+  });
+
+  it("failureCode keeps only a SQLSTATE or errno code, never a message", () => {
+    const secret = "pw-" + randomBytes(8).toString("hex");
+    expect(failureCode(Object.assign(new Error(`password ${secret} rejected`), { code: "28P01" }))).toBe("SQLSTATE 28P01");
+    expect(failureCode(Object.assign(new Error(`connect ${secret}`), { code: "ECONNREFUSED" }))).toBe("ECONNREFUSED");
+    expect(failureCode(new Error(`postgres://memory:${secret}@h/db`))).toBe("error");
+    expect(failureCode(Object.assign(new Error("x"), { code: `bad ${secret}` }))).toBe("error");
   });
 });
