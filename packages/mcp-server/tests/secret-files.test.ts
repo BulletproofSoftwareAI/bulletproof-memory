@@ -152,9 +152,11 @@ describe("the server reads its credentials through *_FILE", () => {
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     try {
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      // The file holds `${key}\n`; only the stripped value can match the bare key.
       const ok = await fetch(`${base}/governance/health`, { headers: { "x-api-key": key } });
       expect(ok.status).not.toBe(401);
-      const bad = await fetch(`${base}/governance/health`, { headers: { "x-api-key": `${key}\n` } });
+      // Control: a wrong key is still refused, so the bridge is enabled and checking.
+      const bad = await fetch(`${base}/governance/health`, { headers: { "x-api-key": `${key}x` } });
       expect(bad.status).toBe(401);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));

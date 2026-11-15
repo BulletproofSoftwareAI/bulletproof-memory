@@ -24,6 +24,7 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
 
 import discovery
+import secret_files
 
 logging.basicConfig(
     level=logging.INFO,
@@ -60,9 +61,16 @@ _pg_params: dict = {}
 mempg_pool: asyncpg.Pool | None = None
 _mempg_params: dict = {}
 
+# Credentials may come from <NAME>_FILE (secret_files.py). Read them before any setting
+# below; a bad *_FILE setting refuses to start, naming the variable and never the value.
+try:
+    secret_files.load()
+except secret_files.SecretConfigError as _exc:
+    raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
+
 # Auth config
-DASH_USER = os.environ.get("DASHBOARD_USER", "admin")
-DASH_PASS_HASH = os.environ.get("DASHBOARD_PASS_HASH", "")
+DASH_USER = secret_files.value("DASHBOARD_USER", "admin")
+DASH_PASS_HASH = secret_files.value("DASHBOARD_PASS_HASH", "")
 _SESSION_SECRET_MIN_LEN = 32
 
 
@@ -78,7 +86,7 @@ def _resolve_session_secret() -> str:
     a whitespace-only value is treated as empty, and the length is measured
     without surrounding whitespace.
     """
-    value = os.environ.get("SESSION_SECRET") or ""
+    value = secret_files.value("SESSION_SECRET") or ""
     if not value.strip():
         log.warning(
             "SESSION_SECRET is not set; using a random per-process secret "
@@ -368,7 +376,7 @@ async def lifespan(app: FastAPI):
     global config, qdrant_url, qdrant_api_key, ollama_url, pg_pool, http_client, mempg_pool
     config = load_config()
     qdrant_url = os.environ.get("QDRANT_URL", config.get("qdrant_url", "http://qdrant:6333"))
-    qdrant_api_key = os.environ.get("QDRANT_API_KEY", "")
+    qdrant_api_key = secret_files.value("QDRANT_API_KEY", "")
     ollama_url = os.environ.get("OLLAMA_URL", config.get("ollama_url", "http://host.docker.internal:11434"))
     log.info("Dashboard starting — Qdrant: %s, Ollama: %s", qdrant_url.split("@")[-1], ollama_url)
     http_client = httpx.AsyncClient(timeout=30)
@@ -377,9 +385,9 @@ async def lifespan(app: FastAPI):
     _pg_params.update(
         host=os.environ.get("DECISIONS_PG_HOST", "localhost"),
         port=int(os.environ.get("DECISIONS_PG_PORT", "5432")),
-        user=os.environ.get("DECISIONS_PG_USER", "postgres"),
-        password=os.environ.get("DECISIONS_PG_PASSWORD", ""),
-        database=os.environ.get("DECISIONS_PG_DB", "postgres"),
+        user=secret_files.value("DECISIONS_PG_USER", "postgres"),
+        password=secret_files.value("DECISIONS_PG_PASSWORD", ""),
+        database=secret_files.value("DECISIONS_PG_DB", "postgres"),
         min_size=1,
         max_size=3,
     )
@@ -394,9 +402,9 @@ async def lifespan(app: FastAPI):
     _mempg_params.update(
         host=os.environ.get("MEMPG_HOST", "postgres"),
         port=int(os.environ.get("MEMPG_PORT", "5432")),
-        user=os.environ.get("MEMPG_USER", "memory"),
-        password=os.environ.get("MEMPG_PASSWORD", ""),
-        database=os.environ.get("MEMPG_DB", "memory"),
+        user=secret_files.value("MEMPG_USER", "memory"),
+        password=secret_files.value("MEMPG_PASSWORD", ""),
+        database=secret_files.value("MEMPG_DB", "memory"),
         min_size=1,
         max_size=3,
     )

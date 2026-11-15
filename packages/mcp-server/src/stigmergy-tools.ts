@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { configValue } from './secret-env.js';
 
 const QDRANT_URL = process.env.QDRANT_URL || 'http://localhost:6333';
-const QDRANT_API_KEY = process.env.QDRANT_API_KEY || '';
 const COLLECTION = 'pheromone_trails';
 
 async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record<string, unknown>> {
   const headers = new Headers(opts.headers || {});
-  if (QDRANT_API_KEY) headers.set('api-key', QDRANT_API_KEY);
+  // Read per call (QDRANT_API_KEY or QDRANT_API_KEY_FILE, src/secret-env.ts): this module
+  // loads before index.ts validates the *_FILE settings, so it must not read them at import.
+  const qdrantKey = configValue('QDRANT_API_KEY') || '';
+  if (qdrantKey) headers.set('api-key', qdrantKey);
   if (opts.body) headers.set('content-type', 'application/json');
   const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers });
   if (!resp.ok) throw new Error(`Qdrant ${resp.status}: ${await resp.text()}`);

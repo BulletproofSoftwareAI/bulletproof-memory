@@ -10,9 +10,11 @@
 
 import { Pool, type PoolConfig } from "pg";
 import { classifyFailure, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
+import { configValue } from "./secret-env.js";
 
+// process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
-  const v = process.env[name];
+  const v = configValue(name);
   if (!v || v.length === 0) {
     throw new Error(`postgres-cold: required env var ${name} is not set`);
   }
@@ -53,6 +55,11 @@ function getPool(): Pool {
 /** Test-only: swap in a poisoned pool for failure-mode testing. */
 export function setPoolForTests(p: Pool | null): void {
   pool = p;
+}
+
+/** Test-only: the resolved pool config (where the credentials came from). */
+export function __buildPoolConfigForTests(): PoolConfig {
+  return buildPoolConfig();
 }
 
 /** Test-only: end the current pool and clear it. */

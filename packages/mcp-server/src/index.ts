@@ -274,18 +274,44 @@ import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePoint
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
+// *_FILE credentials: values read from files, never copied into process.env.
+import { SecretConfigError, configValue, loadServerFileSettings } from "./secret-env.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// True when this file is the program being run (node dist/index.js), false when it is
+// imported by tests/tooling. Stage #9 REQ-S0-006: keep test imports side-effect-free.
+const isDirectRun = (() => {
+  try {
+    const entry = process.argv[1] ? new URL(`file://${process.argv[1]}`).href : "";
+    return import.meta.url === entry;
+  } catch {
+    return false;
+  }
+})();
+
+// *_FILE credentials (src/secret-env.ts), read before any configuration constant below.
+// A bad setting stops a directly-run server with one line naming the variable (never the
+// value); an importer gets the SecretConfigError.
+try {
+  loadServerFileSettings();
+} catch (err) {
+  if (err instanceof SecretConfigError && isDirectRun) {
+    console.error(`${SERVER_NAME}: refusing to start: ${err.message}`);
+    process.exit(1);
+  }
+  throw err;
+}
+
 // Configuration
 const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
-const QDRANT_API_KEY = process.env.QDRANT_API_KEY || "";
+const QDRANT_API_KEY = configValue("QDRANT_API_KEY") || "";
 
 // REQ-A2AJ-015/017: A2A gateway transport configuration (SEC-6 anti-SSRF).
 // These are the ONLY inputs that decide which host is dialed. Nothing supplied
 // by a caller, an envelope, a task payload or an agent card can reach them.
 const A2A_GATEWAY_URL = (process.env.A2A_GATEWAY_URL || "http://127.0.0.1:8420").replace(/\/+$/, "");
-const A2A_GATEWAY_CREDENTIAL = process.env.A2A_GATEWAY_API_KEY || "";
+const A2A_GATEWAY_CREDENTIAL = configValue("A2A_GATEWAY_API_KEY") || "";
 const A2A_GATEWAY_KEY_CLASS: "standard" | "elevated" =
   process.env.A2A_GATEWAY_KEY_CLASS === "elevated" ? "elevated" : "standard";
 
@@ -394,7 +420,7 @@ const GOVERNANCE_BIND_ADDR = process.env.GOVERNANCE_BIND_ADDR || "127.0.0.1";
 // loopback bind, reusing the Qdrant key would mean a leaked/guessed governance key
 // also compromises the vector store. See docs/self-test.md "Governance HTTP
 // hardening" for the full rationale.
-const GOVERNANCE_API_KEY = process.env.GOVERNANCE_API_KEY || "";
+const GOVERNANCE_API_KEY = configValue("GOVERNANCE_API_KEY") || "";
 
 // Project scoping: auto-detect from env or working directory
 function detectActiveProject(): string {
@@ -12007,15 +12033,7 @@ async function main() {
 }
 
 // Only auto-start when executed as a script (not when imported by tests/tooling).
-// Stage #9 REQ-S0-006: keep test imports side-effect-free.
-const isDirectRun = (() => {
-  try {
-    const entry = process.argv[1] ? new URL(`file://${process.argv[1]}`).href : "";
-    return import.meta.url === entry;
-  } catch {
-    return false;
-  }
-})();
+// isDirectRun is computed near the top of this file. Stage #9 REQ-S0-006.
 if (isDirectRun) {
   main().catch((error) => {
     console.error("Fatal error:", error);

@@ -14,9 +14,11 @@
 // without disturbing the cold-search pool. Duplication is intentional and small.
 
 import { Pool, type PoolConfig } from "pg";
+import { configValue } from "./secret-env.js";
 
+// process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
-  const v = process.env[name];
+  const v = configValue(name);
   if (!v || v.length === 0) {
     throw new Error(`recall-trace: required env var ${name} is not set`);
   }
@@ -234,7 +236,7 @@ export async function stripRecallTraceQueries(
   digest: (text: string) => string,
 ): Promise<TraceStripResult> {
   const configured = pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"]
-    .every((k) => !!process.env[k]);
+    .every((k) => !!configValue(k));
   if (!configured) return { configured: false, stripped: 0 };
   let stripped = 0;
   try {
