@@ -43,6 +43,16 @@ describe("exec contract", () => {
     expect(r.status).toBe(1);
   });
 
+  it("bulletproof-memory-init through its bin symlink runs too", () => {
+    const initEntry = join(here, "..", "dist", "store-init.js");
+    chmodSync(initEntry, 0o755);
+    const link = join(dir, "bulletproof-memory-init");
+    symlinkSync(initEntry, link);
+    const r = spawnSync(link, ["--help"], { env: baseEnv(), encoding: "utf8", timeout: 30_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("usage: bulletproof-memory-init");
+  });
+
   it("importing the module does not start the server (tests and tooling stay side-effect free)", () => {
     const script = join(dir, "import-only.mjs");
     writeFileSync(script, `await import(${JSON.stringify(pathToFileURL(entry).href)}); console.error("imported");\n`);
