@@ -61,12 +61,27 @@ export class SecretConfigError extends Error {
 
 type Env = Record<string, string | undefined>;
 
+// The open flags, checked once at load. `flags | undefined` would silently become
+// `flags | 0` (a symbolic link followed, a FIFO able to block), so a platform without an
+// integer O_NOFOLLOW or O_NONBLOCK reads no *_FILE at all: fail closed.
+const OPEN_FLAGS: { flags: number } | { missing: string } = (() => {
+  for (const name of ["O_RDONLY", "O_NOFOLLOW", "O_NONBLOCK"] as const) {
+    if (!Number.isInteger(fsc[name])) return { missing: name };
+  }
+  return { flags: fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK };
+})();
+
 function readSecretFile(variable: string, path: string): string {
+  if ("missing" in OPEN_FLAGS) {
+    throw new SecretConfigError(
+      `${variable}: this platform has no ${OPEN_FLAGS.missing}, so a secret file cannot be opened safely; *_FILE is not supported here`,
+    );
+  }
   let fd: number;
   try {
     // Opened once; everything below is checked on this descriptor, not the path.
     // O_NOFOLLOW: a symbolic link is refused. O_NONBLOCK: a FIFO cannot hang startup.
-    fd = openSync(path, fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK);
+    fd = openSync(path, OPEN_FLAGS.flags);
   } catch (err) {
     const code = errCode(err);
     if (code === "ELOOP" || code === "EMLINK") throw new SecretConfigError(`${variable}: the file is a symbolic link`);

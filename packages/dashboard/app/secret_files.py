@@ -62,10 +62,18 @@ class SecretConfigError(Exception):
 
 
 def _read_secret_file(variable: str, path: str) -> str:
+    # Fail closed where the platform lacks a flag: without O_NOFOLLOW a symbolic link would
+    # be followed, without O_NONBLOCK a FIFO could hang startup. Same rule as secret-env.ts.
+    for name in ("O_NOFOLLOW", "O_NONBLOCK"):
+        if not isinstance(getattr(os, name, None), int):
+            raise SecretConfigError(
+                f"{variable}: this platform has no {name}, so a secret file cannot be opened safely; "
+                "*_FILE is not supported here"
+            )
     try:
         # Opened once; everything below is checked on this descriptor, not the path.
         # O_NOFOLLOW: a symbolic link is refused. O_NONBLOCK: a FIFO cannot hang startup.
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         if _errname(exc) in ("ELOOP", "EMLINK"):
             raise SecretConfigError(f"{variable}: the file is a symbolic link") from None
