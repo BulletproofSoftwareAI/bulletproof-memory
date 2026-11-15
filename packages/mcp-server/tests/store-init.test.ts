@@ -451,3 +451,36 @@ describe("backend error text is never printed", () => {
     expect(failureCode(Object.assign(new Error("x"), { code: `bad ${secret}` }))).toBe("error");
   });
 });
+
+describe("collection and index descriptions from Qdrant are not echoed either", () => {
+  const KEY = `qk-${randomBytes(16).toString("hex")}`;
+  async function withFake(setup: (f: ReturnType<typeof fakeQdrant>) => void): Promise<{ code: number; text: string }> {
+    const fake = fakeQdrant(KEY);
+    await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
+    const dir = mkdtempSync(join(tmpdir(), "bpm-echo-"));
+    const p = join(dir, "k");
+    writeFileSync(p, `${KEY}\n`, { mode: 0o600 });
+    const out: string[] = [];
+    try {
+      setup(fake);
+      const url = `http://127.0.0.1:${(fake.server.address() as AddressInfo).port}`;
+      const code = await runCli(["qdrant"], { QDRANT_URL: url, QDRANT_API_KEY_FILE: p }, { out: (s) => out.push(s), err: (s) => out.push(s) });
+      return { code, text: out.join("\n") };
+    } finally {
+      await new Promise<void>((r) => fake.server.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  it("a distance field holding the key: exit 3, the key not printed", async () => {
+    const r = await withFake((f) => f.cols.set("episodes", { size: 768, distance: `Cosine ${KEY}`, schema: {} }));
+    expect(r.code).toBe(3);
+    expect(r.text).toMatch(/episodes/);
+    expect(r.text).not.toContain(KEY);
+  });
+  it("an index data_type holding the key: exit 3, the key not printed", async () => {
+    const r = await withFake((f) => f.cols.set("procedures", { size: 768, distance: "Cosine", schema: { status: `x ${KEY}` } }));
+    expect(r.code).toBe(3);
+    expect(r.text).toMatch(/procedures\.status/);
+    expect(r.text).not.toContain(KEY);
+  });
+});
