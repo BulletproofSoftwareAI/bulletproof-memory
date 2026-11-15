@@ -174,8 +174,9 @@ export function httpQdrant(baseUrl: string, apiKey: string, timeoutMs = 15_000):
         redirect: "error",
       });
     } catch (err) {
-      const cause = (err as { cause?: { code?: string } }).cause?.code ?? (err as Error).name;
-      throw new StoreInitError(`Qdrant is unreachable (${cause})`);
+      const cause = failureCode((err as { cause?: unknown }).cause);
+      const name = (err as Error | null)?.name;
+      throw new StoreInitError(`Qdrant is unreachable (${cause !== "error" ? cause : name === "TimeoutError" ? "timeout" : "error"})`);
     }
     const text = await res.text();
     let parsed: any = null;
@@ -184,9 +185,21 @@ export function httpQdrant(baseUrl: string, apiKey: string, timeoutMs = 15_000):
   };
 }
 
+// A backend's own text (a Qdrant error body, a Postgres or driver message) is never
+// printed: a hostile or broken server can put the credential it received there. Only
+// the HTTP status, the SQLSTATE or the errno code is.
 function qdrantError(what: string, r: { status: number; body: any }): StoreInitError {
-  const detail = typeof r.body?.status?.error === "string" ? `: ${r.body.status.error.slice(0, 200)}` : "";
-  return new StoreInitError(`Qdrant answered ${r.status} to ${what}${detail}`);
+  return new StoreInitError(`Qdrant answered HTTP ${r.status} to ${what}`);
+}
+
+/** "SQLSTATE 28P01", "ECONNREFUSED", or "error": a code, never a message. */
+export function failureCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string") {
+    if (/^E[A-Z0-9_]{1,30}$/.test(code)) return code; // errno (no SQLSTATE class starts with E)
+    if (/^[0-9A-Z]{5}$/.test(code)) return `SQLSTATE ${code}`;
+  }
+  return "error";
 }
 
 interface CollectionState { size: unknown; distance: unknown; schema: Record<string, string | undefined> }
@@ -361,8 +374,7 @@ export async function initPostgres(client: PgLike, files: SchemaFile[], mode: Mo
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
-        const e = err as { message?: string; code?: string };
-        throw new StoreInitError(`${f.name} failed${e.code ? ` (SQLSTATE ${e.code})` : ""}: ${String(e.message ?? err).slice(0, 300)}`);
+        throw new StoreInitError(`${f.name} failed (${failureCode(err)})`);
       }
       // A file's SET search_path outlives its transaction; the next file starts clean.
       await client.query("RESET search_path");
@@ -457,8 +469,7 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
       await client.connect();
       report("postgres", await initPostgres(client, readSchemaFiles(), mode));
     } catch (err) {
-      const e = err as { message?: string; code?: string };
-      const msg = err instanceof StoreInitError ? err.message : `${e.code ? `${e.code}: ` : ""}${String(e.message ?? err).slice(0, 300)}`;
+      const msg = err instanceof StoreInitError ? err.message : `connection or query failed (${failureCode(err)})`;
       io.err(`bulletproof-memory-init: postgres: ${msg}`);
       worst = Math.max(worst, err instanceof InitRefusedError ? 2 : 3);
     } finally {
