@@ -31,9 +31,14 @@ class FileSetting:
     name: str
     # True for a credential (password, hash, key, token); False for a connection part.
     secret: bool
+    # True when only <NAME>_FILE may supply it: a value in <NAME> itself is refused.
+    file_only: bool = False
 
 
 DASHBOARD_FILE_SETTINGS: tuple[FileSetting, ...] = (
+    # The read-only panel token (main.py, _READ_TOKEN_ROUTES). File only: new, so no
+    # deployment passes it in the environment, and none ever should.
+    FileSetting("DASHBOARD_READ_TOKEN", True, file_only=True),
     FileSetting("DASHBOARD_PASS_HASH", True),
     FileSetting("SESSION_SECRET", True),
     FileSetting("QDRANT_API_KEY", True),
@@ -137,6 +142,8 @@ def _resolve_files(env: Mapping[str, str], settings: tuple[FileSetting, ...]) ->
     out: dict[str, str] = {}
     for setting in settings:
         file_var = setting.name + "_FILE"
+        if setting.file_only and env.get(setting.name, ""):
+            raise SecretConfigError(f"{setting.name} is read only from {file_var}; remove {setting.name} from the environment")
         path = env.get(file_var, "")
         if not path:
             continue
@@ -181,6 +188,11 @@ def load(env: Mapping[str, str] | None = None) -> dict[str, str]:
     _loaded = None
     _loaded = resolve(os.environ if env is None else env, DASHBOARD_FILE_SETTINGS)
     return _loaded
+
+
+def from_file(name: str) -> str | None:
+    """The value ``<name>_FILE`` supplied, or None. Never falls back to the environment."""
+    return (_loaded if _loaded is not None else load()).get(name)
 
 
 def value(name: str, default: str | None = None) -> str | None:

@@ -107,6 +107,47 @@ _signer = URLSafeTimedSerializer(SESSION_SECRET)
 SESSION_MAX_AGE = 86400 * 7  # 7 days
 
 
+# Read-only token: a second credential class for a caller that only shows numbers
+# (the bulletproofsoftware stack's home page). ``Authorization: Bearer <token>``, the
+# token read from DASHBOARD_READ_TOKEN_FILE (never the environment, secret_files.py).
+# Accepted on exactly these GET routes and refused with 403 everywhere else, even next
+# to a valid session. /api/stats carries conflict_count; there is no conflicts route.
+# Unset, nothing changes. Compared in constant time over SHA-256 digests; never logged.
+_READ_TOKEN_ROUTES = frozenset({"/api/stats", "/api/recent", "/api/decisions"})
+_READ_TOKEN_MIN_LEN = 32
+
+
+def _resolve_read_token_digest() -> bytes | None:
+    token = secret_files.from_file("DASHBOARD_READ_TOKEN")
+    if token is None:
+        return None
+    if len(token.strip()) < _READ_TOKEN_MIN_LEN:
+        raise SystemExit(
+            f"memory-dashboard: refusing to start: DASHBOARD_READ_TOKEN_FILE holds a token shorter "
+            f"than {_READ_TOKEN_MIN_LEN} characters"
+        )
+    return hashlib.sha256(token.encode()).digest()
+
+
+_READ_TOKEN_DIGEST = _resolve_read_token_digest()
+READ_TOKEN_CONFIGURED = _READ_TOKEN_DIGEST is not None
+
+
+def _presents_read_token(request: Request) -> bool:
+    """True only for ``Authorization: Bearer <the read token>``. Anything else (no header,
+    another scheme such as a proxy's Basic auth, a wrong token) is not this class and is
+    left to the session check."""
+    if _READ_TOKEN_DIGEST is None:
+        return False
+    header = request.headers.get("authorization")
+    if not header:
+        return False
+    scheme, _, credential = header.partition(" ")
+    if scheme.lower() != "bearer" or not credential:
+        return False
+    return hmac.compare_digest(hashlib.sha256(credential.encode()).digest(), _READ_TOKEN_DIGEST)
+
+
 # Work factor for new-format hashes. OWASP's 2023 PBKDF2-HMAC-SHA256 floor is
 # 600k iterations; this is a login path hit by one operator, so the cost is
 # irrelevant to us and meaningful to an attacker with the hash.
@@ -438,6 +479,13 @@ async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if path in _PUBLIC_PATHS or path.startswith("/static"):
         return await call_next(request)
+    if _presents_read_token(request):
+        if request.method == "GET" and path in _READ_TOKEN_ROUTES:
+            return await call_next(request)
+        return JSONResponse(
+            {"error": "Forbidden: the read-only token is accepted only on GET /api/stats, /api/recent and /api/decisions"},
+            status_code=403,
+        )
     user = get_session_user(request)
     if not user:
         if path.startswith("/api/"):
