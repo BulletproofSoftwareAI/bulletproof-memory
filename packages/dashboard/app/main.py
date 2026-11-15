@@ -495,8 +495,9 @@ _PUBLIC_PATHS = {"/health", "/login", "/logout"}
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
-    if path in _PUBLIC_PATHS or path.startswith("/static"):
-        return await call_next(request)
+    # A presented read token is classified first, before the public-path bypass: it is
+    # accepted on exactly the three GET routes and refused everywhere else, public
+    # routes included.
     if _presents_read_token(request):
         if request.method == "GET" and path in _READ_TOKEN_ROUTES:
             return await call_next(request)
@@ -504,6 +505,8 @@ async def auth_middleware(request: Request, call_next):
             {"error": "Forbidden: the read-only token is accepted only on GET /api/stats, /api/recent and /api/decisions"},
             status_code=403,
         )
+    if path in _PUBLIC_PATHS or path.startswith("/static"):
+        return await call_next(request)
     user = get_session_user(request)
     if not user:
         if path.startswith("/api/"):
