@@ -1,7 +1,7 @@
 // bulletproof-memory-init against a live PostgreSQL (with pgvector) and Qdrant.
 // Runs only when BPM_INIT_IT_PG_HOST is set; tests/memory-migration/** is outside
 // `npm run test:ci`. It performs the documented superuser prerequisite itself
-// (docs/operations.md, "Initialising the stores without bash"), then runs the
+// (docs/ADMINISTRATOR.md, "Initialising the stores without bash"), then runs the
 // initialiser as a role WITHOUT superuser, the way the stack's first start does.
 //
 //   BPM_INIT_IT_PG_HOST, BPM_INIT_IT_PG_PORT     the server

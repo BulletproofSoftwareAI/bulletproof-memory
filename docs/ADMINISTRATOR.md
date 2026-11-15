@@ -151,6 +151,159 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
 
 ---
 
+## Running in a hardened container
+
+For a deployment that runs the server and the dashboard with a read-only root, as a
+non-root user, with secrets as files and no internet. Everything here is opt-in: with none
+of these variables set, both behave as the compose stack above does. No variable below
+except the `*_FILE` ones contains `PASS`, `SECRET`, `TOKEN`, `KEY`, `AUTH` or `CREDENTIAL`,
+so a deployment that allows such names only as `*_FILE` paths can set them directly.
+
+### Credentials from files (`*_FILE`)
+
+Each credential below can be read from a file named by `<NAME>_FILE` instead of `<NAME>`:
+
+| Process | Names |
+|---------|-------|
+| MCP / governance server, `bulletproof-memory-init` | `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, and the connection parts `CLAUDE_MEMORY_PG_USER`, `CLAUDE_MEMORY_PG_DB` |
+| Dashboard | `DASHBOARD_PASS_HASH`, `SESSION_SECRET`, `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `DASHBOARD_READ_TOKEN` (file only, see below), and the connection parts `DASHBOARD_USER`, `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB` |
+
+- The value is the file's content with trailing CR/LF removed.
+- An empty `<NAME>_FILE` counts as unset.
+- `<NAME>` and `<NAME>_FILE` both non-empty is an error. An empty `<NAME>` next to
+  `<NAME>_FILE` is not.
+- A file that is missing, unreadable, not a regular file or larger than 64 KiB is an error.
+- Files are read once, at start.
+- A value read from a file is not copied into the environment, so child processes never
+  see it.
+
+**Placeholder refusal.** Two checks run before anything reads a setting:
+
+- A value from a `*_FILE` is refused when it is empty or whitespace-only. A credential is
+  also refused when it is a placeholder. Connection parts are checked for emptiness only.
+- `BPM_REQUIRED_VARS` lists names (comma- or whitespace-separated) that must be set
+  (environment or file), non-empty and, for credentials, not a placeholder. A name the
+  process does not read is refused, so a typo cannot drop a check.
+
+A placeholder is, trimmed and in any case:
+- one of `changeme`, `change-me`, `change_me`, `changeit`, `password`, `passwd`,
+  `secret`, `admin`, `memory`, `postgres`, `example`, `placeholder`, `test`, `default`,
+  `todo`;
+- anything containing `change-me`/`changeme`/`change_me`/`change me`;
+- anything starting `bpm-dev-`, `your-` or `your_`;
+- anything containing a `<…>` template slot;
+- a value made only of dots, `x` or `*`.
+
+**Errors.** Every refusal is one line naming the variable, never the value or the path.
+The process exits with status 1, or 2 for `bulletproof-memory-init`.
+
+### Initialising the stores without bash
+
+`bulletproof-memory-init` (`dist/store-init.js` in the npm package) replaces
+`init/run-init.sh` where bash, curl, jq and openssl are absent. It needs only Node, has no
+dependency the server does not already have, and never puts a credential in argv (the
+Qdrant key travels in the `api-key` header, the Postgres password in the Postgres
+protocol, and neither is printed).
+
+```bash
+bulletproof-memory-init [all|postgres|qdrant] [--check]
+```
+
+- **`qdrant`** creates what `init/run-init.sh` creates: the 13 collections
+  (`claude_memories`, `short_term_memory`, `working_memory`, `memories_hot`,
+  `memories_warm`, `memories_cold`, `episodes`, `learnings`, `benchmarks`, `procedures`,
+  `trajectories`, `memory_links`, `session_transcripts`; 768-dim, Cosine) and their
+  payload indexes. Existing ones are left alone. A collection or index of another shape
+  is an error and is never recreated.
+- **`postgres`** applies `db/init/NNN_*.sql` in order, one transaction per file, under an
+  advisory lock, as `CLAUDE_MEMORY_PG_USER`. Every file is idempotent.
+- **`--check`** changes nothing and exits 0 only when everything a run would create exists
+  (for Postgres: the extensions, schemas, tables, indexes and function the SQL files
+  declare).
+- **Exit status:** 0 done or present; 1 something missing (`--check`); 2 usage or
+  configuration; 3 a store failed or is unreachable (safe to retry).
+- **Reads:** `QDRANT_URL`, `QDRANT_API_KEY[_FILE]`, `CLAUDE_MEMORY_PG_HOST` (default
+  `127.0.0.1`), `CLAUDE_MEMORY_PG_PORT` (5432), `CLAUDE_MEMORY_PG_USER[_FILE]`,
+  `CLAUDE_MEMORY_PG_DB[_FILE]`, `CLAUDE_MEMORY_PG_PASSWORD[_FILE]` and `BPM_REQUIRED_VARS`.
+
+**Superuser prerequisite.** Do this once, as a Postgres superuser, before the first
+`postgres` run. The `memory` role itself needs no superuser or `CREATEDB`.
+
+```sql
+CREATE ROLE memory LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '…';
+CREATE DATABASE memory OWNER memory;
+\connect memory
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS vector;     -- pgvector must be installed in the server
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS btree_gin;
+```
+
+These are the extensions `db/init/000_init.sql` names. The initialiser then runs `000`
+as `memory`: the extensions already exist, so it only creates the `audit`, `memory` and
+`operational` schemas, owned by `memory`. With an extension missing it stops before any
+DDL and says so.
+
+To keep the password out of the server log, set it with psql's `\password memory` or
+from a file, not inline.
+
+### Launching the server without secrets in the environment
+
+A process manager starts the server in one of two ways, with every credential supplied
+as `<NAME>_FILE`.
+
+- **exec:** `node <package>/dist/index.js`, or the `bulletproof-memory` bin (the symlink
+  npm installs). Use stdin `/dev/null` for a daemon that serves only the governance HTTP
+  bridge. A pipe or socket on stdin means an attached MCP client, and the server exits
+  when it closes.
+- **import:**
+
+  ```js
+  process.env.GOVERNANCE_API_KEY_FILE = "/secrets/…";   // every setting BEFORE the import
+  const { start } = await import("@bulletproofsoftware/memory-mcp");
+  await start();
+  ```
+
+  `start()` runs the same `main()` as the exec form. Settings are read when the module is
+  first imported, so changing `process.env` after the import has no effect. A bare import
+  starts nothing.
+
+Either way, a configuration error exits with status 1 after one line on stderr. The
+governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
+
+### Proof engine state and Rekor
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When both key files are absent the server generates the pair itself (Node's crypto, PKCS#8/SPKI PEM as `init/init-governance.sh` writes; private 0600, public 0644, `keys/` 0700). One half alone is refused and nothing is overwritten. Unset: the package's `data/` and `keys/`, and no generation. |
+| `REKOR_ENABLED` | `true` | `false` (also `0`, `off`, `no`, any case) means no Merkle root is ever sent to a transparency log. Proofs, batches and `verify` stay local; `rekor_published` reads `false`. Any value other than the true/false forms refuses to start. |
+| `REKOR_URL` | `https://rekor.sigstore.dev` | The log, when publication is on. |
+| `PROOF_DB_PATH`, `ED25519_PRIVATE_KEY_PATH`, `ED25519_PUBLIC_KEY_PATH` | as above | Override one path each. |
+
+### Dashboard: read-only panel token and Memgraph probe
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DASHBOARD_READ_TOKEN_FILE` | *(unset)* | A file holding a second, read-only credential of at least 32 characters, presented as `Authorization: Bearer <token>`. Details below the table. |
+| `MEMGRAPH_PROBE_ENABLED` | `true` | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is not part of the overall status either way. |
+
+How the read token behaves:
+
+- **Where it works:** only `GET /api/stats`, `GET /api/recent` and `GET /api/decisions`.
+  `/api/stats` reports `conflict_count`; there is no separate conflicts route.
+- **Where it doesn't:** on any other route or method, HEAD included, the token gets 403,
+  even next to a valid session.
+- **Other `Authorization` values** (another scheme, a wrong token) are not this class.
+  They fall through to the session check, so a proxy's Basic auth keeps working.
+- **Handling:** compared in constant time, never logged, never read from the query string.
+- **File only:** `DASHBOARD_READ_TOKEN` in the environment refuses to start.
+
+The token reads memory content: `/api/stats` and `/api/recent` return the first 150 and
+200 characters of memories, and `/api/decisions` returns each decision's full text. Give
+it only to a caller you would let read those.
+
+---
+
 ## Security hardening
 
 - **Rotate all default secrets** (see the must-change table). The single most important
@@ -168,8 +321,9 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   Put the dashboard behind a reverse proxy with TLS for any non-localhost access.
 - **Outbound calls.** With Ed25519 keys present (`init/init-governance.sh`), the proof
   engine publishes a Merkle root and the public key to `REKOR_URL` (default
-  `https://rekor.sigstore.dev`) every hour. Set `REKOR_URL` to an internal Rekor, or leave
-  the keys absent, to keep that off. No memory content is sent.
+  `https://rekor.sigstore.dev`) every hour. Set `REKOR_ENABLED=false` to turn that off
+  (proofs stay local; see [Running in a hardened container](#proof-engine-state-and-rekor)),
+  or set `REKOR_URL` to an internal Rekor. No memory content is sent.
 - **n8n credentials are encrypted** with `N8N_ENCRYPTION_KEY` — losing this key means
   re-entering every credential, so back it up securely.
 

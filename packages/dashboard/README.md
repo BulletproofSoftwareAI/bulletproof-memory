@@ -83,6 +83,10 @@ variable the app reads.
 ## Configuration
 
 - **Backends & auth** are configured via environment variables — see `.env.example`.
+  Every credential can instead be read from a file named by `<NAME>_FILE`;
+  `DASHBOARD_READ_TOKEN_FILE` adds a read-only token for `GET /api/stats`, `/api/recent`
+  and `/api/decisions`; `MEMGRAPH_PROBE_ENABLED=false` turns off the Memgraph health probe.
+  See [Running in a hardened container](../../docs/ADMINISTRATOR.md#running-in-a-hardened-container).
 - **Collection grouping/labels** are advisory and live in `config.yaml`. Collections
   are *discovered* from live Qdrant at runtime; unknown ones still render (grouped as
   "other"). The config never needs to be kept in sync with your collections.

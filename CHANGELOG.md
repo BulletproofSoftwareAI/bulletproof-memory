@@ -7,6 +7,79 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+Running the server and the dashboard in a hardened container: credentials from files,
+opt-in placeholder refusal, a read-only panel token, a store initialiser that needs only
+Node, Rekor publication that can be switched off, proof-engine state on a volume, and a
+launcher contract. Every new behaviour is opt-in; with none of the new variables set,
+nothing changes except the bin fix below. The details are in the Administrator Guide,
+[Running in a hardened container](docs/ADMINISTRATOR.md#running-in-a-hardened-container).
+
+### Upgrade notes: changes that break an existing setup
+- **The `bulletproof-memory` bin now starts the server.** Through the symlink npm installs,
+  it compared the link's path with its own and exited 0 without running anything. A
+  configuration that invoked the bin and relied on nothing happening will now get a
+  running server; `node dist/index.js` is unchanged.
+
+### Added
+- **`<NAME>_FILE` for every credential.** Server: `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`,
+  `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, `CLAUDE_MEMORY_PG_USER`,
+  `CLAUDE_MEMORY_PG_DB`. Dashboard: `DASHBOARD_PASS_HASH`, `SESSION_SECRET`,
+  `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `DASHBOARD_USER`,
+  `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB`.
+  - The value is the file's content with trailing CR/LF removed.
+  - Setting both `<NAME>` and `<NAME>_FILE`, or naming a missing, unreadable, non-regular
+    or over-64 KiB file, stops the process with one line naming the variable.
+  - A value read from a file is not copied into the environment.
+  (`src/secret-env.ts`, `app/secret_files.py`)
+- **Placeholder refusal, opt-in.** A value from a `*_FILE` is refused when it is empty or
+  a known placeholder: `changeme`-style values, `password`, `memory`, `bpm-dev-*`,
+  `<template>` slots, and the other forms listed in the guide. `BPM_REQUIRED_VARS` names
+  settings that must be set and real, wherever they come from.
+- **Dashboard read-only token** (`DASHBOARD_READ_TOKEN_FILE`, file only, 32+ characters):
+  `Authorization: Bearer <token>`.
+  - Accepted only on `GET /api/stats`, `/api/recent` and `/api/decisions`; 403 everywhere
+    else, even next to a session.
+  - Constant-time compare, never logged. Other `Authorization` values fall through to the
+    session check as before.
+  - `/api/stats` carries `conflict_count`; there is no separate conflicts route.
+- **`bulletproof-memory-init [all|postgres|qdrant] [--check]`** (`dist/store-init.js`, a
+  new bin), with no bash, curl, jq, openssl or credential in argv.
+  - Creates the Qdrant collections and indexes `init/run-init.sh` creates.
+  - Applies `db/init/*.sql` as a role without superuser, under an advisory lock.
+  - `--check` exits 0 only when everything exists.
+  - The superuser prerequisite (role, database, four extensions) is documented.
+- **`REKOR_ENABLED=false`**: the proof engine never sends a Merkle root to a transparency
+  log. An unrecognised value refuses to start.
+- **`PROOF_STATE_DIR`**: the proof database and Ed25519 keys on a volume. The server
+  generates the key pair with Node's crypto when both halves are absent; one half alone is
+  refused, and nothing is overwritten.
+- **`MEMGRAPH_PROBE_ENABLED=false`** (dashboard): `/health` dials nothing and reports
+  `"memgraph": "disabled"`.
+- **`start()`** exported from `dist/index.js` for launchers that import rather than exec;
+  settings must be in `process.env` before the import.
+
+### Tests
+- New server suites:
+  - `tests/secret-files.test.ts` (14 tests) and `tests/secret-placeholders.test.ts`
+    (51 tests).
+  - `tests/store-init.test.ts` (21 tests; a fake Qdrant over HTTP and a fake pg client).
+  - `tests/proof-config.test.ts` (22 tests) and `tests/launcher-contract.test.ts`
+    (6 tests).
+  - `tests/fixtures/secret-placeholders.json` is shared with the dashboard suite, so both
+    placeholder rules stay identical.
+- New dashboard suites: `test_secret_files.py`, `test_secret_placeholders.py`,
+  `test_read_token.py`, `test_memgraph_probe.py`.
+- `tests/memory-migration/store-init/store-init.integration.test.ts` runs the initialiser
+  against a live PostgreSQL and Qdrant as a role without superuser.
+  - CI's `postgres-schema` job now runs its Postgres half on that job's cluster; a skip
+    is not a pass there.
+  - Run during development on `pgvector/pgvector:pg16` (PostgreSQL 16.16, pgvector 0.8.7)
+    and `qdrant/qdrant:v1.20.0`: 6 passed.
+- `tests/init-scripts.test.ts` pinned the default key path as `index.ts` source text; it now
+  checks that `src/proof-config.ts` resolves the same `<package>/keys` paths.
+
 ## 1.1.19 — 2026-11-14 project-scoped hooks, four images pinned by digest, neo4j-driver 6
 
 The two Low findings assigned to this repository in the 2026-11-13 triage of the 2026-11-10

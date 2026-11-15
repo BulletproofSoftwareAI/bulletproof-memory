@@ -12050,8 +12050,8 @@ async function main() {
 /**
  * Start the server exactly as `node dist/index.js` does: stdio MCP, the governance HTTP
  * bridge when GOVERNANCE_API_KEY is set, and the proof engine. For a launcher that
- * imports this module instead of executing it (docs/operations.md, "Launching the server
- * without secrets in the environment"). Every setting, <NAME>_FILE included, is read
+ * imports this module instead of executing it (docs/ADMINISTRATOR.md, "Launching the
+ * server without secrets in the environment"). Every setting, <NAME>_FILE included, is read
  * when the module is first imported, so put them in process.env BEFORE the import. A
  * configuration error exits the process with status 1, as the direct run does. Call once.
  */

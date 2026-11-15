@@ -1,4 +1,4 @@
-// The launcher contract (stack integration, item 6; docs/operations.md "Launching the
+// The launcher contract (stack integration, item 6; docs/ADMINISTRATOR.md "Launching the
 // server without secrets in the environment"). A wrapper starts the server in one of
 // two ways, with every credential supplied as <NAME>_FILE:
 //   exec:   node dist/index.js, or the `bulletproof-memory` bin npm links to it;

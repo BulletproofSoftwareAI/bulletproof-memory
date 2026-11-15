@@ -15,7 +15,7 @@
 // postgres  Applies db/init/NNN_*.sql, in order, each in its own transaction, under an
 //           advisory lock, as the role it connects as (CLAUDE_MEMORY_PG_USER). It needs
 //           the database to exist and the four extensions 000_init.sql names to be
-//           installed already: a superuser prerequisite, see docs/operations.md
+//           installed already: a superuser prerequisite, see docs/ADMINISTRATOR.md
 //           "Initialising the stores without bash". Every file is idempotent.
 // --check   Changes nothing; exits 0 only when everything the run would create exists.
 //
@@ -286,7 +286,7 @@ export async function initPostgres(client: PgLike, files: SchemaFile[], mode: Mo
   if (missingExt.length > 0) {
     throw new StoreInitError(
       `extension(s) ${missingExt.sort().join(", ")} not installed in this database; a superuser must create them first ` +
-        `(docs/operations.md, "Initialising the stores without bash")`,
+        `(docs/ADMINISTRATOR.md, "Initialising the stores without bash")`,
     );
   }
   await client.query("SELECT pg_advisory_lock($1::bigint)", [ADVISORY_LOCK_KEY]);
