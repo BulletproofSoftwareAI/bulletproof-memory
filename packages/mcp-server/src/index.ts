@@ -25,8 +25,9 @@ import {
 } from "./polarity.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import { join, dirname } from "path";
+import { realpathSync } from "fs";
 
 // REQ-EVO-014: ISO 42001 Compliance Automation
 import {
@@ -281,12 +282,15 @@ import { ProofConfigError, proofConfigFromEnv, type ProofEngineConfig } from "./
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// True when this file is the program being run (node dist/index.js), false when it is
-// imported by tests/tooling. Stage #9 REQ-S0-006: keep test imports side-effect-free.
+// True when this file is the program being run (node dist/index.js, or the
+// `bulletproof-memory` bin), false when it is imported by tests/tooling. Stage #9
+// REQ-S0-006: keep test imports side-effect-free. argv[1] is resolved through symlinks:
+// npm installs the bin as a link to dist/index.js, and comparing the link's own path
+// made a server started that way exit at once without running main().
 const isDirectRun = (() => {
   try {
-    const entry = process.argv[1] ? new URL(`file://${process.argv[1]}`).href : "";
-    return import.meta.url === entry;
+    if (!process.argv[1]) return false;
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
   } catch {
     return false;
   }
@@ -12041,6 +12045,18 @@ async function main() {
     `OBS-4: sensitivity classifier model [${CLASSIFIER_MODEL}] via ${OLLAMA_URL}` +
       `${process.env.CLAUDE_MEMORY_CLASSIFIER_MODEL ? " (env override)" : " (default)"}`
   );
+}
+
+/**
+ * Start the server exactly as `node dist/index.js` does: stdio MCP, the governance HTTP
+ * bridge when GOVERNANCE_API_KEY is set, and the proof engine. For a launcher that
+ * imports this module instead of executing it (docs/operations.md, "Launching the server
+ * without secrets in the environment"). Every setting, <NAME>_FILE included, is read
+ * when the module is first imported, so put them in process.env BEFORE the import. A
+ * configuration error exits the process with status 1, as the direct run does. Call once.
+ */
+export async function start(): Promise<void> {
+  await main();
 }
 
 // Only auto-start when executed as a script (not when imported by tests/tooling).

@@ -27,7 +27,7 @@
 // CLAUDE_MEMORY_PG_USER[_FILE], CLAUDE_MEMORY_PG_DB[_FILE],
 // CLAUDE_MEMORY_PG_PASSWORD[_FILE]; BPM_REQUIRED_VARS as for the server.
 
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "pg";
@@ -403,9 +403,10 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
   return worst;
 }
 
+// argv[1] resolved through symlinks: npm installs the bin as a link to this file.
 const isDirectRun = (() => {
   try {
-    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
   } catch {
     return false;
   }
