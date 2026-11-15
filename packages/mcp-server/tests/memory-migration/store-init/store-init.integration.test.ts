@@ -137,5 +137,5 @@ describe.skipIf(!E.BPM_INIT_IT_QDRANT_URL)("bulletproof-memory-init, live Qdrant
       expect(r.status, name).toBe(200);
     }
     expect(lines.join("\n")).not.toContain(E.BPM_INIT_IT_QDRANT_KEY ?? "\u0000");
-  });
+  }, 60_000); // 13 collections and their indexes; a just-started Qdrant on a loaded host can exceed the 10 s default
 });
