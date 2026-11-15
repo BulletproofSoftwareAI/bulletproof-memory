@@ -11668,7 +11668,7 @@ async function main() {
     }
   }
 
-  // REQ-EVO-013: Initialize proof engine (non-fatal if keys not present)
+  // REQ-EVO-013: Initialize proof engine (non-fatal if keys not present, unless PROOF_STATE_DIR is set)
   try {
     proofEngine = await initGuardrailProofs({ ...proofConfig, policyVersion: "1.0.0" });
     console.error(
@@ -11682,7 +11682,15 @@ async function main() {
       );
     }, 60 * 60 * 1000);
   } catch (err) {
-    console.error("REQ-EVO-013: Proof engine init skipped (run init-governance.sh):", err instanceof Error ? err.message : err);
+    // The message names files and error codes only: one line, bounded, never file contents.
+    const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 300);
+    if (proofConfig.generateKeysIfAbsent) {
+      // PROOF_STATE_DIR was set explicitly, so the operator asked for attested proofs:
+      // running on without them would be silent degradation. Stop instead.
+      console.error(`${SERVER_NAME}: refusing to start: proof engine (PROOF_STATE_DIR): ${reason}`);
+      process.exit(1);
+    }
+    console.error("REQ-EVO-013: Proof engine init skipped (run init-governance.sh):", reason);
   }
 
   // REQ-EVO-015/016/017: Initialize agent identity, lifecycle, and constitutional monitor

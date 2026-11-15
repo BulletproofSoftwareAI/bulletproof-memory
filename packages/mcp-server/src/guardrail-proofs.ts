@@ -8,7 +8,7 @@
 
 import crypto from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync,
+  chmodSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -677,15 +677,14 @@ export class GuardrailProofEngine {
 // Factory function
 // ---------------------------------------------------------------------------
 
-/** Held while one process generates the pair; created exclusively in the keys directory. */
-export const KEY_GENERATION_LOCK = ".ed25519.generate.lock";
-const KEY_LOCK_STALE_MS = 60_000;
-const KEY_LOCK_DEFAULT_WAIT_MS = 15_000;
+/** A temporary key file older than this belongs to a start that died; the next start removes it. */
+const KEY_TEMP_STALE_MS = 10 * 60_000;
+const TEMP_SUFFIX = /^\.[A-Za-z0-9._-]+\.[0-9a-f]{24}\.tmp$/;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const errno = (err: unknown) => (err as NodeJS.ErrnoException | undefined)?.code;
 
-/** Write `data` to a new, unpredictably named file next to `target` (0600, exclusive, fsynced). */
-function writeTemp(target: string, data: string): string {
+/** Write `data` to a new, unpredictably named file next to `target` (exclusive, fsynced). */
+function writeTemp(target: string, data: string, mode: number): string {
   const tmp = join(dirname(target), `.${basename(target)}.${crypto.randomBytes(12).toString("hex")}.tmp`);
   const fd = openSync(tmp, "wx", 0o600);
   try {
@@ -694,79 +693,116 @@ function writeTemp(target: string, data: string): string {
   } finally {
     closeSync(fd);
   }
+  chmodSync(tmp, mode);
   return tmp;
 }
 
 /**
- * Make sure the Ed25519 pair exists, generating it with Node's crypto (PKCS#8 and SPKI
- * PEM, the formats init/init-governance.sh writes with openssl) when both halves are
- * absent. Safe for concurrent first starts on one directory:
- *   - one process at a time generates, under KEY_GENERATION_LOCK (O_CREAT|O_EXCL);
- *   - the pair is written to unpredictable temporary names (0600, exclusive, fsynced)
- *     and renamed into place, public key first and private key LAST, so the private key
- *     existing means the pair is complete; the lock is released only after both;
- *   - a start that finds the lock waits (up to `waitMs`) for the complete pair and reuses
- *     it; a lock older than 60 s with the pair still incomplete is stale and is removed.
- * Holding the lock, one half on its own is refused, so an existing key is never replaced.
+ * Publish `tmp` as `target` only if `target` does not exist: link(2) never replaces.
+ * Returns false when another start published first (EEXIST). The temporary is always removed.
  */
-async function ensureKeyPair(keysDir: string, privatePath: string, publicPath: string, waitMs: number): Promise<void> {
-  mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-  const lockPath = join(keysDir, KEY_GENERATION_LOCK);
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    if (existsSync(privatePath) && existsSync(publicPath)) return;
-    let lockFd: number;
+function publishNoReplace(tmp: string, target: string): boolean {
+  try {
+    linkSync(tmp, target);
+    return true;
+  } catch (err) {
+    if (errno(err) === "EEXIST") return false;
+    if (errno(err) === "EPERM" || errno(err) === "ENOTSUP" || errno(err) === "EOPNOTSUPP") {
+      throw new Error(`Ed25519 keys: ${dirname(target)} does not support hard links, which key publication needs (${errno(err)})`);
+    }
+    throw err;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+/** Remove temporaries for the two key files that a start which died left behind. */
+function removeStaleTemps(keysDir: string, targets: string[]): void {
+  const prefixes = targets.map((t) => `.${basename(t)}.`);
+  for (const name of readdirSync(keysDir)) {
+    if (!TEMP_SUFFIX.test(name) || !prefixes.some((p) => name.startsWith(p))) continue;
+    const path = join(keysDir, name);
     try {
-      lockFd = openSync(lockPath, "wx", 0o600);
+      const st = lstatSync(path);
+      if (st.isFile() && Date.now() - st.mtimeMs > KEY_TEMP_STALE_MS) {
+        rmSync(path, { force: true });
+        console.error(`[guardrail-proofs] removed a key temporary left by an earlier start: ${name}`);
+      }
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      let age = 0;
-      try {
-        age = Date.now() - statSync(lockPath).mtimeMs;
-      } catch {
-        continue; // released between our open and stat: look again
-      }
-      if (age > KEY_LOCK_STALE_MS) {
-        rmSync(lockPath, { force: true });
-        console.error(`[guardrail-proofs] removed a stale ${KEY_GENERATION_LOCK} (${Math.round(age / 1000)} s old)`);
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `Ed25519 key pair: another process holds ${KEY_GENERATION_LOCK} in ${keysDir} and the pair did not appear within ${waitMs} ms`,
-        );
-      }
-      await sleep(50);
-      continue;
+      if (errno(err) !== "ENOENT") throw err; // removed by its owner meanwhile
     }
-    const temps: string[] = [];
+  }
+}
+
+const spkiPem = (key: crypto.KeyObject) => key.export({ type: "spki", format: "pem" }).toString();
+
+/**
+ * Make sure the Ed25519 pair exists in `keysDir` (PROOF_STATE_DIR), safe for concurrent
+ * first starts and for a crash at any point, with no lock to steal, wait on or expire:
+ *   - only the PRIVATE key is ever published by generation: written to an unpredictable
+ *     0600 temporary (exclusive, fsynced) and linked into place with link(2), which never
+ *     replaces an existing file. A start that loses (EEXIST) adopts the published key, so
+ *     a paused or slow generator can never overwrite another start's key;
+ *   - the public key is always DERIVED from the published private key. Absent, it is
+ *     written the same way (0644, no replace); present, it must match, or start-up fails;
+ *   - a crash can leave only a temporary (removed by the next start once it is older than
+ *     10 minutes, and never seen as a key) or a private key without its public half (the
+ *     next start writes the derived public key). Neither is waited on;
+ *   - a public key with no private key is not a state this protocol produces and is
+ *     refused; nothing is generated over it.
+ * The PKCS#8 / SPKI PEM formats are the ones init/init-governance.sh writes with openssl.
+ */
+async function ensureKeyPair(
+  keysDir: string,
+  privatePath: string,
+  publicPath: string,
+  beforePublish?: () => Promise<void> | void,
+): Promise<void> {
+  mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+  removeStaleTemps(keysDir, [privatePath, publicPath]);
+
+  for (let attempt = 0; !existsSync(privatePath); attempt++) {
+    if (existsSync(publicPath)) {
+      throw new Error(
+        `Ed25519 keys: ${basename(privatePath)} is missing but ${basename(publicPath)} exists in ${keysDir}; refusing to generate a new private key for an existing public key`,
+      );
+    }
+    if (attempt >= 3) throw new Error(`Ed25519 keys: could not publish ${basename(privatePath)} in ${keysDir}`);
+    const { privateKey } = crypto.generateKeyPairSync("ed25519", {
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    const tmp = writeTemp(privatePath, privateKey, 0o600);
     try {
-      const havePrivate = existsSync(privatePath);
-      const havePublic = existsSync(publicPath);
-      if (havePrivate && havePublic) return; // completed by the previous holder
-      if (havePrivate !== havePublic) {
-        const missing = havePrivate ? publicPath : privatePath;
-        throw new Error(`Ed25519 key pair is incomplete (${basename(missing)} is missing); refusing to generate a new pair over the existing half`);
-      }
-      const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519", {
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-        publicKeyEncoding: { type: "spki", format: "pem" },
-      });
-      const pubTmp = writeTemp(publicPath, publicKey);
-      temps.push(pubTmp);
-      const privTmp = writeTemp(privatePath, privateKey);
-      temps.push(privTmp);
-      chmodSync(pubTmp, 0o644);
-      chmodSync(privTmp, 0o600);
-      renameSync(pubTmp, publicPath);
-      renameSync(privTmp, privatePath); // last: its presence means the pair is complete
-      console.error(`[guardrail-proofs] generated a new Ed25519 key pair in ${keysDir}`);
-      return;
-    } finally {
-      for (const t of temps) rmSync(t, { force: true });
-      closeSync(lockFd);
-      rmSync(lockPath, { force: true });
+      await beforePublish?.();
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
     }
+    try {
+      if (publishNoReplace(tmp, privatePath)) {
+        console.error(`[guardrail-proofs] generated a new Ed25519 private key in ${keysDir}`);
+      } else {
+        console.error(`[guardrail-proofs] another start published the Ed25519 private key first; using it`);
+      }
+    } catch (err) {
+      if (errno(err) === "ENOENT") continue; // our temporary was removed (paused past the stale limit): try again
+      throw err;
+    }
+  }
+
+  const derived = spkiPem(crypto.createPublicKey(crypto.createPrivateKey(readFileSync(privatePath, "utf-8"))));
+  const matches = () => spkiPem(crypto.createPublicKey(readFileSync(publicPath, "utf-8"))) === derived;
+  if (existsSync(publicPath)) {
+    if (!matches()) {
+      throw new Error(`Ed25519 keys: ${basename(publicPath)} does not match ${basename(privatePath)} in ${keysDir}; refusing to start`);
+    }
+    return;
+  }
+  if (publishNoReplace(writeTemp(publicPath, derived, 0o644), publicPath)) {
+    console.error(`[guardrail-proofs] wrote ${basename(publicPath)}, derived from the private key, in ${keysDir}`);
+  } else if (!matches()) {
+    throw new Error(`Ed25519 keys: ${basename(publicPath)} does not match ${basename(privatePath)} in ${keysDir}; refusing to start`);
   }
 }
 
@@ -779,10 +815,13 @@ export async function initGuardrailProofs(opts: {
   rekorUrl?: string | null;
   /** Key paths must lie inside this directory. Default: the package's keys/ (src/proof-config.ts, PROOF_STATE_DIR). */
   keysDir?: string;
-  /** Generate the key pair when both halves are absent (PROOF_STATE_DIR set). Default false. */
+  /**
+   * PROOF_STATE_DIR set: generate the private key when absent, derive and write a missing
+   * public key, repair a crashed start's leftovers (see ensureKeyPair). Default false.
+   */
   generateKeysIfAbsent?: boolean;
-  /** How long a start waits for another process's key generation. Default 15000 ms. */
-  keyGenerationWaitMs?: number;
+  /** Test seam: awaited after the private key is written to its temporary, before it is published. */
+  __beforePublishForTests?: () => Promise<void> | void;
 }): Promise<GuardrailProofEngine> {
   // On a state directory (a fresh volume) the database's directory may not exist yet.
   if (opts.generateKeysIfAbsent) mkdirSync(dirname(resolve(opts.dbPath)), { recursive: true, mode: 0o700 });
@@ -805,7 +844,7 @@ export async function initGuardrailProofs(opts: {
   }
 
   if (opts.generateKeysIfAbsent) {
-    await ensureKeyPair(allowedKeysDir, resolvedPrivateKeyPath, resolvedPublicKeyPath, opts.keyGenerationWaitMs ?? KEY_LOCK_DEFAULT_WAIT_MS);
+    await ensureKeyPair(allowedKeysDir, resolvedPrivateKeyPath, resolvedPublicKeyPath, opts.__beforePublishForTests);
   }
 
   const privatePem = readFileSync(resolvedPrivateKeyPath, "utf-8");
