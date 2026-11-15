@@ -216,9 +216,17 @@ async function readCollection(q: QdrantTransport, name: string): Promise<Collect
   return { size: vectors.size, distance: vectors.distance, schema };
 }
 
+// Values Qdrant reports are printed only when they are one of these words (or a number):
+// anything else is server-controlled text and could carry the credential.
+const KNOWN_DISTANCES = new Set(["Cosine", "Dot", "Euclid", "Manhattan"]);
+const KNOWN_INDEX_TYPES = new Set(["keyword", "integer", "float", "bool", "geo", "text", "datetime", "uuid"]);
+const shown = (v: unknown, known: Set<string>, other: string) => (typeof v === "string" && known.has(v) ? v : other);
+
 function vectorsMismatch(name: string, s: CollectionState): string | null {
   if (s.size === QDRANT_VECTOR_SIZE && s.distance === QDRANT_DISTANCE) return null;
-  const shape = typeof s.size === "number" ? `${s.size}-dim ${String(s.distance)}` : "named or unknown vectors";
+  const shape = Number.isInteger(s.size)
+    ? `${s.size}-dim ${shown(s.distance, KNOWN_DISTANCES, "another distance")}`
+    : "named or unknown vectors";
   return `collection ${name} exists with ${shape}, not ${QDRANT_VECTOR_SIZE}-dim ${QDRANT_DISTANCE}; it is left as it is`;
 }
 
@@ -245,7 +253,9 @@ export async function initQdrant(q: QdrantTransport, mode: Mode): Promise<StepRe
       const have = state.schema[idx.field];
       if (have === idx.schema) continue;
       if (have !== undefined) {
-        throw new StoreInitError(`index ${name}.${idx.field} exists as ${String(have)}, not ${idx.schema}; it is left as it is`);
+        throw new StoreInitError(
+          `index ${name}.${idx.field} exists as ${shown(have, KNOWN_INDEX_TYPES, "another type")}, not ${idx.schema}; it is left as it is`,
+        );
       }
       if (mode === "check") { report.missing.push(`index ${name}.${idx.field}`); continue; }
       const r = await q("PUT", `/collections/${encodeURIComponent(name)}/index?wait=true`, { field_name: idx.field, field_schema: idx.schema });
