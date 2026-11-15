@@ -41,6 +41,7 @@ import {
 
 // REQ-EVO-013: Proof-of-Guardrail Attestation
 import {
+  describeProofInitFailure,
   initGuardrailProofs,
   type GuardrailProofEngine,
   type PolicyDecision,
@@ -11682,14 +11683,16 @@ async function main() {
       );
     }, 60 * 60 * 1000);
   } catch (err) {
-    // The message names files and error codes only: one line, bounded, never file contents.
-    const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 300);
     if (proofConfig.generateKeysIfAbsent) {
       // PROOF_STATE_DIR was set explicitly, so the operator asked for attested proofs:
-      // running on without them would be silent degradation. Stop instead.
-      console.error(`${SERVER_NAME}: refusing to start: proof engine (PROOF_STATE_DIR): ${reason}`);
+      // running on without them would be silent degradation. Stop instead, with a fixed
+      // phrase and an error code only: no path, no message text, never key material.
+      console.error(
+        `${SERVER_NAME}: refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR: ${describeProofInitFailure(err)}`,
+      );
       process.exit(1);
     }
+    const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 300);
     console.error("REQ-EVO-013: Proof engine init skipped (run init-governance.sh):", reason);
   }
 

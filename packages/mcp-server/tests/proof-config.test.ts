@@ -7,7 +7,7 @@
 // REKOR_URL), files under the package, no key generation.
 
 import { describe, it, expect, afterAll, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -106,14 +106,17 @@ describe("the proof engine on a state directory", () => {
     expect(e2.getStats().total_proofs).toBe(1);
   });
 
-  it("only one half of the pair present: refuses, and overwrites nothing", async () => {
+  it("only the public half present, no proofs recorded: a new pair, and the orphan kept aside unchanged", async () => {
+    // Once proofs exist this is refused instead (tests/proof-keys-hardening.test.ts).
     const dir = freshDir();
     const cfg = proofConfigFromEnv({ PROOF_STATE_DIR: dir }, pkgDir);
     mkdirSync(cfg.keysDir, { recursive: true });
     writeFileSync(cfg.publicKeyPath, "not touched\n");
-    await expect(initGuardrailProofs({ ...cfg, policyVersion: "1.0.0" })).rejects.toThrow(/ed25519-private\.pem/);
-    expect(readFileSync(cfg.publicKeyPath, "utf8")).toBe("not touched\n");
-    expect(existsSync(cfg.privateKeyPath)).toBe(false);
+    await initGuardrailProofs({ ...cfg, policyVersion: "1.0.0" });
+    const aside = readdirSync(cfg.keysDir).filter((f) => f.startsWith("ed25519-public.pem.orphaned-"));
+    expect(aside).toHaveLength(1);
+    expect(readFileSync(join(cfg.keysDir, aside[0]), "utf8")).toBe("not touched\n");
+    expect(existsSync(cfg.privateKeyPath)).toBe(true);
   });
 
   it("without PROOF_STATE_DIR nothing is generated: missing keys still fail as before", async () => {

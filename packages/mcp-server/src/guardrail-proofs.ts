@@ -8,7 +8,8 @@
 
 import crypto from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync,
+  chmodSync, closeSync, constants as fsc, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync,
+  renameSync, rmSync, writeSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -683,6 +684,105 @@ const TEMP_SUFFIX = /^\.[A-Za-z0-9._-]+\.[0-9a-f]{24}\.tmp$/;
 
 const errno = (err: unknown) => (err as NodeJS.ErrnoException | undefined)?.code;
 
+export type ProofKeyErrorCode =
+  | "KEY_MODE" | "KEY_NOT_REGULAR" | "KEY_MISMATCH" | "KEY_ORPHAN_PUBLIC" | "KEY_NO_HARD_LINKS" | "KEY_PUBLISH"
+  | "KEY_PATH_OUTSIDE" | "KEY_UNSAFE_PLATFORM";
+
+/** A proof-key failure with a stable code; `file` is a base name, never a path. */
+export class ProofKeyError extends Error {
+  constructor(readonly code: ProofKeyErrorCode, message: string, readonly file?: string) {
+    super(message);
+    this.name = "ProofKeyError";
+  }
+}
+
+const KEY_PHRASES: Record<ProofKeyErrorCode, (file: string) => string> = {
+  KEY_MODE: (f) => `${f} is readable or writable by group or others; it must be 0600 or stricter`,
+  KEY_NOT_REGULAR: (f) => `${f} is not a regular file`,
+  KEY_MISMATCH: (f) => `${f} does not match the private key`,
+  KEY_ORPHAN_PUBLIC: (f) => `${f} exists without its private key and proofs are recorded; restore the private key`,
+  KEY_NO_HARD_LINKS: () => "the key directory does not support hard links",
+  KEY_PUBLISH: (f) => `${f} could not be published`,
+  KEY_PATH_OUTSIDE: () => "a key path lies outside the keys directory",
+  KEY_UNSAFE_PLATFORM: () => "this platform has no O_NOFOLLOW, so key files cannot be opened safely",
+};
+const ERRNO_PHRASES: Record<string, string> = {
+  EACCES: "permission denied", EPERM: "operation not permitted", EROFS: "read-only file system",
+  ENOSPC: "no space left on the device", EDQUOT: "disk quota exceeded", EIO: "input/output error",
+  ENOENT: "a file or directory does not exist", ENOTDIR: "a path component is not a directory",
+  EISDIR: "a key path is a directory", ELOOP: "a key file is a symbolic link", EEXIST: "a file already exists",
+  EMFILE: "too many open files", ENAMETOOLONG: "a path is too long",
+};
+const SAFE_FILE = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * One line for an operator, from a proof-engine initialisation error: a fixed phrase and
+ * a code. Never a path (beyond a key file's base name), never message text, never key bytes.
+ */
+export function describeProofInitFailure(err: unknown): string {
+  if (err instanceof ProofKeyError) {
+    const file = err.file && SAFE_FILE.test(basename(err.file)) ? basename(err.file) : "a key file";
+    return `${KEY_PHRASES[err.code](file)} (${err.code})`;
+  }
+  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(code)) {
+    if (Object.hasOwn(ERRNO_PHRASES, code)) return `${ERRNO_PHRASES[code]} (${code})`;
+    if (code.startsWith("SQLITE_")) return `the proof database could not be opened or written (${code})`;
+    if (code.startsWith("ERR_OSSL") || code.startsWith("ERR_CRYPTO")) return `a key file is not a valid Ed25519 PEM key (${code})`;
+    return `initialisation failed (${code})`;
+  }
+  return "initialisation failed (UNKNOWN)";
+}
+
+/** lstat-based: a dangling symbolic link counts as present (and is then refused on open). */
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    if (errno(err) === "ENOENT") return false;
+    throw err;
+  }
+}
+
+/** Make a directory entry change durable. A filesystem that cannot fsync a directory is tolerated. */
+function fsyncDir(dir: string): void {
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } catch (err) {
+    if (errno(err) !== "EINVAL" && errno(err) !== "ENOTSUP") throw err;
+    console.error(`[guardrail-proofs] the key directory cannot be fsynced on this filesystem (${errno(err)})`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Read a key file through one descriptor opened with O_NOFOLLOW: it must be a regular
+ * file, and a private key must not be readable or writable by group or others.
+ */
+function readKeyFile(path: string, isPrivate: boolean): string {
+  if (!Number.isInteger(fsc.O_NOFOLLOW)) {
+    throw new ProofKeyError("KEY_UNSAFE_PLATFORM", "Ed25519 keys: this platform has no O_NOFOLLOW", basename(path));
+  }
+  const fd = openSync(path, fsc.O_RDONLY | fsc.O_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new ProofKeyError("KEY_NOT_REGULAR", `Ed25519 keys: ${basename(path)} is not a regular file`, basename(path));
+    if (isPrivate && st.mode & 0o077) {
+      throw new ProofKeyError(
+        "KEY_MODE",
+        `Ed25519 keys: ${basename(path)} is readable or writable by group or others (mode 0${(st.mode & 0o777).toString(8)}); it must be 0600 or stricter`,
+        basename(path),
+      );
+    }
+    return readFileSync(fd, "utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Write `data` to a new, unpredictably named file next to `target` (exclusive, fsynced). */
 function writeTemp(target: string, data: string, mode: number): string {
   const tmp = join(dirname(target), `.${basename(target)}.${crypto.randomBytes(12).toString("hex")}.tmp`);
@@ -698,30 +798,32 @@ function writeTemp(target: string, data: string, mode: number): string {
 }
 
 /**
- * Publish `tmp` as `target` only if `target` does not exist: link(2) never replaces.
- * Returns false when another start published first (EEXIST). The temporary is always removed.
+ * Publish `tmp` as `target` only if `target` does not exist: link(2) never replaces. The
+ * directory is fsynced after a publish. Returns false when another start published first
+ * (EEXIST). The temporary is always removed.
  */
 function publishNoReplace(tmp: string, target: string): boolean {
   try {
     linkSync(tmp, target);
-    return true;
   } catch (err) {
     if (errno(err) === "EEXIST") return false;
     if (errno(err) === "EPERM" || errno(err) === "ENOTSUP" || errno(err) === "EOPNOTSUPP") {
-      throw new Error(`Ed25519 keys: ${dirname(target)} does not support hard links, which key publication needs (${errno(err)})`);
+      throw new ProofKeyError("KEY_NO_HARD_LINKS", `Ed25519 keys: the key directory does not support hard links (${errno(err)})`, basename(target));
     }
     throw err;
   } finally {
     rmSync(tmp, { force: true });
   }
+  fsyncDir(dirname(target));
+  return true;
 }
 
-/** Remove temporaries for the two key files that a start which died left behind. */
-function removeStaleTemps(keysDir: string, targets: string[]): void {
+/** Remove, from `dir`, temporaries for the key files that a start which died left behind. */
+function removeStaleTemps(dir: string, targets: string[]): void {
   const prefixes = targets.map((t) => `.${basename(t)}.`);
-  for (const name of readdirSync(keysDir)) {
+  for (const name of readdirSync(dir)) {
     if (!TEMP_SUFFIX.test(name) || !prefixes.some((p) => name.startsWith(p))) continue;
-    const path = join(keysDir, name);
+    const path = join(dir, name);
     try {
       const st = lstatSync(path);
       if (st.isFile() && Date.now() - st.mtimeMs > KEY_TEMP_STALE_MS) {
@@ -737,37 +839,55 @@ function removeStaleTemps(keysDir: string, targets: string[]): void {
 const spkiPem = (key: crypto.KeyObject) => key.export({ type: "spki", format: "pem" }).toString();
 
 /**
- * Make sure the Ed25519 pair exists in `keysDir` (PROOF_STATE_DIR), safe for concurrent
- * first starts and for a crash at any point, with no lock to steal, wait on or expire:
+ * Make sure the Ed25519 pair exists (PROOF_STATE_DIR), safe for concurrent first starts
+ * and for a crash at any point, with no lock to steal, wait on or expire:
  *   - only the PRIVATE key is ever published by generation: written to an unpredictable
  *     0600 temporary (exclusive, fsynced) and linked into place with link(2), which never
- *     replaces an existing file. A start that loses (EEXIST) adopts the published key, so
- *     a paused or slow generator can never overwrite another start's key;
- *   - the public key is always DERIVED from the published private key. Absent, it is
- *     written the same way (0644, no replace); present, it must match, or start-up fails;
+ *     replaces an existing file; the directory is then fsynced. A start that loses
+ *     (EEXIST) adopts the published key, so a paused generator never overwrites another's;
+ *   - the private key, adopted or not, is read through O_NOFOLLOW and refused when group
+ *     or others may read or write it;
+ *   - the public key is always DERIVED from the private key. Absent, it is written the
+ *     same way (0644, no replace); present, it must match, or start-up fails;
  *   - a crash can leave only a temporary (removed by the next start once it is older than
  *     10 minutes, and never seen as a key) or a private key without its public half (the
  *     next start writes the derived public key). Neither is waited on;
- *   - a public key with no private key is not a state this protocol produces and is
- *     refused; nothing is generated over it.
- * The PKCS#8 / SPKI PEM formats are the ones init/init-governance.sh writes with openssl.
+ *   - a public key without its private key is not a state this protocol leaves. While the
+ *     proof database holds no proofs nothing can need it: it is renamed aside
+ *     (`<name>.orphaned-<ms>-<hex>`, kept) and a new pair generated. Once proofs exist it
+ *     may be the only way to verify them: refused, nothing generated or moved.
+ * Parent directories of the key paths are created 0700; temporaries are swept where the
+ * keys live. The PEM formats are the ones init/init-governance.sh writes with openssl.
  */
 async function ensureKeyPair(
   keysDir: string,
   privatePath: string,
   publicPath: string,
+  hasProofs: () => boolean,
   beforePublish?: () => Promise<void> | void,
-): Promise<void> {
-  mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-  removeStaleTemps(keysDir, [privatePath, publicPath]);
+): Promise<{ privatePem: string; publicPem: string }> {
+  for (const d of new Set([keysDir, dirname(privatePath), dirname(publicPath)])) mkdirSync(d, { recursive: true, mode: 0o700 });
+  for (const d of new Set([dirname(privatePath), dirname(publicPath)])) removeStaleTemps(d, [privatePath, publicPath]);
 
-  for (let attempt = 0; !existsSync(privatePath); attempt++) {
-    if (existsSync(publicPath)) {
-      throw new Error(
-        `Ed25519 keys: ${basename(privatePath)} is missing but ${basename(publicPath)} exists in ${keysDir}; refusing to generate a new private key for an existing public key`,
-      );
+  for (let attempt = 0; !present(privatePath); attempt++) {
+    if (attempt >= 3) throw new ProofKeyError("KEY_PUBLISH", `Ed25519 keys: could not publish ${basename(privatePath)}`, basename(privatePath));
+    if (present(publicPath)) {
+      if (hasProofs()) {
+        throw new ProofKeyError(
+          "KEY_ORPHAN_PUBLIC",
+          `Ed25519 keys: ${basename(privatePath)} is missing, ${basename(publicPath)} exists and the proof database holds proofs; restore the private key (nothing was generated)`,
+          basename(publicPath),
+        );
+      }
+      const aside = `${publicPath}.orphaned-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+      try {
+        renameSync(publicPath, aside);
+        fsyncDir(dirname(publicPath));
+        console.error(`[guardrail-proofs] ${basename(publicPath)} had no private key and no proofs are recorded: kept as ${basename(aside)}, generating a new pair`);
+      } catch (err) {
+        if (errno(err) !== "ENOENT") throw err; // moved by a concurrent start
+      }
     }
-    if (attempt >= 3) throw new Error(`Ed25519 keys: could not publish ${basename(privatePath)} in ${keysDir}`);
     const { privateKey } = crypto.generateKeyPairSync("ed25519", {
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
       publicKeyEncoding: { type: "spki", format: "pem" },
@@ -781,7 +901,7 @@ async function ensureKeyPair(
     }
     try {
       if (publishNoReplace(tmp, privatePath)) {
-        console.error(`[guardrail-proofs] generated a new Ed25519 private key in ${keysDir}`);
+        console.error(`[guardrail-proofs] generated a new Ed25519 private key`);
       } else {
         console.error(`[guardrail-proofs] another start published the Ed25519 private key first; using it`);
       }
@@ -791,19 +911,28 @@ async function ensureKeyPair(
     }
   }
 
-  const derived = spkiPem(crypto.createPublicKey(crypto.createPrivateKey(readFileSync(privatePath, "utf-8"))));
-  const matches = () => spkiPem(crypto.createPublicKey(readFileSync(publicPath, "utf-8"))) === derived;
-  if (existsSync(publicPath)) {
-    if (!matches()) {
-      throw new Error(`Ed25519 keys: ${basename(publicPath)} does not match ${basename(privatePath)} in ${keysDir}; refusing to start`);
+  const privatePem = readKeyFile(privatePath, true);
+  const derived = spkiPem(crypto.createPublicKey(crypto.createPrivateKey(privatePem)));
+  const mismatch = () =>
+    new ProofKeyError("KEY_MISMATCH", `Ed25519 keys: ${basename(publicPath)} does not match ${basename(privatePath)}; refusing to start`, basename(publicPath));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let existing: string | null = null;
+    try {
+      existing = readKeyFile(publicPath, false);
+    } catch (err) {
+      if (errno(err) !== "ENOENT") throw err;
     }
-    return;
+    if (existing !== null) {
+      if (spkiPem(crypto.createPublicKey(existing)) !== derived) throw mismatch();
+      return { privatePem, publicPem: existing };
+    }
+    if (publishNoReplace(writeTemp(publicPath, derived, 0o644), publicPath)) {
+      console.error(`[guardrail-proofs] wrote ${basename(publicPath)}, derived from the private key`);
+      return { privatePem, publicPem: derived };
+    }
+    // EEXIST: another start wrote it first; compare on the next pass.
   }
-  if (publishNoReplace(writeTemp(publicPath, derived, 0o644), publicPath)) {
-    console.error(`[guardrail-proofs] wrote ${basename(publicPath)}, derived from the private key, in ${keysDir}`);
-  } else if (!matches()) {
-    throw new Error(`Ed25519 keys: ${basename(publicPath)} does not match ${basename(privatePath)} in ${keysDir}; refusing to start`);
-  }
+  throw new ProofKeyError("KEY_PUBLISH", `Ed25519 keys: could not publish ${basename(publicPath)}`, basename(publicPath));
 }
 
 export async function initGuardrailProofs(opts: {
@@ -826,41 +955,52 @@ export async function initGuardrailProofs(opts: {
   // On a state directory (a fresh volume) the database's directory may not exist yet.
   if (opts.generateKeysIfAbsent) mkdirSync(dirname(resolve(opts.dbPath)), { recursive: true, mode: 0o700 });
   const db = new Database(opts.dbPath);
-  db.pragma("journal_mode = WAL");
-  db.exec(SCHEMA_SQL);
+  try {
+    db.pragma("journal_mode = WAL");
+    db.exec(SCHEMA_SQL);
 
-  // Validate key paths are within the allowed keys directory
-  const __filename = fileURLToPath(import.meta.url);
-  const __dirname = dirname(__filename);
-  const allowedKeysDir = resolve(opts.keysDir ?? join(__dirname, "..", "keys"));
-  const resolvedPrivateKeyPath = resolve(opts.privateKeyPath);
-  const resolvedPublicKeyPath = resolve(opts.publicKeyPath);
+    // Validate key paths are within the allowed keys directory
+    const __filename = fileURLToPath(import.meta.url);
+    const __dirname = dirname(__filename);
+    const allowedKeysDir = resolve(opts.keysDir ?? join(__dirname, "..", "keys"));
+    const resolvedPrivateKeyPath = resolve(opts.privateKeyPath);
+    const resolvedPublicKeyPath = resolve(opts.publicKeyPath);
 
-  if (!resolvedPrivateKeyPath.startsWith(allowedKeysDir + "/") && resolvedPrivateKeyPath !== allowedKeysDir) {
-    throw new Error(`Private key path must be within ${allowedKeysDir}, got: ${resolvedPrivateKeyPath}`);
+    if (!resolvedPrivateKeyPath.startsWith(allowedKeysDir + "/") && resolvedPrivateKeyPath !== allowedKeysDir) {
+      throw new ProofKeyError("KEY_PATH_OUTSIDE", `Private key path must be within ${allowedKeysDir}, got: ${resolvedPrivateKeyPath}`);
+    }
+    if (!resolvedPublicKeyPath.startsWith(allowedKeysDir + "/") && resolvedPublicKeyPath !== allowedKeysDir) {
+      throw new ProofKeyError("KEY_PATH_OUTSIDE", `Public key path must be within ${allowedKeysDir}, got: ${resolvedPublicKeyPath}`);
+    }
+
+    let privatePem: string;
+    let publicPem: string;
+    if (opts.generateKeysIfAbsent) {
+      const hasProofs = () =>
+        (db.prepare("SELECT (EXISTS (SELECT 1 FROM guardrail_proofs) OR EXISTS (SELECT 1 FROM merkle_batches)) AS n").get() as { n: number }).n === 1;
+      ({ privatePem, publicPem } = await ensureKeyPair(
+        allowedKeysDir, resolvedPrivateKeyPath, resolvedPublicKeyPath, hasProofs, opts.__beforePublishForTests,
+      ));
+    } else {
+      privatePem = readFileSync(resolvedPrivateKeyPath, "utf-8");
+      publicPem = readFileSync(resolvedPublicKeyPath, "utf-8");
+    }
+
+    const privateKey = crypto.createPrivateKey(privatePem);
+    const publicKey = crypto.createPublicKey(publicPem);
+
+    const rekorUrl = opts.rekorUrl === undefined ? "https://rekor.sigstore.dev" : opts.rekorUrl;
+
+    return new GuardrailProofEngine(
+      db,
+      privateKey,
+      publicKey,
+      publicPem,
+      opts.policyVersion,
+      rekorUrl
+    );
+  } catch (err) {
+    db.close(); // no engine owns the handle: close it, also on the non-fatal path
+    throw err;
   }
-  if (!resolvedPublicKeyPath.startsWith(allowedKeysDir + "/") && resolvedPublicKeyPath !== allowedKeysDir) {
-    throw new Error(`Public key path must be within ${allowedKeysDir}, got: ${resolvedPublicKeyPath}`);
-  }
-
-  if (opts.generateKeysIfAbsent) {
-    await ensureKeyPair(allowedKeysDir, resolvedPrivateKeyPath, resolvedPublicKeyPath, opts.__beforePublishForTests);
-  }
-
-  const privatePem = readFileSync(resolvedPrivateKeyPath, "utf-8");
-  const publicPem = readFileSync(resolvedPublicKeyPath, "utf-8");
-
-  const privateKey = crypto.createPrivateKey(privatePem);
-  const publicKey = crypto.createPublicKey(publicPem);
-
-  const rekorUrl = opts.rekorUrl === undefined ? "https://rekor.sigstore.dev" : opts.rekorUrl;
-
-  return new GuardrailProofEngine(
-    db,
-    privateKey,
-    publicKey,
-    publicPem,
-    opts.policyVersion,
-    rekorUrl
-  );
 }
