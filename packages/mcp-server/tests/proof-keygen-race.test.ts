@@ -151,12 +151,12 @@ describe("every state a crash can leave is repaired by the next start, without w
     expect(readFileSync(s.priv, "utf8")).toBe(a.privateKey);
   });
 
-  it("a public key with no private key (not a state this protocol leaves): refused, nothing generated", async () => {
+  it("a public key with no private key and no proofs recorded: a new pair (the orphan kept aside; refusal once proofs exist is in proof-keys-hardening)", async () => {
     const s = stateDir();
     mkdirSync(s.keysDir, { recursive: true, mode: 0o700 });
     writeFileSync(s.pub, newPair().publicKey, { mode: 0o644 });
-    await expect(initGuardrailProofs(s.opts("a.db"))).rejects.toThrow(/ed25519-private\.pem/);
-    expect(existsSync(s.priv)).toBe(false);
+    await initGuardrailProofs(s.opts("a.db"));
+    expect(readFileSync(s.pub, "utf8")).toBe(derivedPublic(readFileSync(s.priv, "utf8")));
   });
 });
 
@@ -230,7 +230,10 @@ describe("with PROOF_STATE_DIR set, a proof-engine failure stops the server", ()
     chmodSync(ro, 0o500);
     const r = await startServer({ PROOF_STATE_DIR: join(ro, "proofs") });
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/refusing to start: proof engine/);
+    const line = r.stderr.split("\n").find((l) => l.includes("refusing to start"));
+    expect(line).toBe(
+      "bulletproof-memory: refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR: permission denied (EACCES)",
+    );
     expect(r.stderr).not.toMatch(/BEGIN [A-Z ]*KEY/);
   }, 90_000);
 
