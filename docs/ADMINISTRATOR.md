@@ -173,6 +173,12 @@ Each credential below can be read from a file named by `<NAME>_FILE` instead of 
 - `<NAME>` and `<NAME>_FILE` both non-empty is an error. An empty `<NAME>` next to
   `<NAME>_FILE` is not.
 - A file that is missing, unreadable, not a regular file or larger than 64 KiB is an error.
+- A symbolic link is an error: the file is opened once with `O_NOFOLLOW`, and every check
+  runs on that open descriptor.
+- **Mode rule:** refused when `mode & 0o007` is non-zero (any permission for others) or
+  `mode & 0o022` is non-zero (group or others may write). Group read is allowed, so a
+  secret shared through a group (0440 in a 0750 directory) works. Accepted: 0400, 0440,
+  0600, 0640. Refused, for example: 0644, 0604, 0660, 0444, 0666.
 - Files are read once, at start.
 - A value read from a file is not copied into the environment, so child processes never
   see it.
@@ -194,7 +200,8 @@ A placeholder is, trimmed and in any case:
 - anything containing a `<…>` template slot;
 - a value made only of dots, `x` or `*`.
 
-**Errors.** Every refusal is one line naming the variable, never the value or the path.
+**Errors.** Every refusal is one line naming the variable (and, for the mode rule, the
+octal mode), never the value or the path.
 The process exits with status 1, or 2 for `bulletproof-memory-init`.
 
 ### Initialising the stores without bash
@@ -220,11 +227,32 @@ bulletproof-memory-init [all|postgres|qdrant] [--check]
 - **`--check`** changes nothing and exits 0 only when everything a run would create exists
   (for Postgres: the extensions, schemas, tables, indexes and function the SQL files
   declare).
+- **Allowed hosts, checked before any credential is read:**
+  - `BPM_INIT_ALLOWED_HOSTS` lists the only hosts a credential is sent to:
+    comma- or whitespace-separated host names or IP literals, compared
+    case-insensitively and exactly (`[::1]` equals `::1`). A Unix-socket directory for
+    `CLAUDE_MEMORY_PG_HOST` is compared as written.
+  - Unset or empty, it is `localhost`, `127.0.0.1` and `::1`. A stack sets its service
+    names, e.g. `BPM_INIT_ALLOWED_HOSTS=postgres,qdrant`.
+  - The host of every endpoint the run uses must be listed, whatever the scheme.
+    `QDRANT_URL` must also be `http://` or `https://`, with no user name or password in
+    it. Plain http is therefore allowed only to a listed host. Use https, or a host on a
+    private network, wherever the path leaves the machine.
+  - A refusal is exit 2: nothing is sent and no `*_FILE` is opened.
+- **Never as a superuser:** the first Postgres query reads the connected role's
+  `rolsuper`. A superuser, or a role that cannot be checked, is refused (exit 2) in apply
+  and in `--check`.
+- **Output:** a backend's own text is never printed, because a hostile server can put the
+  credential there. You get the HTTP status, the SQLSTATE or the errno code, and the
+  names of objects the initialiser itself knows (a size, distance or index type is
+  printed only when it is a documented value).
 - **Exit status:** 0 done or present; 1 something missing (`--check`); 2 usage or
-  configuration; 3 a store failed or is unreachable (safe to retry).
-- **Reads:** `QDRANT_URL`, `QDRANT_API_KEY[_FILE]`, `CLAUDE_MEMORY_PG_HOST` (default
-  `127.0.0.1`), `CLAUDE_MEMORY_PG_PORT` (5432), `CLAUDE_MEMORY_PG_USER[_FILE]`,
-  `CLAUDE_MEMORY_PG_DB[_FILE]`, `CLAUDE_MEMORY_PG_PASSWORD[_FILE]` and `BPM_REQUIRED_VARS`.
+  configuration, including a host not allowed or a superuser role; 3 a store failed or
+  is unreachable (safe to retry).
+- **Reads:** `BPM_INIT_ALLOWED_HOSTS`, `QDRANT_URL`, `QDRANT_API_KEY[_FILE]`,
+  `CLAUDE_MEMORY_PG_HOST` (default `127.0.0.1`), `CLAUDE_MEMORY_PG_PORT` (5432),
+  `CLAUDE_MEMORY_PG_USER[_FILE]`, `CLAUDE_MEMORY_PG_DB[_FILE]`,
+  `CLAUDE_MEMORY_PG_PASSWORD[_FILE]` and `BPM_REQUIRED_VARS`.
 
 **Superuser prerequisite.** Do this once, as a Postgres superuser, before the first
 `postgres` run. The `memory` role itself needs no superuser or `CREATEDB`.
@@ -275,7 +303,7 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When both key files are absent the server generates the pair itself (Node's crypto, PKCS#8/SPKI PEM as `init/init-governance.sh` writes; private 0600, public 0644, `keys/` 0700). One half alone is refused and nothing is overwritten. Unset: the package's `data/` and `keys/`, and no generation. |
+| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When both key files are absent the server generates the pair itself (Node's crypto, PKCS#8/SPKI PEM as `init/init-governance.sh` writes; private 0600, public 0644, `keys/` 0700). Concurrent first starts are safe: one generates under `keys/.ed25519.generate.lock` (created exclusively), writes to temporary names and renames the public and then the private key into place; the others wait up to 15 s for the complete pair and reuse it. A lock older than 60 s with the pair still incomplete is removed as stale. One half alone (with no generation in progress) is refused and nothing is overwritten. Unset: the package's `data/` and `keys/`, and no generation. |
 | `REKOR_ENABLED` | `true` | `false` (also `0`, `off`, `no`, any case) means no Merkle root is ever sent to a transparency log. Proofs, batches and `verify` stay local; `rekor_published` reads `false`. Any value other than the true/false forms refuses to start. |
 | `REKOR_URL` | `https://rekor.sigstore.dev` | The log, when publication is on. |
 | `PROOF_DB_PATH`, `ED25519_PRIVATE_KEY_PATH`, `ED25519_PUBLIC_KEY_PATH` | as above | Override one path each. |
@@ -291,8 +319,9 @@ How the read token behaves:
 
 - **Where it works:** only `GET /api/stats`, `GET /api/recent` and `GET /api/decisions`.
   `/api/stats` reports `conflict_count`; there is no separate conflicts route.
-- **Where it doesn't:** on any other route or method, HEAD included, the token gets 403,
-  even next to a valid session.
+- **Where it doesn't:** on any other route or method, HEAD and the public routes
+  (`/health`, `/login`, `/logout`, `/static`) included, the token gets 403, even next to
+  a valid session.
 - **Other `Authorization` values** (another scheme, a wrong token) are not this class.
   They fall through to the session check, so a proxy's Basic auth keeps working.
 - **Handling:** compared in constant time, never logged, never read from the query string.

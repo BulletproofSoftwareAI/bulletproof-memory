@@ -60,13 +60,34 @@ nothing changes except the bin fix below. The details are in the Administrator G
 - **`start()`** exported from `dist/index.js` for launchers that import rather than exec;
   settings must be in `process.env` before the import.
 
+### Security (review of the above, before release)
+- **The initialiser sends credentials only to allowed hosts:**
+  - `BPM_INIT_ALLOWED_HOSTS` (default `localhost`, `127.0.0.1`, `::1`) is checked before
+    any credential is read.
+  - `QDRANT_URL` must be http(s) with no userinfo.
+  - A superuser Postgres role is refused first.
+- **No backend text in the initialiser's output.** Only HTTP status, SQLSTATE or errno
+  codes are printed, because a server could reflect the key it received.
+- **Secret files:** opened with `O_NOFOLLOW` (a symbolic link is refused); refused when
+  `mode & 0o007` or `mode & 0o022` is non-zero (group read allowed), checked on the opened
+  descriptor. Server and dashboard alike.
+- **Concurrent first starts share one key pair.** Generation holds
+  `keys/.ed25519.generate.lock`, publishes atomically (private key last), and the other
+  starts wait and reuse the pair.
+- **The read token is refused on the public routes too** (`/health`, `/login`, `/logout`,
+  `/static`).
+
 ### Tests
 - New server suites:
   - `tests/secret-files.test.ts` (14 tests) and `tests/secret-placeholders.test.ts`
     (51 tests).
-  - `tests/store-init.test.ts` (21 tests; a fake Qdrant over HTTP and a fake pg client).
+  - `tests/store-init.test.ts` (38 tests; a fake Qdrant over HTTP and a fake pg client).
   - `tests/proof-config.test.ts` (22 tests) and `tests/launcher-contract.test.ts`
     (6 tests).
+  - `tests/secret-file-modes.test.ts` (16 tests, sharing
+    `tests/fixtures/secret-file-modes.json` with the dashboard's
+    `test_secret_file_modes.py`) and `tests/proof-keygen-race.test.ts` (4 tests, including
+    six processes racing on one state directory).
   - `tests/fixtures/secret-placeholders.json` is shared with the dashboard suite, so both
     placeholder rules stay identical.
 - New dashboard suites: `test_secret_files.py`, `test_secret_placeholders.py`,
