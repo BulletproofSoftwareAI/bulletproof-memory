@@ -111,14 +111,91 @@ export function resolveFileSettings(env: Env, settings: readonly FileSetting[]):
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Placeholder refusal (opt-in). Checked:
+//   * every value supplied through <NAME>_FILE (using a file is the opt-in): it must
+//     not be empty or whitespace-only and, for a credential, not a placeholder;
+//   * every name listed in BPM_REQUIRED_VARS (comma- or whitespace-separated): it must
+//     be set (environment or file), not empty and, for a credential, not a placeholder.
+// Nothing else is checked, so an install that sets neither behaves exactly as before.
+// The rule is shared with packages/dashboard/app/secret_files.py; both suites read
+// tests/fixtures/secret-placeholders.json.
+// ---------------------------------------------------------------------------
+
+/** Names settings that must be present and real. Its own name avoids the words a secret's name carries. */
+export const REQUIRED_VARS_SETTING = "BPM_REQUIRED_VARS";
+
+// Lower-cased, trimmed exact matches: generic placeholders, and `memory`, the Postgres
+// password older releases of this repo shipped.
+const PLACEHOLDER_EXACT: ReadonlySet<string> = new Set([
+  "changeme", "change-me", "change_me", "changeit", "password", "passwd", "secret",
+  "admin", "memory", "postgres", "example", "placeholder", "test", "default", "todo",
+]);
+const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
+  /change[-_ ]?me/,   // changeme-governance-key, please-change-me, … (init/ensure-secrets.sh: changeme-*)
+  /^bpm-dev-/,        // the Qdrant key older releases published (init/ensure-secrets.sh: bpm-dev-*)
+  /^your[-_ ]/,       // your-api-key, your_password
+  /<[^<>]*>/,         // a template slot: <salt>, <your key here> (.env.example's pass-hash example)
+  /^[.x*]+$/,         // ..., xxxx, ****
+];
+
+/** True when `value` is empty, whitespace-only or a known placeholder rather than a real credential. */
+export function isPlaceholderSecret(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (v === "") return true;
+  if (PLACEHOLDER_EXACT.has(v)) return true;
+  return PLACEHOLDER_PATTERNS.some((re) => re.test(v));
+}
+
+function parseRequired(raw: string | undefined): string[] {
+  if (raw === undefined || raw.trim() === "") return [];
+  const names = raw.split(/[\s,]+/).filter((n) => n !== "");
+  for (const n of names) {
+    // Echoed in errors, so only a plain variable name is accepted.
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(n)) {
+      throw new SecretConfigError(`${REQUIRED_VARS_SETTING} holds something that is not a variable name`);
+    }
+  }
+  return names;
+}
+
+/**
+ * resolveFileSettings plus the opt-in checks above. Returns only the names read from a
+ * file; throws SecretConfigError naming the variable (never the value).
+ */
+export function resolveServerSettings(env: Env, settings: readonly FileSetting[]): Map<string, string> {
+  const fromFile = resolveFileSettings(env, settings);
+  const byName = new Map(settings.map((s) => [s.name, s] as const));
+  for (const [name, v] of fromFile) {
+    if (v.trim() === "") throw new SecretConfigError(`${name}_FILE: the file is empty`);
+    if (byName.get(name)!.secret && isPlaceholderSecret(v)) {
+      throw new SecretConfigError(`${name}_FILE: the file holds a placeholder, not a real value`);
+    }
+  }
+  for (const name of parseRequired(env[REQUIRED_VARS_SETTING])) {
+    const setting = byName.get(name);
+    if (!setting) {
+      throw new SecretConfigError(`${REQUIRED_VARS_SETTING} names ${name}, which this process does not read`);
+    }
+    const v = fromFile.has(name) ? fromFile.get(name)! : env[name];
+    if (v === undefined || v.trim() === "") {
+      throw new SecretConfigError(`${name} is required (${REQUIRED_VARS_SETTING}) but is not set`);
+    }
+    if (setting.secret && isPlaceholderSecret(v)) {
+      throw new SecretConfigError(`${name} holds a placeholder, not a real value`);
+    }
+  }
+  return fromFile;
+}
+
 let loaded: Map<string, string> | null = null;
 
 /**
- * Read the server's `*_FILE` settings from process.env (once). Throws
+ * Read and check the server's `*_FILE` settings from process.env (once). Throws
  * SecretConfigError; a later call after a failure retries.
  */
 export function loadServerFileSettings(): Map<string, string> {
-  if (loaded === null) loaded = resolveFileSettings(process.env, SERVER_FILE_SETTINGS);
+  if (loaded === null) loaded = resolveServerSettings(process.env, SERVER_FILE_SETTINGS);
   return loaded;
 }
 

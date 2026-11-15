@@ -18,6 +18,7 @@ Without any ``*_FILE`` variable nothing changes: :func:`value` returns
 from __future__ import annotations
 
 import os
+import re
 import stat
 from dataclasses import dataclass
 from typing import Mapping
@@ -91,8 +92,48 @@ def _errname(exc: OSError) -> str:
     return errno.errorcode.get(exc.errno or 0, "error")
 
 
-def resolve(env: Mapping[str, str], settings: tuple[FileSetting, ...]) -> dict[str, str]:
-    """Resolve every ``<NAME>_FILE`` in ``env``; return only the names read from a file."""
+# ---------------------------------------------------------------------------
+# Placeholder refusal (opt-in). Checked:
+# * every value supplied through <NAME>_FILE (using a file is the opt-in): it must not be
+#   empty or whitespace-only and, for a credential, not a placeholder;
+# * every name listed in BPM_REQUIRED_VARS (comma- or whitespace-separated): it must be set
+#   (environment or file), not empty and, for a credential, not a placeholder.
+# Nothing else is checked. The rule is the MCP server's (src/secret-env.ts); both suites
+# read packages/mcp-server/tests/fixtures/secret-placeholders.json.
+# ---------------------------------------------------------------------------
+REQUIRED_VARS_SETTING = "BPM_REQUIRED_VARS"
+
+_PLACEHOLDER_EXACT = frozenset({
+    "changeme", "change-me", "change_me", "changeit", "password", "passwd", "secret",
+    "admin", "memory", "postgres", "example", "placeholder", "test", "default", "todo",
+})
+_PLACEHOLDER_PATTERNS = tuple(re.compile(p) for p in (
+    r"change[-_ ]?me",   # changeme-governance-key, please-change-me (init/ensure-secrets.sh: changeme-*)
+    r"^bpm-dev-",        # the Qdrant key older releases published (init/ensure-secrets.sh: bpm-dev-*)
+    r"^your[-_ ]",       # your-api-key, your_password
+    r"<[^<>]*>",         # a template slot: <salt>, <your key here>
+    r"^[.x*]+$",         # ..., xxxx, ****
+))
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def is_placeholder_secret(value: str) -> bool:
+    """True when ``value`` is empty, whitespace-only or a known placeholder."""
+    v = value.strip().lower()
+    if not v or v in _PLACEHOLDER_EXACT:
+        return True
+    return any(p.search(v) for p in _PLACEHOLDER_PATTERNS)
+
+
+def _parse_required(raw: str) -> list[str]:
+    names = [n for n in re.split(r"[\s,]+", raw or "") if n]
+    for n in names:
+        if not _NAME.match(n):  # echoed in errors, so only a plain variable name is accepted
+            raise SecretConfigError(f"{REQUIRED_VARS_SETTING} holds something that is not a variable name")
+    return names
+
+
+def _resolve_files(env: Mapping[str, str], settings: tuple[FileSetting, ...]) -> dict[str, str]:
     out: dict[str, str] = {}
     for setting in settings:
         file_var = setting.name + "_FILE"
@@ -103,6 +144,31 @@ def resolve(env: Mapping[str, str], settings: tuple[FileSetting, ...]) -> dict[s
             raise SecretConfigError(f"{setting.name} and {file_var} are both set; set only one")
         out[setting.name] = _read_secret_file(file_var, path)
     return out
+
+
+def resolve(env: Mapping[str, str], settings: tuple[FileSetting, ...]) -> dict[str, str]:
+    """Resolve every ``<NAME>_FILE`` in ``env`` and apply the opt-in checks.
+
+    Returns only the names read from a file. Raises SecretConfigError naming the
+    variable, never the value.
+    """
+    from_file = _resolve_files(env, settings)
+    by_name = {s.name: s for s in settings}
+    for name, v in from_file.items():
+        if not v.strip():
+            raise SecretConfigError(f"{name}_FILE: the file is empty")
+        if by_name[name].secret and is_placeholder_secret(v):
+            raise SecretConfigError(f"{name}_FILE: the file holds a placeholder, not a real value")
+    for name in _parse_required(env.get(REQUIRED_VARS_SETTING, "")):
+        setting = by_name.get(name)
+        if setting is None:
+            raise SecretConfigError(f"{REQUIRED_VARS_SETTING} names {name}, which this process does not read")
+        v = from_file[name] if name in from_file else env.get(name)
+        if v is None or not v.strip():
+            raise SecretConfigError(f"{name} is required ({REQUIRED_VARS_SETTING}) but is not set")
+        if setting.secret and is_placeholder_secret(v):
+            raise SecretConfigError(f"{name} holds a placeholder, not a real value")
+    return from_file
 
 
 _loaded: dict[str, str] | None = None
