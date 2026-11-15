@@ -76,17 +76,26 @@ nothing changes except the bin fix below. The details are in the Administrator G
     `*_FILE` rather than open without the flag.
 - **Concurrent and crashed first starts share one key pair, with no lock.**
   - Only the private key is published: from an unpredictable 0600 temporary, by
-    `link(2)`, which never replaces. A start that loses adopts the published key, so a
-    paused generator cannot overwrite another's.
+    `link(2)`, which never replaces, then the directory is fsynced. A start that loses
+    adopts the published key, so a paused generator cannot overwrite another's.
+  - The private key, generated, adopted or existing, is opened with `O_NOFOLLOW` and
+    refused when `mode & 0o077` is non-zero.
   - The public key is derived from the private key: written when absent (same way, 0644),
     and when present it must match, or the start fails.
   - What a crash leaves is repaired by the next start, never waited on: a temporary older
     than 10 minutes is removed; a private key without its public half gets it.
-  - A public key with no private key is refused. A `keys/.ed25519.generate.lock` from an
-    earlier build is ignored.
+  - A public key with no private key: while the proof database holds no proofs, it is
+    renamed aside (`<name>.orphaned-<ms>-<hex>`, kept) and a new pair is generated; once
+    proofs exist, it is refused and nothing is generated or moved.
+  - Key paths in subdirectories of `keys/` get their parents created 0700, and stale
+    temporaries are swept where the keys live.
+  - A `keys/.ed25519.generate.lock` from an earlier build is ignored.
+  - The proof database is closed when initialisation fails.
 - **With `PROOF_STATE_DIR` set, a failed proof engine stops the server** with one line,
-  `refusing to start: proof engine (PROOF_STATE_DIR): <reason>` (file names and error
-  codes, never key material).
+  `refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR:
+  <phrase> (<CODE>)`: a fixed phrase and an error code (`EACCES`, `SQLITE_CANTOPEN`,
+  `KEY_MODE`, `KEY_MISMATCH`, `KEY_ORPHAN_PUBLIC`, …), at most a key file's base name; no
+  path, no message text, never key material.
 - **The read token is refused on the public routes too** (`/health`, `/login`, `/logout`,
   `/static`).
 
@@ -101,7 +110,9 @@ nothing changes except the bin fix below. The details are in the Administrator G
     `tests/fixtures/secret-file-modes.json` with the dashboard's
     `test_secret_file_modes.py`) and `tests/proof-keygen-race.test.ts` (10 tests: a paused
     generator, each crash state, six processes racing on one state directory, and the
-    built server against an in-process Qdrant stub with `PROOF_STATE_DIR` unwritable).
+    built server against an in-process Qdrant stub with `PROOF_STATE_DIR` unwritable) and
+    `tests/proof-keys-hardening.test.ts` (22 tests: key modes, directory fsync, orphaned
+    public key, the fatal line's phrases, subdirectories, the closed database).
   - `tests/secret-open-flags.test.ts` (6 tests; `node:fs` mocked without `O_NOFOLLOW` or
     `O_NONBLOCK`).
   - `tests/fixtures/secret-placeholders.json` is shared with the dashboard suite, so both
