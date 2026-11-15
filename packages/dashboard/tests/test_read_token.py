@@ -191,3 +191,25 @@ def test_weak_token_file_refuses_to_start(tmp_path, content):
     assert proc.returncode != 0
     assert "DASHBOARD_READ_TOKEN" in proc.stderr
     assert content.strip() == "" or content.strip() not in proc.stderr
+
+
+# Review finding 5: a presented read token is classified before the public-path bypass,
+# so it is refused on the public routes too.
+@pytest.mark.parametrize("method,path", [
+    ("GET", "/health"),
+    ("GET", "/login"),
+    ("POST", "/login"),
+    ("GET", "/logout"),
+    ("GET", "/static/app.css"),
+])
+def test_token_is_refused_on_public_routes_too(monkeypatch, tmp_path, method, path):
+    main = _load_main(monkeypatch, tmp_path)
+    r = _client(main).request(method, path, headers=_bearer(), follow_redirects=False)
+    assert r.status_code == 403, (method, path, r.status_code)
+
+
+@pytest.mark.parametrize("path", ["/health", "/login"])
+def test_public_routes_without_the_token_are_unchanged(monkeypatch, tmp_path, path):
+    main = _load_main(monkeypatch, tmp_path)
+    r = _client(main).get(path, follow_redirects=False)
+    assert r.status_code == 200
