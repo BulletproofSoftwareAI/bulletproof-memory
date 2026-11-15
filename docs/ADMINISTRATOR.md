@@ -173,8 +173,9 @@ Each credential below can be read from a file named by `<NAME>_FILE` instead of 
 - `<NAME>` and `<NAME>_FILE` both non-empty is an error. An empty `<NAME>` next to
   `<NAME>_FILE` is not.
 - A file that is missing, unreadable, not a regular file or larger than 64 KiB is an error.
-- A symbolic link is an error: the file is opened once with `O_NOFOLLOW`, and every check
-  runs on that open descriptor.
+- A symbolic link is an error: the file is opened once with `O_NOFOLLOW` (and
+  `O_NONBLOCK`, so a FIFO cannot hang the start), and every check runs on that open
+  descriptor. A platform without either flag refuses every `<NAME>_FILE`.
 - **Mode rule:** refused when `mode & 0o007` is non-zero (any permission for others) or
   `mode & 0o022` is non-zero (group or others may write). Group read is allowed, so a
   secret shared through a group (0440 in a 0750 directory) works. Accepted: 0400, 0440,
@@ -303,7 +304,7 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When both key files are absent the server generates the pair itself (Node's crypto, PKCS#8/SPKI PEM as `init/init-governance.sh` writes; private 0600, public 0644, `keys/` 0700). Concurrent first starts are safe: one generates under `keys/.ed25519.generate.lock` (created exclusively), writes to temporary names and renames the public and then the private key into place; the others wait up to 15 s for the complete pair and reuse it. A lock older than 60 s with the pair still incomplete is removed as stale. One half alone (with no generation in progress) is refused and nothing is overwritten. Unset: the package's `data/` and `keys/`, and no generation. |
+| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When the private key is absent the server generates it (Node's crypto, PKCS#8 PEM as `init/init-governance.sh` writes; 0600, `keys/` 0700) and publishes it with `link(2)` from an unpredictable temporary, which never replaces an existing key: concurrent first starts all end up using the one key published first, with no lock and no waiting. The public key (SPKI PEM, 0644) is always derived from the private key: written when absent, and when present it must match or the server refuses to start. A crash leaves at most a temporary (removed by a later start once older than 10 minutes) or a private key without its public half (the next start writes it). A public key with no private key is refused; nothing is overwritten. **Set, a proof engine that cannot start stops the server** (exit 1, one line `refusing to start: proof engine (PROOF_STATE_DIR): …`). Unset: the package's `data/` and `keys/`, no generation, and a missing key is non-fatal as before. |
 | `REKOR_ENABLED` | `true` | `false` (also `0`, `off`, `no`, any case) means no Merkle root is ever sent to a transparency log. Proofs, batches and `verify` stay local; `rekor_published` reads `false`. Any value other than the true/false forms refuses to start. |
 | `REKOR_URL` | `https://rekor.sigstore.dev` | The log, when publication is on. |
 | `PROOF_DB_PATH`, `ED25519_PRIVATE_KEY_PATH`, `ED25519_PUBLIC_KEY_PATH` | as above | Override one path each. |

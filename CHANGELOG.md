@@ -53,8 +53,9 @@ nothing changes except the bin fix below. The details are in the Administrator G
 - **`REKOR_ENABLED=false`**: the proof engine never sends a Merkle root to a transparency
   log. An unrecognised value refuses to start.
 - **`PROOF_STATE_DIR`**: the proof database and Ed25519 keys on a volume. The server
-  generates the key pair with Node's crypto when both halves are absent; one half alone is
-  refused, and nothing is overwritten.
+  generates the private key with Node's crypto when it is absent and derives the public
+  key from it; nothing is overwritten. With `PROOF_STATE_DIR` set, a proof engine that
+  cannot start stops the server (exit 1); unset, it stays non-fatal as before.
 - **`MEMGRAPH_PROBE_ENABLED=false`** (dashboard): `/health` dials nothing and reports
   `"memgraph": "disabled"`.
 - **`start()`** exported from `dist/index.js` for launchers that import rather than exec;
@@ -71,9 +72,21 @@ nothing changes except the bin fix below. The details are in the Administrator G
 - **Secret files:** opened with `O_NOFOLLOW` (a symbolic link is refused); refused when
   `mode & 0o007` or `mode & 0o022` is non-zero (group read allowed), checked on the opened
   descriptor. Server and dashboard alike.
-- **Concurrent first starts share one key pair.** Generation holds
-  `keys/.ed25519.generate.lock`, publishes atomically (private key last), and the other
-  starts wait and reuse the pair.
+  - A platform where `O_NOFOLLOW` or `O_NONBLOCK` is not an integer refuses every
+    `*_FILE` rather than open without the flag.
+- **Concurrent and crashed first starts share one key pair, with no lock.**
+  - Only the private key is published: from an unpredictable 0600 temporary, by
+    `link(2)`, which never replaces. A start that loses adopts the published key, so a
+    paused generator cannot overwrite another's.
+  - The public key is derived from the private key: written when absent (same way, 0644),
+    and when present it must match, or the start fails.
+  - What a crash leaves is repaired by the next start, never waited on: a temporary older
+    than 10 minutes is removed; a private key without its public half gets it.
+  - A public key with no private key is refused. A `keys/.ed25519.generate.lock` from an
+    earlier build is ignored.
+- **With `PROOF_STATE_DIR` set, a failed proof engine stops the server** with one line,
+  `refusing to start: proof engine (PROOF_STATE_DIR): <reason>` (file names and error
+  codes, never key material).
 - **The read token is refused on the public routes too** (`/health`, `/login`, `/logout`,
   `/static`).
 
@@ -86,12 +99,16 @@ nothing changes except the bin fix below. The details are in the Administrator G
     (6 tests).
   - `tests/secret-file-modes.test.ts` (16 tests, sharing
     `tests/fixtures/secret-file-modes.json` with the dashboard's
-    `test_secret_file_modes.py`) and `tests/proof-keygen-race.test.ts` (4 tests, including
-    six processes racing on one state directory).
+    `test_secret_file_modes.py`) and `tests/proof-keygen-race.test.ts` (10 tests: a paused
+    generator, each crash state, six processes racing on one state directory, and the
+    built server against an in-process Qdrant stub with `PROOF_STATE_DIR` unwritable).
+  - `tests/secret-open-flags.test.ts` (6 tests; `node:fs` mocked without `O_NOFOLLOW` or
+    `O_NONBLOCK`).
   - `tests/fixtures/secret-placeholders.json` is shared with the dashboard suite, so both
     placeholder rules stay identical.
 - New dashboard suites: `test_secret_files.py`, `test_secret_placeholders.py`,
-  `test_read_token.py`, `test_memgraph_probe.py`.
+  `test_read_token.py`, `test_memgraph_probe.py`, `test_secret_file_modes.py`,
+  `test_secret_open_flags.py`.
 - `tests/memory-migration/store-init/store-init.integration.test.ts` runs the initialiser
   against a live PostgreSQL and Qdrant as a role without superuser.
   - CI's `postgres-schema` job now runs its Postgres half on that job's cluster; a skip
