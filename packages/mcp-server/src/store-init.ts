@@ -1,0 +1,421 @@
+#!/usr/bin/env node
+// bulletproof-memory-init: create the stores the MCP server expects, with nothing but
+// Node. It replaces init/run-init.sh where bash, curl, jq and openssl are not available
+// (a hardened container), and it never puts a credential in argv: the Qdrant key and the
+// Postgres password come from the environment or from <NAME>_FILE (src/secret-env.ts),
+// travel only in an HTTP header or the Postgres wire protocol, and are never printed.
+//
+//   bulletproof-memory-init [all|postgres|qdrant] [--check]
+//
+// qdrant    The collections and payload indexes init/run-init.sh creates
+//           (init-qdrant.sh, init-collections-v3.sh, init-session-transcripts.sh,
+//           init-evo-indexes.sh): 768-dim Cosine collections, keyword/integer/bool
+//           indexes. Existing collections and indexes are left alone; one with another
+//           vector size, distance or index type is an error, never recreated.
+// postgres  Applies db/init/NNN_*.sql, in order, each in its own transaction, under an
+//           advisory lock, as the role it connects as (CLAUDE_MEMORY_PG_USER). It needs
+//           the database to exist and the four extensions 000_init.sql names to be
+//           installed already: a superuser prerequisite, see docs/operations.md
+//           "Initialising the stores without bash". Every file is idempotent.
+// --check   Changes nothing; exits 0 only when everything the run would create exists.
+//
+// Exit status: 0 done (or, with --check, everything present); 1 --check found something
+// missing; 2 usage or configuration error; 3 a store refused, failed or is unreachable.
+//
+// Settings: QDRANT_URL (default http://localhost:6333), QDRANT_API_KEY[_FILE];
+// CLAUDE_MEMORY_PG_HOST (127.0.0.1), CLAUDE_MEMORY_PG_PORT (5432),
+// CLAUDE_MEMORY_PG_USER[_FILE], CLAUDE_MEMORY_PG_DB[_FILE],
+// CLAUDE_MEMORY_PG_PASSWORD[_FILE]; BPM_REQUIRED_VARS as for the server.
+
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Client } from "pg";
+import { SERVER_FILE_SETTINGS, SecretConfigError, resolveServerSettings } from "./secret-env.js";
+
+export class StoreInitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StoreInitError";
+  }
+}
+
+export type Mode = "apply" | "check";
+export interface StepReport {
+  ok: boolean;
+  /** Objects this run created (apply). */
+  created: string[];
+  /** Objects that do not exist (check), or still do not exist after an apply. */
+  missing: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Qdrant
+// ---------------------------------------------------------------------------
+export const QDRANT_VECTOR_SIZE = 768; // nomic-embed-text; the server's ensureCollection default
+const QDRANT_DISTANCE = "Cosine";
+
+export const QDRANT_COLLECTIONS: readonly string[] = Object.freeze([
+  // init-collections-v3.sh (claude_memories also by init-qdrant.sh)
+  "claude_memories", "short_term_memory", "working_memory",
+  "memories_hot", "memories_warm", "memories_cold",
+  "episodes", "learnings", "benchmarks",
+  "procedures", "trajectories", "memory_links",
+  // init-session-transcripts.sh
+  "session_transcripts",
+]);
+
+export type IndexSchema = "keyword" | "integer" | "bool";
+export interface QdrantIndex { collection: string; field: string; schema: IndexSchema }
+
+const MEMORY_INDEXED = ["claude_memories", "short_term_memory", "memories_hot", "memories_warm", "memories_cold"];
+export const QDRANT_INDEXES: readonly QdrantIndex[] = Object.freeze([
+  // init-collections-v3.sh: the five memory collections
+  ...MEMORY_INDEXED.flatMap((collection) => [
+    { collection, field: "type", schema: "keyword" as const },
+    { collection, field: "project", schema: "keyword" as const },
+    { collection, field: "tier", schema: "keyword" as const },
+    { collection, field: "created_at", schema: "keyword" as const },
+    { collection, field: "access_count", schema: "integer" as const },
+  ]),
+  { collection: "procedures", field: "task_type", schema: "keyword" },
+  { collection: "procedures", field: "domain", schema: "keyword" },
+  { collection: "procedures", field: "status", schema: "keyword" },
+  { collection: "memory_links", field: "source_id", schema: "keyword" },
+  { collection: "memory_links", field: "target_id", schema: "keyword" },
+  { collection: "memory_links", field: "relationship", schema: "keyword" },
+  // init-evo-indexes.sh
+  { collection: "memory_links", field: "edge_type", schema: "keyword" },
+  { collection: "memory_links", field: "auto_generated", schema: "bool" },
+  { collection: "claude_memories", field: "temporal_class", schema: "keyword" },
+  { collection: "claude_memories", field: "last_verified_date", schema: "keyword" },
+  { collection: "claude_memories", field: "deadline_date", schema: "keyword" },
+  // init-session-transcripts.sh
+  { collection: "session_transcripts", field: "processed", schema: "bool" },
+  { collection: "session_transcripts", field: "expires_at", schema: "keyword" },
+]);
+
+// init-collections-v3.sh's body; the other scripts create with defaults for the rest.
+const COLLECTION_BODY = {
+  vectors: { size: QDRANT_VECTOR_SIZE, distance: QDRANT_DISTANCE },
+  optimizers_config: { indexing_threshold: 10000 },
+  on_disk_payload: true,
+};
+
+export type QdrantTransport = (method: "GET" | "PUT", path: string, body?: unknown) => Promise<{ status: number; body: any }>;
+
+export function httpQdrant(baseUrl: string, apiKey: string, timeoutMs = 15_000): QdrantTransport {
+  const base = baseUrl.replace(/\/+$/, "");
+  return async (method, path, body) => {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (apiKey) headers["api-key"] = apiKey;
+    let res: Response;
+    try {
+      res = await fetch(`${base}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+        redirect: "error",
+      });
+    } catch (err) {
+      const cause = (err as { cause?: { code?: string } }).cause?.code ?? (err as Error).name;
+      throw new StoreInitError(`Qdrant is unreachable (${cause})`);
+    }
+    const text = await res.text();
+    let parsed: any = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+    return { status: res.status, body: parsed };
+  };
+}
+
+function qdrantError(what: string, r: { status: number; body: any }): StoreInitError {
+  const detail = typeof r.body?.status?.error === "string" ? `: ${r.body.status.error.slice(0, 200)}` : "";
+  return new StoreInitError(`Qdrant answered ${r.status} to ${what}${detail}`);
+}
+
+interface CollectionState { size: unknown; distance: unknown; schema: Record<string, string | undefined> }
+
+async function readCollection(q: QdrantTransport, name: string): Promise<CollectionState | null> {
+  const r = await q("GET", `/collections/${encodeURIComponent(name)}`);
+  if (r.status === 404) return null;
+  if (r.status !== 200) throw qdrantError(`GET collection ${name}`, r);
+  const vectors = r.body?.result?.config?.params?.vectors ?? {};
+  const schema: Record<string, string | undefined> = {};
+  for (const [field, info] of Object.entries(r.body?.result?.payload_schema ?? {})) {
+    schema[field] = (info as { data_type?: string })?.data_type;
+  }
+  return { size: vectors.size, distance: vectors.distance, schema };
+}
+
+function vectorsMismatch(name: string, s: CollectionState): string | null {
+  if (s.size === QDRANT_VECTOR_SIZE && s.distance === QDRANT_DISTANCE) return null;
+  const shape = typeof s.size === "number" ? `${s.size}-dim ${String(s.distance)}` : "named or unknown vectors";
+  return `collection ${name} exists with ${shape}, not ${QDRANT_VECTOR_SIZE}-dim ${QDRANT_DISTANCE}; it is left as it is`;
+}
+
+export async function initQdrant(q: QdrantTransport, mode: Mode): Promise<StepReport> {
+  const report: StepReport = { ok: true, created: [], missing: [] };
+  for (const name of QDRANT_COLLECTIONS) {
+    let state = await readCollection(q, name);
+    if (state === null) {
+      if (mode === "check") {
+        report.missing.push(`collection ${name}`);
+        report.missing.push(...QDRANT_INDEXES.filter((i) => i.collection === name).map((i) => `index ${name}.${i.field}`));
+        continue;
+      }
+      const r = await q("PUT", `/collections/${encodeURIComponent(name)}`, COLLECTION_BODY);
+      // 409: created by someone else since our GET; verified just below.
+      if (r.status !== 200 && r.status !== 409) throw qdrantError(`create collection ${name}`, r);
+      if (r.status === 200) report.created.push(`collection ${name}`);
+      state = await readCollection(q, name);
+      if (state === null) throw new StoreInitError(`collection ${name} does not exist after it was created`);
+    }
+    const bad = vectorsMismatch(name, state);
+    if (bad) throw new StoreInitError(bad);
+    for (const idx of QDRANT_INDEXES.filter((i) => i.collection === name)) {
+      const have = state.schema[idx.field];
+      if (have === idx.schema) continue;
+      if (have !== undefined) {
+        throw new StoreInitError(`index ${name}.${idx.field} exists as ${String(have)}, not ${idx.schema}; it is left as it is`);
+      }
+      if (mode === "check") { report.missing.push(`index ${name}.${idx.field}`); continue; }
+      const r = await q("PUT", `/collections/${encodeURIComponent(name)}/index?wait=true`, { field_name: idx.field, field_schema: idx.schema });
+      if (r.status !== 200) throw qdrantError(`create index ${name}.${idx.field}`, r);
+      report.created.push(`index ${name}.${idx.field}`);
+    }
+  }
+  if (mode === "apply") {
+    // Prove it: everything must now be there.
+    report.missing = (await initQdrant(q, "check")).missing;
+  }
+  report.ok = report.missing.length === 0;
+  return report;
+}
+
+// ---------------------------------------------------------------------------
+// Postgres
+// ---------------------------------------------------------------------------
+export interface SchemaFile { name: string; sql: string }
+export type SchemaKind = "extension" | "schema" | "table" | "index" | "function";
+export interface SchemaObject { kind: SchemaKind; name: string; file: string }
+
+const SCHEMA_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "db", "init");
+
+/** db/init/NNN_*.sql in name order: the files apply-schema.sh and the Postgres image apply. */
+export function readSchemaFiles(dir: string = SCHEMA_DIR): SchemaFile[] {
+  return readdirSync(dir)
+    .filter((f) => /^\d{3}_[A-Za-z0-9_.-]+\.sql$/.test(f))
+    .sort()
+    .map((name) => ({ name, sql: readFileSync(join(dir, name), "utf8") }));
+}
+
+const ID = "([a-z_][a-z0-9_]*)";
+const OBJECT_PATTERNS: Array<[SchemaKind, RegExp]> = [
+  ["extension", new RegExp(`\\bCREATE\\s+EXTENSION\\s+IF\\s+NOT\\s+EXISTS\\s+${ID}`, "gi")],
+  ["schema", new RegExp(`\\bCREATE\\s+SCHEMA\\s+IF\\s+NOT\\s+EXISTS\\s+${ID}`, "gi")],
+  ["table", new RegExp(`\\bCREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${ID}\\.${ID}`, "gi")],
+  ["index", new RegExp(`\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+IF\\s+NOT\\s+EXISTS\\s+${ID}\\s+ON\\s+${ID}\\.${ID}`, "gi")],
+  ["function", new RegExp(`\\bCREATE\\s+OR\\s+REPLACE\\s+FUNCTION\\s+${ID}\\.${ID}\\s*\\(`, "gi")],
+];
+
+/**
+ * The objects --check looks for, read from the files themselves so a new migration is
+ * checked without editing this list. Every CREATE statement must be one of the shapes
+ * above with a schema-qualified name; anything else is refused, so a new kind cannot go
+ * unchecked silently (tests/store-init.test.ts counts them).
+ */
+export function expectedSchemaObjects(files: SchemaFile[]): SchemaObject[] {
+  const out: SchemaObject[] = [];
+  const seen = new Set<string>();
+  for (const f of files) {
+    const sql = f.sql.replace(/--[^\n]*/g, "");
+    let matched = 0;
+    for (const [kind, re] of OBJECT_PATTERNS) {
+      for (const m of sql.matchAll(re)) {
+        matched++;
+        const g = m.slice(1).map((s) => s.toLowerCase());
+        // index: name, then the table's schema (an index lives in its table's schema)
+        const name = kind === "index" ? `${g[1]}.${g[0]}` : kind === "table" || kind === "function" ? `${g[0]}.${g[1]}` : g[0];
+        const key = `${kind}:${name}`;
+        if (!seen.has(key)) { seen.add(key); out.push({ kind, name, file: f.name }); }
+      }
+    }
+    const creates = (sql.match(/\bCREATE\s/gi) ?? []).length;
+    if (matched !== creates) {
+      throw new StoreInitError(
+        `${f.name}: ${creates - matched} CREATE statement(s) are not IF NOT EXISTS / OR REPLACE with a schema-qualified name; --check cannot verify them`,
+      );
+    }
+  }
+  return out;
+}
+
+export interface PgLike { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> }
+
+// Any fixed 64-bit key, the same in every copy: two initialisers never interleave.
+const ADVISORY_LOCK_KEY = "7231994406114370561"; // "bpm-init"
+
+async function missingObjects(client: PgLike, objs: SchemaObject[]): Promise<string[]> {
+  const of = (k: SchemaKind) => objs.filter((o) => o.kind === k).map((o) => o.name);
+  const present = new Set<string>();
+  const ext = await client.query("SELECT extname FROM pg_extension WHERE extname = ANY($1::text[])", [of("extension")]);
+  for (const r of ext.rows) present.add(`extension:${r.extname}`);
+  const sch = await client.query("SELECT nspname FROM pg_namespace WHERE nspname = ANY($1::text[])", [of("schema")]);
+  for (const r of sch.rows) present.add(`schema:${r.nspname}`);
+  const rel = await client.query(
+    "SELECT n AS name FROM unnest($1::text[]) AS n WHERE to_regclass(n) IS NOT NULL",
+    [[...of("table"), ...of("index")]],
+  );
+  for (const r of rel.rows) { present.add(`table:${r.name}`); present.add(`index:${r.name}`); }
+  const fn = await client.query(
+    "SELECT n.nspname || '.' || p.proname AS name FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname || '.' || p.proname = ANY($1::text[])",
+    [of("function")],
+  );
+  for (const r of fn.rows) present.add(`function:${r.name}`);
+  return objs.filter((o) => !present.has(`${o.kind}:${o.name}`)).map((o) => `${o.kind} ${o.name}`);
+}
+
+export async function initPostgres(client: PgLike, files: SchemaFile[], mode: Mode): Promise<StepReport> {
+  const objs = expectedSchemaObjects(files);
+  const before = await missingObjects(client, objs);
+  if (mode === "check") return { ok: before.length === 0, created: [], missing: before };
+
+  // Superuser prerequisite: CREATE EXTENSION needs privileges the memory role must not have.
+  const missingExt = before.filter((m) => m.startsWith("extension ")).map((m) => m.slice("extension ".length));
+  if (missingExt.length > 0) {
+    throw new StoreInitError(
+      `extension(s) ${missingExt.sort().join(", ")} not installed in this database; a superuser must create them first ` +
+        `(docs/operations.md, "Initialising the stores without bash")`,
+    );
+  }
+  await client.query("SELECT pg_advisory_lock($1::bigint)", [ADVISORY_LOCK_KEY]);
+  try {
+    for (const f of files) {
+      await client.query("BEGIN");
+      try {
+        await client.query(f.sql);
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        const e = err as { message?: string; code?: string };
+        throw new StoreInitError(`${f.name} failed${e.code ? ` (SQLSTATE ${e.code})` : ""}: ${String(e.message ?? err).slice(0, 300)}`);
+      }
+      // A file's SET search_path outlives its transaction; the next file starts clean.
+      await client.query("RESET search_path");
+    }
+  } finally {
+    await client.query("SELECT pg_advisory_unlock($1::bigint)", [ADVISORY_LOCK_KEY]).catch(() => {});
+  }
+  const after = await missingObjects(client, objs);
+  const created = before.filter((m) => !after.includes(m));
+  return { ok: after.length === 0, created, missing: after };
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+type Env = Record<string, string | undefined>;
+export interface Io { out(line: string): void; err(line: string): void }
+const stdio: Io = { out: (s) => process.stdout.write(`${s}\n`), err: (s) => process.stderr.write(`${s}\n`) };
+
+const USAGE = "usage: bulletproof-memory-init [all|postgres|qdrant] [--check]";
+
+function setting(env: Env, fromFile: Map<string, string>, name: string): string | undefined {
+  return fromFile.has(name) ? fromFile.get(name) : env[name];
+}
+
+/** Runs the initialiser and returns the exit status; never throws, never prints a credential. */
+export async function runCli(argv: string[], env: Env = process.env, io: Io = stdio): Promise<number> {
+  let target: "all" | "postgres" | "qdrant" = "all";
+  let mode: Mode = "apply";
+  let targetSeen = false;
+  for (const a of argv) {
+    if (a === "--check") { mode = "check"; continue; }
+    if ((a === "all" || a === "postgres" || a === "qdrant") && !targetSeen) { target = a; targetSeen = true; continue; }
+    if (a === "-h" || a === "--help") { io.out(USAGE); return 0; }
+    // Never echo the argument: someone may have tried to pass a credential.
+    io.err(`bulletproof-memory-init: unknown argument #${argv.indexOf(a) + 1}. ${USAGE}`);
+    return 2;
+  }
+
+  let fromFile: Map<string, string>;
+  try {
+    fromFile = resolveServerSettings(env, SERVER_FILE_SETTINGS);
+  } catch (err) {
+    if (err instanceof SecretConfigError) { io.err(`bulletproof-memory-init: ${err.message}`); return 2; }
+    throw err;
+  }
+
+  let worst = 0;
+  const report = (store: string, r: StepReport) => {
+    for (const c of r.created) io.out(`${store}: created ${c}`);
+    for (const m of r.missing) io.out(`${store}: missing ${m}`);
+    io.out(`${store}: ${r.ok ? "ok" : mode === "check" ? "incomplete" : "incomplete after apply"}`);
+    if (!r.ok) worst = Math.max(worst, mode === "check" ? 1 : 3);
+  };
+
+  if (target === "all" || target === "postgres") {
+    const user = setting(env, fromFile, "CLAUDE_MEMORY_PG_USER");
+    const database = setting(env, fromFile, "CLAUDE_MEMORY_PG_DB");
+    const port = Number.parseInt(env.CLAUDE_MEMORY_PG_PORT || "5432", 10);
+    if (!user || !database) {
+      io.err("bulletproof-memory-init: postgres: CLAUDE_MEMORY_PG_USER and CLAUDE_MEMORY_PG_DB must be set");
+      return 2;
+    }
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      io.err("bulletproof-memory-init: postgres: CLAUDE_MEMORY_PG_PORT is not a port number");
+      return 2;
+    }
+    const client = new Client({
+      host: env.CLAUDE_MEMORY_PG_HOST || "127.0.0.1",
+      port,
+      user,
+      database,
+      password: setting(env, fromFile, "CLAUDE_MEMORY_PG_PASSWORD"),
+      connectionTimeoutMillis: 10_000,
+      statement_timeout: 120_000,
+      application_name: "bulletproof-memory-init",
+    });
+    try {
+      await client.connect();
+      report("postgres", await initPostgres(client, readSchemaFiles(), mode));
+    } catch (err) {
+      const e = err as { message?: string; code?: string };
+      const msg = err instanceof StoreInitError ? err.message : `${e.code ? `${e.code}: ` : ""}${String(e.message ?? err).slice(0, 300)}`;
+      io.err(`bulletproof-memory-init: postgres: ${msg}`);
+      worst = 3;
+    } finally {
+      await client.end().catch(() => {});
+    }
+  }
+
+  if (target === "all" || target === "qdrant") {
+    const q = httpQdrant(env.QDRANT_URL || "http://localhost:6333", setting(env, fromFile, "QDRANT_API_KEY") || "");
+    try {
+      report("qdrant", await initQdrant(q, mode));
+    } catch (err) {
+      if (!(err instanceof StoreInitError)) throw err;
+      io.err(`bulletproof-memory-init: qdrant: ${err.message}`);
+      worst = 3;
+    }
+  }
+  return worst;
+}
+
+const isDirectRun = (() => {
+  try {
+    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+  } catch {
+    return false;
+  }
+})();
+if (isDirectRun) {
+  runCli(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (err) => {
+      process.stderr.write(`bulletproof-memory-init: unexpected error: ${(err as Error)?.name ?? "error"}\n`);
+      process.exit(3);
+    },
+  );
+}
