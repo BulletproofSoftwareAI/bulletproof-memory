@@ -34,6 +34,7 @@ def _load_main(monkeypatch, tmp_path, token=TOKEN, **env):
     if token is not None:
         p = tmp_path / "read-token"
         p.write_text(token + "\n")
+        p.chmod(0o600)
         monkeypatch.setenv("DASHBOARD_READ_TOKEN_FILE", str(p))
     for k, v in env.items():
         monkeypatch.setenv(k, v)
@@ -185,6 +186,7 @@ def test_token_in_the_environment_refuses_to_start():
 def test_weak_token_file_refuses_to_start(tmp_path, content):
     p = tmp_path / "t"
     p.write_text(content)
+    p.chmod(0o600)
     proc = _start({"DASHBOARD_READ_TOKEN_FILE": str(p)})
     assert proc.returncode != 0
     assert "DASHBOARD_READ_TOKEN" in proc.stderr

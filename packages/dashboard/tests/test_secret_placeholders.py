@@ -47,6 +47,7 @@ def _refusal(env):
 def _write(tmp_path, name, content):
     p = tmp_path / name
     p.write_text(content)
+    p.chmod(0o600)
     return str(p)
 
 
