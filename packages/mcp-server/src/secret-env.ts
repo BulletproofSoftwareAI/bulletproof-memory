@@ -9,8 +9,9 @@
 //     trailing CR/LF removed. An empty `<NAME>_FILE` is the same as unset.
 //   * `<NAME>` non-empty AND `<NAME>_FILE` non-empty: an error. An empty `<NAME>`
 //     next to `<NAME>_FILE` is not (compose's `${X:-}` passes X as "").
-//   * A file that is missing, unreadable, not a regular file or larger than
-//     64 KiB: an error.
+//   * A file that is a symbolic link, missing, unreadable, not a regular file,
+//     larger than 64 KiB, or whose mode gives others any permission or group/others
+//     write (mode & 0o027): an error. Group read is allowed.
 //   * Every error names the variable and never the value (nor the file's path).
 //   * A value read from a file is kept in this module only; it is NOT written
 //     into process.env, so child processes never inherit it.
@@ -40,6 +41,13 @@ export const SERVER_FILE_SETTINGS: readonly FileSetting[] = Object.freeze([
   { name: "CLAUDE_MEMORY_PG_DB", secret: false },
 ]);
 
+/**
+ * A secret file is refused when any of these mode bits is set: every permission for
+ * others (0o007) and group write (0o020). Group read is allowed, so a secret shared with
+ * a service through its group (0440 in a 0750 directory) is accepted.
+ */
+export const SECRET_FILE_FORBIDDEN_BITS = 0o007 | 0o022;
+
 /** Largest secret file accepted. A credential is tens of bytes; this bounds a mistaken path such as /dev/zero. */
 export const MAX_SECRET_FILE_BYTES = 64 * 1024;
 
@@ -56,14 +64,23 @@ type Env = Record<string, string | undefined>;
 function readSecretFile(variable: string, path: string): string {
   let fd: number;
   try {
-    // O_NONBLOCK: opening a FIFO must not hang startup waiting for a writer.
-    fd = openSync(path, fsc.O_RDONLY | fsc.O_NONBLOCK);
+    // Opened once; everything below is checked on this descriptor, not the path.
+    // O_NOFOLLOW: a symbolic link is refused. O_NONBLOCK: a FIFO cannot hang startup.
+    fd = openSync(path, fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK);
   } catch (err) {
-    throw new SecretConfigError(`${variable}: the file cannot be opened (${errCode(err)})`);
+    const code = errCode(err);
+    if (code === "ELOOP" || code === "EMLINK") throw new SecretConfigError(`${variable}: the file is a symbolic link`);
+    throw new SecretConfigError(`${variable}: the file cannot be opened (${code})`);
   }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new SecretConfigError(`${variable}: not a regular file`);
+    const perm = st.mode & 0o777;
+    if ((perm & SECRET_FILE_FORBIDDEN_BITS) !== 0) {
+      throw new SecretConfigError(
+        `${variable}: the file's mode ${perm.toString(8).padStart(4, "0")} lets others in, or group or others write; use 0600, 0640, 0440 or 0400`,
+      );
+    }
     if (st.size > MAX_SECRET_FILE_BYTES) {
       throw new SecretConfigError(`${variable}: the file is larger than ${MAX_SECRET_FILE_BYTES} bytes`);
     }

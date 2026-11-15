@@ -8,7 +8,9 @@ file holding the value. The rules are the MCP server's
   removed. An empty ``<NAME>_FILE`` is the same as unset.
 * ``<NAME>`` non-empty AND ``<NAME>_FILE`` non-empty: an error. An empty ``<NAME>`` next
   to ``<NAME>_FILE`` is not (compose's ``${X:-}`` passes X as "").
-* A file that is missing, unreadable, not a regular file or larger than 64 KiB: an error.
+* A file that is a symbolic link, missing, unreadable, not a regular file, larger than
+  64 KiB, or whose mode gives others any permission or group/others write: an error.
+  Group read is allowed.
 * Every error names the variable and never the value (nor the file's path).
 * A value read from a file is kept here only; it is NOT written into ``os.environ``.
 
@@ -24,6 +26,9 @@ from dataclasses import dataclass
 from typing import Mapping
 
 MAX_SECRET_FILE_BYTES = 64 * 1024
+# Refused mode bits: every permission for others, and group write. Group read is allowed
+# (a secret shared through a group: 0440 in a 0750 directory). Same as secret-env.ts.
+SECRET_FILE_FORBIDDEN_BITS = 0o007 | 0o022
 
 
 @dataclass(frozen=True)
@@ -58,14 +63,23 @@ class SecretConfigError(Exception):
 
 def _read_secret_file(variable: str, path: str) -> str:
     try:
-        # O_NONBLOCK: opening a FIFO must not hang startup waiting for a writer.
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        # Opened once; everything below is checked on this descriptor, not the path.
+        # O_NOFOLLOW: a symbolic link is refused. O_NONBLOCK: a FIFO cannot hang startup.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
     except OSError as exc:
+        if _errname(exc) in ("ELOOP", "EMLINK"):
+            raise SecretConfigError(f"{variable}: the file is a symbolic link") from None
         raise SecretConfigError(f"{variable}: the file cannot be opened ({_errname(exc)})") from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise SecretConfigError(f"{variable}: not a regular file")
+        perm = st.st_mode & 0o777
+        if perm & SECRET_FILE_FORBIDDEN_BITS:
+            raise SecretConfigError(
+                f"{variable}: the file's mode {perm:04o} lets others in, or group or others write; "
+                "use 0600, 0640, 0440 or 0400"
+            )
         if st.st_size > MAX_SECRET_FILE_BYTES:
             raise SecretConfigError(f"{variable}: the file is larger than {MAX_SECRET_FILE_BYTES} bytes")
         chunks = []
