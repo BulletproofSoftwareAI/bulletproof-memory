@@ -25,7 +25,9 @@
 // Settings: QDRANT_URL (default http://localhost:6333), QDRANT_API_KEY[_FILE];
 // CLAUDE_MEMORY_PG_HOST (127.0.0.1), CLAUDE_MEMORY_PG_PORT (5432),
 // CLAUDE_MEMORY_PG_USER[_FILE], CLAUDE_MEMORY_PG_DB[_FILE],
-// CLAUDE_MEMORY_PG_PASSWORD[_FILE]; BPM_REQUIRED_VARS as for the server.
+// CLAUDE_MEMORY_PG_PASSWORD[_FILE]; BPM_REQUIRED_VARS as for the server;
+// BPM_INIT_ALLOWED_HOSTS (default localhost,127.0.0.1,::1): the only hosts a credential
+// is sent to, checked before any credential is read. A superuser connection is refused.
 
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -38,6 +40,59 @@ export class StoreInitError extends Error {
     super(message);
     this.name = "StoreInitError";
   }
+}
+
+/** A refusal on configuration grounds (exit 2): a host not allowed, a superuser role. */
+export class InitRefusedError extends StoreInitError {
+  constructor(message: string) {
+    super(message);
+    this.name = "InitRefusedError";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Where credentials may go. BPM_INIT_ALLOWED_HOSTS (comma- or whitespace-separated host
+// names or IP literals, compared case-insensitively and exactly; a Unix-socket directory
+// for CLAUDE_MEMORY_PG_HOST is compared as written) lists the only hosts the
+// initialiser will send the Qdrant key or the Postgres password to. Unset or empty:
+// loopback only. The host must be listed whatever the scheme; QDRANT_URL must be http://
+// or https:// with no user name or password in it. Checked before any credential is read.
+// ---------------------------------------------------------------------------
+export const ALLOWED_HOSTS_SETTING = "BPM_INIT_ALLOWED_HOSTS";
+export const DEFAULT_ALLOWED_HOSTS: readonly string[] = Object.freeze(["localhost", "127.0.0.1", "::1"]);
+
+function normaliseHost(h: string): string {
+  const t = h.trim();
+  if (t.startsWith("/")) return t; // a Unix-socket directory: as written
+  return t.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+}
+
+export function initAllowedHosts(env: Record<string, string | undefined>): string[] {
+  const raw = env[ALLOWED_HOSTS_SETTING];
+  if (raw === undefined || raw.trim() === "") return [...DEFAULT_ALLOWED_HOSTS];
+  return raw.split(/[\s,]+/).filter((h) => h !== "").map(normaliseHost);
+}
+
+const NOT_ALLOWED = `is not in ${ALLOWED_HOSTS_SETTING} (default: ${DEFAULT_ALLOWED_HOSTS.join(", ")}); nothing was sent`;
+
+/** Throws InitRefusedError unless QDRANT_URL is http(s), carries no userinfo and names an allowed host. */
+export function checkQdrantEndpoint(rawUrl: string, allowed: string[]): void {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    throw new InitRefusedError("QDRANT_URL is not a URL");
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new InitRefusedError("QDRANT_URL must be http:// or https://");
+  if (u.username !== "" || u.password !== "") {
+    throw new InitRefusedError("QDRANT_URL must not carry a user name or password; use QDRANT_API_KEY_FILE");
+  }
+  if (!allowed.includes(normaliseHost(u.hostname))) throw new InitRefusedError(`the host of QDRANT_URL ${NOT_ALLOWED}`);
+}
+
+/** Throws InitRefusedError unless CLAUDE_MEMORY_PG_HOST names an allowed host. */
+export function checkPostgresEndpoint(host: string, allowed: string[]): void {
+  if (!allowed.includes(normaliseHost(host))) throw new InitRefusedError(`CLAUDE_MEMORY_PG_HOST ${NOT_ALLOWED}`);
 }
 
 export type Mode = "apply" | "check";
@@ -277,6 +332,14 @@ async function missingObjects(client: PgLike, objs: SchemaObject[]): Promise<str
 }
 
 export async function initPostgres(client: PgLike, files: SchemaFile[], mode: Mode): Promise<StepReport> {
+  // First, before anything else: the migrations run as the memory role, never as a
+  // superuser (which would own the objects and hide a missing prerequisite).
+  const role = await client.query("SELECT rolsuper FROM pg_roles WHERE rolname = current_user");
+  if (role.rows.length !== 1 || role.rows[0].rolsuper !== false) {
+    throw new InitRefusedError(
+      "the connected role is a superuser (or could not be checked); connect as the memory role, which must not be a superuser",
+    );
+  }
   const objs = expectedSchemaObjects(files);
   const before = await missingObjects(client, objs);
   if (mode === "check") return { ok: before.length === 0, created: [], missing: before };
@@ -339,6 +402,19 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
     return 2;
   }
 
+  // Where the credentials would go, before any credential is read.
+  const allowed = initAllowedHosts(env);
+  const qdrantUrl = env.QDRANT_URL || "http://localhost:6333";
+  const pgHost = env.CLAUDE_MEMORY_PG_HOST || "127.0.0.1";
+  try {
+    if (target === "all" || target === "postgres") checkPostgresEndpoint(pgHost, allowed);
+    if (target === "all" || target === "qdrant") checkQdrantEndpoint(qdrantUrl, allowed);
+  } catch (err) {
+    if (!(err instanceof InitRefusedError)) throw err;
+    io.err(`bulletproof-memory-init: ${err.message}`);
+    return 2;
+  }
+
   let fromFile: Map<string, string>;
   try {
     fromFile = resolveServerSettings(env, SERVER_FILE_SETTINGS);
@@ -368,7 +444,7 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
       return 2;
     }
     const client = new Client({
-      host: env.CLAUDE_MEMORY_PG_HOST || "127.0.0.1",
+      host: pgHost,
       port,
       user,
       database,
@@ -384,20 +460,20 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
       const e = err as { message?: string; code?: string };
       const msg = err instanceof StoreInitError ? err.message : `${e.code ? `${e.code}: ` : ""}${String(e.message ?? err).slice(0, 300)}`;
       io.err(`bulletproof-memory-init: postgres: ${msg}`);
-      worst = 3;
+      worst = Math.max(worst, err instanceof InitRefusedError ? 2 : 3);
     } finally {
       await client.end().catch(() => {});
     }
   }
 
   if (target === "all" || target === "qdrant") {
-    const q = httpQdrant(env.QDRANT_URL || "http://localhost:6333", setting(env, fromFile, "QDRANT_API_KEY") || "");
+    const q = httpQdrant(qdrantUrl, setting(env, fromFile, "QDRANT_API_KEY") || "");
     try {
       report("qdrant", await initQdrant(q, mode));
     } catch (err) {
       if (!(err instanceof StoreInitError)) throw err;
       io.err(`bulletproof-memory-init: qdrant: ${err.message}`);
-      worst = 3;
+      worst = Math.max(worst, 3);
     }
   }
   return worst;
