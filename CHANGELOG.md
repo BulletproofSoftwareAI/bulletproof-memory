@@ -67,13 +67,25 @@ nothing changes except the bin fix below. The details are in the Administrator G
     any credential is read.
   - `QDRANT_URL` must be http(s) with no userinfo.
   - A superuser Postgres role is refused first.
+- **The initialiser's `--check` verifies each object's kind.** A table must have relkind
+  `r`/`p`, an index `i`/`I` on its declared table, and the function `prokind` `f` with the
+  declared input types and argument names. A stand-in of the right name no longer
+  passes. It still issues `SELECT`s only.
 - **No backend text in the initialiser's output.** Only HTTP status, SQLSTATE or errno
   codes are printed, because a server could reflect the key it received.
-- **Secret files:** opened with `O_NOFOLLOW` (a symbolic link is refused); refused when
-  `mode & 0o007` or `mode & 0o022` is non-zero (group read allowed), checked on the opened
-  descriptor. Server and dashboard alike.
-  - A platform where `O_NOFOLLOW` or `O_NONBLOCK` is not an integer refuses every
-    `*_FILE` rather than open without the flag.
+- **Secret files:** refused when `mode & 0o007` or `mode & 0o022` is non-zero (group read
+  allowed), checked on the opened descriptor. Server and dashboard alike.
+  - **No symbolic link in any component of a `*_FILE` path**, the file or any directory
+    above it. A `..` component is refused, and the refusal names the component that is
+    a link (never the content).
+    - The dashboard walks the path with `openat` and `O_DIRECTORY | O_NOFOLLOW`.
+    - The server (`src/no-follow-path.ts`; Node has no `openat`) opens each directory
+      `O_NOFOLLOW` and records its device and inode, opens the file `O_NOFOLLOW`, then
+      re-checks the path and every directory.
+    - On macOS give `/private/tmp/...` rather than `/tmp/...`. Kubernetes Secret volumes
+      need a `subPath` mount. See the Administrator Guide.
+  - A platform where `O_NOFOLLOW`, `O_NONBLOCK` or `O_DIRECTORY` is not an integer
+    refuses every `*_FILE` rather than open without the flag.
 - **Concurrent and crashed first starts share one key pair, with no lock.**
   - Only the private key is published: from an unpredictable 0600 temporary, by
     `link(2)`, which never replaces, then the directory is fsynced. A start that loses
@@ -89,6 +101,11 @@ nothing changes except the bin fix below. The details are in the Administrator G
     proofs exist, it is refused and nothing is generated or moved.
   - Key paths in subdirectories of `keys/` get their parents created 0700, and stale
     temporaries are swept where the keys live.
+  - Nothing at or below `<PROOF_STATE_DIR>/keys` may be a symbolic link. Each key
+    directory is opened and checked before anything in it is read, linked or renamed, and
+    checked again after; the published name must be the temporary's inode. Refusals are
+    `KEY_SYMLINK` and `KEY_PATH_CHANGED`. The package `keys/` without `PROOF_STATE_DIR` is
+    read as before.
   - A `keys/.ed25519.generate.lock` from an earlier build is ignored.
   - The proof database is closed when initialisation fails.
 - **With `PROOF_STATE_DIR` set, a failed proof engine stops the server** with one line,
@@ -117,6 +134,13 @@ nothing changes except the bin fix below. The details are in the Administrator G
     `O_NONBLOCK`).
   - `tests/fixtures/secret-placeholders.json` is shared with the dashboard suite, so both
     placeholder rules stay identical.
+  - `tests/secret-file-paths.test.ts` (20 tests) and the dashboard's
+    `test_secret_file_paths.py` (20 tests) share `tests/fixtures/secret-file-paths.json`
+    (19 path cases: linked parents, a Kubernetes `..data` link, link chains, dangling
+    links, `..`, ENOENT/ENOTDIR/EACCES, relative paths), plus the macOS `/tmp` case.
+  - `tests/no-follow-path.test.ts` (6 tests; a directory swapped for a link while the
+    file is opened), `tests/proof-keys-no-symlink.test.ts` (8 tests), and the
+    `--check` kind, table and signature cases in `tests/store-init.test.ts`.
 - New dashboard suites: `test_secret_files.py`, `test_secret_placeholders.py`,
   `test_read_token.py`, `test_memgraph_probe.py`, `test_secret_file_modes.py`,
   `test_secret_open_flags.py`.

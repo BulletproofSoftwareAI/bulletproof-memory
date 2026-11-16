@@ -173,9 +173,39 @@ Each credential below can be read from a file named by `<NAME>_FILE` instead of 
 - `<NAME>` and `<NAME>_FILE` both non-empty is an error. An empty `<NAME>` next to
   `<NAME>_FILE` is not.
 - A file that is missing, unreadable, not a regular file or larger than 64 KiB is an error.
-- A symbolic link is an error: the file is opened once with `O_NOFOLLOW` (and
-  `O_NONBLOCK`, so a FIFO cannot hang the start), and every check runs on that open
-  descriptor. A platform without either flag refuses every `<NAME>_FILE`.
+- **No symbolic link anywhere in the path.** This covers the file itself and every
+  directory above it, from `/` down:
+  - A relative path is taken from the working directory. The path is not resolved: `.`
+    and empty components are ignored, and a `..` component is refused.
+  - Each directory is opened in turn with `O_DIRECTORY | O_NOFOLLOW`, so the process
+    must be able to open (read) every directory on the path. The file is opened with
+    `O_NOFOLLOW | O_NONBLOCK` (a FIFO cannot hang the start). Every check below runs on
+    that open descriptor.
+  - A refusal names the variable and the component that is a link, e.g.
+    `QDRANT_API_KEY_FILE: /tmp is a symbolic link; no part of a secret file's path may be
+    one (give the real path)`. It never names the content.
+  - A platform without `O_NOFOLLOW`, `O_NONBLOCK` or `O_DIRECTORY` refuses every
+    `<NAME>_FILE`.
+  - The dashboard walks the path one descriptor at a time (`openat`). The server cannot
+    (Node has no `openat`). It opens each directory, then the file, then checks that the
+    path still leads to the opened file through the same directories. A process that can
+    write in one of those directories, and swaps it for a link twice within that window,
+    is not caught. Such a process could already put a file of its own at the path.
+- **Platform links.** On macOS, `/tmp`, `/var` and `/etc` are symbolic links into
+  `/private`, so `/tmp/qdrant-key` is refused. Give the real path: `/private/tmp/qdrant-key`
+  (`realpath` or `pwd -P` prints it). Docker and Compose secrets
+  (`/run/secrets/<name>`) are regular files in a real directory and work as they are.
+- **Kubernetes Secret volumes.** These publish each key as a link (`<mount>/<key>` →
+  `..data/<key>`, and `..data` → a timestamped directory), so `<mount>/<key>` is refused.
+  Supported ways:
+  - mount the key as a single file with `subPath` (`mountPath:
+    /run/secrets/qdrant-api-key`, `subPath: qdrant-api-key`). It is then a regular file.
+    Kubernetes does not update a `subPath` mount when the Secret changes, so restart the
+    pod to rotate;
+  - or copy the key from the volume into an `emptyDir` with an init container, `0400`.
+
+  Pointing at the timestamped directory behind `..data` works only until the next update
+  renames it.
 - **Mode rule:** refused when `mode & 0o007` is non-zero (any permission for others) or
   `mode & 0o022` is non-zero (group or others may write). Group read is allowed, so a
   secret shared through a group (0440 in a 0750 directory) works. Accepted: 0400, 0440,
@@ -225,9 +255,21 @@ bulletproof-memory-init [all|postgres|qdrant] [--check]
   is an error and is never recreated.
 - **`postgres`** applies `db/init/NNN_*.sql` in order, one transaction per file, under an
   advisory lock, as `CLAUDE_MEMORY_PG_USER`. Every file is idempotent.
-- **`--check`** changes nothing and exits 0 only when everything a run would create exists
-  (for Postgres: the extensions, schemas, tables, indexes and function the SQL files
-  declare).
+- **`--check`** changes nothing (it issues catalog `SELECT`s only) and exits 0 only when
+  everything a run would create exists as the right kind of object. For Postgres these
+  are the extensions, schemas, tables, indexes and function the SQL files declare:
+  - a table must be a table (`pg_class.relkind` `r` or `p`); a view, sequence or index
+    of that name is reported missing;
+  - an index must be an index (`i` or `I`) on the table its `CREATE INDEX` names;
+  - the function must be a function (`prokind` `f`) with the declared input argument
+    types (`to_regprocedure`) and names (`pg_get_function_identity_arguments`). It is
+    reported with its signature, e.g. `missing function
+    audit.prune_recall_traces(retain_days integer)`.
+
+  An object of the right name but the wrong kind is not replaced by an apply either:
+  `IF NOT EXISTS` skips the name, so the run ends `incomplete after apply` (exit 3) until
+  you remove the stand-in. For Qdrant, each collection's vector size and distance and
+  each payload index's type are compared.
 - **Allowed hosts, checked before any credential is read:**
   - `BPM_INIT_ALLOWED_HOSTS` lists the only hosts a credential is sent to:
     comma- or whitespace-separated host names or IP literals, compared
@@ -304,7 +346,7 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When the private key is absent the server generates it (Node's crypto, PKCS#8 PEM as `init/init-governance.sh` writes; 0600, `keys/` 0700) and publishes it with `link(2)` from an unpredictable temporary, which never replaces an existing key: concurrent first starts all end up using the one key published first, with no lock and no waiting. The public key (SPKI PEM, 0644) is always derived from the private key: written when absent, and when present it must match or the server refuses to start. A crash leaves at most a temporary (removed by a later start once older than 10 minutes) or a private key without its public half (the next start writes it). The private key is opened with `O_NOFOLLOW` and refused when group or others may read or write it (`mode & 0o077`). The key directory is fsynced after each publish. A public key with no private key is renamed aside (`<name>.orphaned-<ms>-<hex>`, kept) and a new pair generated while the proof database holds no proofs; once it holds proofs, it is refused and nothing is generated or moved. Key paths in subdirectories of `keys/` get their parents created 0700. Nothing is overwritten. **Set, a proof engine that cannot start stops the server** (exit 1, one line `refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR: <phrase> (<CODE>)`, e.g. `permission denied (EACCES)` or `ed25519-private.pem is readable or writable by group or others; it must be 0600 or stricter (KEY_MODE)`; no path, never key material). Unset: the package's `data/` and `keys/`, no generation, and a missing key is non-fatal as before. |
+| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When the private key is absent the server generates it (Node's crypto, PKCS#8 PEM as `init/init-governance.sh` writes; 0600, `keys/` 0700) and publishes it with `link(2)` from an unpredictable temporary, which never replaces an existing key: concurrent first starts all end up using the one key published first, with no lock and no waiting. The public key (SPKI PEM, 0644) is always derived from the private key: written when absent, and when present it must match or the server refuses to start. A crash leaves at most a temporary (removed by a later start once older than 10 minutes) or a private key without its public half (the next start writes it). No component at or below `<dir>/keys` may be a symbolic link: `keys/`, any subdirectory and the key files are created, opened, linked and renamed without following one. `<dir>` itself is taken as written, so a volume mounted through a link still works. Each directory is opened and checked (`O_DIRECTORY | O_NOFOLLOW`, device and inode) before anything in it is read or published, and checked again after. A link is refused with `KEY_SYMLINK`, a directory that changes during the open with `KEY_PATH_CHANGED`. The private key is refused when group or others may read or write it (`mode & 0o077`). The key directory is fsynced after each publish. A public key with no private key is renamed aside (`<name>.orphaned-<ms>-<hex>`, kept) and a new pair generated while the proof database holds no proofs; once it holds proofs, it is refused and nothing is generated or moved. Key paths in subdirectories of `keys/` get their parents created 0700. Nothing is overwritten. **Set, a proof engine that cannot start stops the server** (exit 1, one line `refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR: <phrase> (<CODE>)`, e.g. `permission denied (EACCES)` or `ed25519-private.pem is readable or writable by group or others; it must be 0600 or stricter (KEY_MODE)`; no path, never key material). Unset: the package's `data/` and `keys/`, read as before (a lexical containment check, no symbolic-link walk), no generation, and a missing key is non-fatal as before. |
 | `REKOR_ENABLED` | `true` | `false` (also `0`, `off`, `no`, any case) means no Merkle root is ever sent to a transparency log. Proofs, batches and `verify` stay local; `rekor_published` reads `false`. Any value other than the true/false forms refuses to start. |
 | `REKOR_URL` | `https://rekor.sigstore.dev` | The log, when publication is on. |
 | `PROOF_DB_PATH`, `ED25519_PRIVATE_KEY_PATH`, `ED25519_PUBLIC_KEY_PATH` | as above | Override one path each. |

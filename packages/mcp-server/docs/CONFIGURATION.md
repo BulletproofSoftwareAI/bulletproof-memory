@@ -33,7 +33,8 @@ See [Initialising the stores without bash](../../../docs/ADMINISTRATOR.md#initia
 **Credentials from files.** `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`,
 `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, `CLAUDE_MEMORY_PG_USER` and
 `CLAUDE_MEMORY_PG_DB` can each be read from the file named by `<NAME>_FILE` (trailing
-newline removed; setting both is an error). `BPM_REQUIRED_VARS` lists names that must be
+newline removed; setting both is an error). No component of that path may be a symbolic
+link: on macOS give `/private/tmp/...`, not `/tmp/...`. `BPM_REQUIRED_VARS` lists names that must be
 set and not a placeholder. Rules: [Credentials from files](../../../docs/ADMINISTRATOR.md#credentials-from-files-_file).
 
 ## Models (Ollama tags)
