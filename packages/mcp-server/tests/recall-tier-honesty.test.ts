@@ -303,11 +303,14 @@ describe('degradation detail classifier — structured signals only', () => {
     expect(classifyFailure(undefined)).toBe('upstream_error');
   });
 
-  it('rawErrorMessage keeps the FULL message for the operator (stderr is not redacted)', () => {
-    expect(rawErrorMessage(new Error('password authentication failed for user "claude"')))
-      .toBe('password authentication failed for user "claude"');
-    expect(rawErrorMessage('plain string throw')).toBe('plain string throw');
-    expect(rawErrorMessage(undefined)).toBe('undefined');
+  // Final-review round 2: a server that received the password can put it in its error
+  // text, so stderr gets a code, never the driver's message.
+  it('rawErrorMessage gives the operator a code, never the message text', () => {
+    expect(rawErrorMessage(Object.assign(new Error('password authentication failed for user "claude"'), { code: '28P01' })))
+      .toBe('SQLSTATE 28P01');
+    expect(rawErrorMessage(new Error('password authentication failed for user "claude"'))).toBe('error');
+    expect(rawErrorMessage('plain string throw')).toBe('error');
+    expect(rawErrorMessage(undefined)).toBe('error');
   });
 });
 
