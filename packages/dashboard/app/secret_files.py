@@ -8,10 +8,16 @@ file holding the value. The rules are the MCP server's
   removed. An empty ``<NAME>_FILE`` is the same as unset.
 * ``<NAME>`` non-empty AND ``<NAME>_FILE`` non-empty: an error. An empty ``<NAME>`` next
   to ``<NAME>_FILE`` is not (compose's ``${X:-}`` passes X as "").
-* A file that is a symbolic link, missing, unreadable, not a regular file, larger than
-  64 KiB, or whose mode gives others any permission or group/others write: an error.
-  Group read is allowed.
-* Every error names the variable and never the value (nor the file's path).
+* A path with a symbolic link in ANY component (the file or a directory above it) or a
+  ".." component: an error naming the variable and the component that is a link. The
+  path is made absolute against the working directory but not resolved, so a platform
+  link counts too (macOS: /tmp, /var and /etc link to /private/...); give the real path.
+  Every directory in the path must be one the process can open.
+* A file that is missing, unreadable, not a regular file, larger than 64 KiB, or whose
+  mode gives others any permission or group/others write: an error. Group read is
+  allowed.
+* Every error names the variable and never the value. The file's path appears only in
+  the symbolic-link refusal, which names the offending component.
 * A value read from a file is kept here only; it is NOT written into ``os.environ``.
 
 Without any ``*_FILE`` variable nothing changes: :func:`value` returns
@@ -61,23 +67,86 @@ class SecretConfigError(Exception):
     """A configuration error. The message names variables only, never a value."""
 
 
+def _components(variable: str, path: str) -> list[str]:
+    # Absolute against the working directory (os.getcwd() is already physical), NOT
+    # resolved: "" and "." dropped, ".." refused (its meaning depends on the links before
+    # it). Same as src/no-follow-path.ts.
+    if not path.startswith("/"):
+        path = os.getcwd() + "/" + path
+    parts = [c for c in path.split("/") if c not in ("", ".")]
+    if ".." in parts:
+        raise SecretConfigError(f"{variable}: the path has a '..' component; give it without one")
+    return parts
+
+
+def _is_link(name: str, dir_fd: int) -> bool:
+    try:
+        return stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def _symlink_error(variable: str, component: str) -> SecretConfigError:
+    # The component's path is configuration, never content; it says what to fix.
+    return SecretConfigError(
+        f"{variable}: {component} is a symbolic link; no part of a secret file's path may be one (give the real path)"
+    )
+
+
+def _open_no_follow(variable: str, path: str) -> int:
+    """Open ``path`` read-only with no symbolic link in any component.
+
+    Walks one descriptor at a time from "/": each directory is opened relative to the
+    previous one with O_RDONLY | O_DIRECTORY | O_NOFOLLOW (openat(2)), the file with
+    O_NOFOLLOW | O_NONBLOCK, so nothing is resolved twice and no component can be swapped
+    for a link between a check and the open. The MCP server (src/no-follow-path.ts, no
+    openat in Node) refuses the same paths; tests/fixtures/secret-file-paths.json.
+    """
+    parts = _components(variable, path)
+    if not parts:
+        raise SecretConfigError(f"{variable}: not a regular file")
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        for i, name in enumerate(parts):
+            last = i == len(parts) - 1
+            flags = (os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)) if last else dir_flags
+            try:
+                nfd = os.open(name, flags, dir_fd=fd)
+            except OSError as exc:
+                code = _errname(exc)
+                # ELOOP (Linux, macOS), EMLINK (FreeBSD), ENOTDIR (O_DIRECTORY checked first).
+                if (last and code in ("ELOOP", "EMLINK")) or (
+                    code in ("ELOOP", "EMLINK", "ENOTDIR") and _is_link(name, fd)
+                ):
+                    raise _symlink_error(variable, "/" + "/".join(parts[: i + 1])) from None
+                raise SecretConfigError(f"{variable}: the file cannot be opened ({code})") from None
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _read_secret_file(variable: str, path: str) -> str:
     # Fail closed where the platform lacks a flag: without O_NOFOLLOW a symbolic link would
-    # be followed, without O_NONBLOCK a FIFO could hang startup. Same rule as secret-env.ts.
-    for name in ("O_NOFOLLOW", "O_NONBLOCK"):
+    # be followed, without O_NONBLOCK a FIFO could hang startup, without O_DIRECTORY (or
+    # openat) the directories of the path cannot be walked without following links. Same
+    # rule as secret-env.ts.
+    for name in ("O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY"):
         if not isinstance(getattr(os, name, None), int):
             raise SecretConfigError(
                 f"{variable}: this platform has no {name}, so a secret file cannot be opened safely; "
                 "*_FILE is not supported here"
             )
-    try:
-        # Opened once; everything below is checked on this descriptor, not the path.
-        # O_NOFOLLOW: a symbolic link is refused. O_NONBLOCK: a FIFO cannot hang startup.
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        if _errname(exc) in ("ELOOP", "EMLINK"):
-            raise SecretConfigError(f"{variable}: the file is a symbolic link") from None
-        raise SecretConfigError(f"{variable}: the file cannot be opened ({_errname(exc)})") from None
+    if os.open not in os.supports_dir_fd or os.stat not in os.supports_dir_fd:
+        raise SecretConfigError(
+            f"{variable}: this platform cannot open a file relative to a directory, so a secret file "
+            "cannot be opened safely; *_FILE is not supported here"
+        )
+    # Opened once; everything below is checked on this descriptor, not the path.
+    fd = _open_no_follow(variable, path)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):

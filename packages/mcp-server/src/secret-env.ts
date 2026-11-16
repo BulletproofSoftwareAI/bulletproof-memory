@@ -9,10 +9,16 @@
 //     trailing CR/LF removed. An empty `<NAME>_FILE` is the same as unset.
 //   * `<NAME>` non-empty AND `<NAME>_FILE` non-empty: an error. An empty `<NAME>`
 //     next to `<NAME>_FILE` is not (compose's `${X:-}` passes X as "").
-//   * A file that is a symbolic link, missing, unreadable, not a regular file,
-//     larger than 64 KiB, or whose mode gives others any permission or group/others
-//     write (mode & 0o027): an error. Group read is allowed.
-//   * Every error names the variable and never the value (nor the file's path).
+//   * A path with a symbolic link in ANY component (the file or a directory above it) or
+//     a ".." component: an error naming the variable and the component that is a link.
+//     The path is made absolute against the working directory but not resolved, so a
+//     platform link counts too (macOS: /tmp, /var and /etc link to /private/...); give
+//     the real path. Every directory in the path must be one the process can open.
+//   * A file that is missing, unreadable, not a regular file, larger than 64 KiB, or
+//     whose mode gives others any permission or group/others write (mode & 0o027): an
+//     error. Group read is allowed.
+//   * Every error names the variable and never the value. The file's path appears only
+//     in the symbolic-link refusal, which names the offending component.
 //   * A value read from a file is kept in this module only; it is NOT written
 //     into process.env, so child processes never inherit it.
 //
@@ -22,7 +28,8 @@
 // Files are read once, on first use (index.ts forces that first use when it
 // loads, before any configuration constant is computed).
 
-import { closeSync, constants as fsc, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants as fsc, fstatSync, readSync } from "node:fs";
+import { UnsafePathError, openNoFollow } from "./no-follow-path.js";
 
 export interface FileSetting {
   /** The environment variable the value replaces. `<name>_FILE` names the file. */
@@ -63,12 +70,13 @@ type Env = Record<string, string | undefined>;
 
 // The open flags, checked once at load. `flags | undefined` would silently become
 // `flags | 0` (a symbolic link followed, a FIFO able to block), so a platform without an
-// integer O_NOFOLLOW or O_NONBLOCK reads no *_FILE at all: fail closed.
+// integer O_NOFOLLOW, O_NONBLOCK or O_DIRECTORY (every directory of the path is opened
+// with it) reads no *_FILE at all: fail closed.
 const OPEN_FLAGS: { flags: number } | { missing: string } = (() => {
-  for (const name of ["O_RDONLY", "O_NOFOLLOW", "O_NONBLOCK"] as const) {
+  for (const name of ["O_RDONLY", "O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY"] as const) {
     if (!Number.isInteger(fsc[name])) return { missing: name };
   }
-  return { flags: fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK };
+  return { flags: fsc.O_RDONLY | fsc.O_NONBLOCK };
 })();
 
 function readSecretFile(variable: string, path: string): string {
@@ -80,12 +88,26 @@ function readSecretFile(variable: string, path: string): string {
   let fd: number;
   try {
     // Opened once; everything below is checked on this descriptor, not the path.
-    // O_NOFOLLOW: a symbolic link is refused. O_NONBLOCK: a FIFO cannot hang startup.
-    fd = openSync(path, OPEN_FLAGS.flags);
+    // No component of the path may be a symbolic link (src/no-follow-path.ts: every
+    // directory opened O_NOFOLLOW | O_DIRECTORY, the file O_NOFOLLOW, then re-checked).
+    // O_NONBLOCK: a FIFO cannot hang startup.
+    fd = openNoFollow(path, OPEN_FLAGS.flags);
   } catch (err) {
-    const code = errCode(err);
-    if (code === "ELOOP" || code === "EMLINK") throw new SecretConfigError(`${variable}: the file is a symbolic link`);
-    throw new SecretConfigError(`${variable}: the file cannot be opened (${code})`);
+    if (err instanceof UnsafePathError) {
+      // The component's path is configuration, never content; it says what to fix.
+      if (err.code === "ESYMLINKPATH") {
+        throw new SecretConfigError(
+          `${variable}: ${err.component} is a symbolic link; no part of a secret file's path may be one (give the real path)`,
+        );
+      }
+      if (err.code === "EDOTDOT") throw new SecretConfigError(`${variable}: the path has a '..' component; give it without one`);
+      if (err.code === "EOUTSIDE") throw new SecretConfigError(`${variable}: not a regular file`);
+      if (err.code === "EPATHCHANGED") {
+        throw new SecretConfigError(`${variable}: ${err.component} changed while the file was being opened`);
+      }
+      throw new SecretConfigError(`${variable}: a secret file cannot be opened safely on this platform`);
+    }
+    throw new SecretConfigError(`${variable}: the file cannot be opened (${errCode(err)})`);
   }
   try {
     const st = fstatSync(fd);
