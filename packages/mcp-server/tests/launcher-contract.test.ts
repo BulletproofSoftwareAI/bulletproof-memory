@@ -8,14 +8,14 @@
 
 import { describe, it, expect, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { realpathSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const entry = join(here, "..", "dist", "index.js");
-const dir = mkdtempSync(join(tmpdir(), "bpm-launch-"));
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-launch-")));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 // REKOR_ENABLED=maybe makes main() refuse at once (exit 1), so "main() ran" is observable

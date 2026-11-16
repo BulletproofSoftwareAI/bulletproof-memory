@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -234,7 +234,7 @@ describe("bulletproof-memory-init qdrant (CLI, real HTTP)", () => {
     fake = fakeQdrant(KEY);
     await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
     url = `http://127.0.0.1:${(fake.server.address() as AddressInfo).port}`;
-    dir = mkdtempSync(join(tmpdir(), "bpm-init-"));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-init-")));
     out.length = 0;
   });
   afterEach(async () => {
@@ -334,7 +334,7 @@ describe("endpoint allowlist (BPM_INIT_ALLOWED_HOSTS), checked before any creden
     fake = fakeQdrant(KEY);
     await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
     url = `http://127.0.0.1:${(fake.server.address() as AddressInfo).port}`;
-    dir = mkdtempSync(join(tmpdir(), "bpm-allow-"));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-allow-")));
     out.length = 0;
   });
   afterEach(async () => {
@@ -415,7 +415,7 @@ describe("backend error text is never printed", () => {
   it("a Qdrant that reflects the api-key in its error body: exit 3, the status only", async () => {
     const fake = fakeQdrant(KEY, { reflect: true });
     await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
-    const dir = mkdtempSync(join(tmpdir(), "bpm-reflect-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-reflect-")));
     const p = join(dir, "k");
     writeFileSync(p, `${KEY}\n`, { mode: 0o600 });
     const out: string[] = [];
@@ -457,7 +457,7 @@ describe("collection and index descriptions from Qdrant are not echoed either", 
   async function withFake(setup: (f: ReturnType<typeof fakeQdrant>) => void): Promise<{ code: number; text: string }> {
     const fake = fakeQdrant(KEY);
     await new Promise<void>((r) => fake.server.listen(0, "127.0.0.1", r));
-    const dir = mkdtempSync(join(tmpdir(), "bpm-echo-"));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-echo-")));
     const p = join(dir, "k");
     writeFileSync(p, `${KEY}\n`, { mode: 0o600 });
     const out: string[] = [];

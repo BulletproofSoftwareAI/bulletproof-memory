@@ -7,7 +7,7 @@
 // is accepted exactly as before.
 
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { realpathSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,7 @@ const fixture = JSON.parse(readFileSync(join(here, "fixtures", "secret-placehold
   placeholders: string[];
   accepted: string[];
 };
-const dir = mkdtempSync(join(tmpdir(), "bpm-placeholders-"));
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-placeholders-")));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 function file(name: string, content: string): string {
   const p = join(dir, name);

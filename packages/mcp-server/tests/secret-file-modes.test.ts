@@ -5,7 +5,7 @@
 // the dashboard (packages/dashboard/tests/test_secret_file_modes.py).
 
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync, chmodSync, symlinkSync, readFileSync } from "node:fs";
+import { realpathSync, mkdtempSync, writeFileSync, rmSync, chmodSync, symlinkSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ const modes = JSON.parse(readFileSync(join(here, "fixtures", "secret-file-modes.
   accepted: string[];
   rejected: string[];
 };
-const dir = mkdtempSync(join(tmpdir(), "bpm-modes-"));
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-modes-")));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const VALUE = "3f9a1c0e8b7d6a5f4e3d2c1b0a998877";
 

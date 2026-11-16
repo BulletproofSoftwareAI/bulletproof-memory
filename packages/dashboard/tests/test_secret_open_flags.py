@@ -1,4 +1,5 @@
-"""Re-review finding 3: without os.O_NOFOLLOW (or os.O_NONBLOCK) the reader fails closed.
+"""Re-review finding 3: without os.O_NOFOLLOW (or os.O_NONBLOCK, or os.O_DIRECTORY, which
+final-review finding 1 opens every directory of the path with) the reader fails closed.
 
 Every *_FILE is refused with a SecretConfigError naming the variable and the missing
 constant, not an AttributeError traceback, and O_NONBLOCK is no longer silently dropped.
@@ -14,7 +15,7 @@ if APP_DIR not in sys.path:
 import secret_files  # noqa: E402
 
 
-@pytest.mark.parametrize("constant", ["O_NOFOLLOW", "O_NONBLOCK"])
+@pytest.mark.parametrize("constant", ["O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY"])
 def test_missing_open_flag_refuses_every_file(monkeypatch, tmp_path, constant):
     p = tmp_path / "s"
     p.write_text("3f9a1c0e8b7d6a5f4e3d2c1b0a998877\n")

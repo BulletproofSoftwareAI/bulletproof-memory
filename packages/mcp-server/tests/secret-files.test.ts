@@ -6,7 +6,7 @@
 // process.env, so child processes do not inherit it.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync, chmodSync, mkdirSync } from "node:fs";
+import { realpathSync, mkdtempSync, writeFileSync, rmSync, chmodSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
@@ -19,7 +19,7 @@ import {
   resolveFileSettings,
 } from "../src/secret-env.js";
 
-const dir = mkdtempSync(join(tmpdir(), "bpm-secret-files-"));
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-secret-files-")));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function file(name: string, content: string): string {

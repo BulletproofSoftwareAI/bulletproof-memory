@@ -10,7 +10,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { Client } from "pg";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { realpathSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -38,7 +38,7 @@ describe.skipIf(!enabled)("bulletproof-memory-init, live Postgres", () => {
   let env: Record<string, string> = {};
 
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), "bpm-init-it-"));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-init-it-")));
     const pwFile = join(dir, "pg-password");
     writeFileSync(pwFile, `${pass}\n`, { mode: 0o600 });
     env = {
@@ -118,7 +118,7 @@ describe.skipIf(!E.BPM_INIT_IT_QDRANT_URL)("bulletproof-memory-init, live Qdrant
   let dir = "";
   let env: Record<string, string> = {};
   beforeAll(() => {
-    dir = mkdtempSync(join(tmpdir(), "bpm-init-it-q-"));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "bpm-init-it-q-")));
     const keyFile = join(dir, "qdrant-key");
     writeFileSync(keyFile, `${E.BPM_INIT_IT_QDRANT_KEY ?? ""}\n`, { mode: 0o600 });
     env = { QDRANT_URL: E.BPM_INIT_IT_QDRANT_URL!, QDRANT_API_KEY_FILE: keyFile };
