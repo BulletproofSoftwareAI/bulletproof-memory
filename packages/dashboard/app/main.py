@@ -24,6 +24,7 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
 
 import discovery
+import credential_hosts
 import secret_files
 from backend_errors import qdrant_error_answer, safe_backend_error
 
@@ -451,6 +452,10 @@ async def lifespan(app: FastAPI):
     global config, qdrant_url, qdrant_api_key, ollama_url, pg_pool, http_client, mempg_pool
     config = load_config()
     qdrant_url = os.environ.get("QDRANT_URL", config.get("qdrant_url", "http://qdrant:6333"))
+    # config.yaml can move the Qdrant URL: check the one really used (credential_hosts.py).
+    refusal = credential_hosts.destination_refusal(os.environ, {"QDRANT_API_KEY": qdrant_url})
+    if refusal is not None:
+        raise secret_files.SecretConfigError(refusal)
     qdrant_api_key = secret_files.value("QDRANT_API_KEY", "")
     ollama_url = os.environ.get("OLLAMA_URL", config.get("ollama_url", "http://host.docker.internal:11434"))
     log.info("Dashboard starting — Qdrant: %s, Ollama: %s", qdrant_url.split("@")[-1], ollama_url)

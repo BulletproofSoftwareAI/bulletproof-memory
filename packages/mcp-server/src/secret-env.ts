@@ -30,6 +30,7 @@
 
 import { closeSync, constants as fsc, fstatSync, readSync } from "node:fs";
 import { UnsafePathError, openNoFollow } from "./no-follow-path.js";
+import { credentialDestinationRefusal } from "./credential-hosts.js";
 
 export interface FileSetting {
   /** The environment variable the value replaces. `<name>_FILE` names the file. */
@@ -249,7 +250,12 @@ let loaded: Map<string, string> | null = null;
  * SecretConfigError; a later call after a failure retries.
  */
 export function loadServerFileSettings(): Map<string, string> {
-  if (loaded === null) loaded = resolveServerSettings(process.env, SERVER_FILE_SETTINGS);
+  if (loaded === null) {
+    // Where each credential would go, before any secret file is read (src/credential-hosts.ts).
+    const refusal = credentialDestinationRefusal(process.env);
+    if (refusal !== null) throw new SecretConfigError(refusal);
+    loaded = resolveServerSettings(process.env, SERVER_FILE_SETTINGS);
+  }
   return loaded;
 }
 

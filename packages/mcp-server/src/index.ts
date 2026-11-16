@@ -350,7 +350,7 @@ export async function getCachedCollectionCount(collection: string): Promise<numb
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (QDRANT_API_KEY) headers["api-key"] = QDRANT_API_KEY;
-    const res = await fetch(`${QDRANT_URL}/collections/${encodeURIComponent(collection)}`, { headers });
+    const res = await fetch(`${QDRANT_URL}/collections/${encodeURIComponent(collection)}`, { headers, redirect: "error" });
     if (!res.ok) return null;
     const data: any = await res.json();
     const count = data?.result?.points_count ?? data?.result?.vectors_count ?? 0;

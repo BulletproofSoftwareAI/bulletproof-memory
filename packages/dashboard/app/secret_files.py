@@ -31,6 +31,8 @@ import stat
 from dataclasses import dataclass
 from typing import Mapping
 
+import credential_hosts
+
 MAX_SECRET_FILE_BYTES = 64 * 1024
 # Refused mode bits: every permission for others, and group write. Group read is allowed
 # (a secret shared through a group: 0440 in a 0750 directory). Same as secret-env.ts.
@@ -250,6 +252,10 @@ def resolve(env: Mapping[str, str], settings: tuple[FileSetting, ...]) -> dict[s
     Returns only the names read from a file. Raises SecretConfigError naming the
     variable, never the value.
     """
+    # Where each credential would go, before any secret file is read (credential_hosts.py).
+    refusal = credential_hosts.destination_refusal(env)
+    if refusal is not None:
+        raise SecretConfigError(refusal)
     from_file = _resolve_files(env, settings)
     by_name = {s.name: s for s in settings}
     for name, v in from_file.items():
