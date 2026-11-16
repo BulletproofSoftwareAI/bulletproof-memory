@@ -25,6 +25,7 @@ from itsdangerous import URLSafeTimedSerializer
 
 import discovery
 import secret_files
+from backend_errors import qdrant_error_answer, safe_backend_error
 
 logging.basicConfig(
     level=logging.INFO,
@@ -288,16 +289,31 @@ async def qdrant_request(
                 f"{qdrant_url}{path}",
                 headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
                 json=body,
+                follow_redirects=False,  # a request carrying the key never follows one
             )
-            return resp.json()
+            return _qdrant_answer(resp)
     resp = await client.request(
         method,
         f"{qdrant_url}{path}",
         headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
         json=body,
         timeout=timeout,
+        follow_redirects=False,  # a request carrying the key never follows one
     )
-    return resp.json()
+    return _qdrant_answer(resp)
+
+
+def _qdrant_answer(resp) -> dict:
+    """A 2xx answer's JSON; for anything else only the status (and the two fixed "not
+    found" texts callers branch on): Qdrant's own error text can hold the key it received
+    (backend_errors.py)."""
+    if 200 <= resp.status_code < 300:
+        return resp.json()
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    return qdrant_error_answer(resp.status_code, body)
 
 
 async def get_collection_count(collection: str, filter_: dict | None = None) -> int:
@@ -368,7 +384,7 @@ async def embed_text(text: str) -> list | None:
             if embeddings:
                 return embeddings[0]
     except Exception as e:
-        log.warning("Embed failed: %s", e)
+        log.warning("Embed failed: %s", safe_backend_error(e, "Ollama", "embeddings"))
     return None
 
 
@@ -396,7 +412,7 @@ async def ensure_pg_pool() -> asyncpg.Pool | None:
         log.info("Decisions DB pool reconnected")
         return pg_pool
     except Exception as e:
-        log.warning("Decisions DB reconnect failed: %s", e)
+        log.warning("Decisions DB reconnect failed: %s", safe_backend_error(e, "postgres", "connect"))
         pg_pool = None
         return None
 
@@ -425,7 +441,7 @@ async def ensure_mempg_pool() -> asyncpg.Pool | None:
         log.info("memory Postgres pool reconnected")
         return mempg_pool
     except Exception as e:
-        log.warning("memory Postgres reconnect failed: %s", e)
+        log.warning("memory Postgres reconnect failed: %s", safe_backend_error(e, "postgres", "connect"))
         mempg_pool = None
         return None
 
@@ -454,7 +470,7 @@ async def lifespan(app: FastAPI):
         pg_pool = await asyncpg.create_pool(**_pg_params)
         log.info("Decisions DB pool created")
     except Exception as e:
-        log.warning("Decisions DB connection failed: %s", e)
+        log.warning("Decisions DB connection failed: %s", safe_backend_error(e, "postgres", "connect"))
         pg_pool = None
 
     # memory Postgres (memory system relational backend)
@@ -471,7 +487,7 @@ async def lifespan(app: FastAPI):
         mempg_pool = await asyncpg.create_pool(**_mempg_params)
         log.info("memory Postgres pool created")
     except Exception as e:
-        log.warning("memory Postgres connection failed: %s", e)
+        log.warning("memory Postgres connection failed: %s", safe_backend_error(e, "postgres", "connect"))
         mempg_pool = None
 
     yield
@@ -1428,7 +1444,7 @@ async def api_decisions(
         try:
             resp = await qdrant_request("POST", f"/collections/{long_term}/points/scroll", body)
         except Exception as e:
-            log.warning("Decisions: Qdrant request failed: %s", _lg(e))
+            log.warning("Decisions: Qdrant request failed: %s", safe_backend_error(e, "Qdrant", "scroll"))
             return JSONResponse({"error": "Qdrant is not reachable"}, status_code=503)
         err = _qdrant_error(resp)
         if err == "missing":  # a stack whose collections are not initialised yet holds no decisions
@@ -1721,10 +1737,11 @@ def _qdrant_error(resp: dict) -> str | None:
     if isinstance(resp, dict) and "result" in resp:
         return None
     err = (resp or {}).get("status", {}) if isinstance(resp, dict) else {}
-    msg = str(err.get("error", resp) if isinstance(err, dict) else err)[:300]
-    if msg.startswith("Not found: Collection"):
+    msg = err.get("error", "") if isinstance(err, dict) else ""
+    if isinstance(msg, str) and msg.startswith("Not found: Collection"):
         return "missing"
-    return msg or "unknown Qdrant error"
+    # Never the server's own text (backend_errors.py): a fixed phrase only.
+    return "Qdrant answered an error"
 
 
 async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
@@ -2189,7 +2206,7 @@ async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
     except Exception as e:  # noqa: BLE001 - reported, the delete is then incomplete
         if getattr(e, "sqlstate", None) == "42P01":
             return True, stripped, None
-        return True, stripped, f"audit.recall_trace: {e}"
+        return True, stripped, f"audit.recall_trace: {safe_backend_error(e, 'postgres', 'strip')}"
     return True, stripped, None
 
 
@@ -2457,7 +2474,7 @@ async def _log_audit(
             },
         )
     except Exception as e:
-        log.warning("Audit log write failed: %s", e)
+        log.warning("Audit log write failed: %s", safe_backend_error(e, "Qdrant", "audit write"))
 
 
 # ---------------------------------------------------------------------------
