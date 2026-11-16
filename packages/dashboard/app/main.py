@@ -26,7 +26,7 @@ from itsdangerous import URLSafeTimedSerializer
 import discovery
 import credential_hosts
 import secret_files
-from backend_errors import qdrant_error_answer, safe_backend_error
+from backend_errors import qdrant_answer_ok, qdrant_error_answer, qdrant_malformed_answer, safe_backend_error
 
 logging.basicConfig(
     level=logging.INFO,
@@ -292,7 +292,7 @@ async def qdrant_request(
                 json=body,
                 follow_redirects=False,  # a request carrying the key never follows one
             )
-            return _qdrant_answer(resp)
+            return _qdrant_answer(resp, method, path)
     resp = await client.request(
         method,
         f"{qdrant_url}{path}",
@@ -301,15 +301,21 @@ async def qdrant_request(
         timeout=timeout,
         follow_redirects=False,  # a request carrying the key never follows one
     )
-    return _qdrant_answer(resp)
+    return _qdrant_answer(resp, method, path)
 
 
-def _qdrant_answer(resp) -> dict:
+def _qdrant_answer(resp, method: str = "GET", path: str = "/") -> dict:
     """A 2xx answer's JSON; for anything else only the status (and the two fixed "not
     found" texts callers branch on): Qdrant's own error text can hold the key it received
     (backend_errors.py)."""
     if 200 <= resp.status_code < 300:
-        return resp.json()
+        # The one boundary for a successful body (backend_errors.py): not JSON, or not
+        # the shape this operation answers, is an error answer; nothing of it is kept.
+        try:
+            body = resp.json()
+        except ValueError:
+            return qdrant_malformed_answer(resp.status_code)
+        return body if qdrant_answer_ok(method, path, body) else qdrant_malformed_answer(resp.status_code)
     try:
         body = resp.json()
     except ValueError:
@@ -381,8 +387,10 @@ async def embed_text(text: str) -> list | None:
         )
         if resp.status_code == 200:
             data = resp.json()
-            embeddings = data.get("embeddings", [])
-            if embeddings:
+            embeddings = data.get("embeddings", []) if isinstance(data, dict) else []
+            # An embedding is a non-empty list of numbers; anything else is no embedding.
+            if (isinstance(embeddings, list) and embeddings and isinstance(embeddings[0], list) and embeddings[0]
+                    and all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in embeddings[0])):
                 return embeddings[0]
     except Exception as e:
         log.warning("Embed failed: %s", safe_backend_error(e, "Ollama", "embeddings"))
@@ -534,6 +542,41 @@ async def auth_middleware(request: Request, call_next):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         return RedirectResponse("/login", status_code=307)
     return await call_next(request)
+
+
+class BackendErrorBarrier:
+    """The outermost application layer: an exception that escapes a route never reaches
+    the server, which would log it with its text (an asyncpg error carries the
+    PostgreSQL server's message, detail and hint; any exception raised while handling a
+    store's answer can quote it). It is logged by class only (backend_errors.py) and
+    answered 500 with a fixed body."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        started = False
+
+        async def tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.inner(scope, receive, tracking_send)
+        except Exception as exc:  # noqa: BLE001 - every escaping exception, by design
+            route = getattr(scope.get("route"), "path", None) or "an unrouted path"
+            log.warning("Unhandled error in %s %s: %s", scope.get("method", "?"), _lg(route), safe_backend_error(exc))
+            if not started:
+                await JSONResponse({"error": "Internal error"}, status_code=500)(scope, receive, send)
+
+
+# Added last, so it wraps every other middleware (auth included) and every route.
+app.add_middleware(BackendErrorBarrier)
 
 
 # ---------------------------------------------------------------------------
