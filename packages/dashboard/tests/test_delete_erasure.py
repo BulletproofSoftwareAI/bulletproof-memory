@@ -1062,7 +1062,8 @@ def test_r14_recall_trace_queries_are_hashed_and_an_unreachable_sink_is_an_error
     monkeypatch.setattr(main, "ensure_mempg_pool", pool_failing)
     r = env["delete"](X)
     assert r.status_code == 500, r.text
-    assert any(e["collection"] == "audit.recall_trace" and "connection reset" in e["error"] for e in r.json()["errors"])
+    # Final-review round 2: the driver's message is not passed on, only its class.
+    assert any(e["collection"] == "audit.recall_trace" and e["error"] == "audit.recall_trace: postgres strip failed (RuntimeError)" for e in r.json()["errors"])
 
 
 # Round 15 (1.1.17): the erased texts are every string in the memory except the listed

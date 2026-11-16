@@ -10,6 +10,7 @@ characters): not in a response, not in the log. Same rule as the server
 (packages/mcp-server/tests/backend-error-leak.test.ts).
 """
 import asyncio
+import errno
 import importlib
 import json
 import logging
@@ -207,5 +208,5 @@ def test_the_helper_gives_a_class_never_the_message():
     text = backend_errors.safe_backend_error(e, "postgres", "connect")
     assert_no_leak(text)
     assert text == "postgres connect failed (SQLSTATE 28P01)"
-    assert backend_errors.safe_backend_error(ConnectionRefusedError(111, SECRET)) == "ECONNREFUSED"
+    assert backend_errors.safe_backend_error(ConnectionRefusedError(errno.ECONNREFUSED, SECRET)) == "ECONNREFUSED"
     assert_no_leak(backend_errors.safe_backend_error(RuntimeError(SECRET)))
