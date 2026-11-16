@@ -18,7 +18,9 @@ create_collection() {
 
     echo "Creating collection: $name ($description)"
 
-    curl -s -X PUT "$QDRANT_URL/collections/$name" \
+    # Qdrant's answer is never printed (a server that received the api-key can put it in
+    # its body): the HTTP status only.
+    curl -s -o /dev/null -w '  HTTP %{http_code}\n' -X PUT "$QDRANT_URL/collections/$name" \
         -H "api-key: $QDRANT_API_KEY" \
         -H "Content-Type: application/json" \
         -d "{
@@ -30,7 +32,7 @@ create_collection() {
                 \"indexing_threshold\": 10000
             },
             \"on_disk_payload\": true
-        }" | jq .
+        }"
 
     echo ""
 }
@@ -132,7 +134,11 @@ curl -s -X PUT "$QDRANT_URL/collections/memory_links/index" \
 
 echo ""
 echo "=== Collection Status ==="
-curl -s "$QDRANT_URL/collections" -H "api-key: $QDRANT_API_KEY" | jq '.result.collections[] | {name, vectors_count, points_count}'
+# The collection names (stored data), and nothing else of the answer; jq's own errors can
+# quote the input, so they are discarded.
+curl -s "$QDRANT_URL/collections" -H "api-key: $QDRANT_API_KEY" 2>/dev/null \
+    | jq -r 'if (.result.collections|type) == "array" then .result.collections[] | select(type == "object" and (.name|type) == "string") | "  \(.name)" else "  (the answer could not be read)" end' 2>/dev/null \
+    || echo "  (the answer could not be read)"
 
 echo ""
 echo "=== Initialization Complete ==="
