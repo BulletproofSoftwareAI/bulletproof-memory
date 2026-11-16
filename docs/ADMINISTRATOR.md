@@ -214,6 +214,46 @@ Each credential below can be read from a file named by `<NAME>_FILE` instead of 
 - A value read from a file is not copied into the environment, so child processes never
   see it.
 
+**Where a credential may be sent.** Every credential the server or the dashboard sends
+to another host is bound to a list of allowed hosts. The list is checked at start,
+before any `*_FILE` is read:
+
+| Credential | Destination (unset) | Allowed hosts when `<NAME>_ALLOWED_HOSTS` is unset |
+|------------|---------------------|-----------------------------------------------------|
+| `QDRANT_API_KEY` | `QDRANT_URL` (server `http://localhost:6333`; dashboard `config.yaml`, `http://qdrant:6333`) | from `QDRANT_API_KEY_FILE`: `localhost`, `127.0.0.1`, `::1`, `qdrant` |
+| `A2A_GATEWAY_API_KEY` | `A2A_GATEWAY_URL` (`http://127.0.0.1:8420`) | from the file: `localhost`, `127.0.0.1`, `::1` (the stack runs no gateway service) |
+| `CLAUDE_MEMORY_PG_PASSWORD` | `CLAUDE_MEMORY_PG_HOST` (`127.0.0.1`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
+| `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD` (dashboard) | `MEMPG_HOST` (`postgres`), `DECISIONS_PG_HOST` (`localhost`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
+
+| Credential from | `<NAME>_ALLOWED_HOSTS` | Sent to |
+|-----------------|------------------------|---------|
+| `<NAME>_FILE` | unset or blank | the defaults above only |
+| `<NAME>_FILE` | set | the hosts listed only (separators alone list none: refused) |
+| `<NAME>` (plain variable) | unset or blank | anywhere, as before (not checked) |
+| `<NAME>` (plain variable) | set | the hosts listed only |
+
+- Hosts are comma- or whitespace-separated names or IP literals, compared
+  case-insensitively (`[::1]` equals `::1`). A Unix-socket directory for a Postgres host
+  is compared as written, so list it to use one with a password file.
+- A URL destination must be `http://` or `https://` with no user name or password.
+- A refusal stops the start with one line naming the variables, never a value or the
+  destination. Nothing is read or sent.
+- A request carrying a credential never follows a redirect.
+- `GOVERNANCE_API_KEY`, `DASHBOARD_PASS_HASH`, `SESSION_SECRET` and
+  `DASHBOARD_READ_TOKEN` are received, never sent, so they are not bound.
+- `bulletproof-memory-init` keeps its own rule (`BPM_INIT_ALLOWED_HOSTS`, below).
+- The table and its cases are shared by both processes:
+  `packages/mcp-server/tests/fixtures/credential-hosts.json`.
+
+**No backend text in errors or logs.** A store or gateway that received a credential
+can send it back in its error text (a Qdrant error body, a PostgreSQL error after a
+cleartext-password request). So the text of an error, a tool result, a dashboard
+response and every log line is built from a fixed vocabulary: the operation, the
+transport, an HTTP status, a SQLSTATE, an errno code, `timeout` or `error`
+(`src/backend-error.ts`, `app/backend_errors.py`). The server keeps the prefix
+`Qdrant error: <status> `. An error answer's body is discarded unread. Driver messages are
+dropped where the driver hands them over (every pg pool and client).
+
 **Placeholder refusal.** Two checks run before anything reads a setting:
 
 - A value from a `*_FILE` is refused when it is empty or whitespace-only. A credential is

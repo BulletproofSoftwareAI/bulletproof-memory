@@ -22,6 +22,33 @@ nothing changes except the bin fix below. The details are in the Administrator G
   configuration that invoked the bin and relied on nothing happening will now get a
   running server; `node dist/index.js` is unchanged.
 
+### Changes to existing behaviour (with none of the new variables set)
+- **Error text from stores and gateways is no longer passed on.** It used to reach MCP tool
+  results, thrown errors, stderr and dashboard responses. Now:
+  - Qdrant errors read `Qdrant error: <status> (<METHOD> <path template>)`, without the
+    response body. This covers `qdrantRequest`, the stigmergy tools, `getPoint` and the
+    erasure paths. Rekor errors read `Rekor responded <status>`.
+  - PostgreSQL errors read `postgres query failed (SQLSTATE <code>)` or `(<errno>)`, without
+    the driver's message. This covers the COLD tier, the mirror (stderr and
+    `mirrorStats.lastError`), recall traces (the feedback error and the strip error) and
+    the polarity transactions.
+  - Memgraph tool errors read `Memgraph query failed (query exception | <class>)`.
+  - The operator's stderr lines carry the same codes (`rawErrorMessage` no longer returns
+    the message).
+- **A2A gateway:**
+  - The body of an error answer is discarded, so a failed invoke reports the status and
+    "no detail supplied by the gateway" rather than the gateway's `detail`.
+  - A transport failure reads `transport failure (<ECONNREFUSED|timeout|...>)`.
+- **Dashboard:** `/api/decisions` and the other Qdrant-backed routes answer `Qdrant error:
+  Qdrant answered an error`, not Qdrant's text. The Postgres, Ollama and audit log lines
+  carry a code only.
+- **Redirects:** requests that carry the Qdrant key or the gateway key now refuse a redirect
+  (`redirect: "error"`). They used to follow one. The dashboard's `httpx` calls set
+  `follow_redirects=False` explicitly; that was already httpx's default.
+- **Unchanged:** a credential from the plain variable is not host-checked unless its
+  `<NAME>_ALLOWED_HOSTS` is set. A `*_FILE` credential, new in this release, is bound to
+  the defaults in the Administrator Guide, "Where a credential may be sent".
+
 ### Added
 - **`<NAME>_FILE` for every credential.** Server: `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`,
   `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, `CLAUDE_MEMORY_PG_USER`,
@@ -67,6 +94,11 @@ nothing changes except the bin fix below. The details are in the Administrator G
     any credential is read.
   - `QDRANT_URL` must be http(s) with no userinfo.
   - A superuser Postgres role is refused first.
+- **File-backed credentials are sent only to allowed hosts** (`<NAME>_ALLOWED_HOSTS`;
+  defaults loopback plus `qdrant` or `postgres`), checked before any secret file is read.
+  The rule and its cases are shared by the server and the dashboard.
+- **No backend text anywhere** (`src/backend-error.ts`, `app/backend_errors.py`): see
+  "Changes to existing behaviour" above.
 - **The initialiser's `--check` verifies each object's kind.** A table must have relkind
   `r`/`p`, an index `i`/`I` on its declared table, and the function `prokind` `f` with the
   declared input types and argument names. A stand-in of the right name no longer
