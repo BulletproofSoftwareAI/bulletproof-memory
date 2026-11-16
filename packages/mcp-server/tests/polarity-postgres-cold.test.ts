@@ -114,7 +114,7 @@ describe("labelColdPolarityBatch (§6.1, §6.6)", () => {
       return { rowCount: 1, rows: [] };
     });
     setPoolForTests(rec.pool);
-    await expect(labelColdPolarityBatch(RUN, rows)).rejects.toThrow("boom");
+    await expect(labelColdPolarityBatch(RUN, rows)).rejects.toThrow("postgres query failed (error)");
     expect(sqls(rec)).toEqual(["BEGIN", COLD_POLARITY_STATEMENT_TIMEOUT_SQL, COLD_POLARITY_SQL.label, COLD_POLARITY_SQL.label, "ROLLBACK"]);
     expect(sqls(rec)).not.toContain("COMMIT");
     expect(rec.releases).toEqual([undefined]);
@@ -127,7 +127,7 @@ describe("labelColdPolarityBatch (§6.1, §6.6)", () => {
       return { rowCount: 1, rows: [] };
     });
     setPoolForTests(rec.pool);
-    await expect(labelColdPolarityBatch(RUN, rows)).rejects.toThrow("boom");
+    await expect(labelColdPolarityBatch(RUN, rows)).rejects.toThrow("postgres query failed (error)");
     expect(rec.releases).toHaveLength(1);
     expect(rec.releases[0]).toBeInstanceOf(Error);
   });
@@ -236,7 +236,7 @@ describe("read helpers run in a READ ONLY transaction", () => {
   it("a read error propagates (the backfill must not mistake a failure for an empty page)", async () => {
     const rec = recordingPool((sql) => { if (sql === COLD_POLARITY_SQL.scan) throw new Error("statement timeout"); return { rowCount: null, rows: [] }; });
     setPoolForTests(rec.pool);
-    await expect(scanColdPolarity(null, 5)).rejects.toThrow("statement timeout");
+    await expect(scanColdPolarity(null, 5)).rejects.toThrow("postgres query failed (error)");
     expect(sqls(rec).at(-1)).toBe("ROLLBACK");
   });
 
