@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { configValue } from './secret-env.js';
+import { httpError, pathTemplate } from './backend-error.js';
 
 const QDRANT_URL = process.env.QDRANT_URL || 'http://localhost:6333';
 const COLLECTION = 'pheromone_trails';
@@ -11,8 +12,13 @@ async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record
   const qdrantKey = configValue('QDRANT_API_KEY') || '';
   if (qdrantKey) headers.set('api-key', qdrantKey);
   if (opts.body) headers.set('content-type', 'application/json');
-  const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers });
-  if (!resp.ok) throw new Error(`Qdrant ${resp.status}: ${await resp.text()}`);
+  // A request carrying the key never follows a redirect; an error answer's body is
+  // discarded unread (src/backend-error.ts): it can hold the key the server received.
+  const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers, redirect: 'error' });
+  if (!resp.ok) {
+    const op = `${opts.method ?? 'GET'} ${pathTemplate(path)}`;
+    throw await httpError('Qdrant', op, resp, `Qdrant error: ${resp.status} (${op})`);
+  }
   return resp.json() as Promise<Record<string, unknown>>;
 }
 

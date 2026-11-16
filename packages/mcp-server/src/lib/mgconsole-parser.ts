@@ -13,6 +13,7 @@
  *    through escapeStringLit. Identifier positions go through sanitizeIdentifier.
  */
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
+import { failureClass } from "../backend-error.js";
 
 const CONTAINER = process.env.MEMGRAPH_CONTAINER || "memgraph";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -65,13 +66,12 @@ export function runMgconsole(
       options
     ) as string;
     if (/Client received query exception|Failed query/i.test(stdout)) {
-      // C-SA-E: truncate at 400 chars; this output is parsed (not bare query).
-      return { ok: false, stdout, error: stdout.slice(0, 400) };
+      // Final-review round 2: Memgraph's own text is never passed on (src/backend-error.ts).
+      return { ok: false, stdout, error: "Memgraph query failed (query exception)" };
     }
     return { ok: true, stdout };
   } catch (e) {
-    const msg = (e as Error).message || String(e);
-    return { ok: false, stdout: "", error: msg.slice(0, 400) };
+    return { ok: false, stdout: "", error: `Memgraph query failed (${failureClass(e)})` };
   }
 }
 

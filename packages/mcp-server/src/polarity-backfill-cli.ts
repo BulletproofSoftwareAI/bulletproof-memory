@@ -364,6 +364,7 @@ export function fetchQdrantTransport(baseUrl: string, apiKeyName = "QDRANT_API_K
     if (key) headers["api-key"] = key;
     const res = await fetch(`${baseUrl}${path}`, {
       method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+      redirect: "error", // a request carrying the key never follows a redirect
     });
     let json: unknown = null;
     try { json = await res.json(); } catch { json = null; }

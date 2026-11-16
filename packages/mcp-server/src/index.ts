@@ -274,6 +274,14 @@ import {
 import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
+import { BackendError, httpError, pathTemplate, safeBackendError } from "./backend-error.js";
+// A tool error: our own validation messages pass; a remote's (BackendError) is already
+// fixed-vocabulary; anything else from a remote library is reduced to its class.
+function safeToolError(err: unknown): string {
+  if (err instanceof BackendError) return err.message;
+  if (err instanceof Error && (err.name === "Error" || err.name === "TypeError" || err.name === "RangeError") && !(err as { code?: unknown }).code) return err.message;
+  return safeBackendError(err);
+}
 import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
 // *_FILE credentials: values read from files, never copied into process.env.
@@ -984,7 +992,7 @@ async function generateEmbedding(text: string): Promise<number[] | null> {
     const data = await response.json();
     return data.embedding;
   } catch (error) {
-    console.error("Embedding error:", error);
+    console.error(`Embedding error: ${safeBackendError(error, "Ollama", "embeddings")}`);
     return null;
   }
 }
@@ -1035,10 +1043,13 @@ async function qdrantRequest(
       "Content-Type": "application/json",
     },
     body: body ? JSON.stringify(body) : undefined,
+    redirect: "error", // a request carrying the key never follows a redirect
   });
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Qdrant error: ${response.status} - ${errorText}`);
+    // The body is discarded unread (src/backend-error.ts): a server that received the key
+    // can echo it there. "Qdrant error: <status> " stays the prefix callers test for.
+    const op = `${method} ${pathTemplate(path)}`;
+    throw await httpError("Qdrant", op, response, `Qdrant error: ${response.status} (${op})`);
   }
   return response.json();
 }
@@ -2600,7 +2611,7 @@ export async function rerankDocuments(
     }
     return out;
   } catch (err) {
-    console.warn(`[rerank] fail-open: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    console.warn(`[rerank] fail-open: ${safeBackendError(err)}`);
     return null;
   }
 }
@@ -2813,9 +2824,9 @@ export function maybeRecalibrateRerank(now: number, run: () => Promise<unknown>)
   rerankLastRecalibrationAt = now;
   try {
     Promise.resolve(run()).catch((err) =>
-      console.warn(`[rerank] fail-open: re-calibration — ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`));
+      console.warn(`[rerank] fail-open: re-calibration — ${safeBackendError(err)}`));
   } catch (err) {
-    console.warn(`[rerank] fail-open: re-calibration — ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`);
+    console.warn(`[rerank] fail-open: re-calibration — ${safeBackendError(err)}`);
   }
   return true;
 }
@@ -2999,7 +3010,7 @@ export async function applyRerank<T extends Record<string, any>>(
   try {
     scores = await scorer(query, sentDocs);
   } catch (err) {
-    console.warn(`[rerank] fail-open: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    console.warn(`[rerank] fail-open: ${safeBackendError(err)}`);
     scores = null;
   } finally {
     // Released on EVERY path, including a throw from the scorer or from the catch block
@@ -3154,7 +3165,7 @@ export async function probeRerankHealth(opts?: { fetchImpl?: typeof fetch; url?:
     rerankGate = w.ok ? "ready" : "tripped";
     if (rerankGate === "ready") await calibrateRerankThroughput(opts);
   } catch (err) {
-    console.warn(`[rerank] fail-open: health probe — ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`);
+    console.warn(`[rerank] fail-open: health probe — ${safeBackendError(err)}`);
     rerankGate = "tripped";
   }
   return rerankGate;
@@ -11017,7 +11028,7 @@ server.tool(
       const result = await graphStore(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_store error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_store error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11034,7 +11045,7 @@ server.tool(
       const result = await graphQuery(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_query error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_query error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11053,7 +11064,7 @@ server.tool(
       const result = await graphTraverse(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_traverse error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_traverse error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11071,7 +11082,7 @@ server.tool(
       const result = await graphNeighbors(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_neighbors error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_neighbors error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11089,7 +11100,7 @@ server.tool(
       const result = await graphPath(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_path error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_path error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11107,7 +11118,7 @@ server.tool(
       const result = await graphTimeTravel(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_time_travel error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_time_travel error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11129,7 +11140,7 @@ server.tool(
       const result = await stigmergyDeposit(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `stigmergy_deposit error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `stigmergy_deposit error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11148,7 +11159,7 @@ server.tool(
       const result = await stigmergySense(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `stigmergy_sense error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `stigmergy_sense error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11164,7 +11175,7 @@ server.tool(
       const result = await stigmergyDecay(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `stigmergy_decay error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `stigmergy_decay error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );

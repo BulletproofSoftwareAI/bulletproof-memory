@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { UnsafePathError, mkdirsNoFollow, openNoFollow, openNoFollowChecked, type OpenedNoFollow } from "./no-follow-path.js";
+import { httpError } from "./backend-error.js";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType, Statement } from "better-sqlite3";
@@ -501,10 +502,8 @@ export class GuardrailProofEngine {
     });
 
     if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new Error(
-        `Rekor responded ${response.status}: ${text.slice(0, 200)}`
-      );
+      // The body is discarded unread: the log's own text is never echoed (src/backend-error.ts).
+      throw await httpError("Rekor", "POST /api/v1/log/entries", response, `Rekor responded ${response.status}`);
     }
 
     const data = (await response.json()) as Record<

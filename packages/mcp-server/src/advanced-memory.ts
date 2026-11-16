@@ -13,6 +13,7 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isSimilarityLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { failureClass } from "./backend-error.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -2480,8 +2481,15 @@ export function createGatewayRequest(config: {
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
+        redirect: "error", // a request carrying the key never follows a redirect
       });
 
+      // An error answer's body is the gateway's own text, after it received the key: it
+      // is discarded unread (src/backend-error.ts). Callers see the status only.
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return { status: response.status, ok: false, body: null, bodyText: null, transportError: null };
+      }
       const text = await response.text();
       let parsed: unknown | null = null;
       let bodyText: string | null = null;
@@ -2501,13 +2509,13 @@ export function createGatewayRequest(config: {
         transportError: null,
       };
     } catch (err) {
-      const error = err as { name?: string; message?: string };
       return {
         status: 0,
         ok: false,
         body: null,
         bodyText: null,
-        transportError: `${error?.name ?? "Error"}: ${error?.message ?? String(err)}`,
+        // A fixed class (ECONNREFUSED, timeout, ...), never the error's text.
+        transportError: `transport failure (${failureClass(err)})`,
       };
     } finally {
       clearTimeout(timer);

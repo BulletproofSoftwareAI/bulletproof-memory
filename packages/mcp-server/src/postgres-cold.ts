@@ -11,6 +11,7 @@
 import { Pool, type PoolConfig } from "pg";
 import { classifyFailure, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { configValue } from "./secret-env.js";
+import { guardPgPool, safeBackendError } from "./backend-error.js";
 
 // process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
@@ -44,9 +45,9 @@ function buildPoolConfig(): PoolConfig {
 
 function getPool(): Pool {
   if (pool === null) {
-    pool = new Pool(buildPoolConfig());
+    pool = guardPgPool(new Pool(buildPoolConfig()));
     pool.on("error", (err) => {
-      process.stderr.write(`[postgres-cold][pool-error] ${err.message}\n`);
+      process.stderr.write(`[postgres-cold][pool-error] ${safeBackendError(err)}\n`);
     });
   }
   return pool;
@@ -54,7 +55,7 @@ function getPool(): Pool {
 
 /** Test-only: swap in a poisoned pool for failure-mode testing. */
 export function setPoolForTests(p: Pool | null): void {
-  pool = p;
+  pool = p === null ? null : guardPgPool(p);
 }
 
 /** Test-only: the resolved pool config (where the credentials came from). */
@@ -269,7 +270,7 @@ export async function touchColdAccess(qdrantId: string): Promise<void> {
     }
   } catch (err) {
     const e = err as Error;
-    process.stderr.write(`[postgres-cold][touch][${qdrantId}] ${e.message}\n`);
+    process.stderr.write(`[postgres-cold][touch][${qdrantId}] ${safeBackendError(e)}\n`);
   }
 }
 
@@ -292,7 +293,7 @@ export async function deleteColdRow(qdrantId: string): Promise<void> {
     }
   } catch (err) {
     const e = err as Error;
-    process.stderr.write(`[postgres-cold][delete][${qdrantId}] ${e.message}\n`);
+    process.stderr.write(`[postgres-cold][delete][${qdrantId}] ${safeBackendError(e)}\n`);
   }
 }
 
@@ -318,7 +319,7 @@ export async function getColdRow(qdrantId: string): Promise<{ id: string; conten
     }
   } catch (err) {
     const e = err as Error;
-    process.stderr.write(`[postgres-cold][get][${qdrantId}] ${e.message}\n`);
+    process.stderr.write(`[postgres-cold][get][${qdrantId}] ${safeBackendError(e)}\n`);
     return null;
   }
 }
@@ -413,7 +414,7 @@ export async function mirrorMemoryCold(id: string, payload: MemoriesColdPayload)
     }
   } catch (err) {
     const e = err as Error;
-    process.stderr.write(`[postgres-cold][mirror][${id}] ${e.message}\n`);
+    process.stderr.write(`[postgres-cold][mirror][${id}] ${safeBackendError(e)}\n`);
     // C-S11-E: must not throw.
     return;
   }
