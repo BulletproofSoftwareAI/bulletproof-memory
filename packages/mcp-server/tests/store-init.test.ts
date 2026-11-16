@@ -26,6 +26,7 @@ import {
   runCli,
   failureCode,
   initAllowedHosts,
+  functionInputArgs,
   type PgLike,
   type SchemaFile,
 } from "../src/store-init.js";
@@ -102,14 +103,44 @@ describe("the Postgres plan is read from db/init", () => {
 // ---------------------------------------------------------------------------
 // Postgres: the apply and check sequences, against a fake client
 // ---------------------------------------------------------------------------
+// A catalog, modelled closely enough to tell kinds apart: relations carry a relkind
+// ('r' table, 'p' partitioned table, 'i' index, 'v' view, 'S' sequence) and an index its
+// table; functions carry a prokind and their input arguments. A committed file creates
+// what its own SQL says (parsed here, independently of src/store-init.ts).
+interface FakeRel { relkind: string; table?: string }
+interface FakeFn { name: string; prokind: string; args: { name: string; type: string }[] }
+function fakeArgs(list: string): { name: string; type: string }[] {
+  return list.split(",").map((a) => a.trim()).filter((a) => a !== "").map((a) => {
+    const [name, ...type] = a.replace(/\s+DEFAULT\s+.*$/i, "").trim().split(/\s+/);
+    return { name: name.toLowerCase(), type: type.join(" ").toLowerCase() };
+  });
+}
 class FakePg implements PgLike {
   queries: string[] = [];
-  present = new Set<string>();
+  present = new Set<string>(); // extension:<name>, schema:<name>
+  rels = new Map<string, FakeRel>();
+  fns: FakeFn[] = [];
   failOn: string | null = null;
   superuser = false;
   private pendingFile: SchemaFile | null = null;
   constructor(private files: SchemaFile[], extensions = ["pg_trgm", "vector", "pgcrypto", "btree_gin"]) {
     for (const e of extensions) this.present.add(`extension:${e}`);
+  }
+  private create(sql: string): void {
+    const s = sql.replace(/--[^\n]*/g, "");
+    for (const m of s.matchAll(/CREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi)) this.present.add(`schema:${m[1].toLowerCase()}`);
+    for (const m of s.matchAll(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+\.\w+)/gi)) {
+      if (!this.rels.has(m[1].toLowerCase())) this.rels.set(m[1].toLowerCase(), { relkind: "r" });
+    }
+    for (const m of s.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+(\w+)\.(\w+)/gi)) {
+      const name = `${m[2]}.${m[1]}`.toLowerCase();
+      if (!this.rels.has(name)) this.rels.set(name, { relkind: "i", table: `${m[2]}.${m[3]}`.toLowerCase() });
+    }
+    for (const m of s.matchAll(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+(\w+\.\w+)\s*\(([^)]*)\)/gi)) {
+      const fn = { name: m[1].toLowerCase(), prokind: "f", args: fakeArgs(m[2]) };
+      const types = fn.args.map((a) => a.type).join(",");
+      if (!this.fns.some((f) => f.name === fn.name && f.args.map((a) => a.type).join(",") === types)) this.fns.push(fn);
+    }
   }
   async query(text: string, values?: unknown[]): Promise<{ rows: any[] }> {
     this.queries.push(text);
@@ -117,11 +148,33 @@ class FakePg implements PgLike {
     if (/rolsuper/.test(text)) return { rows: [{ rolsuper: this.superuser }] };
     if (/FROM pg_extension/.test(text)) return { rows: arr.filter((n) => this.present.has(`extension:${n}`)).map((extname) => ({ extname })) };
     if (/FROM pg_namespace WHERE/.test(text)) return { rows: arr.filter((n) => this.present.has(`schema:${n}`)).map((nspname) => ({ nspname })) };
-    if (/to_regclass/.test(text)) return { rows: arr.filter((n) => this.present.has(`table:${n}`) || this.present.has(`index:${n}`)).map((name) => ({ name })) };
-    if (/FROM pg_proc/.test(text)) return { rows: arr.filter((n) => this.present.has(`function:${n}`)).map((name) => ({ name })) };
+    // The query before final-review finding 3: any relation of the name, whatever its kind.
+    if (/to_regclass/.test(text)) return { rows: arr.filter((n) => this.rels.has(n)).map((name) => ({ name })) };
+    if (/FROM pg_class c JOIN pg_namespace n/.test(text) && /relkind IN \('r', 'p'\)/.test(text)) {
+      return { rows: arr.filter((n) => ["r", "p"].includes(this.rels.get(n)?.relkind ?? "")).map((name) => ({ name })) };
+    }
+    if (/FROM pg_index/.test(text) && /relkind IN \('i', 'I'\)/.test(text)) {
+      return {
+        rows: arr.filter((n) => ["i", "I"].includes(this.rels.get(n)?.relkind ?? "")).map((name) => ({ name, table_name: this.rels.get(n)!.table })),
+      };
+    }
+    if (/to_regprocedure/.test(text)) {
+      // to_regprocedure('schema.fn(type, ...)'): the function with exactly these input types.
+      return {
+        rows: arr.flatMap((sig) => {
+          const m = /^(\w+\.\w+)\((.*)\)$/.exec(sig);
+          if (!m) return [];
+          const types = m[2].split(",").map((t) => t.trim().toLowerCase()).filter((t) => t !== "").join(",");
+          const fn = this.fns.find((f) => f.name === m[1] && f.args.map((a) => a.type).join(",") === types);
+          return fn ? [{ sig, prokind: fn.prokind, args: fn.args.map((a) => `${a.name} ${a.type}`).join(", ") }] : [];
+        }),
+      };
+    }
+    // The query before final-review finding 3: any function of the name, whatever its arguments.
+    if (/FROM pg_proc/.test(text)) return { rows: arr.filter((n) => this.fns.some((f) => f.name === n)).map((name) => ({ name })) };
     if (/^(BEGIN|ROLLBACK|RESET search_path|SELECT pg_advisory_(un)?lock)/.test(text)) return { rows: [] };
     if (text === "COMMIT") {
-      if (this.pendingFile) for (const o of expectedSchemaObjects([this.pendingFile])) this.present.add(`${o.kind}:${o.name}`);
+      if (this.pendingFile) this.create(this.pendingFile.sql);
       this.pendingFile = null;
       return { rows: [] };
     }
@@ -171,6 +224,19 @@ describe("initPostgres", () => {
     expect(pg.queries.some((q) => q === "BEGIN")).toBe(false);
   });
 
+  it("--check issues nothing but SELECTs, on an empty and on a complete database (read-only)", async () => {
+    for (const applied of [false, true]) {
+      const pg = new FakePg(files);
+      if (applied) await initPostgres(pg, files, "apply");
+      const from = pg.queries.length;
+      await initPostgres(pg, files, "check");
+      const issued = pg.queries.slice(from);
+      expect(issued.length).toBeGreaterThan(0);
+      for (const q of issued) expect(q, q).toMatch(/^\s*SELECT\s/);
+      expect(issued.some((q) => /\b(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|GRANT|BEGIN|COMMIT|pg_advisory)/i.test(q))).toBe(false);
+    }
+  });
+
   it("a failing file is rolled back, named in the error, and the lock is released", async () => {
     const pg = new FakePg(files);
     pg.failOn = "004_audit_memory_health.sql";
@@ -178,6 +244,127 @@ describe("initPostgres", () => {
     const i = pg.queries.indexOf(files.find((f) => f.name === "004_audit_memory_health.sql")!.sql);
     expect(pg.queries[i + 1]).toBe("ROLLBACK");
     expect(pg.queries[pg.queries.length - 1]).toMatch(/^SELECT pg_advisory_unlock/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Final-review finding 3: --check verifies each object's kind, an index's table and a
+// function's argument signature, not just that something of that name exists.
+// ---------------------------------------------------------------------------
+describe("--check: kind, table and signature, not the name alone", () => {
+  const files = readSchemaFiles();
+  const INDEX = "memory.memories_cold_content_trgm_gin";
+  const TABLE = "audit.recall_trace";
+  const FN = "audit.prune_recall_traces";
+  async function complete(): Promise<FakePg> {
+    const pg = new FakePg(files);
+    expect((await initPostgres(pg, files, "apply")).ok).toBe(true);
+    return pg;
+  }
+  async function check(pg: FakePg) {
+    const from = pg.queries.length;
+    const r = await initPostgres(pg, files, "check");
+    expect(pg.queries.slice(from).every((q) => /^\s*SELECT\s/.test(q))).toBe(true); // still read-only
+    return r;
+  }
+
+  it("the plan knows an index's table and a function's input arguments", () => {
+    const objs = expectedSchemaObjects(files);
+    expect(objs.find((o) => o.kind === "index" && o.name === INDEX)?.table).toBe("memory.memories_cold");
+    expect(objs.find((o) => o.kind === "function" && o.name === FN)?.args).toEqual([{ name: "retain_days", type: "integer" }]);
+  });
+
+  it("control: a complete database passes", async () => {
+    const r = await check(await complete());
+    expect(r).toEqual({ ok: true, created: [], missing: [] });
+  });
+
+  it("an ordinary TABLE carrying an expected index's qualified name: the index is missing", async () => {
+    const pg = await complete();
+    pg.rels.set(INDEX, { relkind: "r" });
+    const r = await check(pg);
+    expect(r.ok).toBe(false);
+    expect(r.missing).toEqual([`index ${INDEX}`]);
+  });
+
+  it("a view or a sequence carrying an expected table's name: the table is missing", async () => {
+    for (const relkind of ["v", "S", "i"]) {
+      const pg = await complete();
+      pg.rels.set(TABLE, { relkind, table: relkind === "i" ? "audit.other" : undefined });
+      const r = await check(pg);
+      expect(r.missing, relkind).toEqual([`table ${TABLE}`]);
+    }
+  });
+
+  it("a partitioned table counts as a table", async () => {
+    const pg = await complete();
+    pg.rels.set(TABLE, { relkind: "p" });
+    expect((await check(pg)).ok).toBe(true);
+  });
+
+  it("an index that is absent: missing", async () => {
+    const pg = await complete();
+    pg.rels.delete(INDEX);
+    expect((await check(pg)).missing).toEqual([`index ${INDEX}`]);
+  });
+
+  it("an index of that name on another table: missing", async () => {
+    const pg = await complete();
+    pg.rels.set(INDEX, { relkind: "i", table: "memory.something_else" });
+    expect((await check(pg)).missing).toEqual([`index ${INDEX}`]);
+  });
+
+  it("the function with another argument type: missing, named with the signature expected", async () => {
+    const pg = await complete();
+    pg.fns = pg.fns.map((f) => (f.name === FN ? { ...f, args: [{ name: "retain_days", type: "text" }] } : f));
+    expect((await check(pg)).missing).toEqual([`function ${FN}(retain_days integer)`]);
+  });
+
+  it("the function with no arguments, or an extra one: missing", async () => {
+    for (const args of [[], [{ name: "retain_days", type: "integer" }, { name: "dry_run", type: "boolean" }]]) {
+      const pg = await complete();
+      pg.fns = pg.fns.map((f) => (f.name === FN ? { ...f, args } : f));
+      expect((await check(pg)).missing).toEqual([`function ${FN}(retain_days integer)`]);
+    }
+  });
+
+  it("the right types under another argument name: missing (a call by name would fail)", async () => {
+    const pg = await complete();
+    pg.fns = pg.fns.map((f) => (f.name === FN ? { ...f, args: [{ name: "days", type: "integer" }] } : f));
+    expect((await check(pg)).missing).toEqual([`function ${FN}(retain_days integer)`]);
+  });
+
+  it("a PROCEDURE with the signature, not a function: missing", async () => {
+    const pg = await complete();
+    pg.fns = pg.fns.map((f) => (f.name === FN ? { ...f, prokind: "p" } : f));
+    expect((await check(pg)).missing).toEqual([`function ${FN}(retain_days integer)`]);
+  });
+
+  it("apply then reports the missing object as still missing, not ok", async () => {
+    const pg = await complete();
+    pg.rels.set(INDEX, { relkind: "r" }); // IF NOT EXISTS skips a name already taken
+    const r = await initPostgres(pg, files, "apply");
+    expect(r.ok).toBe(false);
+    expect(r.missing).toEqual([`index ${INDEX}`]);
+  });
+});
+
+describe("functionInputArgs: the input arguments of a CREATE FUNCTION argument list", () => {
+  it.each([
+    ["retain_days integer DEFAULT 90", [{ name: "retain_days", type: "integer" }]],
+    ["", []],
+    ["integer", [{ name: "", type: "integer" }]],
+    ["IN a TEXT, OUT b integer, INOUT c double precision", [{ name: "a", type: "text" }, { name: "c", type: "double precision" }]],
+    ["p timestamp with time zone = now(), q numeric(10, 2)", [{ name: "p", type: "timestamp with time zone" }, { name: "q", type: "numeric(10, 2)" }]],
+    ["VARIADIC ids text[]", [{ name: "ids", type: "text[]" }]],
+    ["s text DEFAULT 'a, b'", [{ name: "s", type: "text" }]],
+    ["character varying", [{ name: "", type: "character varying" }]],
+    ["v vector(768)", [{ name: "v", type: "vector(768)" }]],
+  ])("%j", (list, want) => {
+    expect(functionInputArgs(list)).toEqual(want);
+  });
+  it("an argument list it cannot read is an error, not a guess", () => {
+    expect(() => functionInputArgs("a text DEFAULT 'unterminated")).toThrow(StoreInitError);
   });
 });
 

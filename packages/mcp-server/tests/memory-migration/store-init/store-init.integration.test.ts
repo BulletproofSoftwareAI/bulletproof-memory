@@ -112,6 +112,36 @@ describe.skipIf(!enabled)("bulletproof-memory-init, live Postgres", () => {
     expect([a, b]).toEqual([0, 0]);
     expect(await runCli(["postgres", "--check"], env2, io)).toBe(0);
   });
+
+  // Final-review finding 3: an object of the right name but the wrong kind, or a function
+  // with another argument signature, is missing; --check changes nothing.
+  it("--check: a table under an index's name, or the function with another signature, exits 1 and changes nothing", async () => {
+    const env2 = { ...env, CLAUDE_MEMORY_PG_DB: DB2 };
+    const c = new Client({ host, port: Number(port), user: ROLE, password: pass, database: DB2 });
+    await c.connect();
+    try {
+      await c.query("DROP INDEX memory.memories_cold_content_trgm_gin");
+      await c.query("CREATE TABLE memory.memories_cold_content_trgm_gin (x int)");
+      lines.length = 0;
+      expect(await runCli(["postgres", "--check"], env2, io)).toBe(1);
+      expect(lines).toContain("postgres: missing index memory.memories_cold_content_trgm_gin");
+      const kind = await c.query("SELECT relkind::text AS k FROM pg_class WHERE oid = to_regclass('memory.memories_cold_content_trgm_gin')");
+      expect(kind.rows).toEqual([{ k: "r" }]); // --check left the stand-in alone
+      await c.query("DROP TABLE memory.memories_cold_content_trgm_gin");
+      expect(await runCli(["postgres"], env2, io)).toBe(0);
+
+      await c.query("DROP FUNCTION audit.prune_recall_traces(integer)");
+      await c.query("CREATE FUNCTION audit.prune_recall_traces(retain_days text) RETURNS integer LANGUAGE sql AS 'SELECT 0'");
+      lines.length = 0;
+      expect(await runCli(["postgres", "--check"], env2, io)).toBe(1);
+      expect(lines).toContain("postgres: missing function audit.prune_recall_traces(retain_days integer)");
+      await c.query("DROP FUNCTION audit.prune_recall_traces(text)");
+      expect(await runCli(["postgres"], env2, io)).toBe(0);
+      expect(await runCli(["postgres", "--check"], env2, io)).toBe(0);
+    } finally {
+      await c.end();
+    }
+  });
 });
 
 describe.skipIf(!E.BPM_INIT_IT_QDRANT_URL)("bulletproof-memory-init, live Qdrant", () => {
