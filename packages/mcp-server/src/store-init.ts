@@ -17,7 +17,11 @@
 //           the database to exist and the four extensions 000_init.sql names to be
 //           installed already: a superuser prerequisite, see docs/ADMINISTRATOR.md
 //           "Initialising the stores without bash". Every file is idempotent.
-// --check   Changes nothing; exits 0 only when everything the run would create exists.
+// --check   Changes nothing (catalog SELECTs only); exits 0 only when everything the run
+//           would create exists as what it should be: a table is a table (relkind r/p),
+//           an index an index (i/I) on the table its file names, a function a function
+//           (prokind f) with the declared input argument types and names. Qdrant: each
+//           collection's vector size and distance, each payload index's type.
 //
 // Exit status: 0 done (or, with --check, everything present); 1 --check found something
 // missing; 2 usage or configuration error; 3 a store refused, failed or is unreachable.
@@ -276,7 +280,21 @@ export async function initQdrant(q: QdrantTransport, mode: Mode): Promise<StepRe
 // ---------------------------------------------------------------------------
 export interface SchemaFile { name: string; sql: string }
 export type SchemaKind = "extension" | "schema" | "table" | "index" | "function";
-export interface SchemaObject { kind: SchemaKind; name: string; file: string }
+export interface FunctionArg {
+  /** The argument's name, lower-case; "" when unnamed. */
+  name: string;
+  /** The type as written, lower-case, whitespace collapsed (to_regprocedure resolves it). */
+  type: string;
+}
+export interface SchemaObject {
+  kind: SchemaKind;
+  name: string;
+  file: string;
+  /** index: the table it is on, schema-qualified. */
+  table?: string;
+  /** function: its input arguments (IN, INOUT, VARIADIC; OUT ones are not part of the signature). */
+  args?: FunctionArg[];
+}
 
 const SCHEMA_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "db", "init");
 
@@ -297,11 +315,95 @@ const OBJECT_PATTERNS: Array<[SchemaKind, RegExp]> = [
   ["function", new RegExp(`\\bCREATE\\s+OR\\s+REPLACE\\s+FUNCTION\\s+${ID}\\.${ID}\\s*\\(`, "gi")],
 ];
 
+const UNREADABLE_ARGS = "a CREATE FUNCTION argument list --check cannot read";
+
+/**
+ * Walk `s` outside quotes and parentheses: `at(i)` is called at every top-level index and
+ * returns true to stop there. Returns the stop index, or s.length. Throws on an
+ * unterminated quote or unbalanced parentheses.
+ */
+function scanTopLevel(s: string, at: (i: number) => boolean): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        if (s[i + 1] === quote) i++; // '' or "" inside a literal or identifier
+        else quote = null;
+      }
+      continue;
+    }
+    if (depth === 0 && at(i)) return i;
+    if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")" && --depth < 0) throw new StoreInitError(UNREADABLE_ARGS);
+  }
+  if (quote !== null || depth !== 0) throw new StoreInitError(UNREADABLE_ARGS);
+  return s.length;
+}
+
+// A type written in more than one word, which a leading argument name must not be taken from.
+const MULTI_WORD_TYPE =
+  /^(double\s+precision|(character|char|national\s+character)\s+varying(\s*\([^)]*\))?|bit\s+varying(\s*\([^)]*\))?|(timestamp|time)(\s*\(\d+\))?\s+with(out)?\s+time\s+zone|interval\s+\S.*)(\s*\[\s*\d*\s*\])*$/i;
+
+/**
+ * The input arguments of a CREATE FUNCTION argument list (the text between its
+ * parentheses): `[mode] [name] type [DEFAULT expr | = expr]`, OUT arguments dropped, as
+ * PostgreSQL's identity signature does. Throws StoreInitError on a list it cannot read.
+ */
+export function functionInputArgs(list: string): FunctionArg[] {
+  if (list.trim() === "") return [];
+  const parts: string[] = [];
+  let rest = list;
+  for (;;) {
+    const cut = scanTopLevel(rest, (i) => rest[i] === ",");
+    parts.push(rest.slice(0, cut));
+    if (cut === rest.length) break;
+    rest = rest.slice(cut + 1);
+  }
+  const out: FunctionArg[] = [];
+  for (const raw of parts) {
+    const end = scanTopLevel(raw, (i) => raw[i] === "=" || (/^default\b/i.test(raw.slice(i)) && (i === 0 || /\s/.test(raw[i - 1]))));
+    let words = raw.slice(0, end).trim().split(/\s+/).filter((w) => w !== "");
+    if (words.length === 0) throw new StoreInitError(UNREADABLE_ARGS);
+    let mode = "IN";
+    if (words.length > 1 && /^(IN|OUT|INOUT|VARIADIC)$/i.test(words[0])) {
+      mode = words[0].toUpperCase();
+      words = words.slice(1);
+    }
+    const all = words.join(" ");
+    const named = words.length > 1 && !MULTI_WORD_TYPE.test(all);
+    if (mode === "OUT") continue;
+    out.push({ name: named ? words[0].toLowerCase() : "", type: (named ? words.slice(1).join(" ") : all).toLowerCase() });
+  }
+  return out;
+}
+
+/** The text between the parenthesis at `open` and its match. */
+function parenthesised(sql: string, open: number): string {
+  const body = sql.slice(open + 1);
+  // at() sees top-level positions only, so the first ")" it sees closes `open`.
+  const close = scanTopLevel(body, (i) => body[i] === ")");
+  if (close === body.length) throw new StoreInitError(UNREADABLE_ARGS);
+  return body.slice(0, close);
+}
+
+/** `schema.fn(type, ...)`: what to_regprocedure() resolves. */
+const regprocedureText = (o: SchemaObject) => `${o.name}(${(o.args ?? []).map((a) => a.type).join(", ")})`;
+
+/** How a missing object is reported: `table audit.x`, `function audit.f(days integer)`. */
+export function schemaObjectLabel(o: SchemaObject): string {
+  if (o.kind !== "function") return `${o.kind} ${o.name}`;
+  return `function ${o.name}(${(o.args ?? []).map((a) => (a.name ? `${a.name} ${a.type}` : a.type)).join(", ")})`;
+}
+
 /**
  * The objects --check looks for, read from the files themselves so a new migration is
  * checked without editing this list. Every CREATE statement must be one of the shapes
  * above with a schema-qualified name; anything else is refused, so a new kind cannot go
- * unchecked silently (tests/store-init.test.ts counts them).
+ * unchecked silently (tests/store-init.test.ts counts them). An index carries its table
+ * and a function its input arguments: --check verifies both, not the name alone.
  */
 export function expectedSchemaObjects(files: SchemaFile[]): SchemaObject[] {
   const out: SchemaObject[] = [];
@@ -315,8 +417,11 @@ export function expectedSchemaObjects(files: SchemaFile[]): SchemaObject[] {
         const g = m.slice(1).map((s) => s.toLowerCase());
         // index: name, then the table's schema (an index lives in its table's schema)
         const name = kind === "index" ? `${g[1]}.${g[0]}` : kind === "table" || kind === "function" ? `${g[0]}.${g[1]}` : g[0];
-        const key = `${kind}:${name}`;
-        if (!seen.has(key)) { seen.add(key); out.push({ kind, name, file: f.name }); }
+        const obj: SchemaObject = { kind, name, file: f.name };
+        if (kind === "index") obj.table = `${g[1]}.${g[2]}`;
+        if (kind === "function") obj.args = functionInputArgs(parenthesised(sql, m.index! + m[0].length - 1));
+        const key = kind === "function" ? `function:${regprocedureText(obj)}` : `${kind}:${name}`;
+        if (!seen.has(key)) { seen.add(key); out.push(obj); }
       }
     }
     const creates = (sql.match(/\bCREATE\s/gi) ?? []).length;
@@ -334,24 +439,54 @@ export interface PgLike { query(text: string, values?: unknown[]): Promise<{ row
 // Any fixed 64-bit key, the same in every copy: two initialisers never interleave.
 const ADVISORY_LOCK_KEY = "7231994406114370561"; // "bpm-init"
 
+/** True when PostgreSQL's identity arguments (`retain_days integer`) carry the expected names, in order. */
+function identityNamesMatch(identity: unknown, args: FunctionArg[]): boolean {
+  if (typeof identity !== "string") return false;
+  const pieces = identity.trim() === "" ? [] : identity.split(", ").map((p) => p.replace(/^(INOUT|VARIADIC|IN)\s+/i, ""));
+  if (pieces.length !== args.length) return false;
+  return args.every((a, i) => a.name === "" || pieces[i].toLowerCase().startsWith(`${a.name} `));
+}
+
+// Read-only: every query here is a SELECT on the catalogs (tests/store-init.test.ts).
 async function missingObjects(client: PgLike, objs: SchemaObject[]): Promise<string[]> {
-  const of = (k: SchemaKind) => objs.filter((o) => o.kind === k).map((o) => o.name);
+  const of = (k: SchemaKind) => objs.filter((o) => o.kind === k);
+  const names = (k: SchemaKind) => of(k).map((o) => o.name);
   const present = new Set<string>();
-  const ext = await client.query("SELECT extname FROM pg_extension WHERE extname = ANY($1::text[])", [of("extension")]);
+  const ext = await client.query("SELECT extname FROM pg_extension WHERE extname = ANY($1::text[])", [names("extension")]);
   for (const r of ext.rows) present.add(`extension:${r.extname}`);
-  const sch = await client.query("SELECT nspname FROM pg_namespace WHERE nspname = ANY($1::text[])", [of("schema")]);
+  const sch = await client.query("SELECT nspname FROM pg_namespace WHERE nspname = ANY($1::text[])", [names("schema")]);
   for (const r of sch.rows) present.add(`schema:${r.nspname}`);
-  const rel = await client.query(
-    "SELECT n AS name FROM unnest($1::text[]) AS n WHERE to_regclass(n) IS NOT NULL",
-    [[...of("table"), ...of("index")]],
+  // A table is an ordinary or partitioned table: a view, sequence or index of that name is not.
+  const tab = await client.query(
+    "SELECT n.nspname || '.' || c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      "WHERE c.relkind IN ('r', 'p') AND n.nspname || '.' || c.relname = ANY($1::text[])",
+    [names("table")],
   );
-  for (const r of rel.rows) { present.add(`table:${r.name}`); present.add(`index:${r.name}`); }
+  for (const r of tab.rows) present.add(`table:${r.name}`);
+  // An index is an index (or partitioned index), on the table its CREATE INDEX names.
+  const idx = await client.query(
+    "SELECT n.nspname || '.' || ic.relname AS name, tn.nspname || '.' || tc.relname AS table_name FROM pg_index x " +
+      "JOIN pg_class ic ON ic.oid = x.indexrelid JOIN pg_namespace n ON n.oid = ic.relnamespace " +
+      "JOIN pg_class tc ON tc.oid = x.indrelid JOIN pg_namespace tn ON tn.oid = tc.relnamespace " +
+      "WHERE ic.relkind IN ('i', 'I') AND n.nspname || '.' || ic.relname = ANY($1::text[])",
+    [names("index")],
+  );
+  const onTable = new Map(of("index").map((o) => [o.name, o.table]));
+  for (const r of idx.rows) if (onTable.get(r.name) === r.table_name) present.add(`index:${r.name}`);
+  // A function is a plain function (prokind 'f') with exactly the input argument types
+  // (to_regprocedure resolves the signature) and the argument names the file declares.
+  const fns = of("function");
   const fn = await client.query(
-    "SELECT n.nspname || '.' || p.proname AS name FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname || '.' || p.proname = ANY($1::text[])",
-    [of("function")],
+    "SELECT e.sig AS sig, p.prokind AS prokind, pg_get_function_identity_arguments(p.oid) AS args " +
+      "FROM pg_proc p JOIN unnest($1::text[]) AS e(sig) ON p.oid = to_regprocedure(e.sig)",
+    [fns.map(regprocedureText)],
   );
-  for (const r of fn.rows) present.add(`function:${r.name}`);
-  return objs.filter((o) => !present.has(`${o.kind}:${o.name}`)).map((o) => `${o.kind} ${o.name}`);
+  for (const r of fn.rows) {
+    const o = fns.find((f) => regprocedureText(f) === r.sig);
+    if (o && r.prokind === "f" && identityNamesMatch(r.args, o.args ?? [])) present.add(`function:${r.sig}`);
+  }
+  const key = (o: SchemaObject) => (o.kind === "function" ? `function:${regprocedureText(o)}` : `${o.kind}:${o.name}`);
+  return objs.filter((o) => !present.has(key(o))).map(schemaObjectLabel);
 }
 
 export async function initPostgres(client: PgLike, files: SchemaFile[], mode: Mode): Promise<StepReport> {

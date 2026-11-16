@@ -148,14 +148,12 @@ class FakePg implements PgLike {
     if (/rolsuper/.test(text)) return { rows: [{ rolsuper: this.superuser }] };
     if (/FROM pg_extension/.test(text)) return { rows: arr.filter((n) => this.present.has(`extension:${n}`)).map((extname) => ({ extname })) };
     if (/FROM pg_namespace WHERE/.test(text)) return { rows: arr.filter((n) => this.present.has(`schema:${n}`)).map((nspname) => ({ nspname })) };
-    // The query before final-review finding 3: any relation of the name, whatever its kind.
-    if (/to_regclass/.test(text)) return { rows: arr.filter((n) => this.rels.has(n)).map((name) => ({ name })) };
     if (/FROM pg_class c JOIN pg_namespace n/.test(text) && /relkind IN \('r', 'p'\)/.test(text)) {
       return { rows: arr.filter((n) => ["r", "p"].includes(this.rels.get(n)?.relkind ?? "")).map((name) => ({ name })) };
     }
     if (/FROM pg_index/.test(text) && /relkind IN \('i', 'I'\)/.test(text)) {
       return {
-        rows: arr.filter((n) => ["i", "I"].includes(this.rels.get(n)?.relkind ?? "")).map((name) => ({ name, table_name: this.rels.get(n)!.table })),
+        rows: arr.filter((n) => ["i", "I"].includes(this.rels.get(n)?.relkind ?? "")).map((name) => ({ name, table_name: this.rels.get(name)!.table })),
       };
     }
     if (/to_regprocedure/.test(text)) {
@@ -170,8 +168,6 @@ class FakePg implements PgLike {
         }),
       };
     }
-    // The query before final-review finding 3: any function of the name, whatever its arguments.
-    if (/FROM pg_proc/.test(text)) return { rows: arr.filter((n) => this.fns.some((f) => f.name === n)).map((name) => ({ name })) };
     if (/^(BEGIN|ROLLBACK|RESET search_path|SELECT pg_advisory_(un)?lock)/.test(text)) return { rows: [] };
     if (text === "COMMIT") {
       if (this.pendingFile) this.create(this.pendingFile.sql);
