@@ -28,6 +28,12 @@ nothing changes except the bin fix below. The details are in the Administrator G
   - Qdrant errors read `Qdrant error: <status> (<METHOD> <path template>)`, without the
     response body. This covers `qdrantRequest`, the stigmergy tools, `getPoint` and the
     erasure paths. Rekor errors read `Rekor responded <status>`.
+  - A SUCCESSFUL answer that is not JSON, or not the shape of its operation (a point id
+    that is not a UUID or an unsigned integer, a count that is not a number, ...), reads
+    `Qdrant error: <status> malformed answer (<METHOD> <path template>)`; it used to be a
+    `SyntaxError` quoting the body, or the value itself passed on as if it were an answer.
+    Rekor: `Rekor answer unusable (malformed answer)`. An Ollama embedding that is not a
+    list of numbers stores nothing (`Failed to generate embedding`).
   - PostgreSQL errors read `postgres query failed (SQLSTATE <code>)` or `(<errno>)`, without
     the driver's message. This covers the COLD tier, the mirror (stderr and
     `mirrorStats.lastError`), recall traces (the feedback error and the strip error) and
@@ -37,11 +43,21 @@ nothing changes except the bin fix below. The details are in the Administrator G
     the message).
 - **A2A gateway:**
   - The body of an error answer is discarded, so a failed invoke reports the status and
-    "no detail supplied by the gateway" rather than the gateway's `detail`.
+    "the gateway's own detail is not relayed" rather than the gateway's `detail`.
   - A transport failure reads `transport failure (<ECONNREFUSED|timeout|...>)`.
+  - A 2xx body that is not JSON is dropped (`bodyText` is always null). A failed job's
+    error text is not relayed (its length is); a `job_id` that is not a uuid4 is neither
+    quoted nor recorded (`job_id: null`); a job status outside `pending | running |
+    completed | failed` is recorded as `other`. The completed job's output is relayed as
+    before: it is the answer.
 - **Dashboard:** `/api/decisions` and the other Qdrant-backed routes answer `Qdrant error:
-  Qdrant answered an error`, not Qdrant's text. The Postgres, Ollama and audit log lines
-  carry a code only.
+  Qdrant answered an error`, not Qdrant's text, for a 2xx answer that is not JSON or not
+  the shape of its operation too. The Postgres, Ollama and audit log lines carry a code
+  only. An exception that escapes a route is answered 500 `{"error": "Internal error"}`
+  and logged as `Unhandled error in <METHOD> <route>: <class>`, never with its traceback.
+- **Bash initialisers** (`init/init-qdrant.sh`, `init-collections-v3.sh`,
+  `init-session-transcripts.sh`, `init-evo-indexes.sh`) print `HTTP <code>` per request
+  instead of Qdrant's answers.
 - **Redirects:** requests that carry the Qdrant key or the gateway key now refuse a redirect
   (`redirect: "error"`). They used to follow one. The dashboard's `httpx` calls set
   `follow_redirects=False` explicitly; that was already httpx's default.
@@ -98,7 +114,10 @@ nothing changes except the bin fix below. The details are in the Administrator G
   defaults loopback plus `qdrant` or `postgres`), checked before any secret file is read.
   The rule and its cases are shared by the server and the dashboard.
 - **No backend text anywhere** (`src/backend-error.ts`, `app/backend_errors.py`): see
-  "Changes to existing behaviour" above.
+  "Changes to existing behaviour" above. Successful answers too: every 2xx body is read,
+  parsed and shape-checked behind one boundary (`readJsonAnswer`, `qdrantAnswerOk`;
+  `qdrant_answer_ok` in the dashboard). The sites, per backend, are listed in the
+  Administrator Guide, "Where backend text could appear".
 - **The initialiser's `--check` verifies each object's kind.** A table must have relkind
   `r`/`p`, an index `i`/`I` on its declared table, and the function `prokind` `f` with the
   declared input types and argument names. A stand-in of the right name no longer

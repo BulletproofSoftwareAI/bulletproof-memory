@@ -254,6 +254,45 @@ transport, an HTTP status, a SQLSTATE, an errno code, `timeout` or `error`
 `Qdrant error: <status> `. An error answer's body is discarded unread. Driver messages are
 dropped where the driver hands them over (every pg pool and client).
 
+A successful answer is text from the remote too: a body that is not JSON (a parse error
+quotes it), or JSON whose id, score, count or status is not one. Every 2xx body is read,
+parsed and shape-checked behind one boundary (`readJsonAnswer`; for Qdrant
+`readQdrantAnswer` and `qdrantAnswerOk`; in the dashboard `_qdrant_answer` and
+`qdrant_answer_ok`). A failure is the class `malformed answer`, e.g. `Qdrant error: 200
+malformed answer (POST /collections/:x/points/search)`. A point's payload, a completed
+A2A job's output and collection names are stored data: they are returned as data.
+
+**Where backend text could appear** (paths under `packages/mcp-server/src/` and
+`packages/dashboard/app/`; "cred": the remote receives a credential):
+
+| Site | Backend | Could carry text | Now |
+|---|---|---|---|
+| `index.ts:1040` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
+| `index.ts:344` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
+| `stigmergy-tools.ts:24` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
+| `advanced-memory.ts:2456` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
+| `advanced-memory.ts:3648, 3726, 4084, 3122, 3133` | A2A gateway, cred | `detail`; a bad `job_id` (quoted and recorded); job status; job error text | fixed phrases, lengths only, status `other` (changed) |
+| `guardrail-proofs.ts:522` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
+| `index.ts:989` generateEmbedding, `stigmergy-tools.ts:36` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
+| `index.ts:1255` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
+| `index.ts:2606, 3159` rerank | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
+| `constitutional-monitor.ts:514`, `dx-tooling.ts:2039`, `polarity.ts:309, 672` | Ollama, no cred | parse error | caught silently or to a fixed outcome; unchanged |
+| `postgres-cold.ts:48`, `postgres-mirror.ts:73`, `recall-trace.ts:60` | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
+| `store-init.ts:185, 617` | Qdrant and PostgreSQL, cred | bodies, driver messages | status, SQLSTATE or errno only; unchanged |
+| `polarity-backfill-cli.ts:370`, `polarity-tunnel.ts:346` | Qdrant, cred | parse error | `null` on failure, shapes checked by the callers; unchanged |
+| `lib/mgconsole-parser.ts:68, 150` | Memgraph, no cred (docker exec) | stdout of a failed query | fixed phrase (150 changed) |
+| `main.py:307` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
+| `main.py:376` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
+| `main.py:547` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
+| `routes_extended.py:249` | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
+| `discovery.py:39, 83` | Qdrant, PostgreSQL | shapes | through `_qdrant_answer` and the barrier |
+| `init/init-qdrant.sh`, `init-collections-v3.sh`, `init-session-transcripts.sh`, `init-evo-indexes.sh` | Qdrant, cred | bodies printed (`jq .`, raw, `head -c 200`) | `HTTP <code>`; numbers or names only (changed) |
+| `integrations/claude-code/hooks/*.sh`, `init/backup-qdrant.sh` | Qdrant, cred | parse errors | `2>/dev/null`; output is stored data; unchanged |
+
+Tests: `tests/backend-answer-leak.test.ts`, `tests/init-scripts-backend-text.test.ts`,
+`tests/test_backend_answer_leak.py` (one case per backend kind, a non-JSON 2xx body and a
+well-formed body of the wrong shape, both carrying the credential).
+
 **Placeholder refusal.** Two checks run before anything reads a setting:
 
 - A value from a `*_FILE` is refused when it is empty or whitespace-only. A credential is
