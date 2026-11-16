@@ -294,17 +294,20 @@ describe("failure table — invoke (rows 9-18)", () => {
       respond: invokeResponder(httpResult(401, { detail: "Missing X-API-Key header" })),
     });
     expectFailure(result, "A2A_AUTH_REJECTED");
-    expect(result.error).toContain("Missing X-API-Key header");
+    expect(result.error).toContain("(401)");
+    // The gateway's own detail is never relayed (src/backend-error.ts).
+    expect(result.error).not.toContain("Missing X-API-Key header");
   });
 
-  it("row 12 — A2A_TRUST_DENIED on 403, passing the detail through to disambiguate", async () => {
+  it("row 12 — A2A_TRUST_DENIED on 403; the gateway's detail is not relayed", async () => {
     const { result } = await run({
       respond: invokeResponder(
         httpResult(403, { detail: "requires elevated trust; the presented key is not authorised" })
       ),
     });
     expectFailure(result, "A2A_TRUST_DENIED");
-    expect(result.error).toContain("requires elevated trust");
+    expect(result.error).toContain("(403)");
+    expect(result.error).not.toContain("requires elevated trust");
   });
 
   it("row 13 — A2A_AGENT_NOT_IN_REGISTRY on an invoke-side 404", async () => {
@@ -356,12 +359,13 @@ describe("failure table — invoke (rows 9-18)", () => {
     });
 
     expectFailure(result, "A2A_MALFORMED_INVOKE_RESPONSE");
-    expect(result.error).toContain("x/../admin");
+    // The offending value is the gateway's own text: neither quoted nor recorded.
+    expect(result.error).not.toContain("x/../admin");
+    expect(result.error).toContain("10 characters, not quoted");
     // Exactly one gateway call: the invoke. No poll was ever issued.
     expect(h.gatewayCalls.length).toBe(1);
     expect(h.gatewayCalls.every((call) => call.method === "POST")).toBe(true);
-    // The offending value is kept as evidence about the gateway.
-    expect(terminalRecord(h).job_id).toBe("x/../admin");
+    expect(terminalRecord(h).job_id).toBeNull();
   });
 
   it("every invoke failure still leaves exactly one terminal record", async () => {
@@ -412,14 +416,15 @@ describe("failure table — poll (rows 19-23)", () => {
     expectFailure(result, "A2A_MALFORMED_JOB_RESPONSE");
   });
 
-  it("row 23 — A2A_AGENT_FAILED passes the gateway's error through verbatim", async () => {
+  it("row 23 — A2A_AGENT_FAILED; the gateway's error text is not relayed", async () => {
     const { result } = await run({
       respond: pollResponder(
         httpResult(200, { status: "failed", error: "exit 1: claude: unknown option '--nope'" })
       ),
     });
     expectFailure(result, "A2A_AGENT_FAILED");
-    expect(result.error).toContain("exit 1: claude: unknown option '--nope'");
+    expect(result.error).not.toContain("unknown option");
+    expect(result.error).toContain("its error text (39 characters) is not relayed");
   });
 });
 

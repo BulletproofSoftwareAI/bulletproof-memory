@@ -255,7 +255,8 @@ describe("pollTask — terminal gateway outcomes", () => {
 
     expect(result.status).toBe("failed");
     expect(result.error).toContain("A2A_AGENT_FAILED");
-    expect(result.error).toContain("the agent exploded");
+    // The gateway's error text is not relayed (src/backend-error.ts).
+    expect(result.error).not.toContain("the agent exploded");
     expect(result.result).toBeNull();
     expect(h.storedPoints[h.storedPoints.length - 1].payload).toMatchObject({
       status: "failed",

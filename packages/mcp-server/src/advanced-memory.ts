@@ -33,7 +33,11 @@ export interface GatewayHttpResult {
   ok: boolean;
   /** Parsed JSON body, or null when there was no body or it was not JSON. */
   body: unknown | null;
-  /** Raw response text, set only when the body was present but not JSON. */
+  /**
+   * Always null from createGatewayRequest: the gateway's own text (an error body, or a
+   * 2xx body that is not JSON) is never kept (src/backend-error.ts). Kept in the type
+   * for the transports tests inject.
+   */
   bodyText: string | null;
   /** Non-null if and only if `status === 0`. */
   transportError: string | null;
@@ -2154,6 +2158,9 @@ export const A2A_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}:[a-z0-9][a-z0-9-]{0,63
 export const A2A_JOB_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The job statuses the gateway reports. Any other string is recorded as "other". */
+const A2A_JOB_STATUSES = new Set(["pending", "running", "completed", "failed"]);
+
 /** The gateway caps `prompt` and `context` at 100000 chars; longer is a 422. */
 export const A2A_FIELD_MAX = 100_000;
 /** Clamp target, leaving headroom below A2A_FIELD_MAX. */
@@ -2490,14 +2497,16 @@ export function createGatewayRequest(config: {
         await response.body?.cancel().catch(() => {});
         return { status: response.status, ok: false, body: null, bodyText: null, transportError: null };
       }
+      // A 2xx body that is not JSON is the gateway's own text too: it is dropped, never
+      // kept (`body: null`, `bodyText: null`), so no caller can relay it. Callers already
+      // treat a null body as "no usable answer".
       const text = await response.text();
       let parsed: unknown | null = null;
-      let bodyText: string | null = null;
       if (text.length > 0) {
         try {
           parsed = JSON.parse(text);
         } catch {
-          bodyText = text;
+          parsed = null;
         }
       }
 
@@ -2505,7 +2514,7 @@ export function createGatewayRequest(config: {
         status: response.status,
         ok: response.ok,
         body: parsed,
-        bodyText,
+        bodyText: null,
         transportError: null,
       };
     } catch (err) {
@@ -3108,7 +3117,9 @@ export class A2AProtocolBridge {
 
       sawSuccessfulPoll = true;
       finalPollObserved = true;
-      lastObservedStatus = job.status;
+      // A status outside the gateway's vocabulary is the gateway's own text: it is kept
+      // as "other" (still polled, never "accepted", never quoted).
+      lastObservedStatus = A2A_JOB_STATUSES.has(job.status) ? job.status : "other";
 
       if (job.status === "completed") {
         // An empty stdout is a real, truthful, empty answer — not a failure.
@@ -3116,8 +3127,10 @@ export class A2AProtocolBridge {
       }
 
       if (job.status === "failed") {
+        // The job's error text comes from the gateway, which received the key: it is not
+        // relayed (src/backend-error.ts). Its presence and length are.
         const agentError = typeof job.error === "string" && job.error !== ""
-          ? job.error
+          ? `the gateway reported the job failed; its error text (${job.error.length} characters) is not relayed`
           : "the gateway reported a failed job with no error text";
         return done({ kind: "agent_failed", agentError });
       }
@@ -3629,12 +3642,10 @@ export class A2AProtocolBridge {
     );
     record.invoke_http_status = invokeRes.status;
 
-    const invokeDetail = (): string => {
-      const body = invokeRes.body as { detail?: unknown } | null;
-      if (typeof body?.detail === "string") return body.detail;
-      if (invokeRes.bodyText) return invokeRes.bodyText.slice(0, 500);
-      return "no detail supplied by the gateway";
-    };
+    // The gateway's own words (a `detail`, a body) are never relayed: a gateway that
+    // received the key can put it there (src/backend-error.ts). The status says which
+    // refusal it was; the gateway's log has the rest.
+    const invokeDetail = (): string => "the gateway's own detail is not relayed";
 
     if (invokeRes.status === 0) {
       const transport = invokeRes.transportError ?? "unknown transport failure";
@@ -3705,19 +3716,18 @@ export class A2AProtocolBridge {
         `the gateway accepted the invoke with ${invokeRes.status} but returned no usable job_id`
       );
     }
-    record.job_id = jobId;
-
     // The job id is interpolated into the poll path, so it is validated exactly
-    // as the registry slug is at row 4. Recorded first: a malformed id is
-    // evidence about the gateway and is worth keeping.
+    // as the registry slug is at row 4. A malformed id is the gateway's own text:
+    // it is neither recorded nor quoted (src/backend-error.ts), only its length.
     if (!A2A_JOB_ID_PATTERN.test(jobId)) {
       return fail(
         "A2A_MALFORMED_INVOKE_RESPONSE",
-        `the gateway accepted the invoke with ${invokeRes.status} but returned job_id ` +
-        `${JSON.stringify(jobId)}, which is not the uuid4 the gateway issues ` +
+        `the gateway accepted the invoke with ${invokeRes.status} but returned a job_id ` +
+        `(${jobId.length} characters, not quoted) that is not the uuid4 the gateway issues ` +
         `(${A2A_JOB_ID_PATTERN.source}); refusing to interpolate it into a request path`
       );
     }
+    record.job_id = jobId;
     const pollPath = `/api/v1/jobs/${jobId}`;
 
     // =====================================================================
@@ -4071,7 +4081,7 @@ export class A2AProtocolBridge {
     if (!A2A_JOB_ID_PATTERN.test(recordedJobId)) {
       return failTerminal(
         "A2A_MALFORMED_INVOKE_RESPONSE",
-        `the stored job_id ${JSON.stringify(recordedJobId)} for task ${taskId} is not the uuid4 ` +
+        `the stored job_id (${recordedJobId.length} characters, not quoted) for task ${taskId} is not the uuid4 ` +
         `the gateway issues (${A2A_JOB_ID_PATTERN.source}); refusing to interpolate it into a ` +
         `request path`
       );

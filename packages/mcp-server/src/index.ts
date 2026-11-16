@@ -274,7 +274,7 @@ import {
 import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
-import { BackendError, httpError, pathTemplate, safeBackendError } from "./backend-error.js";
+import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
 // A tool error: our own validation messages pass; a remote's (BackendError) is already
 // fixed-vocabulary; anything else from a remote library is reduced to its class.
 function safeToolError(err: unknown): string {
@@ -350,9 +350,14 @@ export async function getCachedCollectionCount(collection: string): Promise<numb
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (QDRANT_API_KEY) headers["api-key"] = QDRANT_API_KEY;
-    const res = await fetch(`${QDRANT_URL}/collections/${encodeURIComponent(collection)}`, { headers, redirect: "error" });
-    if (!res.ok) return null;
-    const data: any = await res.json();
+    const path = `/collections/${encodeURIComponent(collection)}`;
+    const res = await fetch(`${QDRANT_URL}${path}`, { headers, redirect: "error" });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    // Through the boundary (src/backend-error.ts): a count is a count, or nothing.
+    const data = await readQdrantAnswer<{ result?: { points_count?: number | null; vectors_count?: number | null } }>("GET", path, res);
     const count = data?.result?.points_count ?? data?.result?.vectors_count ?? 0;
     collectionSizeCache.set(collection, { count, refreshed_at: now });
     return count;
@@ -988,8 +993,9 @@ async function generateEmbedding(text: string): Promise<number[] | null> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: EMBED_MODEL, prompt: text }),
     });
-    if (!response.ok) throw new Error(`Ollama error: ${response.status}`);
-    const data = await response.json();
+    if (!response.ok) throw await httpError("Ollama", "embeddings", response);
+    // Through the boundary: an embedding is an array of finite numbers, or a failure.
+    const data = await readJsonAnswer<{ embedding: number[] }>("Ollama", "embeddings", response, isEmbeddingAnswer);
     return data.embedding;
   } catch (error) {
     console.error(`Embedding error: ${safeBackendError(error, "Ollama", "embeddings")}`);
@@ -1051,7 +1057,16 @@ async function qdrantRequest(
     const op = `${method} ${pathTemplate(path)}`;
     throw await httpError("Qdrant", op, response, `Qdrant error: ${response.status} (${op})`);
   }
-  return response.json();
+  // A 2xx body is read, parsed and shape-checked behind the one boundary: a body that is
+  // not JSON, or not the shape of this operation's answer, is a BackendError whose text
+  // is the fixed vocabulary ("Qdrant error: 200 malformed answer (<op>)"), never the body.
+  return readQdrantAnswer(method, path, response);
+}
+
+/** An Ollama /api/embeddings answer: `embedding` is a non-empty array of finite numbers. */
+export function isEmbeddingAnswer(v: unknown): boolean {
+  const e = (v as { embedding?: unknown } | null)?.embedding;
+  return Array.isArray(e) && e.length > 0 && e.every((n) => typeof n === "number" && Number.isFinite(n));
 }
 
 // REQ-A2AJ-015/017: the A2A gateway transport, wired into AdvancedMemoryDeps.
@@ -1258,9 +1273,12 @@ async function ollamaGenerate(prompt: string): Promise<string | null> {
         options: { temperature: 0, num_predict: 10, num_ctx: POLARITY_NUM_CTX },
       }),
     });
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data.response?.trim() || null;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const data = await readJsonAnswer<{ response?: unknown }>("Ollama", "generate", response);
+    return typeof data?.response === "string" ? data.response.trim() || null : null;
   } catch {
     return null;
   }

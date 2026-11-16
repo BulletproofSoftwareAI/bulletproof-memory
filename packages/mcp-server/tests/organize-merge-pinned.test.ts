@@ -69,10 +69,14 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<{ 
   }
 }
 
-const pinned = (id: string, content: string): Point =>
-  ({ id, score: 0.95, payload: { content, created_at: OLD, pinned: true, pinned_at: OLD } });
-const plain = (id: string, content: string, extra: Record<string, unknown> = {}): Point =>
-  ({ id, score: 0.95, payload: { content, created_at: OLD, ...extra } });
+// Qdrant point ids are UUIDs (or unsigned integers), and the server refuses an answer
+// carrying anything else (src/backend-error.ts): each fixture name stands for one UUID.
+const NAMES = ["plain-a", "pinned-b", "unpinned-c", "pinned-a", "pinned-c"];
+const ID = (name: string): string => `00000000-0000-4000-8000-${String(NAMES.indexOf(name) + 1).padStart(12, "0")}`;
+const pinned = (name: string, content: string): Point =>
+  ({ id: ID(name), score: 0.95, payload: { content, created_at: OLD, pinned: true, pinned_at: OLD } });
+const plain = (name: string, content: string, extra: Record<string, unknown> = {}): Point =>
+  ({ id: ID(name), score: 0.95, payload: { content, created_at: OLD, ...extra } });
 
 const merge = (min_cluster_size: number) =>
   callTool("memory_organize", { operation: "cluster", action: "merge", query: "q", min_cluster_size });
@@ -106,10 +110,10 @@ describe("memory_organize merge leaves pinned memories alone", () => {
     ];
     const res = await merge(3);
     expect(res.isError, res.text).toBeFalsy();
-    expect(deletedIds()).toEqual(["plain-a", "unpinned-c"]);
+    expect(deletedIds()).toEqual(["plain-a", "unpinned-c"].map(ID));
     const stored = storedPoints();
     expect(stored).toHaveLength(1);
-    expect(stored[0].payload.source_ids).toEqual(["plain-a", "unpinned-c"]);
+    expect(stored[0].payload.source_ids).toEqual(["plain-a", "unpinned-c"].map(ID));
     expect(stored[0].payload.content).toBe("alpha\n\n---\n\ngamma");
     const out = JSON.parse(res.text);
     expect(out.memories_merged).toBe(2);

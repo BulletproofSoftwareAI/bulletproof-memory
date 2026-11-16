@@ -148,7 +148,8 @@ export type ParseResult =
  */
 export function parseTable(stdout: string): ParseResult {
   if (/Client received query exception|Failed query/i.test(stdout)) {
-    return { ok: false, error: stdout.slice(0, 400) };
+    // Memgraph's own text is never passed on (src/backend-error.ts), as in runMgconsole.
+    return { ok: false, error: "Memgraph query failed (query exception)" };
   }
 
   const lines = stdout.split("\n");

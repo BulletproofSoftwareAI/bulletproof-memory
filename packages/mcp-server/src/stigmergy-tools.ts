@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { configValue } from './secret-env.js';
-import { httpError, pathTemplate } from './backend-error.js';
+import { httpError, pathTemplate, readJsonAnswer, readQdrantAnswer } from './backend-error.js';
 
 const QDRANT_URL = process.env.QDRANT_URL || 'http://localhost:6333';
 const COLLECTION = 'pheromone_trails';
@@ -19,7 +19,9 @@ async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record
     const op = `${opts.method ?? 'GET'} ${pathTemplate(path)}`;
     throw await httpError('Qdrant', op, resp, `Qdrant error: ${resp.status} (${op})`);
   }
-  return resp.json() as Promise<Record<string, unknown>>;
+  // A 2xx body goes through the same boundary as the server's: not JSON, or not the
+  // shape of this operation's answer, is "Qdrant error: 200 malformed answer (<op>)".
+  return readQdrantAnswer<Record<string, unknown>>(opts.method ?? 'GET', path, resp);
 }
 
 async function embed(text: string): Promise<number[]> {
@@ -30,8 +32,11 @@ async function embed(text: string): Promise<number[]> {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, prompt: text }),
   });
-  if (!resp.ok) throw new Error(`Ollama embed ${resp.status}`);
-  const data = await resp.json() as { embedding: number[] };
+  if (!resp.ok) throw await httpError('Ollama', 'embeddings', resp, `Ollama embed ${resp.status}`);
+  const data = await readJsonAnswer<{ embedding: number[] }>('Ollama', 'embeddings', resp, (v) => {
+    const e = (v as { embedding?: unknown } | null)?.embedding;
+    return Array.isArray(e) && e.length > 0 && e.every((n) => typeof n === 'number' && Number.isFinite(n));
+  });
   return data.embedding;
 }
 

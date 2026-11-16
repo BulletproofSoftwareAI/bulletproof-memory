@@ -13,7 +13,17 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { UnsafePathError, mkdirsNoFollow, openNoFollow, openNoFollowChecked, type OpenedNoFollow } from "./no-follow-path.js";
-import { httpError } from "./backend-error.js";
+import { httpError, readJsonAnswer } from "./backend-error.js";
+
+/** Rekor's answer to POST /api/v1/log/entries: { <hex uuid>: { logIndex: <integer>, ... } }. */
+export function isRekorEntryAnswer(v: unknown): boolean {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length === 0) return false;
+  const [uuid, entry] = entries[0];
+  const logIndex = (entry as { logIndex?: unknown } | null)?.logIndex;
+  return /^[0-9a-f]{64}(?:[0-9a-f]{16})?$/.test(uuid) && Number.isSafeInteger(logIndex) && (logIndex as number) >= 0;
+}
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType, Statement } from "better-sqlite3";
@@ -506,16 +516,14 @@ export class GuardrailProofEngine {
       throw await httpError("Rekor", "POST /api/v1/log/entries", response, `Rekor responded ${response.status}`);
     }
 
-    const data = (await response.json()) as Record<
-      string,
-      { logIndex: number }
-    >;
-    const entries = Object.entries(data);
-    if (entries.length === 0) {
-      throw new Error("Rekor returned empty response");
-    }
-
-    const [uuid, entry] = entries[0];
+    // Through the boundary (src/backend-error.ts): the answer is one entry keyed by its
+    // uuid (hex; 64, or 80 with the tree id) with an integer logIndex. Anything else is a
+    // fixed-vocabulary error, so the log's own text is never stored, returned or printed.
+    const data = await readJsonAnswer<Record<string, { logIndex: number }>>(
+      "Rekor", "POST /api/v1/log/entries", response, isRekorEntryAnswer,
+      (failure) => `Rekor answer unusable (${failure})`,
+    );
+    const [uuid, entry] = Object.entries(data)[0];
     return { uuid, logIndex: entry.logIndex };
   }
 
