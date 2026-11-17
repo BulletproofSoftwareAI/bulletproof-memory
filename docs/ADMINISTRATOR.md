@@ -282,7 +282,9 @@ process holds is refused whole, with the class `credential in answer`
   `DECISIONS_PG_PASSWORD`, `SESSION_SECRET` (set or generated) and `DASHBOARD_READ_TOKEN`.
 - Which forms: the value itself in any letter case, URL-encoded (`%XX`, and `+` for a
   space), hexadecimal, the text of a JSON string, and base64 or base64url at any byte
-  alignment inside a longer value. Strings are compared after parsing, so `\u` escapes in
+  alignment inside a longer value. A number is compared as its digits (an all-digit key
+  can come back as a score or a count), and the body is compared as text as well, before
+  parsing. Strings are compared after parsing, so `\u` escapes in
   the body make no difference. Object keys are read too.
 - What the caller sees: `Qdrant error: 200 credential in answer (POST
   /collections/:x/points/search)`, `postgres query failed (credential in answer)`, or for

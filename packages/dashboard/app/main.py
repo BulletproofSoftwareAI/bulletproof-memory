@@ -27,8 +27,8 @@ import discovery
 import credential_hosts
 import secret_files
 from backend_errors import (
-    echoes_credential, hold_credential, qdrant_answer_ok, qdrant_credential_answer, qdrant_error_answer,
-    qdrant_malformed_answer, refuse_credential_rows, safe_backend_error,
+    body_text_echoes_credential, echoes_credential, hold_credential, qdrant_answer_ok, qdrant_credential_answer,
+    qdrant_error_answer, qdrant_malformed_answer, refuse_credential_rows, safe_backend_error,
 )
 
 logging.basicConfig(
@@ -325,7 +325,9 @@ def _qdrant_answer(resp, method: str = "GET", path: str = "/") -> dict:
             return qdrant_malformed_answer(resp.status_code)
         # A payload is stored data of the right type, and a store that was sent the key
         # can put it (or any credential this process holds) there: refused whole.
-        if echoes_credential(body, (qdrant_api_key,)):
+        if echoes_credential(body, (qdrant_api_key,)) or body_text_echoes_credential(
+            getattr(resp, "text", None), (qdrant_api_key,)
+        ):
             return qdrant_credential_answer(resp.status_code)
         return body
     try:

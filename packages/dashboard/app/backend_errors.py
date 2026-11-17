@@ -15,6 +15,7 @@ payload string, a row's cell) is refused whole: ``credential in answer``.
 from __future__ import annotations
 
 import base64
+import decimal
 import errno as _errno
 import json
 import re
@@ -179,8 +180,12 @@ def _json_cell_echoes(text: str, needles: list, depth: int) -> bool:
 def _value_echoes(value, needles: list, depth: int, cells: bool) -> bool:
     if isinstance(value, str):
         return _text_echoes(value, needles) or (cells and _json_cell_echoes(value, needles, depth))
-    if value is None or isinstance(value, (bool, int, float)):
+    if value is None or isinstance(value, bool):
         return False
+    if isinstance(value, (int, float, decimal.Decimal)):
+        # A credential that is all digits can come back as a number (a score, a count): a
+        # number is compared as the digits it is written with.
+        return _text_echoes(str(value), needles)
     if depth > MAX_ANSWER_DEPTH:
         return True
     if isinstance(value, (bytes, bytearray, memoryview)):
@@ -202,6 +207,17 @@ def echoes_credential(value, sent=()) -> bool:
     out with this request), raw or in one of the covered encodings. Dict keys are read too."""
     needles = _held_needles(sent)
     return bool(needles) and _value_echoes(value, needles, 0, False)
+
+
+def body_text_echoes_credential(text: object, sent=()) -> bool:
+    """The same question of a body's own text, before parsing. Asked as well as
+    echoes_credential, not instead of it: the text holds what parsing changes (a number of
+    more digits than a float keeps), the parsed value holds what the text hides (`\\u`
+    escapes)."""
+    if not isinstance(text, str):
+        return False
+    needles = _held_needles(sent)
+    return bool(needles) and _text_echoes(text, needles)
 
 
 def refuse_credential_rows(result):

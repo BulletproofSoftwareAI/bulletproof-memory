@@ -13,7 +13,7 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isSimilarityLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
-import { echoesCredential, failureClass, holdCredential } from "./backend-error.js";
+import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -2514,7 +2514,7 @@ export function createGatewayRequest(config: {
       // A well-formed answer that carries the key just sent (or any credential this
       // process holds) as data, in an agent card's name or a job's output, is dropped
       // whole, like a body that is not JSON (src/backend-error.ts, echoesCredential).
-      if (parsed !== null && echoesCredential(parsed, [config.apiKey])) {
+      if (parsed !== null && (echoesCredential(parsed, [config.apiKey]) || bodyTextEchoesCredential(text, [config.apiKey]))) {
         console.error("[a2a-gateway] answer dropped (credential in answer)");
         parsed = null;
       }

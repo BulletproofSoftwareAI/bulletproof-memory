@@ -141,7 +141,8 @@ export function malformedAnswer(transport: string, operation: string, status?: n
 //
 // A credential is looked for raw (any letter case), URL-encoded (percent form, and `+` for
 // a space), as hexadecimal, as the text of a JSON string, and as base64 or base64url at any
-// byte alignment inside a longer value. Strings are compared after JSON parsing, so `\u`
+// byte alignment inside a longer value. A number is compared as its digits, and a body is
+// compared as text too, before parsing. Strings are compared after JSON parsing, so `\u`
 // escapes in the body make no difference. NOT covered, by design: a credential shorter
 // than 8 characters (it would match ordinary text), one split across fields, and any other
 // transformation (reversed, compressed, encrypted, encoded twice).
@@ -226,6 +227,9 @@ const MAX_ANSWER_DEPTH = 64;
 
 function valueEchoes(value: unknown, needles: readonly Needles[], depth: number): boolean {
   if (typeof value === "string") return textEchoes(value, needles);
+  // A credential that is all digits can come back as a number (a score, a count): a
+  // number is compared as the digits it is written with.
+  if (typeof value === "number" || typeof value === "bigint") return textEchoes(String(value), needles);
   if (value === null || typeof value !== "object") return false;
   if (depth > MAX_ANSWER_DEPTH) return true;
   if (value instanceof Uint8Array) {
@@ -248,6 +252,17 @@ function valueEchoes(value: unknown, needles: readonly Needles[], depth: number)
 export function echoesCredential(value: unknown, sent: readonly unknown[] = []): boolean {
   const needles = heldNeedles(sent);
   return needles.length > 0 && valueEchoes(value, needles, 0);
+}
+
+/**
+ * The same question of a body's own text, before parsing. It is asked as well as
+ * echoesCredential, not instead of it: the text holds what parsing changes (a number of
+ * more digits than a double keeps is rounded by JSON.parse), the parsed value holds what
+ * the text hides (`\u` escapes).
+ */
+export function bodyTextEchoesCredential(text: string, sent: readonly unknown[] = []): boolean {
+  const needles = heldNeedles(sent);
+  return needles.length > 0 && textEchoes(text, needles);
 }
 
 /** The source of a `credential in answer` BackendError; the HTTP status is kept when known. */
@@ -289,9 +304,12 @@ export async function readJsonAnswer<T = unknown>(
     return message ? new BackendError(transport, operation, source, message(e.failure)) : e;
   };
   let value: unknown;
+  let bodyText: string | undefined;
   try {
-    if (typeof response.text === "function") value = JSON.parse(await response.text());
-    else if (typeof response.json === "function") value = await response.json();
+    if (typeof response.text === "function") {
+      bodyText = await response.text();
+      value = JSON.parse(bodyText);
+    } else if (typeof response.json === "function") value = await response.json();
     else throw new TypeError("no body reader");
   } catch (e) {
     const cls = failureClass(e);
@@ -307,7 +325,9 @@ export async function readJsonAnswer<T = unknown>(
     }
     if (!ok) throw fail(malformedSource(status));
   }
-  if (echoesCredential(value)) throw fail(echoedSource(status));
+  if (echoesCredential(value) || (bodyText !== undefined && bodyTextEchoesCredential(bodyText))) {
+    throw fail(echoedSource(status));
+  }
   return value as T;
 }
 

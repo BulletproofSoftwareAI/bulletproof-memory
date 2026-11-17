@@ -132,7 +132,8 @@ nothing changes except the bin fix below. The details are in the Administrator G
 - **A credential cannot come back as data** (independent review, HIGH: an A2A agent card
   whose `name` was the gateway key reached the `a2a_protocol` discover result). A
   well-formed answer that contains a credential the process holds, raw or URL-encoded, as
-  hexadecimal, as JSON text, or as base64 or base64url at any alignment, is refused whole
+  hexadecimal, as JSON text, as a number written with its digits, or as base64 or base64url
+  at any alignment, is refused whole
   at the same boundary (`echoesCredential`; `echoes_credential` in the dashboard), for
   Qdrant, the A2A gateway, PostgreSQL rows, Ollama and Rekor alike, and for every held
   credential whichever backend it was sent to. Not covered, and why: `SECURITY.md`,
