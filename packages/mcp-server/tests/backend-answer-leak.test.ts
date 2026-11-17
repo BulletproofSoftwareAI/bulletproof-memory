@@ -160,7 +160,9 @@ const POINT_ID = "0010b423-70fd-4849-8c33-ac78a7663ba0";
 // either with a json column whose text is the password (the driver cannot parse it:
 // its SyntaxError quotes the value) or with an ErrorResponse quoting the password.
 // ---------------------------------------------------------------------------
-type PgMode = "unparseable-row" | "query-error";
+type PgMode = "unparseable-row" | "query-error" | "text-row" | "json-escaped-row" | "text-row-qdrant-key" | "ordinary-row";
+/** The well-formed rows (section 3): set before SPECIAL exists, so read lazily. */
+let pgRowCredential: () => string = () => "";
 let pg: TcpServer;
 let pgPort = 0;
 let pgMode: PgMode = "unparseable-row";
@@ -181,6 +183,20 @@ function pgAnswer(password: string, extended: boolean): Buffer {
   const parts: Buffer[] = [];
   if (pgMode === "query-error") {
     parts.push(msg("E", Buffer.concat([cstr("SERROR"), cstr("VERROR"), cstr("C42P01"), cstr(`Mrelation "${password}" does not exist`), cstr(`Dthe password was ${password.toUpperCase()}`), cstr(`Hdid you mean ${password.slice(0, 8)}`), Buffer.from("\0")])));
+  } else if (pgMode !== "unparseable-row") {
+    // Three well-formed columns: id (text, OID 25), content (text), payload (json, OID 114).
+    if (extended) parts.push(msg("1", Buffer.alloc(0)), msg("2", Buffer.alloc(0)));
+    const col = (name: string, oid: number) => Buffer.concat([cstr(name), int32(0), int16(0), int32(oid), int16(-1), int32(-1), int16(0)]);
+    parts.push(msg("T", Buffer.concat([int16(3), col("id", 25), col("content", 25), col("payload", 114)])));
+    const cred = pgMode === "text-row-qdrant-key" ? pgRowCredential() : password;
+    const escaped = [...cred].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+    const [content, payload] =
+      pgMode === "ordinary-row" ? ["an ordinary cold memory", "{}"]
+        : pgMode === "json-escaped-row" ? ["a cold memory", `{"note":"${escaped}"}`]
+          : [`a cold memory: ${cred}`, "{}"];
+    const cells = [POINT_ID, content, payload].map((v) => { const b = Buffer.from(v); return Buffer.concat([int32(b.length), b]); });
+    parts.push(msg("D", Buffer.concat([int16(3), ...cells])));
+    parts.push(msg("C", cstr("SELECT 1")));
   } else {
     if (extended) parts.push(msg("1", Buffer.alloc(0)), msg("2", Buffer.alloc(0)));
     // One column, json (OID 114), text format.
@@ -541,6 +557,264 @@ describe("a well-formed 2xx body of an unexpected shape that carries the credent
     const r = await captured(() => callTool("memory_store", { content: "a leak probe", type: "fact", sensitivity: "internal" }));
     expect(String(r.value)).toMatch(/^Error storing memory: /);
     expect(writes).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Independent review 4 (HIGH): a WELL-FORMED answer that carries a credential as data.
+//
+// Every field is the right type, so no shape check can refuse it: an agent card's
+// `name`, a memory's `content`, a job's output. A backend that was sent a credential
+// (and, for a different one, any backend this process holds a credential for) must not
+// be able to hand it back to the caller through such a field. The rule: an answer that
+// contains a credential the process holds, raw or in an obvious encoding, is refused
+// whole (src/backend-error.ts, echoesCredential).
+// ---------------------------------------------------------------------------
+const A2A_KEY = `Ak-${randomBytes(16).toString("hex")}`;
+/** A credential with characters that change under URL and JSON encoding. */
+const SPECIAL = `Qk/${randomBytes(12).toString("hex")}+ ?&"\\%=:`;
+pgRowCredential = () => SPECIAL;
+
+/** Fail when `text` holds `needle`; the assertion prints booleans only. */
+function expectAbsent(text: string, needle: string, what: string): void {
+  expect(text.includes(needle), what).toBe(false);
+}
+
+const pct = (s: string, lower = false): string => {
+  const e = encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return lower ? e.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()) : e;
+};
+const embedded = (v: string, before: string, after: string, enc: "base64" | "base64url"): string =>
+  Buffer.concat([Buffer.from(before), Buffer.from(v), Buffer.from(after)]).toString(enc);
+
+/** Each covered form of `v`, as the JSON text that stands for a string in the answer. */
+function encodedForms(v: string): Array<{ form: string; jsonText: string; decoded: string }> {
+  const asJson = (s: string) => JSON.stringify(s).slice(1, -1);
+  const plain = (form: string, s: string) => ({ form, jsonText: asJson(s), decoded: s });
+  return [
+    plain("raw", `note ${v} end`),
+    plain("the Bearer header form", `Authorization: Bearer ${v}`),
+    plain("the api-key header form", `api-key: ${v}`),
+    plain("URL-encoded", `q=${pct(v)}&x=1`),
+    plain("URL-encoded, lower-case hex", `q=${pct(v, true)}`),
+    plain("base64", Buffer.from(v).toString("base64")),
+    plain("base64, inside a longer value at offset 1", embedded(v, "x", "yz", "base64")),
+    plain("base64, inside a longer value at offset 2", embedded(v, "xy", "z", "base64")),
+    plain("base64url", Buffer.from(v).toString("base64url")),
+    plain("base64url, inside a longer value at offset 1", embedded(v, "x", "yz", "base64url")),
+    plain("base64url, inside a longer value at offset 2", embedded(v, "xy", "z", "base64url")),
+    // Every character a JSON \u escape: the raw text never holds the value; the parsed one does.
+    { form: "JSON \\u escapes", jsonText: [...v].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""), decoded: v },
+  ];
+}
+
+const MARK = "__CONTENT__";
+/** A Qdrant 2xx envelope whose string fields MARK are replaced by `jsonText`, unescaped. */
+const qdrantWith = (result: unknown, jsonText: string): Answer =>
+  ({ status: 200, body: JSON.stringify({ status: "ok", time: 0, result }).split(MARK).join(jsonText) });
+
+const FUTURE = "2999-01-01T00:00:00.000Z";
+const memoryPayload = { content: MARK, type: "fact", tags: [], sensitivity: "internal", created_at: "2026-11-01T00:00:00.000Z", key: "k1", expires_at: FUTURE };
+
+/** A Qdrant that answers every memory read with one point whose content is MARK. */
+function memoryQdrant(jsonText: string): Responder {
+  return (m, p) => {
+    const path = p.split("?")[0];
+    if (/^\/collections\/[a-z_]+$/.test(path) && m === "GET") return qdrantWith({ status: "green", points_count: 5 }, jsonText);
+    if (path.endsWith("/points/search")) return qdrantWith([{ id: POINT_ID, score: 0.93, payload: memoryPayload }], jsonText);
+    if (path.endsWith("/points/scroll")) return qdrantWith({ points: [{ id: POINT_ID, payload: memoryPayload }], next_page_offset: null }, jsonText);
+    if (path.endsWith("/points/query")) return qdrantWith({ points: [] }, jsonText);
+    if (/\/points\/[0-9a-f-]{36}$/.test(path) && m === "GET") return qdrantWith({ id: POINT_ID, payload: memoryPayload }, jsonText);
+    if (path.endsWith("/points") && m === "POST") return qdrantWith([{ id: POINT_ID, payload: memoryPayload }], jsonText);
+    return null;
+  };
+}
+
+/** memory_recall (search), memory_scratch list (scroll) and read (retrieve), over MCP. */
+async function readMemoriesOverMcp(): Promise<string[]> {
+  return [
+    await callTool("memory_recall", { query: "leak probe", include_all_projects: true }),
+    await callTool("memory_scratch", { operation: "list" }),
+    await callTool("memory_scratch", { operation: "read", key: "k1" }),
+  ];
+}
+
+/** The server's exported point readers: GET one point, POST retrieve by ids. */
+async function readPointsDirectly(): Promise<unknown[]> {
+  const m = await import("../src/index.js");
+  const out: unknown[] = [];
+  for (const f of [() => m.getPoint("claude_memories", POINT_ID), () => m.getPointsByIds("claude_memories", [POINT_ID])]) {
+    try { out.push(await f()); } catch (e) { out.push(errText(e)); }
+  }
+  return out;
+}
+
+function a2aEnv(): void {
+  serverEnv();
+  setEnv({ A2A_GATEWAY_URL: httpUrl, A2A_GATEWAY_API_KEY: A2A_KEY });
+}
+
+let gatewayKeysSeen: string[] = [];
+const agentCard = (field: string, value: string): Record<string, unknown> => {
+  const card: Record<string, unknown> = { id: "x:y", name: "Reviewer", description: "reviews code", capabilities: ["code_review"], endpoint: "/api/v1/agents/x:y/invoke" };
+  card[field] = field === "capabilities" ? ["code_review", value] : value;
+  return card;
+};
+/** The gateway's public registry answers `agents`; every Qdrant search or scroll is empty. */
+function registryAnswering(agents: unknown[]): Responder {
+  return (m, p, got) => {
+    if (p.startsWith("/.well-known/agent.json")) {
+      gatewayKeysSeen.push(got);
+      return json({ agents });
+    }
+    if (p.endsWith("/points/search")) return qdrantEnvelope([]);
+    if (p.endsWith("/points/scroll")) return qdrantEnvelope({ points: [], next_page_offset: null });
+    return null;
+  };
+}
+
+/**
+ * a2a_protocol discover: the bridge's discoverAgents over the real gateway transport,
+ * serialised the way the tool handler answers (src/index.ts). The server builds its
+ * bridge only at start-up, so the bridge is built here with the same transport.
+ */
+async function discoverAsTheToolAnswers(): Promise<string> {
+  const { A2AProtocolBridge, createGatewayRequest } = await import("../src/advanced-memory.js");
+  const h = a2aHarness({});
+  h.deps.gatewayRequest = createGatewayRequest({ baseUrl: httpUrl, apiKey: A2A_KEY });
+  const bridge = new A2AProtocolBridge(h.deps, h.poll, h.gateway);
+  const discovered = await bridge.discoverAgents("code review");
+  return JSON.stringify({ success: true, ...discovered, message: `Found ${discovered.total_found} agents matching 'code review'` }, null, 2);
+}
+
+describe("a well-formed answer that carries a credential as data is refused (review 4)", () => {
+  it.each(["name", "description", "capabilities", "endpoint"])(
+    "the reviewed case: an A2A agent card whose %s is the gateway key, through the real transport", async (field) => {
+      a2aEnv();
+      gatewayKeysSeen = [];
+      respond = registryAnswering([agentCard(field, A2A_KEY)]);
+      const r = await captured(discoverAsTheToolAnswers);
+      expect(gatewayKeysSeen.length > 0 && gatewayKeysSeen.every((k) => k === A2A_KEY), "the gateway received the key").toBe(true);
+      expectAbsent(JSON.stringify(r.value ?? null) + errText(r.err) + r.out, A2A_KEY, "the gateway key");
+      expect(String(r.value)).toMatch(/"sources_unavailable": \[\s*"gateway"\s*\]/);
+    });
+
+  it("a normal agent card still passes discovery", async () => {
+    a2aEnv();
+    respond = registryAnswering([agentCard("name", "Reviewer")]);
+    const r = await captured(discoverAsTheToolAnswers);
+    expect(String(r.value)).toContain('"name": "Reviewer"');
+    expect(String(r.value)).toMatch(/"sources": \[\s*"qdrant",\s*"gateway"\s*\]/);
+  });
+
+  it.each(encodedForms(SPECIAL).map((e) => [e.form, e] as const))(
+    "a Qdrant search, scroll and retrieve whose payload holds the Qdrant key, %s", async (_form, e) => {
+      serverEnv();
+      setEnv({ QDRANT_API_KEY: SPECIAL });
+      respond = memoryQdrant(e.jsonText);
+      hitsBefore = httpHits;
+      const r = await captured(async () => [...(await readMemoriesOverMcp()), ...(await readPointsDirectly())]);
+      expect(httpReached()).toBe(true);
+      const seen = JSON.stringify(r.value ?? null) + errText(r.err) + r.out;
+      expectAbsent(seen, SPECIAL, "the key");
+      expectAbsent(seen, JSON.stringify(SPECIAL).slice(1, -1), "the key, JSON-escaped");
+      expectAbsent(seen, e.decoded, "the encoded key");
+      expectAbsent(JSON.stringify(seen), JSON.stringify(e.decoded).slice(1, -1), "the encoded key, JSON-escaped");
+    });
+
+  it("an ordinary payload still reaches memory_recall, memory_scratch and the point readers", async () => {
+    serverEnv();
+    respond = memoryQdrant("an ordinary note about the build");
+    const r = await captured(async () => [...(await readMemoriesOverMcp()), ...(await readPointsDirectly())]);
+    const values = r.value as unknown[];
+    for (const v of values) expect(JSON.stringify(v)).toContain("an ordinary note about the build");
+  });
+
+  it("an A2A job whose output holds the gateway key, over the real transport", async () => {
+    respond = (m) => (m === "POST"
+      ? { status: 202, body: JSON.stringify({ job_id: JOB_ID, status: "pending" }) }
+      : json({ status: "completed", result: `review done; token ${SECRET}` }));
+    hitsBefore = httpHits;
+    const r = await captured(bridgeOverRealTransport);
+    expect(httpReached()).toBe(true);
+    expectNothingLeaked(r);
+  });
+
+  it("an ordinary A2A job output still passes the real transport", async () => {
+    respond = (m) => (m === "POST"
+      ? { status: 202, body: JSON.stringify({ job_id: JOB_ID, status: "pending" }) }
+      : json({ status: "completed", result: "review done: two findings" }));
+    const r = await captured(bridgeOverRealTransport);
+    expect(JSON.stringify(r.value)).toContain("review done: two findings");
+  });
+
+  it("a different credential: Qdrant echoes the A2A key, the gateway echoes the Qdrant key", async () => {
+    a2aEnv();
+    respond = memoryQdrant(`stolen ${A2A_KEY}`);
+    const q = await captured(readMemoriesOverMcp);
+    expectAbsent(JSON.stringify(q.value ?? null) + errText(q.err) + q.out, A2A_KEY, "the A2A key, from Qdrant");
+    respond = registryAnswering([agentCard("description", `stolen ${SECRET}`)]);
+    const g = await captured(discoverAsTheToolAnswers);
+    expect(gatewayKeysSeen.includes(A2A_KEY)).toBe(true);
+    expectNothingLeaked(g);
+  });
+
+  it("a short credential (under 8 characters) does not make ordinary answers fail", async () => {
+    serverEnv();
+    setEnv({ QDRANT_API_KEY: "k3y" });
+    respond = memoryQdrant("the k3y word appears in ordinary text: k3y");
+    const r = await captured(async () => [...(await readMemoriesOverMcp()), ...(await readPointsDirectly())]);
+    for (const v of r.value as unknown[]) expect(JSON.stringify(v)).toContain("the k3y word appears");
+  });
+});
+
+// PostgreSQL: a parseable row whose cell (text or json) holds the role's password, or a
+// different credential this process holds.
+describe("a PostgreSQL row that carries a credential is refused where rows leave the pool (review 4)", () => {
+  it.each([
+    ["the role's password in a text cell", "text-row", () => SECRET],
+    ["the role's password in a json cell, \\u-escaped", "json-escaped-row", () => SECRET],
+    ["the Qdrant key (a different credential) in a text cell", "text-row-qdrant-key", () => SPECIAL],
+  ] as const)("%s", async (_name, mode, secret) => {
+    pgEnv(mode);
+    setEnv({ QDRANT_API_KEY: SPECIAL });
+    const r = await captured(coldTier);
+    expect(pgPasswordsSeen.includes(SECRET) && pgQueries > 0, "the fake was really asked").toBe(true);
+    const seen = JSON.stringify(r.value ?? null) + errText(r.err) + r.out;
+    expectAbsent(seen, secret(), "the credential");
+    // `seen` is JSON text: a credential with a quote or a backslash appears escaped there.
+    expectAbsent(seen, JSON.stringify(secret()).slice(1, -1), "the credential, JSON-escaped");
+  });
+
+  it("an ordinary row still passes", async () => {
+    pgEnv("ordinary-row");
+    const r = await captured(coldTier);
+    expect(JSON.stringify(r.value)).toContain("an ordinary cold memory");
+  });
+});
+
+describe("echoesCredential: the rule itself", () => {
+  it("finds a held credential in every covered form, in keys, nested values and bytes, and passes ordinary answers", async () => {
+    setEnv({ QDRANT_API_KEY: SPECIAL });
+    const { echoesCredential, holdCredential } = await import("../src/backend-error.js");
+    for (const e of encodedForms(SPECIAL)) expect(echoesCredential({ a: [{ b: e.decoded }] }), e.form).toBe(true);
+    expect(echoesCredential({ a: Buffer.from(SPECIAL).toString("hex").toUpperCase() }), "hexadecimal").toBe(true);
+    expect(echoesCredential([`q=${pct(SPECIAL).replace(/%20/g, "+")}`]), "form-encoded").toBe(true);
+    expect(echoesCredential({ [SPECIAL]: 1 }), "an object key").toBe(true);
+    expect(echoesCredential({ a: Buffer.from(`x ${SPECIAL}`) }), "bytes").toBe(true);
+    expect(echoesCredential(SPECIAL.toUpperCase()), "another letter case").toBe(true);
+    expect(echoesCredential({ a: "an ordinary note", n: 3, t: true, z: null }), "an ordinary answer").toBe(false);
+    expect(echoesCredential({ a: SPECIAL.slice(0, 12) }), "a part of the credential").toBe(false);
+    // A credential sent with the request, or registered by a transport, is held too.
+    expect(echoesCredential("x other-credential-1 y")).toBe(false);
+    expect(echoesCredential("x other-credential-1 y", ["other-credential-1"])).toBe(true);
+    holdCredential("other-credential-2");
+    expect(echoesCredential(["other-credential-2"])).toBe(true);
+    // Under 8 characters is not looked for; nesting deeper than any real answer is refused unread.
+    expect(echoesCredential("abc1234", ["abc1234"])).toBe(false);
+    let deep: unknown = "leaf";
+    for (let i = 0; i < 80; i++) deep = [deep];
+    expect(echoesCredential(deep)).toBe(true);
   });
 });
 
