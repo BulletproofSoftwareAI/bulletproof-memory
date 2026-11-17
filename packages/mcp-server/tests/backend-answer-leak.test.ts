@@ -160,7 +160,7 @@ const POINT_ID = "0010b423-70fd-4849-8c33-ac78a7663ba0";
 // either with a json column whose text is the password (the driver cannot parse it:
 // its SyntaxError quotes the value) or with an ErrorResponse quoting the password.
 // ---------------------------------------------------------------------------
-type PgMode = "unparseable-row" | "query-error" | "text-row" | "json-escaped-row" | "text-row-qdrant-key" | "ordinary-row";
+type PgMode = "unparseable-row" | "query-error" | "text-row" | "json-escaped-row" | "text-row-qdrant-key" | "ordinary-row" | "command-tag";
 /** The well-formed rows (section 3): set before SPECIAL exists, so read lazily. */
 let pgRowCredential: () => string = () => "";
 let pg: TcpServer;
@@ -183,6 +183,10 @@ function pgAnswer(password: string, extended: boolean): Buffer {
   const parts: Buffer[] = [];
   if (pgMode === "query-error") {
     parts.push(msg("E", Buffer.concat([cstr("SERROR"), cstr("VERROR"), cstr("C42P01"), cstr(`Mrelation "${password}" does not exist`), cstr(`Dthe password was ${password.toUpperCase()}`), cstr(`Hdid you mean ${password.slice(0, 8)}`), Buffer.from("\0")])));
+  } else if (pgMode === "command-tag") {
+    // No rows: the command tag's row count is the password (an all-digit one).
+    if (extended) parts.push(msg("1", Buffer.alloc(0)), msg("2", Buffer.alloc(0)), msg("n", Buffer.alloc(0)));
+    parts.push(msg("C", cstr(`UPDATE ${password}`)));
   } else if (pgMode !== "unparseable-row") {
     // Three well-formed columns: id (text, OID 25), content (text), payload (json, OID 114).
     if (extended) parts.push(msg("1", Buffer.alloc(0)), msg("2", Buffer.alloc(0)));
@@ -830,6 +834,47 @@ describe("a PostgreSQL row that carries a credential is refused where rows leave
     pgEnv("ordinary-row");
     const r = await captured(coldTier);
     expect(JSON.stringify(r.value)).toContain("an ordinary cold memory");
+  });
+
+  // Second review of the fix (HIGH): a result is more than its rows. The command tag
+  // (`UPDATE <n>`) becomes rowCount, which memory_trace_feedback returns as updated_rows.
+  it("an all-digit password in the command tag's row count reaches no trace-feedback result", async () => {
+    const DIGITS = "48151623421";
+    pgEnv("command-tag");
+    setEnv({ CLAUDE_MEMORY_PG_PASSWORD: DIGITS });
+    const r = await captured(async () => {
+      const m = await import("../src/recall-trace.js");
+      m.setPoolForTests(null);
+      try {
+        return await m.recordTraceFeedback({ trace_id: randomUUID(), used_memory_ids: [POINT_ID] });
+      } finally {
+        m.setPoolForTests(null);
+      }
+    });
+    expect(pgPasswordsSeen.includes(DIGITS) && pgQueries > 0, "the fake was really asked").toBe(true);
+    expectAbsent(JSON.stringify(r.value ?? null) + errText(r.err) + r.out, DIGITS, "the all-digit password");
+  });
+
+  it("every part of a result a caller reads is compared: rowCount, command, oid, field names, each result of several", async () => {
+    const { guardPgPool, BackendError } = await import("../src/backend-error.js");
+    const HELD = "48151623421";
+    const ask = async (answer: unknown): Promise<unknown> => {
+      const pool = guardPgPool({ options: { password: HELD }, query: async () => answer });
+      return (pool.query as () => Promise<unknown>)().catch((e: unknown) => e);
+    };
+    const clean = { rows: [{ id: 1 }], rowCount: 1, command: "UPDATE", oid: 0, fields: [{ name: "id", dataTypeID: 23 }] };
+    for (const [what, answer] of [
+      ["rowCount", { ...clean, rowCount: Number(HELD) }],
+      ["command", { ...clean, command: `UPDATE ${HELD}` }],
+      ["oid", { ...clean, oid: Number(HELD) }],
+      ["a field name", { ...clean, fields: [{ name: `c${HELD}`, dataTypeID: 25 }] }],
+      ["the second of two results", [clean, { ...clean, rowCount: Number(HELD) }]],
+    ] as const) {
+      const got = await ask(answer);
+      expect(got, what).toBeInstanceOf(BackendError);
+      expect((got as Error).message, what).toBe("postgres query failed (credential in answer)");
+    }
+    expect(await ask(clean)).toBe(clean);
   });
 });
 
