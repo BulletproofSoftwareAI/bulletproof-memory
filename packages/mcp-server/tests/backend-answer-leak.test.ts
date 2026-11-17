@@ -848,7 +848,7 @@ describe("a PostgreSQL row that carries a credential is refused where rows leave
       try {
         return await m.recordTraceFeedback({ trace_id: randomUUID(), used_memory_ids: [POINT_ID] });
       } finally {
-        m.setPoolForTests(null);
+        await m.__closePoolForTests();
       }
     });
     expect(pgPasswordsSeen.includes(DIGITS) && pgQueries > 0, "the fake was really asked").toBe(true);
