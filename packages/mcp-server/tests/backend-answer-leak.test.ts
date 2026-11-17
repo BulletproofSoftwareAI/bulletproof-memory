@@ -766,6 +766,46 @@ describe("a well-formed answer that carries a credential as data is refused (rev
     const r = await captured(async () => [...(await readMemoriesOverMcp()), ...(await readPointsDirectly())]);
     for (const v of r.value as unknown[]) expect(JSON.stringify(v)).toContain("the k3y word appears");
   });
+
+  // Review of the fix (HIGH): a credential that is all digits can come back as a JSON
+  // NUMBER, which is no string: a point's score is a number of the right type.
+  it("an all-digit Qdrant key that comes back as a point's score is refused, over MCP", async () => {
+    const DIGITS = "4815162342108";
+    serverEnv();
+    setEnv({ QDRANT_API_KEY: DIGITS });
+    let searched = 0;
+    respond = (m, p) => {
+      const path = p.split("?")[0];
+      if (/^\/collections\/[a-z_]+$/.test(path) && m === "GET") return qdrantWith({ status: "green", points_count: 5 }, "");
+      if (path.endsWith("/points/search")) {
+        searched++;
+        return qdrantWith([{ id: POINT_ID, score: Number(DIGITS), payload: memoryPayload }], "an ordinary note");
+      }
+      return null;
+    };
+    const r = await captured(() => callTool("memory_recall", { query: "leak probe", include_all_projects: true }));
+    expect(searched > 0, "the search was really asked").toBe(true);
+    expectAbsent(JSON.stringify(r.value ?? null) + errText(r.err) + r.out, DIGITS, "the all-digit key");
+  });
+
+  it("a number in the answer is compared as its digits: integer, fraction, and one too long for a double", async () => {
+    const { echoesCredential, readJsonAnswer, BackendError } = await import("../src/backend-error.js");
+    const DIGITS = "4815162342108";
+    const LONG = "123456789012345678901234567";
+    expect(echoesCredential({ result: [{ score: Number(DIGITS) }] }, [DIGITS]), "an integer").toBe(true);
+    expect(echoesCredential({ n: Number(`0.${DIGITS}`) }, [DIGITS]), "the digits of a fraction").toBe(true);
+    expect(echoesCredential({ n: BigInt(LONG) }, [LONG]), "a bigint").toBe(true);
+    expect(echoesCredential({ n: 4815162342 }, [DIGITS]), "another number").toBe(false);
+    expect(echoesCredential({ n: 12345678, ok: true }), "no credential held for it").toBe(false);
+    // JSON.parse rounds a 27-digit number, so the parsed value no longer holds the digits:
+    // the body's own text is compared too.
+    setEnv({ QDRANT_API_KEY: LONG });
+    const err = await readJsonAnswer("T", "op", new Response(`{"count": ${LONG}}`, { status: 200 }) as never).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BackendError);
+    expect((err as Error).message).toContain("credential in answer");
+    expectAbsent(errText(err), LONG, "the long all-digit key");
+    await expect(readJsonAnswer("T", "op", new Response(`{"count": 12345}`, { status: 200 }) as never)).resolves.toEqual({ count: 12345 });
+  });
 });
 
 // PostgreSQL: a parseable row whose cell (text or json) holds the role's password, or a

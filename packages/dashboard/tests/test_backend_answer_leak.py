@@ -761,3 +761,55 @@ def test_echoes_credential_itself(monkeypatch):
         assert be.failure_class(caught.value) == "credential in answer"
         assert be.safe_backend_error(caught.value, "postgres", "query") == "postgres query failed (credential in answer)"
     assert be.qdrant_credential_answer(200) == WITHHELD
+
+
+# Review of the fix (HIGH): a credential that is all digits can come back as a JSON NUMBER,
+# which is no string: a point's score is a number of the right type.
+DIGITS = "4815162342108"
+LONG_DIGITS = "123456789012345678901234567"
+
+
+class _Resp:
+    """What _qdrant_answer reads of an httpx response."""
+
+    def __init__(self, text):
+        self.status_code, self.text = 200, text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def _search_answer(score):
+    return ('{"status": "ok", "time": 0, "result": [{"id": "%s", "score": %s, "payload": {"content": "an ordinary note"}}]}'
+            % (POINT_ID, score))
+
+
+def test_an_all_digit_key_that_comes_back_as_a_score_is_refused(app_env, monkeypatch):
+    main = _reimport(monkeypatch, QDRANT_API_KEY=DIGITS)
+    path = "/collections/c/points/search"
+    for score in (DIGITS, "0." + DIGITS, DIGITS + ".0"):
+        got = main._qdrant_answer(_Resp(_search_answer(score)), "POST", path)
+        assert "result" not in got and DIGITS not in json.dumps(got), score
+        assert got["status"]["error"] == "Qdrant answer withheld (credential in answer)"
+    ordinary = main._qdrant_answer(_Resp(_search_answer("0.93")), "POST", path)
+    assert ordinary["result"][0]["score"] == 0.93
+
+
+def test_a_number_too_long_for_a_float_is_found_in_the_body_text(app_env, monkeypatch):
+    """1.2345678901234568e+26 no longer holds the digits; the body's own text does."""
+    main = _reimport(monkeypatch, QDRANT_API_KEY=LONG_DIGITS)
+    got = main._qdrant_answer(_Resp(_search_answer(LONG_DIGITS + ".5")), "POST", "/collections/c/points/search")
+    assert "result" not in got and LONG_DIGITS not in json.dumps(got)
+
+
+def test_a_number_is_compared_as_its_digits():
+    import decimal
+    be = importlib.import_module("backend_errors")
+    assert be.echoes_credential({"result": [{"score": int(DIGITS)}]}, (DIGITS,))
+    assert be.echoes_credential({"n": float("0." + DIGITS)}, (DIGITS,))
+    assert be.echoes_credential([decimal.Decimal(DIGITS)], (DIGITS,))
+    assert be.echoes_credential({"n": int(LONG_DIGITS)}, (LONG_DIGITS,))
+    assert not be.echoes_credential({"n": 4815162342, "ok": True, "z": None}, (DIGITS,))
+    be.hold_credential(DIGITS)
+    with pytest.raises(be.CredentialInAnswer):
+        be.refuse_credential_rows([{"count": int(DIGITS)}])
