@@ -26,3 +26,32 @@ Security fixes are applied to the latest release on the `main` branch.
 This project is self-hosted. Deployments are responsible for their own infrastructure
 hardening (secrets rotation, network exposure, TLS). See
 [`docs/ADMINISTRATOR.md`](docs/ADMINISTRATOR.md#security-hardening) for the hardening guide.
+
+## Known limitations
+
+Accepted for now, each with the file it lives in and why.
+
+- **A credential that comes back transformed is not recognised**
+  (`packages/mcp-server/src/backend-error.ts`, `echoesCredential`;
+  `packages/dashboard/app/backend_errors.py`, `echoes_credential`). An answer from a store or gateway is
+  refused when it contains a credential the process holds, raw or URL-encoded, as
+  hexadecimal, as JSON text, or as base64 or base64url. A remote that splits the value
+  across two fields, reverses, compresses or encrypts it, or encodes it twice, gets it
+  through as stored data. Accepted: no finite list of transformations closes this, and the
+  remote in question already holds the credential it was sent; the rule stops the echo
+  that needs no cooperation from the caller.
+- **A credential shorter than 8 characters is not looked for** (same files). It would
+  match ordinary text and make ordinary answers fail. Accepted: a key that short is not
+  a secret worth the false refusals; use generated keys.
+- **A memory that contains one of the server's own credentials blocks the reads that
+  return it** (same files). The whole answer is refused, not the one point. Accepted: a
+  partial answer would hide data without saying so; the error names the class
+  (`credential in answer`). The point has to be deleted in Qdrant itself: the dashboard
+  reads a memory before it deletes it and is refused too. A key that is an ordinary
+  word of 8 or more characters has the same effect on every memory containing the word.
+- **The operator commands do not apply the rule** (`packages/mcp-server/src/store-init.ts`,
+  `polarity-backfill-cli.ts`, `polarity-tunnel.ts`). They read Qdrant answers with their
+  own shape checks and were not changed in this round. Accepted: they run in the
+  operator's terminal with the operator's own key, and relay nothing to an MCP caller.
+  Memgraph's answers (`packages/mcp-server/src/lib/mgconsole-parser.ts`) are not checked
+  either: it is read through `docker exec mgconsole` and is sent no credential.

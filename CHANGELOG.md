@@ -38,6 +38,17 @@ nothing changes except the bin fix below. The details are in the Administrator G
     the driver's message. This covers the COLD tier, the mirror (stderr and
     `mirrorStats.lastError`), recall traces (the feedback error and the strip error) and
     the polarity transactions.
+  - A SUCCESSFUL, well-formed answer that carries, as data, a credential the process holds
+    (in a memory's content, an agent card's name, a job's output, a row's cell) is refused
+    whole: `Qdrant error: <status> credential in answer (<METHOD> <path template>)`,
+    `postgres query failed (credential in answer)`; an A2A gateway answer is dropped like
+    a body that is not JSON. It used to be returned as data. **What an existing install
+    can notice:** a stored memory whose text contains the server's own Qdrant key, gateway
+    key, governance key or PostgreSQL password (8 characters or more, in any covered
+    encoding) makes every read that returns it fail until that point is deleted in Qdrant
+    itself (the dashboard reads a memory before it deletes it, and is refused too); a
+    key that is an ordinary word of 8 or more characters does the same for every memory
+    that contains the word. Use generated keys. The dashboard applies the same rule.
   - Memgraph tool errors read `Memgraph query failed (query exception | <class>)`.
   - The operator's stderr lines carry the same codes (`rawErrorMessage` no longer returns
     the message).
@@ -118,6 +129,14 @@ nothing changes except the bin fix below. The details are in the Administrator G
   parsed and shape-checked behind one boundary (`readJsonAnswer`, `qdrantAnswerOk`;
   `qdrant_answer_ok` in the dashboard). The sites, per backend, are listed in the
   Administrator Guide, "Where backend text could appear".
+- **A credential cannot come back as data** (independent review, HIGH: an A2A agent card
+  whose `name` was the gateway key reached the `a2a_protocol` discover result). A
+  well-formed answer that contains a credential the process holds, raw or URL-encoded, as
+  hexadecimal, as JSON text, or as base64 or base64url at any alignment, is refused whole
+  at the same boundary (`echoesCredential`; `echoes_credential` in the dashboard), for
+  Qdrant, the A2A gateway, PostgreSQL rows, Ollama and Rekor alike, and for every held
+  credential whichever backend it was sent to. Not covered, and why: `SECURITY.md`,
+  "Known limitations".
 - **The initialiser's `--check` verifies each object's kind.** A table must have relkind
   `r`/`p`, an index `i`/`I` on its declared table, and the function `prokind` `f` with the
   declared input types and argument names. A stand-in of the right name no longer

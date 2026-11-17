@@ -260,7 +260,43 @@ parsed and shape-checked behind one boundary (`readJsonAnswer`; for Qdrant
 `readQdrantAnswer` and `qdrantAnswerOk`; in the dashboard `_qdrant_answer` and
 `qdrant_answer_ok`). A failure is the class `malformed answer`, e.g. `Qdrant error: 200
 malformed answer (POST /collections/:x/points/search)`. A point's payload, a completed
-A2A job's output and collection names are stored data: they are returned as data.
+A2A job's output and collection names are stored data: they are returned as data, with
+one exception.
+
+**A credential carried as data.** A string of the right type passes every shape check: an
+agent card's `name`, a memory's `content`, a job's output, a row's text cell. A remote that
+was sent a credential can put it there. So an answer that contains a credential the
+process holds is refused whole, with the class `credential in answer`
+(`echoesCredential` in `src/backend-error.ts`, `echoes_credential` in
+`app/backend_errors.py`):
+
+- Where: `readJsonAnswer` (every Qdrant, Ollama and Rekor answer of the server), the A2A
+  gateway transport (the answer is dropped like a body that is not JSON, and stderr gets
+  `[a2a-gateway] answer dropped (credential in answer)`), every result of a guarded
+  PostgreSQL pool, and in the dashboard `_qdrant_answer` and the connection class of both
+  PostgreSQL pools (`GuardedConnection`: fetch, fetchrow, fetchval, fetchmany, execute).
+- Which credentials: every one the process holds, whichever backend it was sent to. The
+  server: `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`,
+  `A2A_GATEWAY_API_KEY` (from the variable or its `_FILE`), a key a gateway transport was
+  built with and a pool's password. The dashboard: `QDRANT_API_KEY`, `MEMPG_PASSWORD`,
+  `DECISIONS_PG_PASSWORD`, `SESSION_SECRET` (set or generated) and `DASHBOARD_READ_TOKEN`.
+- Which forms: the value itself in any letter case, URL-encoded (`%XX`, and `+` for a
+  space), hexadecimal, the text of a JSON string, and base64 or base64url at any byte
+  alignment inside a longer value. Strings are compared after parsing, so `\u` escapes in
+  the body make no difference. Object keys are read too.
+- What the caller sees: `Qdrant error: 200 credential in answer (POST
+  /collections/:x/points/search)`, `postgres query failed (credential in answer)`, or for
+  the gateway the same result as an unusable answer (discovery lists `gateway` under
+  `sources_unavailable`).
+- Not covered: a credential shorter than 8 characters (it would match ordinary text), one
+  split across two fields, any other transformation (reversed, compressed, encrypted,
+  encoded twice), and the operator commands `bulletproof-memory-init` and the polarity
+  backfill and propagate commands, which were not changed.
+- What it costs: a stored memory whose text contains one of the server's own credentials
+  makes every read that returns it fail until that point is deleted in Qdrant itself
+  (the dashboard reads a memory before it deletes it, and is refused too). A key that is
+  an ordinary word of 8 or more characters does the same for every memory that contains
+  the word. Use generated keys.
 
 **Where backend text could appear** (paths under `packages/mcp-server/src/` and
 `packages/dashboard/app/`; "cred": the remote receives a credential):
