@@ -44,7 +44,7 @@ def env(monkeypatch):
     monkeypatch.setattr(main, "config", main.load_config())
 
     store: dict = {}
-    state = {"calls": [], "missing": False, "retrieve_error": False}
+    state = {"calls": [], "missing": False, "retrieve_error": False, "scroll": "", "scrolls": 0}
 
     async def fake_qdrant(method, path, body=None, *a, **k):
         body = json.loads(json.dumps(body))
@@ -59,6 +59,15 @@ def env(monkeypatch):
         if op == ["points", "scroll"]:
             if "order_by" in body:  # what Qdrant answers for a keyword index
                 return {"status": {"error": "Qdrant answered HTTP 400"}, "http_status": 400}
+            state["scrolls"] += 1
+            assert state["scrolls"] <= 50, "the scan did not stop"
+            if state["scroll"] == "stuck":  # a well-formed answer that never advances
+                return {"result": {"points": [{"id": _pid(1), "payload": {}}], "next_page_offset": _pid(1)},
+                        "status": "ok"}
+            if state["scroll"] == "endless":  # a well-formed answer that always has one more page
+                n = state["scrolls"]
+                return {"result": {"points": [{"id": _pid(n), "payload": {}}], "next_page_offset": _pid(n + 1)},
+                        "status": "ok"}
             hits = sorted((i, p) for i, p in store.items() if _matches(p, body.get("filter")))
             if body.get("offset") is not None:
                 hits = [h for h in hits if h[0] >= body["offset"]]
@@ -175,3 +184,27 @@ def test_a_failed_retrieve_is_an_empty_page_and_a_fixed_log_line(env, caplog):
         r = env["client"].get("/api/memories")
     assert r.status_code == 200 and r.json()["memories"] == []
     assert "Memories: Qdrant answered an error to the retrieve" in caplog.text
+
+
+def test_a_scroll_that_does_not_advance_ends_as_an_empty_page_and_a_fixed_log_line(env, caplog):
+    """Codex audit, 2026-11-17: a shape-valid answer that repeats its next_page_offset made the scan
+    loop for ever, 1000 keys more each time."""
+    _seed(env["store"], 5)
+    env["state"]["scroll"] = "stuck"
+    with caplog.at_level("WARNING"):
+        r = env["client"].get("/api/memories")
+    assert r.status_code == 200 and r.json()["memories"] == []
+    assert env["state"]["scrolls"] == 2  # the second answer repeats an offset already used
+    assert "Memories: Qdrant's scroll did not end" in caplog.text
+
+
+def test_a_scroll_with_no_end_stops_at_the_page_limit(env, caplog, monkeypatch):
+    _seed(env["store"], 5)
+    env["state"]["scroll"] = "endless"
+    monkeypatch.setattr(env["main"], "MEMORIES_SCAN_MAX_PAGES", 7)
+    with caplog.at_level("WARNING"):
+        r = env["client"].get("/api/memories")
+    assert r.status_code == 200 and r.json()["memories"] == []
+    assert env["state"]["scrolls"] == 7
+    assert "Memories: Qdrant's scroll did not end" in caplog.text
+    assert not [c for c in env["state"]["calls"] if c[1].endswith("/points")], "nothing is fetched after a refused scan"
