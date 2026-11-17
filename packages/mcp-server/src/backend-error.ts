@@ -448,6 +448,19 @@ const GUARDED = Symbol.for("bulletproof-memory.backend-error.guarded");
 
 type Queryable = { query: (...args: any[]) => any; [GUARDED]?: true };
 
+/**
+ * True when a pg result carries a held credential in any part a caller can read: a cell
+ * (`rows`), the command tag (`command`, and `rowCount`, the number that ends it), `oid`,
+ * or a column name (`fields`). Several statements in one query answer an array of results.
+ */
+function pgAnswerEchoes(answer: unknown): boolean {
+  if (Array.isArray(answer)) return answer.some(pgAnswerEchoes);
+  if (answer === null || typeof answer !== "object") return echoesCredential(answer);
+  const a = answer as { rows?: unknown; rowCount?: unknown; command?: unknown; oid?: unknown; fields?: unknown };
+  const names = Array.isArray(a.fields) ? a.fields.map((f) => (f as { name?: unknown } | null)?.name) : a.fields;
+  return echoesCredential([a.rows, a.rowCount, a.command, a.oid, names]);
+}
+
 function guardQuery(target: Queryable, transport: string): void {
   if (target[GUARDED]) return;
   const original = target.query.bind(target);
@@ -457,9 +470,8 @@ function guardQuery(target: Queryable, transport: string): void {
       ? r.then(
           (answer: unknown) => {
             // Rows are stored data, and a server that was sent the password can answer
-            // with it in a cell. `rows` is all a caller reads data from.
-            const rows = (answer as { rows?: unknown } | null | undefined)?.rows;
-            if (rows !== undefined && echoesCredential(rows)) throw credentialInAnswer(transport, "query");
+            // with it in a cell, or in the command tag a caller reads as rowCount.
+            if (pgAnswerEchoes(answer)) throw credentialInAnswer(transport, "query");
             return answer;
           },
           (e: unknown) => { throw new BackendError(transport, "query", e); },
@@ -473,7 +485,8 @@ function guardQuery(target: Queryable, transport: string): void {
  * Make every promise rejection of a pg Pool (pool.query, pool.connect, and the query of
  * each client it hands out) a BackendError: the driver's message, which can quote the
  * server and so the password it received, is dropped at the driver boundary. The code
- * (SQLSTATE or errno) is kept. A result whose rows carry a held credential (the pool's
+ * (SQLSTATE or errno) is kept. A result that carries a held credential in its rows, its
+ * command tag, its row count, its oid or a column name (the pool's
  * own password included) is refused the same way, class `credential in answer`.
  * Idempotent; accepts a fake with the same shape.
  */
