@@ -55,3 +55,9 @@ Accepted for now, each with the file it lives in and why.
   operator's terminal with the operator's own key, and relay nothing to an MCP caller.
   Memgraph's answers (`packages/mcp-server/src/lib/mgconsole-parser.ts`) are not checked
   either: it is read through `docker exec mgconsole` and is sent no credential.
+- **`workflows/import-workflows.sh` reports success when n8n's import failed**
+  (`workflows/import-workflows.sh`, the `n8n import:workflow` step). The step's exit
+  status is discarded, so a partial import still ends with "Done" and exit 0; the count
+  printed on the last line is the only sign. Accepted for now: the behaviour is older
+  than 1.1.19, and which exit codes a healthy n8n import returns has not been checked
+  against a real n8n, so failing on it could break installs that work today.
