@@ -989,6 +989,53 @@ async def api_stats():
     return result
 
 
+async def _points_by_created_at(
+    collection: str, filter_: dict | None, newest_first: bool, start: int, count: int,
+) -> list:
+    """Points ``start .. start + count`` of the matches, ordered by ``created_at``.
+
+    Qdrant cannot order them (the index on created_at is a keyword index), so the id and
+    created_at of every match are read, 1000 at a time, and sorted here; only the points
+    of the wanted page are then fetched whole. Points with no created_at sort as the
+    oldest; equal times are ordered by id, so paging is stable. A Qdrant error answer is
+    an empty page and a log line of fixed words (backend_errors.py)."""
+    keys: list[tuple[str, str, object]] = []
+    offset = None
+    while True:
+        body: dict = {"limit": 1000, "with_payload": ["created_at"], "with_vector": False}
+        if offset is not None:
+            body["offset"] = offset
+        if filter_:
+            body["filter"] = filter_
+        resp = await qdrant_request("POST", f"/collections/{collection}/points/scroll", body)
+        err = _qdrant_error(resp)
+        if err:
+            if err != "missing":  # a stack whose collections are not initialised yet holds no memories
+                log.warning("Memories: Qdrant answered an error to the scroll")
+            return []
+        result = resp["result"] if isinstance(resp["result"], dict) else {}
+        for pt in result.get("points") or []:
+            created = (pt.get("payload") or {}).get("created_at")
+            keys.append((created if isinstance(created, str) else "", str(pt.get("id")), pt.get("id")))
+        offset = result.get("next_page_offset")
+        if offset is None:
+            break
+
+    keys.sort(key=lambda k: (k[0], k[1]), reverse=newest_first)
+    wanted = [k[2] for k in keys[start : start + count]]
+    if not wanted:
+        return []
+    resp = await qdrant_request(
+        "POST", f"/collections/{collection}/points",
+        {"ids": wanted, "with_payload": True, "with_vector": False},
+    )
+    if _qdrant_error(resp):
+        log.warning("Memories: Qdrant answered an error to the retrieve")
+        return []
+    found = {str(pt.get("id")): pt for pt in (resp["result"] if isinstance(resp["result"], list) else [])}
+    return [found[str(i)] for i in wanted if str(i) in found]
+
+
 # ---------------------------------------------------------------------------
 # API: Memories (paginated)
 # ---------------------------------------------------------------------------
@@ -1023,28 +1070,28 @@ async def api_memories(
 
     total = await get_collection_count(long_term, filter_=filter_)
 
-    # Use order_by for timestamp sorting at Qdrant level when possible
-    order_by = None
+    start = (page - 1) * page_size
     if sort == "created_at":
-        order_by = {"key": "created_at", "direction": "desc" if order == "desc" else "asc"}
+        # No order_by: created_at carries a keyword index (init-collections-v3.sh), which
+        # Qdrant refuses to order by. That refusal left this table empty on every install
+        # until another column was clicked.
+        page_points = await _points_by_created_at(long_term, filter_, order == "desc", start, page_size)
+    else:
+        # Scroll to the right page offset
+        all_points = []
+        offset = None
+        needed = page * page_size
+        while len(all_points) < needed:
+            batch_size = min(100, needed - len(all_points))
+            points, next_offset = await scroll_points(
+                long_term, limit=batch_size, offset=offset, filter_=filter_,
+            )
+            all_points.extend(points)
+            offset = next_offset
+            if offset is None:
+                break
 
-    # Scroll to the right page offset
-    all_points = []
-    offset = None
-    needed = page * page_size
-    while len(all_points) < needed:
-        batch_size = min(100, needed - len(all_points))
-        points, next_offset = await scroll_points(
-            long_term, limit=batch_size, offset=offset, filter_=filter_,
-            order_by=order_by,
-        )
-        all_points.extend(points)
-        offset = next_offset
-        if offset is None:
-            break
-
-    # For non-timestamp sorts, do in-memory sort on the fetched page
-    if sort != "created_at" and all_points:
+        # For non-timestamp sorts, do in-memory sort on the fetched page
         reverse = order == "desc"
         if sort == "access_count":
             all_points.sort(
@@ -1056,9 +1103,7 @@ async def api_memories(
                 key=lambda pt: (pt.get("payload", {}).get(sort, "") or "").lower(),
                 reverse=reverse,
             )
-
-    start = (page - 1) * page_size
-    page_points = all_points[start : start + page_size]
+        page_points = all_points[start : start + page_size]
 
     memories = []
     for pt in page_points:

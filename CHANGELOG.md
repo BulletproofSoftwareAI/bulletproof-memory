@@ -10,6 +10,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## Unreleased
 
 ### Fixed
+- **The Memories page shows its rows on a fresh install** (1.1.19 known issue).
+  `GET /api/memories` asked Qdrant to order the scroll by `created_at`; the index on that
+  field is a keyword index, Qdrant refuses to order by it, and the page read the refusal
+  as an empty list until another column was clicked. The dashboard now reads the id and
+  `created_at` of every match (1000 at a time), sorts them itself and fetches only the
+  page's points whole, as the Decisions page already does. Memories with no `created_at`
+  sort as the oldest. **Cost:** every view of the page in time order scans the ids of the
+  whole collection; on a store of a hundred thousand memories that is about a hundred
+  small requests per view. The index type was not changed.
 - **`workflows/import-workflows.sh` no longer falls back to a container named `n8n`**
   (1.1.19 known issue). When `docker compose ps -q n8n` fails or prints nothing and
   `N8N_CONTAINER` is not set, the script stops with an error that says what to check; it
