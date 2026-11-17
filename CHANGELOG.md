@@ -19,6 +19,16 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sort as the oldest. **Cost:** every view of the page in time order scans the ids of the
   whole collection; on a store of a hundred thousand memories that is about a hundred
   small requests per view. The index type was not changed.
+- **`workflows/import-workflows.sh` no longer falls back to a container named `n8n`**
+  (1.1.19 known issue). When `docker compose ps -q n8n` fails or prints nothing and
+  `N8N_CONTAINER` is not set, the script stops with an error that says what to check; it
+  used to import and activate the workflows in whatever container was called `n8n`, which
+  on a host with another n8n is somebody else's instance. The project-id lookup had the
+  same fallback to a container named `postgres`; it now asks this compose project's
+  postgres only, and imports without a project id when there is none.
+  **What an existing setup can notice:** a script run from outside the directory that
+  holds `docker-compose.yml`, which worked only because the container happened to be
+  called `n8n`, now needs `N8N_CONTAINER` set or the right directory.
 
 ## 1.1.20 — 2026-11-17 credentials from files, a store initialiser, no backend text, no credential returned as data
 
