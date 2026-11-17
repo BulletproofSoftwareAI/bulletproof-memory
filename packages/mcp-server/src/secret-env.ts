@@ -269,6 +269,24 @@ export function configValue(name: string): string | undefined {
   return fromFile !== undefined ? fromFile : process.env[name];
 }
 
+/**
+ * Every credential value this process holds right now: for each `secret` setting, the
+ * value read from its file (once the files were read) and the environment's value. It
+ * never reads a file and never throws, so the answer boundary (src/backend-error.ts) can
+ * ask on every answer.
+ */
+export function heldSecretValues(): string[] {
+  const out: string[] = [];
+  for (const setting of SERVER_FILE_SETTINGS) {
+    if (!setting.secret) continue;
+    const fromFile = loaded?.get(setting.name);
+    if (fromFile !== undefined && fromFile !== "") out.push(fromFile);
+    const fromEnv = process.env[setting.name];
+    if (fromEnv !== undefined && fromEnv !== "") out.push(fromEnv);
+  }
+  return out;
+}
+
 /** Test-only: forget what was read, so the next call reads the files again. */
 export function __resetFileSettingsForTests(): void {
   loaded = null;

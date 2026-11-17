@@ -13,6 +13,8 @@
 //   - an errno-style code (`E` + [A-Z0-9_]);
 //   - `malformed answer` (a 2xx body that could not be read, is not JSON, or is not the
 //     shape the operation answers);
+//   - `credential in answer` (a well-formed answer that carries, as data, a credential
+//     this process holds: see echoesCredential below);
 //   - `timeout` (an abort or timeout), else `error`.
 //
 // A response body is never read on an error path: it is cancelled unread. A SUCCESSFUL
@@ -22,15 +24,21 @@
 // expects an id, a count or a status. Both become a BackendError of class
 // `malformed answer`; nothing of the body is kept.
 //
-// This module imports nothing, so every module (degradation-detail.ts included) can use it.
+// This module imports only src/secret-env.ts (the credentials this process holds), which
+// imports no module that imports this one, so every module (degradation-detail.ts
+// included) can use it.
+
+import { heldSecretValues } from "./secret-env.js";
 
 const MALFORMED = Symbol.for("bulletproof-memory.backend-error.malformed");
+const ECHOED = Symbol.for("bulletproof-memory.backend-error.echoed");
 
 /** The failure class of anything thrown or returned by a remote: fixed vocabulary only. */
 export function failureClass(err: unknown): string {
   if (err instanceof BackendError) return err.failure;
-  const e = err as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown; cause?: unknown; [MALFORMED]?: unknown } | null;
+  const e = err as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown; cause?: unknown; [MALFORMED]?: unknown; [ECHOED]?: unknown } | null;
   if (e === null || typeof e !== "object") return "error";
+  if (e[ECHOED] === true) return "credential in answer";
   if (e[MALFORMED] === true) return "malformed answer";
   if (e instanceof SyntaxError) return "malformed answer"; // JSON.parse / res.json(): its text quotes the body
   for (const s of [e.status, e.statusCode]) {
@@ -115,6 +123,143 @@ export function malformedAnswer(transport: string, operation: string, status?: n
   return new BackendError(transport, operation, malformedSource(status), message);
 }
 
+// ---------------------------------------------------------------------------
+// A credential carried as DATA in a well-formed answer
+// ---------------------------------------------------------------------------
+// A shape check cannot stop this: an agent card's `name`, a memory's `content`, a job's
+// output and a row's text cell are strings of the right type, and a remote that was sent
+// a credential can put it there. So one more rule sits at every place a successful answer
+// leaves a backend (readJsonAnswer, the A2A gateway transport, the PostgreSQL pool): an
+// answer that contains a credential this process holds is refused WHOLE, with the fixed
+// class `credential in answer`. Nothing of it is returned, logged or quoted.
+//
+// "Holds" is every credential of src/secret-env.ts (from the environment or a file, read
+// live) plus any value a caller registered with holdCredential (a key handed to a
+// transport in its configuration, a pool's password). Every held credential is looked for
+// in every answer, whichever backend it was sent to: Qdrant must not hand back the A2A key
+// either.
+//
+// A credential is looked for raw (any letter case), URL-encoded (percent form, and `+` for
+// a space), as hexadecimal, as the text of a JSON string, and as base64 or base64url at any
+// byte alignment inside a longer value. Strings are compared after JSON parsing, so `\u`
+// escapes in the body make no difference. NOT covered, by design: a credential shorter
+// than 8 characters (it would match ordinary text), one split across fields, and any other
+// transformation (reversed, compressed, encrypted, encoded twice).
+
+/** Credentials shorter than this are not looked for: they would match ordinary text. */
+export const MIN_ECHO_CREDENTIAL_LENGTH = 8;
+
+const registered = new Set<string>();
+
+/**
+ * Add a credential that is not one of src/secret-env.ts's settings to the held set: a key
+ * a transport was constructed with, a pool's password. Idempotent; ignores anything that
+ * is not a string of at least MIN_ECHO_CREDENTIAL_LENGTH characters.
+ */
+export function holdCredential(value: unknown): void {
+  if (typeof value === "string" && value.length >= MIN_ECHO_CREDENTIAL_LENGTH) registered.add(value);
+}
+
+interface Needles {
+  /** Compared against the lower-cased string. */
+  folded: string[];
+  /** Compared as they are (base64 is case-sensitive). */
+  exact: string[];
+}
+
+const needleCache = new Map<string, Needles>();
+
+function needlesOf(credential: string): Needles {
+  const cached = needleCache.get(credential);
+  if (cached !== undefined) return cached;
+  const bytes = Buffer.from(credential, "utf8");
+  const percent = encodeURIComponent(credential);
+  const strict = percent.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
+  const folded = new Set<string>();
+  for (const form of [
+    credential,
+    percent,
+    strict,
+    percent.replace(/%20/g, "+"),
+    strict.replace(/%20/g, "+"),
+    bytes.toString("hex"),
+    JSON.stringify(credential).slice(1, -1),
+  ]) folded.add(form.toLowerCase());
+  const exact = new Set<string>();
+  for (let offset = 0; offset < 3; offset++) {
+    // The characters of the base64 text that depend on the credential's bytes alone,
+    // when it starts `offset` bytes into a 3-byte group of a longer value.
+    const encoded = Buffer.concat([Buffer.alloc(offset), bytes]).toString("base64");
+    const core = encoded.slice(Math.ceil((offset * 8) / 6), Math.floor(((offset + bytes.length) * 8) / 6));
+    if (core.length < MIN_ECHO_CREDENTIAL_LENGTH) continue;
+    exact.add(core);
+    exact.add(core.replace(/\+/g, "-").replace(/\//g, "_"));
+  }
+  const needles = { folded: [...folded], exact: [...exact] };
+  needleCache.set(credential, needles);
+  return needles;
+}
+
+function heldNeedles(sent: readonly unknown[]): Needles[] {
+  const held = new Set<string>(registered);
+  for (const v of heldSecretValues()) held.add(v);
+  for (const v of sent) if (typeof v === "string") held.add(v);
+  const out: Needles[] = [];
+  for (const credential of held) {
+    if (credential.length >= MIN_ECHO_CREDENTIAL_LENGTH) out.push(needlesOf(credential));
+  }
+  return out;
+}
+
+function textEchoes(text: string, needles: readonly Needles[]): boolean {
+  if (text.length < MIN_ECHO_CREDENTIAL_LENGTH) return false;
+  const folded = text.toLowerCase();
+  for (const n of needles) {
+    for (const f of n.folded) if (folded.includes(f)) return true;
+    for (const e of n.exact) if (text.includes(e)) return true;
+  }
+  return false;
+}
+
+/** Nesting deeper than this is refused unread: no answer the stores give is that deep. */
+const MAX_ANSWER_DEPTH = 64;
+
+function valueEchoes(value: unknown, needles: readonly Needles[], depth: number): boolean {
+  if (typeof value === "string") return textEchoes(value, needles);
+  if (value === null || typeof value !== "object") return false;
+  if (depth > MAX_ANSWER_DEPTH) return true;
+  if (value instanceof Uint8Array) {
+    const b = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    return textEchoes(b.toString("utf8"), needles) || textEchoes(b.toString("latin1"), needles);
+  }
+  if (value instanceof Date) return false;
+  if (Array.isArray(value)) return value.some((v) => valueEchoes(v, needles, depth + 1));
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (textEchoes(k, needles) || valueEchoes(v, needles, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * True when `value` (a parsed answer: any nesting of objects, arrays, strings and bytes)
+ * contains a credential this process holds, or one of `sent` (the credentials that went
+ * out with this request), raw or in one of the covered encodings. Object keys are read too.
+ */
+export function echoesCredential(value: unknown, sent: readonly unknown[] = []): boolean {
+  const needles = heldNeedles(sent);
+  return needles.length > 0 && valueEchoes(value, needles, 0);
+}
+
+/** The source of a `credential in answer` BackendError; the HTTP status is kept when known. */
+function echoedSource(status?: number): object {
+  return typeof status === "number" ? { [ECHOED]: true, status } : { [ECHOED]: true };
+}
+
+/** Throw-ready error for a well-formed answer that carries a held credential. */
+export function credentialInAnswer(transport: string, operation: string, status?: number, message?: string): BackendError {
+  return new BackendError(transport, operation, echoedSource(status), message);
+}
+
 /** Anything with a Response's body readers (a fetch Response, or a test's stand-in). */
 export interface AnswerLike {
   status?: number;
@@ -127,7 +272,8 @@ export interface AnswerLike {
  * shape, or throw a BackendError. Nothing of the body survives a failure:
  *   - a read that fails on the transport (reset, timeout) keeps that class;
  *   - a body that does not parse (its SyntaxError quotes the body), a checker that
- *     returns anything but true, or a checker that throws, is `malformed answer`.
+ *     returns anything but true, or a checker that throws, is `malformed answer`;
+ *   - a well-formed body that carries a held credential as data is `credential in answer`.
  * `message` builds the error text from the failure class (fixed vocabulary only).
  */
 export async function readJsonAnswer<T = unknown>(
@@ -161,6 +307,7 @@ export async function readJsonAnswer<T = unknown>(
     }
     if (!ok) throw fail(malformedSource(status));
   }
+  if (echoesCredential(value)) throw fail(echoedSource(status));
   return value as T;
 }
 
@@ -287,7 +434,16 @@ function guardQuery(target: Queryable, transport: string): void {
   target.query = (...args: any[]) => {
     const r = original(...args);
     return r && typeof r.then === "function"
-      ? r.then(undefined, (e: unknown) => { throw new BackendError(transport, "query", e); })
+      ? r.then(
+          (answer: unknown) => {
+            // Rows are stored data, and a server that was sent the password can answer
+            // with it in a cell. `rows` is all a caller reads data from.
+            const rows = (answer as { rows?: unknown } | null | undefined)?.rows;
+            if (rows !== undefined && echoesCredential(rows)) throw credentialInAnswer(transport, "query");
+            return answer;
+          },
+          (e: unknown) => { throw new BackendError(transport, "query", e); },
+        )
       : r;
   };
   target[GUARDED] = true;
@@ -297,11 +453,14 @@ function guardQuery(target: Queryable, transport: string): void {
  * Make every promise rejection of a pg Pool (pool.query, pool.connect, and the query of
  * each client it hands out) a BackendError: the driver's message, which can quote the
  * server and so the password it received, is dropped at the driver boundary. The code
- * (SQLSTATE or errno) is kept. Idempotent; accepts a fake with the same shape.
+ * (SQLSTATE or errno) is kept. A result whose rows carry a held credential (the pool's
+ * own password included) is refused the same way, class `credential in answer`.
+ * Idempotent; accepts a fake with the same shape.
  */
 export function guardPgPool<P>(pool: P, transport = "postgres"): P {
   const p = pool as unknown as Queryable & { connect?: (...a: any[]) => any };
   if (p === null || typeof p !== "object" || p[GUARDED]) return pool;
+  holdCredential((p as { options?: { password?: unknown } }).options?.password);
   if (typeof p.query === "function") guardQuery(p, transport);
   if (typeof p.connect === "function") {
     const connect = p.connect.bind(p);
