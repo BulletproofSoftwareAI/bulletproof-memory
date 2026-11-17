@@ -7,7 +7,7 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.1.20 — 2026-11-17 credentials from files, a store initialiser, no backend text, no credential returned as data
 
 Running the server and the dashboard in a hardened container: credentials from files,
 opt-in placeholder refusal, a read-only panel token, a store initialiser that needs only
