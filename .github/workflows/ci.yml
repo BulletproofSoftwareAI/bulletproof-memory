@@ -100,6 +100,28 @@ jobs:
           n=$(psql -h 127.0.0.1 -U memory -d memory -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('audit','memory','operational')")
           echo "tables=$n"
           test "$n" -ge 19
+      # bulletproof-memory-init (src/store-init.ts) on the same cluster: the test creates a
+      # role WITHOUT superuser and its own databases (the superuser prerequisite, done as
+      # `memory`, which is SUPERUSER here), then applies db/init as that role, checks,
+      # re-applies and races two initialisers. The Qdrant half needs a Qdrant and skips.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with: { node-version: '22' }
+      - name: Store initialiser as a role without superuser
+        working-directory: packages/mcp-server
+        env:
+          BPM_INIT_IT_PG_HOST: 127.0.0.1
+          BPM_INIT_IT_PG_PORT: "5432"
+          BPM_INIT_IT_PG_SUPERUSER: memory
+          BPM_INIT_IT_PG_SUPERPASS: memory
+        run: |
+          npm ci
+          npm run build
+          npx vitest run tests/memory-migration/store-init --reporter=default --reporter=json --outputFile.json=store-init.json
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("store-init.json", "utf8"));
+            console.log("store-init tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
+            if (r.numFailedTests !== 0 || r.numPassedTests < 5) process.exit(1);
+          '
 
   graph-integration:
     # neo4j-driver against a live Memgraph: the Bolt round trip in

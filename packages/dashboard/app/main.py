@@ -24,6 +24,12 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
 
 import discovery
+import credential_hosts
+import secret_files
+from backend_errors import (
+    body_text_echoes_credential, echoes_credential, hold_credential, qdrant_answer_ok, qdrant_credential_answer,
+    qdrant_error_answer, qdrant_malformed_answer, refuse_credential_rows, safe_backend_error,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -60,9 +66,16 @@ _pg_params: dict = {}
 mempg_pool: asyncpg.Pool | None = None
 _mempg_params: dict = {}
 
+# Credentials may come from <NAME>_FILE (secret_files.py). Read them before any setting
+# below; a bad *_FILE setting refuses to start, naming the variable and never the value.
+try:
+    secret_files.load()
+except secret_files.SecretConfigError as _exc:
+    raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
+
 # Auth config
-DASH_USER = os.environ.get("DASHBOARD_USER", "admin")
-DASH_PASS_HASH = os.environ.get("DASHBOARD_PASS_HASH", "")
+DASH_USER = secret_files.value("DASHBOARD_USER", "admin")
+DASH_PASS_HASH = secret_files.value("DASHBOARD_PASS_HASH", "")
 _SESSION_SECRET_MIN_LEN = 32
 
 
@@ -78,7 +91,7 @@ def _resolve_session_secret() -> str:
     a whitespace-only value is treated as empty, and the length is measured
     without surrounding whitespace.
     """
-    value = os.environ.get("SESSION_SECRET") or ""
+    value = secret_files.value("SESSION_SECRET") or ""
     if not value.strip():
         log.warning(
             "SESSION_SECRET is not set; using a random per-process secret "
@@ -95,8 +108,70 @@ def _resolve_session_secret() -> str:
 
 
 SESSION_SECRET = _resolve_session_secret()
+# A random per-process key is in no setting, so the answer boundary is told of it here
+# (backend_errors.py: no store's answer may carry a credential this process holds).
+hold_credential(SESSION_SECRET)
 _signer = URLSafeTimedSerializer(SESSION_SECRET)
 SESSION_MAX_AGE = 86400 * 7  # 7 days
+
+
+# Read-only token: a second credential class for a caller that only shows numbers
+# (the bulletproofsoftware stack's home page). ``Authorization: Bearer <token>``, the
+# token read from DASHBOARD_READ_TOKEN_FILE (never the environment, secret_files.py).
+# Accepted on exactly these GET routes and refused with 403 everywhere else, even next
+# to a valid session. /api/stats carries conflict_count; there is no conflicts route.
+# Unset, nothing changes. Compared in constant time over SHA-256 digests; never logged.
+_READ_TOKEN_ROUTES = frozenset({"/api/stats", "/api/recent", "/api/decisions"})
+_READ_TOKEN_MIN_LEN = 32
+
+
+def _resolve_read_token_digest() -> bytes | None:
+    token = secret_files.from_file("DASHBOARD_READ_TOKEN")
+    if token is None:
+        return None
+    if len(token.strip()) < _READ_TOKEN_MIN_LEN:
+        raise SystemExit(
+            f"memory-dashboard: refusing to start: DASHBOARD_READ_TOKEN_FILE holds a token shorter "
+            f"than {_READ_TOKEN_MIN_LEN} characters"
+        )
+    return hashlib.sha256(token.encode()).digest()
+
+
+_READ_TOKEN_DIGEST = _resolve_read_token_digest()
+READ_TOKEN_CONFIGURED = _READ_TOKEN_DIGEST is not None
+
+
+def _switch(name: str, default: bool) -> bool:
+    """An on/off setting: true/1/on/yes or false/0/off/no (any case); empty is the default.
+    Anything else refuses to start rather than guess (same rule as the server's REKOR_ENABLED)."""
+    raw = (os.environ.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("true", "1", "on", "yes"):
+        return True
+    if raw in ("false", "0", "off", "no"):
+        return False
+    raise SystemExit(f"memory-dashboard: refusing to start: {name} must be true or false")
+
+
+# /health's Memgraph probe. Off where no graph tier runs (it dialled
+# host.docker.internal:7687 by default whether or not anything listened there).
+MEMGRAPH_PROBE_ENABLED = _switch("MEMGRAPH_PROBE_ENABLED", True)
+
+
+def _presents_read_token(request: Request) -> bool:
+    """True only for ``Authorization: Bearer <the read token>``. Anything else (no header,
+    another scheme such as a proxy's Basic auth, a wrong token) is not this class and is
+    left to the session check."""
+    if _READ_TOKEN_DIGEST is None:
+        return False
+    header = request.headers.get("authorization")
+    if not header:
+        return False
+    scheme, _, credential = header.partition(" ")
+    if scheme.lower() != "bearer" or not credential:
+        return False
+    return hmac.compare_digest(hashlib.sha256(credential.encode()).digest(), _READ_TOKEN_DIGEST)
 
 
 # Work factor for new-format hashes. OWASP's 2023 PBKDF2-HMAC-SHA256 floor is
@@ -221,16 +296,45 @@ async def qdrant_request(
                 f"{qdrant_url}{path}",
                 headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
                 json=body,
+                follow_redirects=False,  # a request carrying the key never follows one
             )
-            return resp.json()
+            return _qdrant_answer(resp, method, path)
     resp = await client.request(
         method,
         f"{qdrant_url}{path}",
         headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
         json=body,
         timeout=timeout,
+        follow_redirects=False,  # a request carrying the key never follows one
     )
-    return resp.json()
+    return _qdrant_answer(resp, method, path)
+
+
+def _qdrant_answer(resp, method: str = "GET", path: str = "/") -> dict:
+    """A 2xx answer's JSON; for anything else only the status (and the two fixed "not
+    found" texts callers branch on): Qdrant's own error text can hold the key it received
+    (backend_errors.py)."""
+    if 200 <= resp.status_code < 300:
+        # The one boundary for a successful body (backend_errors.py): not JSON, or not
+        # the shape this operation answers, is an error answer; nothing of it is kept.
+        try:
+            body = resp.json()
+        except ValueError:
+            return qdrant_malformed_answer(resp.status_code)
+        if not qdrant_answer_ok(method, path, body):
+            return qdrant_malformed_answer(resp.status_code)
+        # A payload is stored data of the right type, and a store that was sent the key
+        # can put it (or any credential this process holds) there: refused whole.
+        if echoes_credential(body, (qdrant_api_key,)) or body_text_echoes_credential(
+            getattr(resp, "text", None), (qdrant_api_key,)
+        ):
+            return qdrant_credential_answer(resp.status_code)
+        return body
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    return qdrant_error_answer(resp.status_code, body)
 
 
 async def get_collection_count(collection: str, filter_: dict | None = None) -> int:
@@ -297,12 +401,39 @@ async def embed_text(text: str) -> list | None:
         )
         if resp.status_code == 200:
             data = resp.json()
-            embeddings = data.get("embeddings", [])
-            if embeddings:
+            embeddings = data.get("embeddings", []) if isinstance(data, dict) else []
+            # An embedding is a non-empty list of numbers; anything else is no embedding.
+            if (isinstance(embeddings, list) and embeddings and isinstance(embeddings[0], list) and embeddings[0]
+                    and all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in embeddings[0])):
                 return embeddings[0]
     except Exception as e:
-        log.warning("Embed failed: %s", e)
+        log.warning("Embed failed: %s", safe_backend_error(e, "Ollama", "embeddings"))
     return None
+
+
+class GuardedConnection(asyncpg.Connection):
+    """The connection class of both pools: the ONE place a PostgreSQL result leaves the
+    driver. Rows are stored data, and a server that was sent the password can answer
+    with it (or any credential this process holds) in a cell: such a result is refused
+    whole with CredentialInAnswer, which every caller reports like any other backend
+    failure (backend_errors.py). The app reads rows through these methods only: no
+    cursor, prepared statement or COPY (tests/test_backend_answer_leak.py checks)."""
+
+    async def fetch(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetch(*args, **kwargs))
+
+    async def fetchrow(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetchrow(*args, **kwargs))
+
+    async def fetchval(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetchval(*args, **kwargs))
+
+    async def fetchmany(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetchmany(*args, **kwargs))
+
+    async def execute(self, *args, **kwargs):
+        # The command tag is the server's text too.
+        return refuse_credential_rows(await super().execute(*args, **kwargs))
 
 
 async def ensure_pg_pool() -> asyncpg.Pool | None:
@@ -329,7 +460,7 @@ async def ensure_pg_pool() -> asyncpg.Pool | None:
         log.info("Decisions DB pool reconnected")
         return pg_pool
     except Exception as e:
-        log.warning("Decisions DB reconnect failed: %s", e)
+        log.warning("Decisions DB reconnect failed: %s", safe_backend_error(e, "postgres", "connect"))
         pg_pool = None
         return None
 
@@ -358,7 +489,7 @@ async def ensure_mempg_pool() -> asyncpg.Pool | None:
         log.info("memory Postgres pool reconnected")
         return mempg_pool
     except Exception as e:
-        log.warning("memory Postgres reconnect failed: %s", e)
+        log.warning("memory Postgres reconnect failed: %s", safe_backend_error(e, "postgres", "connect"))
         mempg_pool = None
         return None
 
@@ -368,7 +499,11 @@ async def lifespan(app: FastAPI):
     global config, qdrant_url, qdrant_api_key, ollama_url, pg_pool, http_client, mempg_pool
     config = load_config()
     qdrant_url = os.environ.get("QDRANT_URL", config.get("qdrant_url", "http://qdrant:6333"))
-    qdrant_api_key = os.environ.get("QDRANT_API_KEY", "")
+    # config.yaml can move the Qdrant URL: check the one really used (credential_hosts.py).
+    refusal = credential_hosts.destination_refusal(os.environ, {"QDRANT_API_KEY": qdrant_url})
+    if refusal is not None:
+        raise secret_files.SecretConfigError(refusal)
+    qdrant_api_key = secret_files.value("QDRANT_API_KEY", "")
     ollama_url = os.environ.get("OLLAMA_URL", config.get("ollama_url", "http://host.docker.internal:11434"))
     log.info("Dashboard starting — Qdrant: %s, Ollama: %s", qdrant_url.split("@")[-1], ollama_url)
     http_client = httpx.AsyncClient(timeout=30)
@@ -377,34 +512,36 @@ async def lifespan(app: FastAPI):
     _pg_params.update(
         host=os.environ.get("DECISIONS_PG_HOST", "localhost"),
         port=int(os.environ.get("DECISIONS_PG_PORT", "5432")),
-        user=os.environ.get("DECISIONS_PG_USER", "postgres"),
-        password=os.environ.get("DECISIONS_PG_PASSWORD", ""),
-        database=os.environ.get("DECISIONS_PG_DB", "postgres"),
+        user=secret_files.value("DECISIONS_PG_USER", "postgres"),
+        password=secret_files.value("DECISIONS_PG_PASSWORD", ""),
+        database=secret_files.value("DECISIONS_PG_DB", "postgres"),
         min_size=1,
         max_size=3,
+        connection_class=GuardedConnection,
     )
     try:
         pg_pool = await asyncpg.create_pool(**_pg_params)
         log.info("Decisions DB pool created")
     except Exception as e:
-        log.warning("Decisions DB connection failed: %s", e)
+        log.warning("Decisions DB connection failed: %s", safe_backend_error(e, "postgres", "connect"))
         pg_pool = None
 
     # memory Postgres (memory system relational backend)
     _mempg_params.update(
         host=os.environ.get("MEMPG_HOST", "postgres"),
         port=int(os.environ.get("MEMPG_PORT", "5432")),
-        user=os.environ.get("MEMPG_USER", "memory"),
-        password=os.environ.get("MEMPG_PASSWORD", ""),
-        database=os.environ.get("MEMPG_DB", "memory"),
+        user=secret_files.value("MEMPG_USER", "memory"),
+        password=secret_files.value("MEMPG_PASSWORD", ""),
+        database=secret_files.value("MEMPG_DB", "memory"),
         min_size=1,
         max_size=3,
+        connection_class=GuardedConnection,
     )
     try:
         mempg_pool = await asyncpg.create_pool(**_mempg_params)
         log.info("memory Postgres pool created")
     except Exception as e:
-        log.warning("memory Postgres connection failed: %s", e)
+        log.warning("memory Postgres connection failed: %s", safe_backend_error(e, "postgres", "connect"))
         mempg_pool = None
 
     yield
@@ -428,6 +565,16 @@ _PUBLIC_PATHS = {"/health", "/login", "/logout"}
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    # A presented read token is classified first, before the public-path bypass: it is
+    # accepted on exactly the three GET routes and refused everywhere else, public
+    # routes included.
+    if _presents_read_token(request):
+        if request.method == "GET" and path in _READ_TOKEN_ROUTES:
+            return await call_next(request)
+        return JSONResponse(
+            {"error": "Forbidden: the read-only token is accepted only on GET /api/stats, /api/recent and /api/decisions"},
+            status_code=403,
+        )
     if path in _PUBLIC_PATHS or path.startswith("/static"):
         return await call_next(request)
     user = get_session_user(request)
@@ -436,6 +583,41 @@ async def auth_middleware(request: Request, call_next):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         return RedirectResponse("/login", status_code=307)
     return await call_next(request)
+
+
+class BackendErrorBarrier:
+    """The outermost application layer: an exception that escapes a route never reaches
+    the server, which would log it with its text (an asyncpg error carries the
+    PostgreSQL server's message, detail and hint; any exception raised while handling a
+    store's answer can quote it). It is logged by class only (backend_errors.py) and
+    answered 500 with a fixed body."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        started = False
+
+        async def tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.inner(scope, receive, tracking_send)
+        except Exception as exc:  # noqa: BLE001 - every escaping exception, by design
+            route = getattr(scope.get("route"), "path", None) or "an unrouted path"
+            log.warning("Unhandled error in %s %s: %s", scope.get("method", "?"), _lg(route), safe_backend_error(exc))
+            if not started:
+                await JSONResponse({"error": "Internal error"}, status_code=500)(scope, receive, send)
+
+
+# Added last, so it wraps every other middleware (auth included) and every route.
+app.add_middleware(BackendErrorBarrier)
 
 
 # ---------------------------------------------------------------------------
@@ -517,22 +699,24 @@ async def health():
         except Exception:
             canary_ok = False
 
-    # Memgraph (bolt) reachability — TCP connect only
+    # Memgraph (bolt) reachability — TCP connect only. MEMGRAPH_PROBE_ENABLED=false (no
+    # graph tier) skips it: nothing is dialled and the field reads "disabled".
     memgraph_ok = False
-    memgraph_host = os.environ.get("MEMGRAPH_HOST", "host.docker.internal")
-    memgraph_port = int(os.environ.get("MEMGRAPH_PORT", "7687"))
-    try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(memgraph_host, memgraph_port), timeout=2
-        )
-        writer.close()
+    if MEMGRAPH_PROBE_ENABLED:
+        memgraph_host = os.environ.get("MEMGRAPH_HOST", "host.docker.internal")
+        memgraph_port = int(os.environ.get("MEMGRAPH_PORT", "7687"))
         try:
-            await writer.wait_closed()
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(memgraph_host, memgraph_port), timeout=2
+            )
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            memgraph_ok = True
         except Exception:
-            pass
-        memgraph_ok = True
-    except Exception:
-        memgraph_ok = False
+            memgraph_ok = False
 
     all_ok = qdrant_ok and decisions_ok and mempg_ok
     return {
@@ -542,7 +726,7 @@ async def health():
         "decisions_db": "ok" if decisions_ok else "unreachable",
         "claude_memory_pg": "ok" if mempg_ok else "unreachable",
         "drm_canary": "ok" if canary_ok else "unreachable",
-        "memgraph": "ok" if memgraph_ok else "unreachable",
+        "memgraph": ("ok" if memgraph_ok else "unreachable") if MEMGRAPH_PROBE_ENABLED else "disabled",
         "n8n": "ok" if n8n_ok else "unreachable",
     }
 
@@ -1349,7 +1533,7 @@ async def api_decisions(
         try:
             resp = await qdrant_request("POST", f"/collections/{long_term}/points/scroll", body)
         except Exception as e:
-            log.warning("Decisions: Qdrant request failed: %s", _lg(e))
+            log.warning("Decisions: Qdrant request failed: %s", safe_backend_error(e, "Qdrant", "scroll"))
             return JSONResponse({"error": "Qdrant is not reachable"}, status_code=503)
         err = _qdrant_error(resp)
         if err == "missing":  # a stack whose collections are not initialised yet holds no decisions
@@ -1642,10 +1826,11 @@ def _qdrant_error(resp: dict) -> str | None:
     if isinstance(resp, dict) and "result" in resp:
         return None
     err = (resp or {}).get("status", {}) if isinstance(resp, dict) else {}
-    msg = str(err.get("error", resp) if isinstance(err, dict) else err)[:300]
-    if msg.startswith("Not found: Collection"):
+    msg = err.get("error", "") if isinstance(err, dict) else ""
+    if isinstance(msg, str) and msg.startswith("Not found: Collection"):
         return "missing"
-    return msg or "unknown Qdrant error"
+    # Never the server's own text (backend_errors.py): a fixed phrase only.
+    return "Qdrant answered an error"
 
 
 async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
@@ -2110,7 +2295,7 @@ async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
     except Exception as e:  # noqa: BLE001 - reported, the delete is then incomplete
         if getattr(e, "sqlstate", None) == "42P01":
             return True, stripped, None
-        return True, stripped, f"audit.recall_trace: {e}"
+        return True, stripped, f"audit.recall_trace: {safe_backend_error(e, 'postgres', 'strip')}"
     return True, stripped, None
 
 
@@ -2378,7 +2563,7 @@ async def _log_audit(
             },
         )
     except Exception as e:
-        log.warning("Audit log write failed: %s", e)
+        log.warning("Audit log write failed: %s", safe_backend_error(e, "Qdrant", "audit write"))
 
 
 # ---------------------------------------------------------------------------

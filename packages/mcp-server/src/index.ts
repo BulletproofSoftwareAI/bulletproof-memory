@@ -25,8 +25,9 @@ import {
 } from "./polarity.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import { join, dirname } from "path";
+import { realpathSync } from "fs";
 
 // REQ-EVO-014: ISO 42001 Compliance Automation
 import {
@@ -40,6 +41,7 @@ import {
 
 // REQ-EVO-013: Proof-of-Guardrail Attestation
 import {
+  describeProofInitFailure,
   initGuardrailProofs,
   type GuardrailProofEngine,
   type PolicyDecision,
@@ -272,20 +274,59 @@ import {
 import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
+import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
+// A tool error: our own validation messages pass; a remote's (BackendError) is already
+// fixed-vocabulary; anything else from a remote library is reduced to its class.
+function safeToolError(err: unknown): string {
+  if (err instanceof BackendError) return err.message;
+  if (err instanceof Error && (err.name === "Error" || err.name === "TypeError" || err.name === "RangeError") && !(err as { code?: unknown }).code) return err.message;
+  return safeBackendError(err);
+}
 import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
+// *_FILE credentials: values read from files, never copied into process.env.
+import { SecretConfigError, configValue, loadServerFileSettings } from "./secret-env.js";
+// Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
+import { ProofConfigError, proofConfigFromEnv, type ProofEngineConfig } from "./proof-config.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// True when this file is the program being run (node dist/index.js, or the
+// `bulletproof-memory` bin), false when it is imported by tests/tooling. Stage #9
+// REQ-S0-006: keep test imports side-effect-free. argv[1] is resolved through symlinks:
+// npm installs the bin as a link to dist/index.js, and comparing the link's own path
+// made a server started that way exit at once without running main().
+const isDirectRun = (() => {
+  try {
+    if (!process.argv[1]) return false;
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+})();
+
+// *_FILE credentials (src/secret-env.ts), read before any configuration constant below.
+// A bad setting stops a directly-run server with one line naming the variable (never the
+// value); an importer gets the SecretConfigError.
+try {
+  loadServerFileSettings();
+} catch (err) {
+  if (err instanceof SecretConfigError && isDirectRun) {
+    console.error(`${SERVER_NAME}: refusing to start: ${err.message}`);
+    process.exit(1);
+  }
+  throw err;
+}
+
 // Configuration
 const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
-const QDRANT_API_KEY = process.env.QDRANT_API_KEY || "";
+const QDRANT_API_KEY = configValue("QDRANT_API_KEY") || "";
 
 // REQ-A2AJ-015/017: A2A gateway transport configuration (SEC-6 anti-SSRF).
 // These are the ONLY inputs that decide which host is dialed. Nothing supplied
 // by a caller, an envelope, a task payload or an agent card can reach them.
 const A2A_GATEWAY_URL = (process.env.A2A_GATEWAY_URL || "http://127.0.0.1:8420").replace(/\/+$/, "");
-const A2A_GATEWAY_CREDENTIAL = process.env.A2A_GATEWAY_API_KEY || "";
+const A2A_GATEWAY_CREDENTIAL = configValue("A2A_GATEWAY_API_KEY") || "";
 const A2A_GATEWAY_KEY_CLASS: "standard" | "elevated" =
   process.env.A2A_GATEWAY_KEY_CLASS === "elevated" ? "elevated" : "standard";
 
@@ -309,9 +350,14 @@ export async function getCachedCollectionCount(collection: string): Promise<numb
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (QDRANT_API_KEY) headers["api-key"] = QDRANT_API_KEY;
-    const res = await fetch(`${QDRANT_URL}/collections/${encodeURIComponent(collection)}`, { headers });
-    if (!res.ok) return null;
-    const data: any = await res.json();
+    const path = `/collections/${encodeURIComponent(collection)}`;
+    const res = await fetch(`${QDRANT_URL}${path}`, { headers, redirect: "error" });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    // Through the boundary (src/backend-error.ts): a count is a count, or nothing.
+    const data = await readQdrantAnswer<{ result?: { points_count?: number | null; vectors_count?: number | null } }>("GET", path, res);
     const count = data?.result?.points_count ?? data?.result?.vectors_count ?? 0;
     collectionSizeCache.set(collection, { count, refreshed_at: now });
     return count;
@@ -394,7 +440,7 @@ const GOVERNANCE_BIND_ADDR = process.env.GOVERNANCE_BIND_ADDR || "127.0.0.1";
 // loopback bind, reusing the Qdrant key would mean a leaked/guessed governance key
 // also compromises the vector store. See docs/self-test.md "Governance HTTP
 // hardening" for the full rationale.
-const GOVERNANCE_API_KEY = process.env.GOVERNANCE_API_KEY || "";
+const GOVERNANCE_API_KEY = configValue("GOVERNANCE_API_KEY") || "";
 
 // Project scoping: auto-detect from env or working directory
 function detectActiveProject(): string {
@@ -947,11 +993,12 @@ async function generateEmbedding(text: string): Promise<number[] | null> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: EMBED_MODEL, prompt: text }),
     });
-    if (!response.ok) throw new Error(`Ollama error: ${response.status}`);
-    const data = await response.json();
+    if (!response.ok) throw await httpError("Ollama", "embeddings", response);
+    // Through the boundary: an embedding is an array of finite numbers, or a failure.
+    const data = await readJsonAnswer<{ embedding: number[] }>("Ollama", "embeddings", response, isEmbeddingAnswer);
     return data.embedding;
   } catch (error) {
-    console.error("Embedding error:", error);
+    console.error(`Embedding error: ${safeBackendError(error, "Ollama", "embeddings")}`);
     return null;
   }
 }
@@ -1002,12 +1049,24 @@ async function qdrantRequest(
       "Content-Type": "application/json",
     },
     body: body ? JSON.stringify(body) : undefined,
+    redirect: "error", // a request carrying the key never follows a redirect
   });
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Qdrant error: ${response.status} - ${errorText}`);
+    // The body is discarded unread (src/backend-error.ts): a server that received the key
+    // can echo it there. "Qdrant error: <status> " stays the prefix callers test for.
+    const op = `${method} ${pathTemplate(path)}`;
+    throw await httpError("Qdrant", op, response, `Qdrant error: ${response.status} (${op})`);
   }
-  return response.json();
+  // A 2xx body is read, parsed and shape-checked behind the one boundary: a body that is
+  // not JSON, or not the shape of this operation's answer, is a BackendError whose text
+  // is the fixed vocabulary ("Qdrant error: 200 malformed answer (<op>)"), never the body.
+  return readQdrantAnswer(method, path, response);
+}
+
+/** An Ollama /api/embeddings answer: `embedding` is a non-empty array of finite numbers. */
+export function isEmbeddingAnswer(v: unknown): boolean {
+  const e = (v as { embedding?: unknown } | null)?.embedding;
+  return Array.isArray(e) && e.length > 0 && e.every((n) => typeof n === "number" && Number.isFinite(n));
 }
 
 // REQ-A2AJ-015/017: the A2A gateway transport, wired into AdvancedMemoryDeps.
@@ -1214,9 +1273,12 @@ async function ollamaGenerate(prompt: string): Promise<string | null> {
         options: { temperature: 0, num_predict: 10, num_ctx: POLARITY_NUM_CTX },
       }),
     });
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data.response?.trim() || null;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const data = await readJsonAnswer<{ response?: unknown }>("Ollama", "generate", response);
+    return typeof data?.response === "string" ? data.response.trim() || null : null;
   } catch {
     return null;
   }
@@ -2567,7 +2629,7 @@ export async function rerankDocuments(
     }
     return out;
   } catch (err) {
-    console.warn(`[rerank] fail-open: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    console.warn(`[rerank] fail-open: ${safeBackendError(err)}`);
     return null;
   }
 }
@@ -2780,9 +2842,9 @@ export function maybeRecalibrateRerank(now: number, run: () => Promise<unknown>)
   rerankLastRecalibrationAt = now;
   try {
     Promise.resolve(run()).catch((err) =>
-      console.warn(`[rerank] fail-open: re-calibration — ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`));
+      console.warn(`[rerank] fail-open: re-calibration — ${safeBackendError(err)}`));
   } catch (err) {
-    console.warn(`[rerank] fail-open: re-calibration — ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`);
+    console.warn(`[rerank] fail-open: re-calibration — ${safeBackendError(err)}`);
   }
   return true;
 }
@@ -2966,7 +3028,7 @@ export async function applyRerank<T extends Record<string, any>>(
   try {
     scores = await scorer(query, sentDocs);
   } catch (err) {
-    console.warn(`[rerank] fail-open: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    console.warn(`[rerank] fail-open: ${safeBackendError(err)}`);
     scores = null;
   } finally {
     // Released on EVERY path, including a throw from the scorer or from the catch block
@@ -3121,7 +3183,7 @@ export async function probeRerankHealth(opts?: { fetchImpl?: typeof fetch; url?:
     rerankGate = w.ok ? "ready" : "tripped";
     if (rerankGate === "ready") await calibrateRerankThroughput(opts);
   } catch (err) {
-    console.warn(`[rerank] fail-open: health probe — ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`);
+    console.warn(`[rerank] fail-open: health probe — ${safeBackendError(err)}`);
     rerankGate = "tripped";
   }
   return rerankGate;
@@ -10984,7 +11046,7 @@ server.tool(
       const result = await graphStore(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_store error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_store error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11001,7 +11063,7 @@ server.tool(
       const result = await graphQuery(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_query error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_query error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11020,7 +11082,7 @@ server.tool(
       const result = await graphTraverse(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_traverse error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_traverse error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11038,7 +11100,7 @@ server.tool(
       const result = await graphNeighbors(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_neighbors error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_neighbors error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11056,7 +11118,7 @@ server.tool(
       const result = await graphPath(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_path error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_path error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11074,7 +11136,7 @@ server.tool(
       const result = await graphTimeTravel(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_time_travel error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `graph_time_travel error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11096,7 +11158,7 @@ server.tool(
       const result = await stigmergyDeposit(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `stigmergy_deposit error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `stigmergy_deposit error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11115,7 +11177,7 @@ server.tool(
       const result = await stigmergySense(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `stigmergy_sense error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `stigmergy_sense error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11131,7 +11193,7 @@ server.tool(
       const result = await stigmergyDecay(args);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
-      return { content: [{ type: "text" as const, text: `stigmergy_decay error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+      return { content: [{ type: "text" as const, text: `stigmergy_decay error: ${safeToolError(err)}` }], isError: true };
     }
   }
 );
@@ -11608,6 +11670,19 @@ export function _connectServerForTests(transport: Parameters<typeof server.conne
 }
 
 async function main() {
+  // REKOR_ENABLED / PROOF_STATE_DIR (src/proof-config.ts): an unrecognised value stops
+  // the server before anything starts, rather than guessing whether to publish.
+  let proofConfig: ProofEngineConfig;
+  try {
+    proofConfig = proofConfigFromEnv(process.env, join(__dirname, ".."));
+  } catch (err) {
+    if (err instanceof ProofConfigError) {
+      console.error(`${SERVER_NAME}: refusing to start: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
+  }
+
   const transport = new StdioServerTransport();
 
   const qdrantReady = await waitForQdrant();
@@ -11623,25 +11698,31 @@ async function main() {
     }
   }
 
-  // REQ-EVO-013: Initialize proof engine (non-fatal if keys not present)
+  // REQ-EVO-013: Initialize proof engine (non-fatal if keys not present, unless PROOF_STATE_DIR is set)
   try {
-    proofEngine = await initGuardrailProofs({
-      dbPath: process.env.PROOF_DB_PATH || join(__dirname, "..", "data", "guardrail-proofs.db"),
-      privateKeyPath: process.env.ED25519_PRIVATE_KEY_PATH || join(__dirname, "..", "keys", "ed25519-private.pem"),
-      publicKeyPath: process.env.ED25519_PUBLIC_KEY_PATH || join(__dirname, "..", "keys", "ed25519-public.pem"),
-      policyVersion: "1.0.0",
-      rekorUrl: process.env.REKOR_URL || "https://rekor.sigstore.dev",
-    });
-    console.error("REQ-EVO-013: Proof-of-Guardrail engine initialized");
+    proofEngine = await initGuardrailProofs({ ...proofConfig, policyVersion: "1.0.0" });
+    console.error(
+      `REQ-EVO-013: Proof-of-Guardrail engine initialized (Rekor publication ${proofConfig.rekorUrl === null ? "off" : "on"})`
+    );
 
-    // Hourly Merkle batch + Rekor publication
+    // Hourly Merkle batch + Rekor publication (when on)
     setInterval(() => {
       proofEngine?.batchAndPublish().catch((err) =>
         console.error("Merkle batch error:", err)
       );
     }, 60 * 60 * 1000);
   } catch (err) {
-    console.error("REQ-EVO-013: Proof engine init skipped (run init-governance.sh):", err instanceof Error ? err.message : err);
+    if (proofConfig.generateKeysIfAbsent) {
+      // PROOF_STATE_DIR was set explicitly, so the operator asked for attested proofs:
+      // running on without them would be silent degradation. Stop instead, with a fixed
+      // phrase and an error code only: no path, no message text, never key material.
+      console.error(
+        `${SERVER_NAME}: refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR: ${describeProofInitFailure(err)}`,
+      );
+      process.exit(1);
+    }
+    const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 300);
+    console.error("REQ-EVO-013: Proof engine init skipped (run init-governance.sh):", reason);
   }
 
   // REQ-EVO-015/016/017: Initialize agent identity, lifecycle, and constitutional monitor
@@ -12006,16 +12087,20 @@ async function main() {
   );
 }
 
+/**
+ * Start the server exactly as `node dist/index.js` does: stdio MCP, the governance HTTP
+ * bridge when GOVERNANCE_API_KEY is set, and the proof engine. For a launcher that
+ * imports this module instead of executing it (docs/ADMINISTRATOR.md, "Launching the
+ * server without secrets in the environment"). Every setting, <NAME>_FILE included, is read
+ * when the module is first imported, so put them in process.env BEFORE the import. A
+ * configuration error exits the process with status 1, as the direct run does. Call once.
+ */
+export async function start(): Promise<void> {
+  await main();
+}
+
 // Only auto-start when executed as a script (not when imported by tests/tooling).
-// Stage #9 REQ-S0-006: keep test imports side-effect-free.
-const isDirectRun = (() => {
-  try {
-    const entry = process.argv[1] ? new URL(`file://${process.argv[1]}`).href : "";
-    return import.meta.url === entry;
-  } catch {
-    return false;
-  }
-})();
+// isDirectRun is computed near the top of this file. Stage #9 REQ-S0-006.
 if (isDirectRun) {
   main().catch((error) => {
     console.error("Fatal error:", error);

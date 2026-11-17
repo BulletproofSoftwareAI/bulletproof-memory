@@ -98,11 +98,14 @@ describe("Sub-task A — mgconsole-parser", () => {
   });
 
   // P-06
-  it("detects error output", () => {
-    const stdout = "Client received query exception: Error on line 1 position 11.";
+  it("detects error output, and passes none of Memgraph's text on", () => {
+    const stdout = "Client received query exception: Error on line 1 position 11 near 'REMOTE-TEXT'.";
     const r = parseTable(stdout);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain("Client received query exception");
+    if (!r.ok) {
+      expect(r.error).toBe("Memgraph query failed (query exception)");
+      expect(r.error).not.toContain("REMOTE-TEXT");
+    }
   });
 
   // P-07

@@ -5,7 +5,8 @@
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "bulletproof-memory": "./dist/index.js"
+    "bulletproof-memory": "./dist/index.js",
+    "bulletproof-memory-init": "./dist/store-init.js"
   },
   "files": [
     "dist",

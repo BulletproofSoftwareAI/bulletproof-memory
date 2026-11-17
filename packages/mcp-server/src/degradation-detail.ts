@@ -4,7 +4,7 @@
 // Why a module of its own: every producer of a DegradedComponent.detail (the COLD-tier
 // pool in postgres-cold.ts, and the HOT/WARM/graph-first/coactivation/rerank paths in
 // index.ts) must use the SAME sanitiser, and those two modules cannot import each other
-// without a cycle. This module imports nothing.
+// without a cycle. This module imports only src/backend-error.ts, which imports nothing.
 //
 // Threat model (CISO-F1/F2/F5/F6): `degraded[]` is returned to the caller verbatim by the
 // MCP gateway ("upstream results are NOT rewritten"), so a `detail` reaches remote clients
@@ -17,8 +17,11 @@
 // remote-visible detail is an ALLOWLIST: a closed set of classifiers derived from structured
 // signals (Node error codes, pg SQLSTATE, HTTP status), never from the message text.
 //
-// The raw, unredacted message still goes to stderr at every call site. Verbose for the
-// operator on the box; classified for the caller on the wire.
+// Since final-review round 2 the operator's stderr line is classified too (rawErrorMessage
+// below delegates to src/backend-error.ts, which imports nothing): a remote that received a
+// credential can echo it in its own text, so no message text is printed anywhere.
+
+import { failureClass } from "./backend-error.js";
 
 /**
  * The complete set of values a DegradedComponent.detail may ever take.
@@ -158,7 +161,11 @@ export function classifyFailure(err: unknown): DegradationDetail {
   return "upstream_error";
 }
 
-/** The raw message for the operator's stderr line — never for the caller. */
+/**
+ * The operator's stderr text for a failure: since final-review round 2 a fixed class
+ * (src/backend-error.ts: HTTP status, SQLSTATE, errno code, timeout, error), never the
+ * message, which a remote that received a credential can fill with it.
+ */
 export function rawErrorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return failureClass(err);
 }

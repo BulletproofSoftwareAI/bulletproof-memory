@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 import discovery
+from backend_errors import safe_backend_error
 
 log = logging.getLogger("memory-dashboard")
 
@@ -241,11 +242,11 @@ async def api_sessions():
                 "available": True,
                 "recent": [{k: _coerce(v) for k, v in dict(r).items()} for r in rows],
             }
-        except Exception:
-            # The exception text is a database error: it can name schemas, columns
-            # and connection parameters. Log it for the operator, and tell the
-            # caller only that the source was unavailable.
-            log.exception("session_transcripts query failed")
+        except Exception as exc:
+            # The exception text is the database server's (asyncpg carries its message,
+            # detail and hint), and a server that received the password can quote it:
+            # the log gets the class only (backend_errors.py), the caller a fixed phrase.
+            log.warning("session_transcripts query failed: %s", safe_backend_error(exc, "postgres", "session_transcripts"))
             transcripts = {
                 "count": 0,
                 "recent": [],

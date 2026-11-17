@@ -71,7 +71,7 @@ describe("createGatewayRequest anti-SSRF", () => {
       baseUrl: "http://127.0.0.1:8420",
       apiKey: "test-credential",
       fetchImpl: (async () => {
-        const err = new Error("connect ECONNREFUSED 127.0.0.1:8420");
+        const err = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8420"), { code: "ECONNREFUSED" });
         err.name = "TypeError";
         throw err;
       }) as unknown as typeof fetch,
@@ -80,7 +80,8 @@ describe("createGatewayRequest anti-SSRF", () => {
     const result = await request("GET", "/health");
 
     expect(result.status).toBe(0);
-    expect(result.transportError).toBe("TypeError: connect ECONNREFUSED 127.0.0.1:8420");
+    // Final-review round 2: a fixed class, never the error's own text.
+    expect(result.transportError).toBe("transport failure (ECONNREFUSED)");
   });
 
   it("reports an abort as status 0 so the caller can classify it as a timeout", async () => {
@@ -95,10 +96,10 @@ describe("createGatewayRequest anti-SSRF", () => {
     });
 
     const result = await request("GET", "/health", undefined, 5);
-    expect(result.transportError).toContain("AbortError");
+    expect(result.transportError).toBe("transport failure (timeout)");
   });
 
-  it("keeps a non-JSON body as text rather than guessing", async () => {
+  it("discards the body of an error answer (it is the gateway's text, not ours)", async () => {
     const spy = fetchSpy(new Response("<html>502</html>", { status: 502 }));
     const request = createGatewayRequest({
       baseUrl: "http://127.0.0.1:8420",
@@ -111,7 +112,7 @@ describe("createGatewayRequest anti-SSRF", () => {
     expect(result.status).toBe(502);
     expect(result.ok).toBe(false);
     expect(result.body).toBeNull();
-    expect(result.bodyText).toBe("<html>502</html>");
+    expect(result.bodyText).toBeNull();
   });
 });
 

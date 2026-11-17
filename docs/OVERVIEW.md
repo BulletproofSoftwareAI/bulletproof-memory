@@ -155,7 +155,8 @@ These are what turn a raw vector database into a *managed* memory system. Full s
 - **Self-hostable, private by default.** Every component runs on your infrastructure;
   embeddings are local via Ollama. No memory content leaves your machine on the core path.
   (With Ed25519 keys present the proof engine publishes a Merkle root and the public key
-  to `REKOR_URL`, default `https://rekor.sigstore.dev`, hourly; see the Administrator Guide.)
+  to `REKOR_URL`, default `https://rekor.sigstore.dev`, hourly, unless `REKOR_ENABLED=false`;
+  see the Administrator Guide.)
 - **Background maintenance.** Exact dedup, the 6-hourly compaction and the TTL sweep delete duplicate,
   compacted and expired memories (never pinned ones). Hippocampal consolidation and active pruning
   only copy memories between tiers, so they do not shrink the active pool. Stigmergy decay weakens

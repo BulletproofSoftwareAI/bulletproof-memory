@@ -7,6 +7,223 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+Running the server and the dashboard in a hardened container: credentials from files,
+opt-in placeholder refusal, a read-only panel token, a store initialiser that needs only
+Node, Rekor publication that can be switched off, proof-engine state on a volume, and a
+launcher contract. Every new behaviour is opt-in; with none of the new variables set,
+nothing changes except the bin fix below. The details are in the Administrator Guide,
+[Running in a hardened container](docs/ADMINISTRATOR.md#running-in-a-hardened-container).
+
+### Upgrade notes: changes that break an existing setup
+- **The `bulletproof-memory` bin now starts the server.** Through the symlink npm installs,
+  it compared the link's path with its own and exited 0 without running anything. A
+  configuration that invoked the bin and relied on nothing happening will now get a
+  running server; `node dist/index.js` is unchanged.
+
+### Changes to existing behaviour (with none of the new variables set)
+- **Error text from stores and gateways is no longer passed on.** It used to reach MCP tool
+  results, thrown errors, stderr and dashboard responses. Now:
+  - Qdrant errors read `Qdrant error: <status> (<METHOD> <path template>)`, without the
+    response body. This covers `qdrantRequest`, the stigmergy tools, `getPoint` and the
+    erasure paths. Rekor errors read `Rekor responded <status>`.
+  - A SUCCESSFUL answer that is not JSON, or not the shape of its operation (a point id
+    that is not a UUID or an unsigned integer, a count that is not a number, ...), reads
+    `Qdrant error: <status> malformed answer (<METHOD> <path template>)`; it used to be a
+    `SyntaxError` quoting the body, or the value itself passed on as if it were an answer.
+    Rekor: `Rekor answer unusable (malformed answer)`. An Ollama embedding that is not a
+    list of numbers stores nothing (`Failed to generate embedding`).
+  - PostgreSQL errors read `postgres query failed (SQLSTATE <code>)` or `(<errno>)`, without
+    the driver's message. This covers the COLD tier, the mirror (stderr and
+    `mirrorStats.lastError`), recall traces (the feedback error and the strip error) and
+    the polarity transactions.
+  - A SUCCESSFUL, well-formed answer that carries, as data, a credential the process holds
+    (in a memory's content, an agent card's name, a job's output, a row's cell) is refused
+    whole: `Qdrant error: <status> credential in answer (<METHOD> <path template>)`,
+    `postgres query failed (credential in answer)`; an A2A gateway answer is dropped like
+    a body that is not JSON. It used to be returned as data. **What an existing install
+    can notice:** a stored memory whose text contains the server's own Qdrant key, gateway
+    key, governance key or PostgreSQL password (8 characters or more, in any covered
+    encoding) makes every read that returns it fail until that point is deleted in Qdrant
+    itself (the dashboard reads a memory before it deletes it, and is refused too); a
+    key that is an ordinary word of 8 or more characters does the same for every memory
+    that contains the word. Use generated keys. The dashboard applies the same rule.
+  - Memgraph tool errors read `Memgraph query failed (query exception | <class>)`.
+  - The operator's stderr lines carry the same codes (`rawErrorMessage` no longer returns
+    the message).
+- **A2A gateway:**
+  - The body of an error answer is discarded, so a failed invoke reports the status and
+    "the gateway's own detail is not relayed" rather than the gateway's `detail`.
+  - A transport failure reads `transport failure (<ECONNREFUSED|timeout|...>)`.
+  - A 2xx body that is not JSON is dropped (`bodyText` is always null). A failed job's
+    error text is not relayed (its length is); a `job_id` that is not a uuid4 is neither
+    quoted nor recorded (`job_id: null`); a job status outside `pending | running |
+    completed | failed` is recorded as `other`. The completed job's output is relayed as
+    before: it is the answer.
+- **Dashboard:** `/api/decisions` and the other Qdrant-backed routes answer `Qdrant error:
+  Qdrant answered an error`, not Qdrant's text, for a 2xx answer that is not JSON or not
+  the shape of its operation too. The Postgres, Ollama and audit log lines carry a code
+  only. An exception that escapes a route is answered 500 `{"error": "Internal error"}`
+  and logged as `Unhandled error in <METHOD> <route>: <class>`, never with its traceback.
+- **Bash initialisers** (`init/init-qdrant.sh`, `init-collections-v3.sh`,
+  `init-session-transcripts.sh`, `init-evo-indexes.sh`) print `HTTP <code>` per request
+  instead of Qdrant's answers.
+- **Redirects:** requests that carry the Qdrant key or the gateway key now refuse a redirect
+  (`redirect: "error"`). They used to follow one. The dashboard's `httpx` calls set
+  `follow_redirects=False` explicitly; that was already httpx's default.
+- **Unchanged:** a credential from the plain variable is not host-checked unless its
+  `<NAME>_ALLOWED_HOSTS` is set. A `*_FILE` credential, new in this release, is bound to
+  the defaults in the Administrator Guide, "Where a credential may be sent".
+
+### Added
+- **`<NAME>_FILE` for every credential.** Server: `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`,
+  `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, `CLAUDE_MEMORY_PG_USER`,
+  `CLAUDE_MEMORY_PG_DB`. Dashboard: `DASHBOARD_PASS_HASH`, `SESSION_SECRET`,
+  `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `DASHBOARD_USER`,
+  `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB`.
+  - The value is the file's content with trailing CR/LF removed.
+  - Setting both `<NAME>` and `<NAME>_FILE`, or naming a missing, unreadable, non-regular
+    or over-64 KiB file, stops the process with one line naming the variable.
+  - A value read from a file is not copied into the environment.
+  (`src/secret-env.ts`, `app/secret_files.py`)
+- **Placeholder refusal, opt-in.** A value from a `*_FILE` is refused when it is empty or
+  a known placeholder: `changeme`-style values, `password`, `memory`, `bpm-dev-*`,
+  `<template>` slots, and the other forms listed in the guide. `BPM_REQUIRED_VARS` names
+  settings that must be set and real, wherever they come from.
+- **Dashboard read-only token** (`DASHBOARD_READ_TOKEN_FILE`, file only, 32+ characters):
+  `Authorization: Bearer <token>`.
+  - Accepted only on `GET /api/stats`, `/api/recent` and `/api/decisions`; 403 everywhere
+    else, even next to a session.
+  - Constant-time compare, never logged. Other `Authorization` values fall through to the
+    session check as before.
+  - `/api/stats` carries `conflict_count`; there is no separate conflicts route.
+- **`bulletproof-memory-init [all|postgres|qdrant] [--check]`** (`dist/store-init.js`, a
+  new bin), with no bash, curl, jq, openssl or credential in argv.
+  - Creates the Qdrant collections and indexes `init/run-init.sh` creates.
+  - Applies `db/init/*.sql` as a role without superuser, under an advisory lock.
+  - `--check` exits 0 only when everything exists.
+  - The superuser prerequisite (role, database, four extensions) is documented.
+- **`REKOR_ENABLED=false`**: the proof engine never sends a Merkle root to a transparency
+  log. An unrecognised value refuses to start.
+- **`PROOF_STATE_DIR`**: the proof database and Ed25519 keys on a volume. The server
+  generates the private key with Node's crypto when it is absent and derives the public
+  key from it; nothing is overwritten. With `PROOF_STATE_DIR` set, a proof engine that
+  cannot start stops the server (exit 1); unset, it stays non-fatal as before.
+- **`MEMGRAPH_PROBE_ENABLED=false`** (dashboard): `/health` dials nothing and reports
+  `"memgraph": "disabled"`.
+- **`start()`** exported from `dist/index.js` for launchers that import rather than exec;
+  settings must be in `process.env` before the import.
+
+### Security (review of the above, before release)
+- **The initialiser sends credentials only to allowed hosts:**
+  - `BPM_INIT_ALLOWED_HOSTS` (default `localhost`, `127.0.0.1`, `::1`) is checked before
+    any credential is read.
+  - `QDRANT_URL` must be http(s) with no userinfo.
+  - A superuser Postgres role is refused first.
+- **File-backed credentials are sent only to allowed hosts** (`<NAME>_ALLOWED_HOSTS`;
+  defaults loopback plus `qdrant` or `postgres`), checked before any secret file is read.
+  The rule and its cases are shared by the server and the dashboard.
+- **No backend text anywhere** (`src/backend-error.ts`, `app/backend_errors.py`): see
+  "Changes to existing behaviour" above. Successful answers too: every 2xx body is read,
+  parsed and shape-checked behind one boundary (`readJsonAnswer`, `qdrantAnswerOk`;
+  `qdrant_answer_ok` in the dashboard). The sites, per backend, are listed in the
+  Administrator Guide, "Where backend text could appear".
+- **A credential cannot come back as data** (independent review, HIGH: an A2A agent card
+  whose `name` was the gateway key reached the `a2a_protocol` discover result). A
+  well-formed answer that contains a credential the process holds, raw or URL-encoded, as
+  hexadecimal, as JSON text, as a number written with its digits, or as base64 or base64url
+  at any alignment, is refused whole
+  at the same boundary (`echoesCredential`; `echoes_credential` in the dashboard), for
+  Qdrant, the A2A gateway, PostgreSQL rows, Ollama and Rekor alike, and for every held
+  credential whichever backend it was sent to. Not covered, and why: `SECURITY.md`,
+  "Known limitations".
+- **The initialiser's `--check` verifies each object's kind.** A table must have relkind
+  `r`/`p`, an index `i`/`I` on its declared table, and the function `prokind` `f` with the
+  declared input types and argument names. A stand-in of the right name no longer
+  passes. It still issues `SELECT`s only.
+- **No backend text in the initialiser's output.** Only HTTP status, SQLSTATE or errno
+  codes are printed, because a server could reflect the key it received.
+- **Secret files:** refused when `mode & 0o007` or `mode & 0o022` is non-zero (group read
+  allowed), checked on the opened descriptor. Server and dashboard alike.
+  - **No symbolic link in any component of a `*_FILE` path**, the file or any directory
+    above it. A `..` component is refused, and the refusal names the component that is
+    a link (never the content).
+    - The dashboard walks the path with `openat` and `O_DIRECTORY | O_NOFOLLOW`.
+    - The server (`src/no-follow-path.ts`; Node has no `openat`) opens each directory
+      `O_NOFOLLOW` and records its device and inode, opens the file `O_NOFOLLOW`, then
+      re-checks the path and every directory.
+    - On macOS give `/private/tmp/...` rather than `/tmp/...`. Kubernetes Secret volumes
+      need a `subPath` mount. See the Administrator Guide.
+  - A platform where `O_NOFOLLOW`, `O_NONBLOCK` or `O_DIRECTORY` is not an integer
+    refuses every `*_FILE` rather than open without the flag.
+- **Concurrent and crashed first starts share one key pair, with no lock.**
+  - Only the private key is published: from an unpredictable 0600 temporary, by
+    `link(2)`, which never replaces, then the directory is fsynced. A start that loses
+    adopts the published key, so a paused generator cannot overwrite another's.
+  - The private key, generated, adopted or existing, is opened with `O_NOFOLLOW` and
+    refused when `mode & 0o077` is non-zero.
+  - The public key is derived from the private key: written when absent (same way, 0644),
+    and when present it must match, or the start fails.
+  - What a crash leaves is repaired by the next start, never waited on: a temporary older
+    than 10 minutes is removed; a private key without its public half gets it.
+  - A public key with no private key: while the proof database holds no proofs, it is
+    renamed aside (`<name>.orphaned-<ms>-<hex>`, kept) and a new pair is generated; once
+    proofs exist, it is refused and nothing is generated or moved.
+  - Key paths in subdirectories of `keys/` get their parents created 0700, and stale
+    temporaries are swept where the keys live.
+  - Nothing at or below `<PROOF_STATE_DIR>/keys` may be a symbolic link. Each key
+    directory is opened and checked before anything in it is read, linked or renamed, and
+    checked again after; the published name must be the temporary's inode. Refusals are
+    `KEY_SYMLINK` and `KEY_PATH_CHANGED`. The package `keys/` without `PROOF_STATE_DIR` is
+    read as before.
+  - A `keys/.ed25519.generate.lock` from an earlier build is ignored.
+  - The proof database is closed when initialisation fails.
+- **With `PROOF_STATE_DIR` set, a failed proof engine stops the server** with one line,
+  `refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR:
+  <phrase> (<CODE>)`: a fixed phrase and an error code (`EACCES`, `SQLITE_CANTOPEN`,
+  `KEY_MODE`, `KEY_MISMATCH`, `KEY_ORPHAN_PUBLIC`, …), at most a key file's base name; no
+  path, no message text, never key material.
+- **The read token is refused on the public routes too** (`/health`, `/login`, `/logout`,
+  `/static`).
+
+### Tests
+- New server suites:
+  - `tests/secret-files.test.ts` (14 tests) and `tests/secret-placeholders.test.ts`
+    (51 tests).
+  - `tests/store-init.test.ts` (38 tests; a fake Qdrant over HTTP and a fake pg client).
+  - `tests/proof-config.test.ts` (22 tests) and `tests/launcher-contract.test.ts`
+    (6 tests).
+  - `tests/secret-file-modes.test.ts` (16 tests, sharing
+    `tests/fixtures/secret-file-modes.json` with the dashboard's
+    `test_secret_file_modes.py`) and `tests/proof-keygen-race.test.ts` (10 tests: a paused
+    generator, each crash state, six processes racing on one state directory, and the
+    built server against an in-process Qdrant stub with `PROOF_STATE_DIR` unwritable) and
+    `tests/proof-keys-hardening.test.ts` (22 tests: key modes, directory fsync, orphaned
+    public key, the fatal line's phrases, subdirectories, the closed database).
+  - `tests/secret-open-flags.test.ts` (6 tests; `node:fs` mocked without `O_NOFOLLOW` or
+    `O_NONBLOCK`).
+  - `tests/fixtures/secret-placeholders.json` is shared with the dashboard suite, so both
+    placeholder rules stay identical.
+  - `tests/secret-file-paths.test.ts` (20 tests) and the dashboard's
+    `test_secret_file_paths.py` (20 tests) share `tests/fixtures/secret-file-paths.json`
+    (19 path cases: linked parents, a Kubernetes `..data` link, link chains, dangling
+    links, `..`, ENOENT/ENOTDIR/EACCES, relative paths), plus the macOS `/tmp` case.
+  - `tests/no-follow-path.test.ts` (6 tests; a directory swapped for a link while the
+    file is opened), `tests/proof-keys-no-symlink.test.ts` (8 tests), and the
+    `--check` kind, table and signature cases in `tests/store-init.test.ts`.
+- New dashboard suites: `test_secret_files.py`, `test_secret_placeholders.py`,
+  `test_read_token.py`, `test_memgraph_probe.py`, `test_secret_file_modes.py`,
+  `test_secret_open_flags.py`.
+- `tests/memory-migration/store-init/store-init.integration.test.ts` runs the initialiser
+  against a live PostgreSQL and Qdrant as a role without superuser.
+  - CI's `postgres-schema` job now runs its Postgres half on that job's cluster; a skip
+    is not a pass there.
+  - Run during development on `pgvector/pgvector:pg16` (PostgreSQL 16.16, pgvector 0.8.7)
+    and `qdrant/qdrant:v1.20.0`: 6 passed.
+- `tests/init-scripts.test.ts` pinned the default key path as `index.ts` source text; it now
+  checks that `src/proof-config.ts` resolves the same `<package>/keys` paths.
+
 ## 1.1.19 — 2026-11-14 project-scoped hooks, four images pinned by digest, neo4j-driver 6
 
 The two Low findings assigned to this repository in the 2026-11-13 triage of the 2026-11-10

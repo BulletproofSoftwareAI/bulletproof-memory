@@ -151,6 +151,348 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
 
 ---
 
+## Running in a hardened container
+
+For a deployment that runs the server and the dashboard with a read-only root, as a
+non-root user, with secrets as files and no internet. Everything here is opt-in: with none
+of these variables set, both behave as the compose stack above does. No variable below
+except the `*_FILE` ones contains `PASS`, `SECRET`, `TOKEN`, `KEY`, `AUTH` or `CREDENTIAL`,
+so a deployment that allows such names only as `*_FILE` paths can set them directly.
+
+### Credentials from files (`*_FILE`)
+
+Each credential below can be read from a file named by `<NAME>_FILE` instead of `<NAME>`:
+
+| Process | Names |
+|---------|-------|
+| MCP / governance server, `bulletproof-memory-init` | `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, and the connection parts `CLAUDE_MEMORY_PG_USER`, `CLAUDE_MEMORY_PG_DB` |
+| Dashboard | `DASHBOARD_PASS_HASH`, `SESSION_SECRET`, `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `DASHBOARD_READ_TOKEN` (file only, see below), and the connection parts `DASHBOARD_USER`, `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB` |
+
+- The value is the file's content with trailing CR/LF removed.
+- An empty `<NAME>_FILE` counts as unset.
+- `<NAME>` and `<NAME>_FILE` both non-empty is an error. An empty `<NAME>` next to
+  `<NAME>_FILE` is not.
+- A file that is missing, unreadable, not a regular file or larger than 64 KiB is an error.
+- **No symbolic link anywhere in the path.** This covers the file itself and every
+  directory above it, from `/` down:
+  - A relative path is taken from the working directory. The path is not resolved: `.`
+    and empty components are ignored, and a `..` component is refused.
+  - Each directory is opened in turn with `O_DIRECTORY | O_NOFOLLOW`, so the process
+    must be able to open (read) every directory on the path. The file is opened with
+    `O_NOFOLLOW | O_NONBLOCK` (a FIFO cannot hang the start). Every check below runs on
+    that open descriptor.
+  - A refusal names the variable and the component that is a link, e.g.
+    `QDRANT_API_KEY_FILE: /tmp is a symbolic link; no part of a secret file's path may be
+    one (give the real path)`. It never names the content.
+  - A platform without `O_NOFOLLOW`, `O_NONBLOCK` or `O_DIRECTORY` refuses every
+    `<NAME>_FILE`.
+  - The dashboard walks the path one descriptor at a time (`openat`). The server cannot
+    (Node has no `openat`). It opens each directory, then the file, then checks that the
+    path still leads to the opened file through the same directories. A process that can
+    write in one of those directories, and swaps it for a link twice within that window,
+    is not caught. Such a process could already put a file of its own at the path.
+- **Platform links.** On macOS, `/tmp`, `/var` and `/etc` are symbolic links into
+  `/private`, so `/tmp/qdrant-key` is refused. Give the real path: `/private/tmp/qdrant-key`
+  (`realpath` or `pwd -P` prints it). Docker and Compose secrets
+  (`/run/secrets/<name>`) are regular files in a real directory and work as they are.
+- **Kubernetes Secret volumes.** These publish each key as a link (`<mount>/<key>` →
+  `..data/<key>`, and `..data` → a timestamped directory), so `<mount>/<key>` is refused.
+  Supported ways:
+  - mount the key as a single file with `subPath` (`mountPath:
+    /run/secrets/qdrant-api-key`, `subPath: qdrant-api-key`). It is then a regular file.
+    Kubernetes does not update a `subPath` mount when the Secret changes, so restart the
+    pod to rotate;
+  - or copy the key from the volume into an `emptyDir` with an init container, `0400`.
+
+  Pointing at the timestamped directory behind `..data` works only until the next update
+  renames it.
+- **Mode rule:** refused when `mode & 0o007` is non-zero (any permission for others) or
+  `mode & 0o022` is non-zero (group or others may write). Group read is allowed, so a
+  secret shared through a group (0440 in a 0750 directory) works. Accepted: 0400, 0440,
+  0600, 0640. Refused, for example: 0644, 0604, 0660, 0444, 0666.
+- Files are read once, at start.
+- A value read from a file is not copied into the environment, so child processes never
+  see it.
+
+**Where a credential may be sent.** Every credential the server or the dashboard sends
+to another host is bound to a list of allowed hosts. The list is checked at start,
+before any `*_FILE` is read:
+
+| Credential | Destination (unset) | Allowed hosts when `<NAME>_ALLOWED_HOSTS` is unset |
+|------------|---------------------|-----------------------------------------------------|
+| `QDRANT_API_KEY` | `QDRANT_URL` (server `http://localhost:6333`; dashboard `config.yaml`, `http://qdrant:6333`) | from `QDRANT_API_KEY_FILE`: `localhost`, `127.0.0.1`, `::1`, `qdrant` |
+| `A2A_GATEWAY_API_KEY` | `A2A_GATEWAY_URL` (`http://127.0.0.1:8420`) | from the file: `localhost`, `127.0.0.1`, `::1` (the stack runs no gateway service) |
+| `CLAUDE_MEMORY_PG_PASSWORD` | `CLAUDE_MEMORY_PG_HOST` (`127.0.0.1`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
+| `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD` (dashboard) | `MEMPG_HOST` (`postgres`), `DECISIONS_PG_HOST` (`localhost`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
+
+| Credential from | `<NAME>_ALLOWED_HOSTS` | Sent to |
+|-----------------|------------------------|---------|
+| `<NAME>_FILE` | unset or blank | the defaults above only |
+| `<NAME>_FILE` | set | the hosts listed only (separators alone list none: refused) |
+| `<NAME>` (plain variable) | unset or blank | anywhere, as before (not checked) |
+| `<NAME>` (plain variable) | set | the hosts listed only |
+
+- Hosts are comma- or whitespace-separated names or IP literals, compared
+  case-insensitively (`[::1]` equals `::1`). A Unix-socket directory for a Postgres host
+  is compared as written, so list it to use one with a password file.
+- A URL destination must be `http://` or `https://` with no user name or password.
+- A refusal stops the start with one line naming the variables, never a value or the
+  destination. Nothing is read or sent.
+- A request carrying a credential never follows a redirect.
+- `GOVERNANCE_API_KEY`, `DASHBOARD_PASS_HASH`, `SESSION_SECRET` and
+  `DASHBOARD_READ_TOKEN` are received, never sent, so they are not bound.
+- `bulletproof-memory-init` keeps its own rule (`BPM_INIT_ALLOWED_HOSTS`, below).
+- The table and its cases are shared by both processes:
+  `packages/mcp-server/tests/fixtures/credential-hosts.json`.
+
+**No backend text in errors or logs.** A store or gateway that received a credential
+can send it back in its error text (a Qdrant error body, a PostgreSQL error after a
+cleartext-password request). So the text of an error, a tool result, a dashboard
+response and every log line is built from a fixed vocabulary: the operation, the
+transport, an HTTP status, a SQLSTATE, an errno code, `timeout` or `error`
+(`src/backend-error.ts`, `app/backend_errors.py`). The server keeps the prefix
+`Qdrant error: <status> `. An error answer's body is discarded unread. Driver messages are
+dropped where the driver hands them over (every pg pool and client).
+
+A successful answer is text from the remote too: a body that is not JSON (a parse error
+quotes it), or JSON whose id, score, count or status is not one. Every 2xx body is read,
+parsed and shape-checked behind one boundary (`readJsonAnswer`; for Qdrant
+`readQdrantAnswer` and `qdrantAnswerOk`; in the dashboard `_qdrant_answer` and
+`qdrant_answer_ok`). A failure is the class `malformed answer`, e.g. `Qdrant error: 200
+malformed answer (POST /collections/:x/points/search)`. A point's payload, a completed
+A2A job's output and collection names are stored data: they are returned as data, with
+one exception.
+
+**A credential carried as data.** A string of the right type passes every shape check: an
+agent card's `name`, a memory's `content`, a job's output, a row's text cell. A remote that
+was sent a credential can put it there. So an answer that contains a credential the
+process holds is refused whole, with the class `credential in answer`
+(`echoesCredential` in `src/backend-error.ts`, `echoes_credential` in
+`app/backend_errors.py`):
+
+- Where: `readJsonAnswer` (every Qdrant, Ollama and Rekor answer of the server), the A2A
+  gateway transport (the answer is dropped like a body that is not JSON, and stderr gets
+  `[a2a-gateway] answer dropped (credential in answer)`), every result of a guarded
+  PostgreSQL pool, and in the dashboard `_qdrant_answer` and the connection class of both
+  PostgreSQL pools (`GuardedConnection`: fetch, fetchrow, fetchval, fetchmany, execute).
+- Which credentials: every one the process holds, whichever backend it was sent to. The
+  server: `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`,
+  `A2A_GATEWAY_API_KEY` (from the variable or its `_FILE`), a key a gateway transport was
+  built with and a pool's password. The dashboard: `QDRANT_API_KEY`, `MEMPG_PASSWORD`,
+  `DECISIONS_PG_PASSWORD`, `SESSION_SECRET` (set or generated) and `DASHBOARD_READ_TOKEN`.
+- Which forms: the value itself in any letter case, URL-encoded (`%XX`, and `+` for a
+  space), hexadecimal, the text of a JSON string, and base64 or base64url at any byte
+  alignment inside a longer value. A number is compared as its digits (an all-digit key
+  can come back as a score or a count), and the body is compared as text as well, before
+  parsing. Strings are compared after parsing, so `\u` escapes in
+  the body make no difference. Object keys are read too.
+- What the caller sees: `Qdrant error: 200 credential in answer (POST
+  /collections/:x/points/search)`, `postgres query failed (credential in answer)`, or for
+  the gateway the same result as an unusable answer (discovery lists `gateway` under
+  `sources_unavailable`).
+- Not covered: a credential shorter than 8 characters (it would match ordinary text), one
+  split across two fields, any other transformation (reversed, compressed, encrypted,
+  encoded twice), and the operator commands `bulletproof-memory-init` and the polarity
+  backfill and propagate commands, which were not changed.
+- What it costs: a stored memory whose text contains one of the server's own credentials
+  makes every read that returns it fail until that point is deleted in Qdrant itself
+  (the dashboard reads a memory before it deletes it, and is refused too). A key that is
+  an ordinary word of 8 or more characters does the same for every memory that contains
+  the word. Use generated keys.
+
+**Where backend text could appear** (paths under `packages/mcp-server/src/` and
+`packages/dashboard/app/`; "cred": the remote receives a credential):
+
+| Site | Backend | Could carry text | Now |
+|---|---|---|---|
+| `index.ts:1040` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
+| `index.ts:344` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
+| `stigmergy-tools.ts:24` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
+| `advanced-memory.ts:2456` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
+| `advanced-memory.ts:3648, 3726, 4084, 3122, 3133` | A2A gateway, cred | `detail`; a bad `job_id` (quoted and recorded); job status; job error text | fixed phrases, lengths only, status `other` (changed) |
+| `guardrail-proofs.ts:522` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
+| `index.ts:989` generateEmbedding, `stigmergy-tools.ts:36` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
+| `index.ts:1255` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
+| `index.ts:2606, 3159` rerank | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
+| `constitutional-monitor.ts:514`, `dx-tooling.ts:2039`, `polarity.ts:309, 672` | Ollama, no cred | parse error | caught silently or to a fixed outcome; unchanged |
+| `postgres-cold.ts:48`, `postgres-mirror.ts:73`, `recall-trace.ts:60` | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
+| `store-init.ts:185, 617` | Qdrant and PostgreSQL, cred | bodies, driver messages | status, SQLSTATE or errno only; unchanged |
+| `polarity-backfill-cli.ts:370`, `polarity-tunnel.ts:346` | Qdrant, cred | parse error | `null` on failure, shapes checked by the callers; unchanged |
+| `lib/mgconsole-parser.ts:68, 150` | Memgraph, no cred (docker exec) | stdout of a failed query | fixed phrase (150 changed) |
+| `main.py:307` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
+| `main.py:376` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
+| `main.py:547` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
+| `routes_extended.py:249` | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
+| `discovery.py:39, 83` | Qdrant, PostgreSQL | shapes | through `_qdrant_answer` and the barrier |
+| `init/init-qdrant.sh`, `init-collections-v3.sh`, `init-session-transcripts.sh`, `init-evo-indexes.sh` | Qdrant, cred | bodies printed (`jq .`, raw, `head -c 200`) | `HTTP <code>`; numbers or names only (changed) |
+| `integrations/claude-code/hooks/*.sh`, `init/backup-qdrant.sh` | Qdrant, cred | parse errors | `2>/dev/null`; output is stored data; unchanged |
+
+Tests: `tests/backend-answer-leak.test.ts`, `tests/init-scripts-backend-text.test.ts`,
+`tests/test_backend_answer_leak.py` (one case per backend kind, a non-JSON 2xx body and a
+well-formed body of the wrong shape, both carrying the credential).
+
+**Placeholder refusal.** Two checks run before anything reads a setting:
+
+- A value from a `*_FILE` is refused when it is empty or whitespace-only. A credential is
+  also refused when it is a placeholder. Connection parts are checked for emptiness only.
+- `BPM_REQUIRED_VARS` lists names (comma- or whitespace-separated) that must be set
+  (environment or file), non-empty and, for credentials, not a placeholder. A name the
+  process does not read is refused, so a typo cannot drop a check.
+
+A placeholder is, trimmed and in any case:
+- one of `changeme`, `change-me`, `change_me`, `changeit`, `password`, `passwd`,
+  `secret`, `admin`, `memory`, `postgres`, `example`, `placeholder`, `test`, `default`,
+  `todo`;
+- anything containing `change-me`/`changeme`/`change_me`/`change me`;
+- anything starting `bpm-dev-`, `your-` or `your_`;
+- anything containing a `<…>` template slot;
+- a value made only of dots, `x` or `*`.
+
+**Errors.** Every refusal is one line naming the variable (and, for the mode rule, the
+octal mode), never the value or the path.
+The process exits with status 1, or 2 for `bulletproof-memory-init`.
+
+### Initialising the stores without bash
+
+`bulletproof-memory-init` (`dist/store-init.js` in the npm package) replaces
+`init/run-init.sh` where bash, curl, jq and openssl are absent. It needs only Node, has no
+dependency the server does not already have, and never puts a credential in argv (the
+Qdrant key travels in the `api-key` header, the Postgres password in the Postgres
+protocol, and neither is printed).
+
+```bash
+bulletproof-memory-init [all|postgres|qdrant] [--check]
+```
+
+- **`qdrant`** creates what `init/run-init.sh` creates: the 13 collections
+  (`claude_memories`, `short_term_memory`, `working_memory`, `memories_hot`,
+  `memories_warm`, `memories_cold`, `episodes`, `learnings`, `benchmarks`, `procedures`,
+  `trajectories`, `memory_links`, `session_transcripts`; 768-dim, Cosine) and their
+  payload indexes. Existing ones are left alone. A collection or index of another shape
+  is an error and is never recreated.
+- **`postgres`** applies `db/init/NNN_*.sql` in order, one transaction per file, under an
+  advisory lock, as `CLAUDE_MEMORY_PG_USER`. Every file is idempotent.
+- **`--check`** changes nothing (it issues catalog `SELECT`s only) and exits 0 only when
+  everything a run would create exists as the right kind of object. For Postgres these
+  are the extensions, schemas, tables, indexes and function the SQL files declare:
+  - a table must be a table (`pg_class.relkind` `r` or `p`); a view, sequence or index
+    of that name is reported missing;
+  - an index must be an index (`i` or `I`) on the table its `CREATE INDEX` names;
+  - the function must be a function (`prokind` `f`) with the declared input argument
+    types (`to_regprocedure`) and names (`pg_get_function_identity_arguments`). It is
+    reported with its signature, e.g. `missing function
+    audit.prune_recall_traces(retain_days integer)`.
+
+  An object of the right name but the wrong kind is not replaced by an apply either:
+  `IF NOT EXISTS` skips the name, so the run ends `incomplete after apply` (exit 3) until
+  you remove the stand-in. For Qdrant, each collection's vector size and distance and
+  each payload index's type are compared.
+- **Allowed hosts, checked before any credential is read:**
+  - `BPM_INIT_ALLOWED_HOSTS` lists the only hosts a credential is sent to:
+    comma- or whitespace-separated host names or IP literals, compared
+    case-insensitively and exactly (`[::1]` equals `::1`). A Unix-socket directory for
+    `CLAUDE_MEMORY_PG_HOST` is compared as written.
+  - Unset or empty, it is `localhost`, `127.0.0.1` and `::1`. A stack sets its service
+    names, e.g. `BPM_INIT_ALLOWED_HOSTS=postgres,qdrant`.
+  - The host of every endpoint the run uses must be listed, whatever the scheme.
+    `QDRANT_URL` must also be `http://` or `https://`, with no user name or password in
+    it. Plain http is therefore allowed only to a listed host. Use https, or a host on a
+    private network, wherever the path leaves the machine.
+  - A refusal is exit 2: nothing is sent and no `*_FILE` is opened.
+- **Never as a superuser:** the first Postgres query reads the connected role's
+  `rolsuper`. A superuser, or a role that cannot be checked, is refused (exit 2) in apply
+  and in `--check`.
+- **Output:** a backend's own text is never printed, because a hostile server can put the
+  credential there. You get the HTTP status, the SQLSTATE or the errno code, and the
+  names of objects the initialiser itself knows (a size, distance or index type is
+  printed only when it is a documented value).
+- **Exit status:** 0 done or present; 1 something missing (`--check`); 2 usage or
+  configuration, including a host not allowed or a superuser role; 3 a store failed or
+  is unreachable (safe to retry).
+- **Reads:** `BPM_INIT_ALLOWED_HOSTS`, `QDRANT_URL`, `QDRANT_API_KEY[_FILE]`,
+  `CLAUDE_MEMORY_PG_HOST` (default `127.0.0.1`), `CLAUDE_MEMORY_PG_PORT` (5432),
+  `CLAUDE_MEMORY_PG_USER[_FILE]`, `CLAUDE_MEMORY_PG_DB[_FILE]`,
+  `CLAUDE_MEMORY_PG_PASSWORD[_FILE]` and `BPM_REQUIRED_VARS`.
+
+**Superuser prerequisite.** Do this once, as a Postgres superuser, before the first
+`postgres` run. The `memory` role itself needs no superuser or `CREATEDB`.
+
+```sql
+CREATE ROLE memory LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '…';
+CREATE DATABASE memory OWNER memory;
+\connect memory
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS vector;     -- pgvector must be installed in the server
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS btree_gin;
+```
+
+These are the extensions `db/init/000_init.sql` names. The initialiser then runs `000`
+as `memory`: the extensions already exist, so it only creates the `audit`, `memory` and
+`operational` schemas, owned by `memory`. With an extension missing it stops before any
+DDL and says so.
+
+To keep the password out of the server log, set it with psql's `\password memory` or
+from a file, not inline.
+
+### Launching the server without secrets in the environment
+
+A process manager starts the server in one of two ways, with every credential supplied
+as `<NAME>_FILE`.
+
+- **exec:** `node <package>/dist/index.js`, or the `bulletproof-memory` bin (the symlink
+  npm installs). Use stdin `/dev/null` for a daemon that serves only the governance HTTP
+  bridge. A pipe or socket on stdin means an attached MCP client, and the server exits
+  when it closes.
+- **import:**
+
+  ```js
+  process.env.GOVERNANCE_API_KEY_FILE = "/secrets/…";   // every setting BEFORE the import
+  const { start } = await import("@bulletproofsoftware/memory-mcp");
+  await start();
+  ```
+
+  `start()` runs the same `main()` as the exec form. Settings are read when the module is
+  first imported, so changing `process.env` after the import has no effect. A bare import
+  starts nothing.
+
+Either way, a configuration error exits with status 1 after one line on stderr. The
+governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
+
+### Proof engine state and Rekor
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `PROOF_STATE_DIR` | *(unset)* | An absolute directory, e.g. a mounted volume. The database defaults to `<dir>/guardrail-proofs.db` and the keys to `<dir>/keys/ed25519-{private,public}.pem`; key paths must lie inside `<dir>/keys`. When the private key is absent the server generates it (Node's crypto, PKCS#8 PEM as `init/init-governance.sh` writes; 0600, `keys/` 0700) and publishes it with `link(2)` from an unpredictable temporary, which never replaces an existing key: concurrent first starts all end up using the one key published first, with no lock and no waiting. The public key (SPKI PEM, 0644) is always derived from the private key: written when absent, and when present it must match or the server refuses to start. A crash leaves at most a temporary (removed by a later start once older than 10 minutes) or a private key without its public half (the next start writes it). No component at or below `<dir>/keys` may be a symbolic link: `keys/`, any subdirectory and the key files are created, opened, linked and renamed without following one. `<dir>` itself is taken as written, so a volume mounted through a link still works. Each directory is opened and checked (`O_DIRECTORY | O_NOFOLLOW`, device and inode) before anything in it is read or published, and checked again after. A link is refused with `KEY_SYMLINK`, a directory that changes during the open with `KEY_PATH_CHANGED`. The private key is refused when group or others may read or write it (`mode & 0o077`). The key directory is fsynced after each publish. A public key with no private key is renamed aside (`<name>.orphaned-<ms>-<hex>`, kept) and a new pair generated while the proof database holds no proofs; once it holds proofs, it is refused and nothing is generated or moved. Key paths in subdirectories of `keys/` get their parents created 0700. Nothing is overwritten. **Set, a proof engine that cannot start stops the server** (exit 1, one line `refusing to start: the proof engine could not initialise its state in PROOF_STATE_DIR: <phrase> (<CODE>)`, e.g. `permission denied (EACCES)` or `ed25519-private.pem is readable or writable by group or others; it must be 0600 or stricter (KEY_MODE)`; no path, never key material). Unset: the package's `data/` and `keys/`, read as before (a lexical containment check, no symbolic-link walk), no generation, and a missing key is non-fatal as before. |
+| `REKOR_ENABLED` | `true` | `false` (also `0`, `off`, `no`, any case) means no Merkle root is ever sent to a transparency log. Proofs, batches and `verify` stay local; `rekor_published` reads `false`. Any value other than the true/false forms refuses to start. |
+| `REKOR_URL` | `https://rekor.sigstore.dev` | The log, when publication is on. |
+| `PROOF_DB_PATH`, `ED25519_PRIVATE_KEY_PATH`, `ED25519_PUBLIC_KEY_PATH` | as above | Override one path each. |
+
+### Dashboard: read-only panel token and Memgraph probe
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DASHBOARD_READ_TOKEN_FILE` | *(unset)* | A file holding a second, read-only credential of at least 32 characters, presented as `Authorization: Bearer <token>`. Details below the table. |
+| `MEMGRAPH_PROBE_ENABLED` | `true` | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is not part of the overall status either way. |
+
+How the read token behaves:
+
+- **Where it works:** only `GET /api/stats`, `GET /api/recent` and `GET /api/decisions`.
+  `/api/stats` reports `conflict_count`; there is no separate conflicts route.
+- **Where it doesn't:** on any other route or method, HEAD and the public routes
+  (`/health`, `/login`, `/logout`, `/static`) included, the token gets 403, even next to
+  a valid session.
+- **Other `Authorization` values** (another scheme, a wrong token) are not this class.
+  They fall through to the session check, so a proxy's Basic auth keeps working.
+- **Handling:** compared in constant time, never logged, never read from the query string.
+- **File only:** `DASHBOARD_READ_TOKEN` in the environment refuses to start.
+
+The token reads memory content: `/api/stats` and `/api/recent` return the first 150 and
+200 characters of memories, and `/api/decisions` returns each decision's full text. Give
+it only to a caller you would let read those.
+
+---
+
 ## Security hardening
 
 - **Rotate all default secrets** (see the must-change table). The single most important
@@ -168,8 +510,9 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   Put the dashboard behind a reverse proxy with TLS for any non-localhost access.
 - **Outbound calls.** With Ed25519 keys present (`init/init-governance.sh`), the proof
   engine publishes a Merkle root and the public key to `REKOR_URL` (default
-  `https://rekor.sigstore.dev`) every hour. Set `REKOR_URL` to an internal Rekor, or leave
-  the keys absent, to keep that off. No memory content is sent.
+  `https://rekor.sigstore.dev`) every hour. Set `REKOR_ENABLED=false` to turn that off
+  (proofs stay local; see [Running in a hardened container](#proof-engine-state-and-rekor)),
+  or set `REKOR_URL` to an internal Rekor. No memory content is sent.
 - **n8n credentials are encrypted** with `N8N_ENCRYPTION_KEY` — losing this key means
   re-entering every credential, so back it up securely.
 

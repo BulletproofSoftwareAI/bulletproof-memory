@@ -206,7 +206,9 @@ def test_a_qdrant_error_is_reported_not_shown_as_no_decisions(env):
     env["state"]["error"] = "Service internal error"
     r = env["client"].get("/api/decisions")
     assert r.status_code == 502
-    assert "Service internal error" in r.json()["error"]
+    # Final-review round 2: Qdrant's own text is not passed on (it can hold the key it received).
+    assert "Service internal error" not in r.json()["error"]
+    assert r.json()["error"] == "Qdrant error: Qdrant answered an error"
     assert "decisions" not in r.json()
 
 

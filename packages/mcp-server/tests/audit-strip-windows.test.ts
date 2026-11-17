@@ -216,7 +216,7 @@ describe("R14 audit.recall_trace (the default-on Postgres sink)", () => {
     expect(rows.get(cid(7000))).toBe(`sha256:${sha(`about ${X.toUpperCase()}`)}`);
     expect(rows.get(cid(5000))).toBe("unrelated query 0");
     rt.setPoolForTests(fakeTracePool(rows, { failOn: /^SELECT/ }));
-    expect(await rt.stripRecallTraceQueries(match, er.textDigest)).toEqual({ configured: true, stripped: 0, error: "audit.recall_trace: canceling statement due to statement timeout" });
+    expect(await rt.stripRecallTraceQueries(match, er.textDigest)).toEqual({ configured: true, stripped: 0, error: expect.stringMatching(/^audit\.recall_trace: postgres query failed \((SQLSTATE 57014|error)\)$/) });
     rt.setPoolForTests(fakeTracePool(rows, { missingTable: true }));
     expect(await rt.stripRecallTraceQueries(match, er.textDigest)).toEqual({ configured: true, stripped: 0 });
   });

@@ -61,6 +61,11 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<{ 
   }
 }
 
+// Qdrant point ids are UUIDs (or unsigned integers), and the server refuses an answer
+// carrying anything else (src/backend-error.ts): each fixture name stands for one UUID.
+const NAMES = ["pinned-old", "plain-old", "unpinned-old"];
+const ID = (name: string): string => `00000000-0000-4000-8000-${String(NAMES.indexOf(name) + 1).padStart(12, "0")}`;
+
 beforeEach(() => {
   for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
   process.env.QDRANT_URL = QDRANT_URL;
@@ -68,9 +73,9 @@ beforeEach(() => {
   deletes = [];
   scrolled = {
     claude_memories: [
-      { id: "pinned-old", payload: { content: "keep me", created_at: OLD, pinned: true, pinned_at: OLD } },
-      { id: "plain-old", payload: { content: "drop me", created_at: OLD } },
-      { id: "unpinned-old", payload: { content: "was pinned once", created_at: OLD, pinned: false } },
+      { id: ID("pinned-old"), payload: { content: "keep me", created_at: OLD, pinned: true, pinned_at: OLD } },
+      { id: ID("plain-old"), payload: { content: "drop me", created_at: OLD } },
+      { id: ID("unpinned-old"), payload: { content: "was pinned once", created_at: OLD, pinned: false } },
     ],
   };
   installFetchStub();
@@ -87,7 +92,7 @@ describe("memory_organize prune leaves pinned memories alone", () => {
     const res = await callTool("memory_organize", { operation: "prune", criteria: { older_than_days: 30 }, dry_run: false });
     expect(res.isError, res.text).toBeFalsy();
     const ids = deletes.filter((d) => d.collection === "claude_memories").flatMap((d) => d.ids as string[]);
-    expect(ids).toEqual(["plain-old", "unpinned-old"]);
+    expect(ids).toEqual(["plain-old", "unpinned-old"].map(ID));
     expect(JSON.parse(res.text).deleted).toBe(2);
   });
 
@@ -96,7 +101,7 @@ describe("memory_organize prune leaves pinned memories alone", () => {
     expect(res.isError, res.text).toBeFalsy();
     const out = JSON.parse(res.text);
     expect(out.would_delete).toBe(2);
-    expect(out.candidates.map((c: { id: string }) => c.id)).toEqual(["plain-old", "unpinned-old"]);
+    expect(out.candidates.map((c: { id: string }) => c.id)).toEqual(["plain-old", "unpinned-old"].map(ID));
     expect(deletes).toEqual([]);
   });
 });

@@ -1,16 +1,27 @@
 import { randomUUID } from 'node:crypto';
+import { configValue } from './secret-env.js';
+import { httpError, pathTemplate, readJsonAnswer, readQdrantAnswer } from './backend-error.js';
 
 const QDRANT_URL = process.env.QDRANT_URL || 'http://localhost:6333';
-const QDRANT_API_KEY = process.env.QDRANT_API_KEY || '';
 const COLLECTION = 'pheromone_trails';
 
 async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record<string, unknown>> {
   const headers = new Headers(opts.headers || {});
-  if (QDRANT_API_KEY) headers.set('api-key', QDRANT_API_KEY);
+  // Read per call (QDRANT_API_KEY or QDRANT_API_KEY_FILE, src/secret-env.ts): this module
+  // loads before index.ts validates the *_FILE settings, so it must not read them at import.
+  const qdrantKey = configValue('QDRANT_API_KEY') || '';
+  if (qdrantKey) headers.set('api-key', qdrantKey);
   if (opts.body) headers.set('content-type', 'application/json');
-  const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers });
-  if (!resp.ok) throw new Error(`Qdrant ${resp.status}: ${await resp.text()}`);
-  return resp.json() as Promise<Record<string, unknown>>;
+  // A request carrying the key never follows a redirect; an error answer's body is
+  // discarded unread (src/backend-error.ts): it can hold the key the server received.
+  const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers, redirect: 'error' });
+  if (!resp.ok) {
+    const op = `${opts.method ?? 'GET'} ${pathTemplate(path)}`;
+    throw await httpError('Qdrant', op, resp, `Qdrant error: ${resp.status} (${op})`);
+  }
+  // A 2xx body goes through the same boundary as the server's: not JSON, or not the
+  // shape of this operation's answer, is "Qdrant error: 200 malformed answer (<op>)".
+  return readQdrantAnswer<Record<string, unknown>>(opts.method ?? 'GET', path, resp);
 }
 
 async function embed(text: string): Promise<number[]> {
@@ -21,8 +32,11 @@ async function embed(text: string): Promise<number[]> {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, prompt: text }),
   });
-  if (!resp.ok) throw new Error(`Ollama embed ${resp.status}`);
-  const data = await resp.json() as { embedding: number[] };
+  if (!resp.ok) throw await httpError('Ollama', 'embeddings', resp, `Ollama embed ${resp.status}`);
+  const data = await readJsonAnswer<{ embedding: number[] }>('Ollama', 'embeddings', resp, (v) => {
+    const e = (v as { embedding?: unknown } | null)?.embedding;
+    return Array.isArray(e) && e.length > 0 && e.every((n) => typeof n === 'number' && Number.isFinite(n));
+  });
   return data.embedding;
 }
 

@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { proofConfigFromEnv } from "../src/proof-config.js";
 
 const run = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -102,7 +103,13 @@ describe("init/init-governance.sh", () => {
     expect(readdirSync(keys).sort()).toEqual(["ed25519-private.pem", "ed25519-public.pem"]);
     expect(existsSync(join(root, "claude-memory-mcp"))).toBe(false);
 
+    // The default paths now come from src/proof-config.ts (PROOF_STATE_DIR unset), given
+    // the package directory by index.ts.
     const src = readFileSync(join(__dirname, "..", "src", "index.ts"), "utf8");
-    expect(src).toMatch(/join\(__dirname, "\.\.", "keys", "ed25519-private\.pem"\)/);
+    expect(src).toMatch(/proofConfigFromEnv\(process\.env, join\(__dirname, "\.\."\)\)/);
+    const pkgDir = join(__dirname, "..");
+    const cfg = proofConfigFromEnv({}, pkgDir);
+    expect(cfg.privateKeyPath).toBe(join(pkgDir, "keys", "ed25519-private.pem"));
+    expect(cfg.publicKeyPath).toBe(join(pkgDir, "keys", "ed25519-public.pem"));
   });
 });

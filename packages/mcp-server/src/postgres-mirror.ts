@@ -14,11 +14,13 @@
 // they come from module-local constants (never from user input).
 
 import { Pool, type PoolConfig } from "pg";
+import { configValue } from "./secret-env.js";
+import { guardPgPool, safeBackendError } from "./backend-error.js";
 
-// --- env loading (process.env only — runtime mirror does not parse files) ---
+// --- env loading (process.env, or the <NAME>_FILE the operator named; src/secret-env.ts) ---
 
 function readEnv(name: string): string {
-  const v = process.env[name];
+  const v = configValue(name);
   if (!v || v.length === 0) {
     throw new Error(`postgres-mirror: required env var ${name} is not set`);
   }
@@ -68,11 +70,11 @@ function buildPoolConfig(): PoolConfig {
 
 function getPool(): Pool {
   if (pool === null) {
-    pool = new Pool(buildPoolConfig());
+    pool = guardPgPool(new Pool(buildPoolConfig()));
     // pg emits 'error' on idle clients — must be handled or the process exits.
     pool.on("error", (err) => {
       process.stderr.write(
-        `[postgres-mirror][pool-error] ${err.message}\n`
+        `[postgres-mirror][pool-error] ${safeBackendError(err)}\n`
       );
     });
   }
@@ -81,7 +83,12 @@ function getPool(): Pool {
 
 /** Test-only: swap in a poisoned pool for failure-mode testing. */
 export function setPoolForTests(p: Pool | null): void {
-  pool = p;
+  pool = p === null ? null : guardPgPool(p);
+}
+
+/** Test-only: the resolved pool config (where the credentials came from). */
+export function __buildPoolConfigForTests(): PoolConfig {
+  return buildPoolConfig();
 }
 
 /** Test-only: end the current pool and clear it. */
@@ -139,7 +146,7 @@ function bumpSuccess(collection: string): void {
 function bumpFailure(collection: string, err: Error): void {
   mirrorStats.failures++;
   mirrorStats.lastErrorAt = new Date().toISOString();
-  mirrorStats.lastError = err.message;
+  mirrorStats.lastError = safeBackendError(err);
   const c = (mirrorStats.byCollection[collection] ??= { attempts: 0, success: 0, failures: 0 });
   c.failures++;
 }
@@ -203,7 +210,7 @@ async function execInsert(
     bumpFailure(collection, e);
     // CISO C-S8-B: log only structured fields, NEVER the connection string or pool config.
     process.stderr.write(
-      `[postgres-mirror][${collection}][${qdrantId}] ${e.message}\n`
+      `[postgres-mirror][${collection}][${qdrantId}] ${safeBackendError(e)}\n`
     );
     // CISO C-S8-E: must not throw.
     return;
@@ -659,7 +666,7 @@ async function execInsertStage13(
     bumpFailure(collection, e);
     // CISO C-S13-B: only structured fields, NEVER the connection string.
     process.stderr.write(
-      `[postgres-mirror][${collection}][${qdrantId}] ${e.message}\n`
+      `[postgres-mirror][${collection}][${qdrantId}] ${safeBackendError(e)}\n`
     );
     // CISO C-S13-E: must not throw.
     return;

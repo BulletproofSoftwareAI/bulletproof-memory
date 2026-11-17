@@ -14,9 +14,12 @@
 // without disturbing the cold-search pool. Duplication is intentional and small.
 
 import { Pool, type PoolConfig } from "pg";
+import { configValue } from "./secret-env.js";
+import { guardPgPool, safeBackendError } from "./backend-error.js";
 
+// process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
-  const v = process.env[name];
+  const v = configValue(name);
   if (!v || v.length === 0) {
     throw new Error(`recall-trace: required env var ${name} is not set`);
   }
@@ -54,9 +57,9 @@ function buildPoolConfig(): PoolConfig {
 
 function getPool(): Pool {
   if (pool === null) {
-    pool = new Pool(buildPoolConfig());
+    pool = guardPgPool(new Pool(buildPoolConfig()));
     pool.on("error", (err) => {
-      process.stderr.write(`[recall-trace][pool-error] ${err.message}\n`);
+      process.stderr.write(`[recall-trace][pool-error] ${safeBackendError(err)}\n`);
     });
   }
   return pool;
@@ -64,7 +67,7 @@ function getPool(): Pool {
 
 /** Test-only: swap in a poisoned pool for failure-mode testing (CISO Condition C). */
 export function setPoolForTests(p: Pool | null): void {
-  pool = p;
+  pool = p === null ? null : guardPgPool(p);
 }
 
 /** Test-only: expose the resolved pool config so tests can assert the connection-level timeout. */
@@ -142,7 +145,7 @@ export async function writeRecallTrace(input: WriteTraceInput): Promise<void> {
       client.release();
     }
   } catch (err) {
-    process.stderr.write(`[recall-trace][write][${input.trace_id}] ${(err as Error).message}\n`);
+    process.stderr.write(`[recall-trace][write][${input.trace_id}] ${safeBackendError(err)}\n`);
     // FAIL-OPEN: never rethrow.
   }
 }
@@ -205,8 +208,8 @@ export async function recordTraceFeedback(input: FeedbackInput): Promise<Feedbac
       client.release();
     }
   } catch (err) {
-    process.stderr.write(`[recall-trace][feedback][${input.trace_id}] ${(err as Error).message}\n`);
-    return { updated: 0, ok: false, error: (err as Error).message };
+    process.stderr.write(`[recall-trace][feedback][${input.trace_id}] ${safeBackendError(err)}\n`);
+    return { updated: 0, ok: false, error: safeBackendError(err) };
   }
 }
 
@@ -234,7 +237,7 @@ export async function stripRecallTraceQueries(
   digest: (text: string) => string,
 ): Promise<TraceStripResult> {
   const configured = pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"]
-    .every((k) => !!process.env[k]);
+    .every((k) => !!configValue(k));
   if (!configured) return { configured: false, stripped: 0 };
   let stripped = 0;
   try {
@@ -263,6 +266,6 @@ export async function stripRecallTraceQueries(
     return { configured: true, stripped };
   } catch (err) {
     if ((err as { code?: string }).code === "42P01") return { configured: true, stripped }; // no audit.recall_trace table
-    return { configured: true, stripped, error: `audit.recall_trace: ${(err as Error).message}` };
+    return { configured: true, stripped, error: `audit.recall_trace: ${safeBackendError(err)}` };
   }
 }
