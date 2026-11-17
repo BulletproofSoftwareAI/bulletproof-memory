@@ -298,3 +298,24 @@ def value(name: str, default: str | None = None) -> str | None:
     if from_file is not None:
         return from_file
     return os.environ.get(name, default)
+
+
+# DASHBOARD_PASS_HASH is a secret setting but not a credential: nothing accepts the hash
+# in place of the password, so an answer is not searched for it.
+_NOT_SENT_ANYWHERE = frozenset({"DASHBOARD_PASS_HASH"})
+
+
+def held_secret_values() -> list[str]:
+    """Every credential value this process holds right now: for each secret setting, the
+    value read from its file (once the files were read) and the environment's value. It
+    never reads a file and never raises, so the answer boundary (backend_errors.py) can
+    ask on every answer. Same as secret-env.ts (heldSecretValues)."""
+    out: list[str] = []
+    loaded = _loaded or {}
+    for setting in DASHBOARD_FILE_SETTINGS:
+        if not setting.secret or setting.name in _NOT_SENT_ANYWHERE:
+            continue
+        for held in (loaded.get(setting.name), os.environ.get(setting.name)):
+            if held:
+                out.append(held)
+    return out

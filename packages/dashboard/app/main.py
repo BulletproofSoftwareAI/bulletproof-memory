@@ -26,7 +26,10 @@ from itsdangerous import URLSafeTimedSerializer
 import discovery
 import credential_hosts
 import secret_files
-from backend_errors import qdrant_answer_ok, qdrant_error_answer, qdrant_malformed_answer, safe_backend_error
+from backend_errors import (
+    echoes_credential, hold_credential, qdrant_answer_ok, qdrant_credential_answer, qdrant_error_answer,
+    qdrant_malformed_answer, refuse_credential_rows, safe_backend_error,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -105,6 +108,9 @@ def _resolve_session_secret() -> str:
 
 
 SESSION_SECRET = _resolve_session_secret()
+# A random per-process key is in no setting, so the answer boundary is told of it here
+# (backend_errors.py: no store's answer may carry a credential this process holds).
+hold_credential(SESSION_SECRET)
 _signer = URLSafeTimedSerializer(SESSION_SECRET)
 SESSION_MAX_AGE = 86400 * 7  # 7 days
 
@@ -315,7 +321,13 @@ def _qdrant_answer(resp, method: str = "GET", path: str = "/") -> dict:
             body = resp.json()
         except ValueError:
             return qdrant_malformed_answer(resp.status_code)
-        return body if qdrant_answer_ok(method, path, body) else qdrant_malformed_answer(resp.status_code)
+        if not qdrant_answer_ok(method, path, body):
+            return qdrant_malformed_answer(resp.status_code)
+        # A payload is stored data of the right type, and a store that was sent the key
+        # can put it (or any credential this process holds) there: refused whole.
+        if echoes_credential(body, (qdrant_api_key,)):
+            return qdrant_credential_answer(resp.status_code)
+        return body
     try:
         body = resp.json()
     except ValueError:
@@ -395,6 +407,31 @@ async def embed_text(text: str) -> list | None:
     except Exception as e:
         log.warning("Embed failed: %s", safe_backend_error(e, "Ollama", "embeddings"))
     return None
+
+
+class GuardedConnection(asyncpg.Connection):
+    """The connection class of both pools: the ONE place a PostgreSQL result leaves the
+    driver. Rows are stored data, and a server that was sent the password can answer
+    with it (or any credential this process holds) in a cell: such a result is refused
+    whole with CredentialInAnswer, which every caller reports like any other backend
+    failure (backend_errors.py). The app reads rows through these methods only: no
+    cursor, prepared statement or COPY (tests/test_backend_answer_leak.py checks)."""
+
+    async def fetch(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetch(*args, **kwargs))
+
+    async def fetchrow(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetchrow(*args, **kwargs))
+
+    async def fetchval(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetchval(*args, **kwargs))
+
+    async def fetchmany(self, *args, **kwargs):
+        return refuse_credential_rows(await super().fetchmany(*args, **kwargs))
+
+    async def execute(self, *args, **kwargs):
+        # The command tag is the server's text too.
+        return refuse_credential_rows(await super().execute(*args, **kwargs))
 
 
 async def ensure_pg_pool() -> asyncpg.Pool | None:
@@ -478,6 +515,7 @@ async def lifespan(app: FastAPI):
         database=secret_files.value("DECISIONS_PG_DB", "postgres"),
         min_size=1,
         max_size=3,
+        connection_class=GuardedConnection,
     )
     try:
         pg_pool = await asyncpg.create_pool(**_pg_params)
@@ -495,6 +533,7 @@ async def lifespan(app: FastAPI):
         database=secret_files.value("MEMPG_DB", "memory"),
         min_size=1,
         max_size=3,
+        connection_class=GuardedConnection,
     )
     try:
         mempg_pool = await asyncpg.create_pool(**_mempg_params)
