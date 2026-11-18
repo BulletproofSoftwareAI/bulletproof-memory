@@ -989,6 +989,11 @@ async def api_stats():
     return result
 
 
+# The most scroll requests one view of the Memories page in time order may make: 1000 ids each,
+# so two million memories. A store beyond that, or a scroll that never ends, is an empty page.
+MEMORIES_SCAN_MAX_PAGES = 2000
+
+
 async def _points_by_created_at(
     collection: str, filter_: dict | None, newest_first: bool, start: int, count: int,
 ) -> list:
@@ -998,10 +1003,17 @@ async def _points_by_created_at(
     created_at of every match are read, 1000 at a time, and sorted here; only the points
     of the wanted page are then fetched whole. Points with no created_at sort as the
     oldest; equal times are ordered by id, so paging is stable. A Qdrant error answer is
-    an empty page and a log line of fixed words (backend_errors.py)."""
+    an empty page and a log line of fixed words (backend_errors.py). So is a scroll that
+    does not end: one that names an offset it named before, or that is longer than
+    MEMORIES_SCAN_MAX_PAGES requests."""
     keys: list[tuple[str, str, object]] = []
     offset = None
+    asked: set[str] = set()
     while True:
+        if len(asked) >= MEMORIES_SCAN_MAX_PAGES or repr(offset) in asked:
+            log.warning("Memories: Qdrant's scroll did not end")
+            return []
+        asked.add(repr(offset))
         body: dict = {"limit": 1000, "with_payload": ["created_at"], "with_vector": False}
         if offset is not None:
             body["offset"] = offset

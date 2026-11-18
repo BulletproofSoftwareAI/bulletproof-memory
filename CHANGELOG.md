@@ -29,6 +29,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **What an existing setup can notice:** a script run from outside the directory that
   holds `docker-compose.yml`, which worked only because the container happened to be
   called `n8n`, now needs `N8N_CONTAINER` set or the right directory.
+- **The Memories page's scan stops when Qdrant's scroll does not end.** The scan added for
+  the fix above followed `next_page_offset` without a limit: an answer that named the same
+  offset again made one page view loop for ever. A scroll that names an offset it named
+  before, or that is longer than 2000 requests (two million memories), now gives an empty
+  page and the log line `Memories: Qdrant's scroll did not end`. Found by the Codex audit
+  after the merge.
 
 ## 1.1.20 — 2026-11-17 credentials from files, a store initialiser, no backend text, no credential returned as data
 
