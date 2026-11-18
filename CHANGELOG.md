@@ -7,7 +7,7 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.1.21 — 2026-11-18 the import script stays in its own stack, the Memories page lists a fresh install
 
 ### Fixed
 - **The Memories page shows its rows on a fresh install** (1.1.19 known issue).
