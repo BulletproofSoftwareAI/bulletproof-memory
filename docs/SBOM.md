@@ -23,8 +23,15 @@ Python `uvicorn` 0.54.0 and `asyncpg` 0.32.0. This document and the CycloneDX fi
 `metadata.properties` says so, its BOM `version` is 2, and the other 143 npm components
 were re-checked against the lock (version and SHA-512). The dev-only `typescript` 7.0.2 is
 outside this inventory.
-**Releases 1.1.20 (2026-11-17) and 1.1.21 (2026-11-18) change no dependency**: the component list below and the
-CycloneDX file are those of 1.1.19; only the package version differs.
+**Release 1.1.22 (2026-11-20) changes two runtime components**: npm
+`@modelcontextprotocol/sdk` 1.32.1 → 1.32.2 (declared `^1.32.2`) and Python
+`python-multipart` 0.0.32 → 0.0.33. This document and the CycloneDX file describe 1.1.22.
+Those two entries were edited in place (version, purl, and the publisher hash from
+`package-lock.json` `integrity` or PyPI), not produced by a fresh Trivy run; the file's
+`metadata.properties` says so and its BOM `version` is 4. No other component changed in
+`package-lock.json` or `requirements.txt`.
+**Releases 1.1.20 (2026-11-17) and 1.1.21 (2026-11-18) change no dependency**: the component list and the
+CycloneDX file were those of 1.1.19; only the package version differed.
 
 **Release 1.1.19 (2026-11-14) changes three runtime components**: npm `neo4j-driver`,
 `neo4j-driver-bolt-connection` and `neo4j-driver-core`, each 5.28.3 → 6.3.0. This document
@@ -56,14 +63,14 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.21`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.22`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
 
 | Package | Range (`package.json`) | Locked | License |
 |---------|---------|--------|---------|
-| `@modelcontextprotocol/sdk` | ^1.30.1 | 1.32.1 | MIT |
+| `@modelcontextprotocol/sdk` | ^1.32.2 | 1.32.2 | MIT |
 | `better-sqlite3` | ^12.11.1 | 12.11.1 | MIT |
 | `neo4j-driver` | ^6.3.0 | 6.3.0 | Apache-2.0 |
 | `pg` | ^8.23.1 | 8.23.1 | MIT |
@@ -113,7 +120,7 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 | `jinja2` | 3.1.6 | BSD-3-Clause | HTML templating |
 | `pyyaml` | 6.0.3 | MIT | Config parsing (`config.yaml`) |
 | `asyncpg` | 0.32.0 | Apache-2.0 | Async Postgres driver |
-| `python-multipart` | 0.0.32 | Apache-2.0 | Form parsing |
+| `python-multipart` | 0.0.33 | Apache-2.0 | Form parsing |
 | `itsdangerous` | 2.2.0 | BSD-3-Clause | Session-cookie signing |
 
 **All permissive** (MIT / BSD-3-Clause / Apache-2.0). Exact pinning means reproducible

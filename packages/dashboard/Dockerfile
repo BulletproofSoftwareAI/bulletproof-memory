@@ -29,4 +29,8 @@ EXPOSE 8092
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8092/health', timeout=4).status==200 else 1)" || exit 1
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8092", "--workers", "1", "--log-level", "info"]
+# --no-proxy-headers: request.client is the TCP peer, never a value uvicorn would take
+# from X-Forwarded-For (by default it does so for a peer at 127.0.0.1 or ::1, or any peer
+# FORWARDED_ALLOW_IPS names). The trusted-header sign-in (app/trusted_header.py) trusts
+# only a loopback peer, so that peer must be the real one.
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8092", "--workers", "1", "--log-level", "info", "--no-proxy-headers"]

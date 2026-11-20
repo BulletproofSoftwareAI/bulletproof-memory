@@ -3,9 +3,9 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 3,
+  "version": 4,
   "metadata": {
-    "timestamp": "2026-11-14T00:07:38+00:00",
+    "timestamp": "2026-11-20T00:00:00+00:00",
     "tools": {
       "components": [
         {
@@ -38,6 +38,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "1.1.19 (2026-11-14): npm neo4j-driver-bolt-connection 5.28.3 -> 6.3.0; npm neo4j-driver-core 5.28.3 -> 6.3.0; npm neo4j-driver 5.28.3 -> 6.3.0. Entries edited from package-lock.json; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "1.1.22 (2026-11-20): npm @modelcontextprotocol/sdk 1.32.1 -> 1.32.2; pypi python-multipart 0.0.32 -> 0.0.33. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
       }
     ]
   },
@@ -108,11 +112,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.1",
+      "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
       "type": "library",
       "group": "@modelcontextprotocol",
       "name": "sdk",
-      "version": "1.32.1",
+      "version": "1.32.2",
       "licenses": [
         {
           "license": {
@@ -120,11 +124,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/%40modelcontextprotocol/sdk@1.32.1",
+      "purl": "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "@modelcontextprotocol/sdk@1.32.1"
+          "value": "@modelcontextprotocol/sdk@1.32.2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -138,7 +142,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "d83744f92243b732c4116cd8d598d8ed0f9570f85c5752a2b03df3238bb45d9ca4b6c8c7ba6d66c1b308f896ae954062d8e664f8a2408b6b8f5f3c627213e477"
+          "content": "496b15b47ff4bd42d2412b6867ac711f62b4f4b8bc7d7613302eb865ea2009da59dd74a2d5e08f381c95d4ea6e271b88dce7261e1a2c0d66328a2d3bb693ec2f"
         }
       ]
     },
@@ -5223,10 +5227,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/python-multipart@0.0.32",
+      "bom-ref": "pkg:pypi/python-multipart@0.0.33",
       "type": "library",
       "name": "python-multipart",
-      "version": "0.0.32",
+      "version": "0.0.33",
       "licenses": [
         {
           "license": {
@@ -5234,7 +5238,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/python-multipart@0.0.32",
+      "purl": "pkg:pypi/python-multipart@0.0.33",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -5242,13 +5246,13 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:python_multipart-0.0.32-py3-none-any.whl"
+          "value": "pypi:python_multipart-0.0.33-py3-none-any.whl"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23"
+          "content": "8f16c07b36add9da6b2ee87d3efcaf0a45a6de9c3d0a5dd94e9ccf7675a7bc45"
         }
       ]
     },
@@ -5333,7 +5337,7 @@
         "pkg:pypi/httpx@0.28.1",
         "pkg:pypi/itsdangerous@2.2.0",
         "pkg:pypi/jinja2@3.1.6",
-        "pkg:pypi/python-multipart@0.0.32",
+        "pkg:pypi/python-multipart@0.0.33",
         "pkg:pypi/pyyaml@6.0.3",
         "pkg:pypi/uvicorn@0.54.0"
       ]
@@ -5341,7 +5345,7 @@
     {
       "ref": "da44f97e-028d-459b-b1e7-f0c312fde93c",
       "dependsOn": [
-        "pkg:npm/%40modelcontextprotocol/sdk@1.32.1",
+        "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
         "pkg:npm/better-sqlite3@12.11.1",
         "pkg:npm/neo4j-driver@6.3.0",
         "pkg:npm/pg@8.23.1",
@@ -5355,7 +5359,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.1",
+      "ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
       "dependsOn": [
         "pkg:npm/%40hono/node-server@2.1.5",
         "pkg:npm/ajv-formats@3.0.1",
@@ -6247,7 +6251,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/python-multipart@0.0.32",
+      "ref": "pkg:pypi/python-multipart@0.0.33",
       "dependsOn": []
     },
     {

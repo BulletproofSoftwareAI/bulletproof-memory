@@ -87,6 +87,28 @@ variable the app reads.
   `DASHBOARD_READ_TOKEN_FILE` adds a read-only token for `GET /api/stats`, `/api/recent`
   and `/api/decisions`; `MEMGRAPH_PROBE_ENABLED=false` turns off the Memgraph health probe.
   See [Running in a hardened container](../../docs/ADMINISTRATOR.md#running-in-a-hardened-container).
+- **Sign-in at a front door** (off by default). `DASHBOARD_TRUSTED_HEADER_FILE` names a
+  file, owned by root in root-owned directories, not writable by group or others,
+  holding one header name (`^[A-Za-z0-9-]{1,64}$`); `DASHBOARD_USER` must then be set
+  explicitly. The dashboard treats a request from a loopback peer (`127.0.0.1`, or `::1`
+  on IPv6; the TCP peer, never `X-Forwarded-For`) whose header equals `DASHBOARD_USER` as
+  signed in, with no second login. Any other value, or any other peer, is ignored. The
+  header is then the only way in: no dashboard cookie is accepted and the password form
+  answers 403. Nothing is stored: the header is checked on every request, so `/logout`
+  cannot end that session (sign out at the front door; the dashboard's logout is
+  harmless). A file that breaks a rule refuses to start, and so does `FORWARDED_ALLOW_IPS`
+  in the environment.
+  **The trust boundary:** every process that can open a loopback connection to the
+  dashboard is trusted as the operator, including any relay or sidecar in its network
+  namespace and every client such a relay accepts. So the relay must accept only the front
+  door, and the front door **must strip any client-sent copy of the header and set it
+  itself**, only for the account that is the dashboard's operator. A published port is
+  not loopback under rootful Docker, but `network_mode: host`, `container:` or `service:`,
+  rootless Podman with pasta mapping host loopback, rootlesskit and `kubectl port-forward`
+  can all deliver host connections as 127.0.0.1: do not publish the port in this mode
+  unless you have checked. The image runs uvicorn with `--no-proxy-headers`; pass it too
+  when you run uvicorn yourself. Details in
+  [the administrator guide](../../docs/ADMINISTRATOR.md#dashboard-read-only-panel-token-and-memgraph-probe).
 - **Collection grouping/labels** are advisory and live in `config.yaml`. Collections
   are *discovered* from live Qdrant at runtime; unknown ones still render (grouped as
   "other"). The config never needs to be kept in sync with your collections.
