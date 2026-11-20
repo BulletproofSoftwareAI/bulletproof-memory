@@ -261,8 +261,7 @@ def get_session_user(request: Request) -> str | None:
 
 def get_trusted_header_user(request: Request) -> str | None:
     """DASH_USER when the trusted header signs this request in (trusted_header.py), else
-    None. Checked on every request; nothing is stored and no cookie is issued, so the
-    front door's session is the only one."""
+    None. Checked on every request; nothing is stored and no cookie is issued."""
     if TRUSTED_HEADER is None:
         return None
     peer = request.client.host if request.client else None
@@ -270,8 +269,18 @@ def get_trusted_header_user(request: Request) -> str | None:
 
 
 def get_request_user(request: Request) -> str | None:
-    """The signed-in user: the session cookie, or else the trusted header."""
-    return get_session_user(request) or get_trusted_header_user(request)
+    """The signed-in user. With the trusted header on, the header is the only way in: a
+    dashboard cookie (one made before, or by anyone holding SESSION_SECRET) is not
+    accepted, so the front door's session is the only one. Otherwise the cookie."""
+    if TRUSTED_HEADER is not None:
+        return get_trusted_header_user(request)
+    return get_session_user(request)
+
+
+_HEADER_MODE_LOGIN_REFUSED = (
+    "Password sign-in is off: this dashboard is signed in through its front door "
+    "(trusted header). Sign in there."
+)
 
 
 # Resolve files next to this module, so the app also starts outside the container
@@ -605,6 +614,9 @@ async def auth_middleware(request: Request, call_next):
             {"error": "Forbidden: the read-only token is accepted only on GET /api/stats, /api/recent and /api/decisions"},
             status_code=403,
         )
+    # Trusted-header mode: the password form issues no cookie (none would be accepted).
+    if TRUSTED_HEADER is not None and path == "/login" and request.method not in ("GET", "HEAD"):
+        return JSONResponse({"error": _HEADER_MODE_LOGIN_REFUSED}, status_code=403)
     if path in _PUBLIC_PATHS or path.startswith("/static"):
         return await call_next(request)
     user = get_request_user(request)
@@ -657,6 +669,12 @@ app.add_middleware(BackendErrorBarrier)
 async def login_page(request: Request, error: str = Query(None)):
     if get_request_user(request):
         return RedirectResponse("/", status_code=307)
+    if TRUSTED_HEADER is not None:
+        return HTMLResponse(
+            "<!doctype html><title>Sign in at the front door</title><p>"
+            + _HEADER_MODE_LOGIN_REFUSED + "</p>",
+            status_code=403,
+        )
     return templates.TemplateResponse(request, "login.html", {"request": request, "error": error})
 
 
@@ -679,9 +697,10 @@ async def login_submit(username: str = Form(...), password: str = Form(...)):
 
 @app.get("/logout")
 async def logout():
-    # Ends the dashboard's own cookie session only. A request signed in by the trusted
-    # header is signed in again on the next request: the front door owns that session,
-    # and signing out there is what ends it. Harmless either way.
+    # Ends the dashboard's own cookie session only. With the trusted header on there is
+    # none (no cookie is accepted): the next request carries the header again and is
+    # signed in again. The front door owns that session, and signing out there is what
+    # ends it. Harmless either way.
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie("session")
     return response

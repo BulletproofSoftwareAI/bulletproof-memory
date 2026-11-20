@@ -5,19 +5,23 @@ user in once and passes the signed-in name to the dashboard in a request header.
 module holds the rules for that header; main.py's auth middleware applies them.
 
 * OFF by default. On only when ``DASHBOARD_TRUSTED_HEADER_FILE`` names a file that is a
-  regular file (no symbolic link in any component of its path: secret_files.py opens it
-  one component at a time with O_NOFOLLOW), owned by uid 0, not writable by group or
-  others, and holding exactly one header name matching ``^[A-Za-z0-9-]{1,64}$``
-  (optionally followed by one line ending). A variable naming a file that fails any of
-  these refuses to start; it never falls back to "on". Unset or empty: off. The file is
-  read once, when main.py is imported.
+  regular file with one link (no symbolic link in any component of its path: the path is
+  opened one component at a time with O_NOFOLLOW), owned by uid 0, with no setuid,
+  setgid, sticky, group or other write, or group or other execute bit, in directories
+  that are each owned by uid 0 and not writable by group or others (or sticky), holding
+  exactly one header name matching ``^[A-Za-z0-9-]{1,64}$`` (optionally followed by one
+  line ending). DASHBOARD_USER must be set explicitly, and FORWARDED_ALLOW_IPS must not
+  be set. A variable naming a file that fails any of these refuses to start; it never
+  falls back to "on". Unset or empty: off. The file is read once, when main.py is
+  imported.
 * The header is honoured only on a connection whose socket peer is 127.0.0.1 or ::1
   (``request.client.host``; X-Forwarded-For is never read here). The image runs uvicorn
   with ``--no-proxy-headers`` so that uvicorn does not replace the peer with a value from
   X-Forwarded-For either.
 * It maps only to DASHBOARD_USER, compared in constant time over SHA-256 digests. Any
   other value, an empty value, or more than one copy of the header counts as no header.
-* No cookie is issued from it: it is checked on every request (main.py).
+* No cookie is issued from it: it is checked on every request, and with the mode on it
+  is the only way in: main.py accepts no dashboard cookie and refuses the password form.
 """
 from __future__ import annotations
 
@@ -48,9 +52,16 @@ MAX_FILE_BYTES = 256
 # The owner the file must have. A module constant, not a setting: nothing outside this
 # process can change it (the tests set it to their own uid to reach the later checks).
 REQUIRED_OWNER_UID = 0
-# Group or others write: refused. Read by anyone is allowed (the dashboard does not run
-# as root, and a header name is not a secret).
-FORBIDDEN_MODE_BITS = 0o022
+# Refused on the file: setuid, setgid and sticky, group or other execute, group or other
+# write. Read by anyone is allowed (the dashboard does not run as root, and a header name
+# is not a secret; SECURITY.md).
+FORBIDDEN_MODE_BITS = 0o7000 | 0o011 | 0o022
+# Refused on a directory of the path, unless it is sticky: group or other write.
+DIR_FORBIDDEN_BITS = 0o022
+# uvicorn's list of peers whose X-Forwarded-For it believes. Set, the operator is running
+# uvicorn with proxy headers in mind, and a widened list would let a forged
+# X-Forwarded-For become the peer: refused with the mode on.
+PROXY_HEADERS_ENV = "FORWARDED_ALLOW_IPS"
 LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
 
 
@@ -69,15 +80,71 @@ def _platform_check() -> None:
         )
 
 
+def _check_directory(fd: int, shown: str) -> None:
+    """A directory of the path: owned by root (or the tests' REQUIRED_OWNER_UID), and not
+    writable by group or others unless it is sticky (/tmp). Anyone who can write to a
+    directory of the path can put another file, or a hard link to another root-owned
+    file, in place of the one named."""
+    st = os.fstat(fd)
+    if st.st_uid not in (0, REQUIRED_OWNER_UID):
+        raise secret_files.SecretConfigError(
+            f"{SETTING}: the directory {shown} must be owned by uid 0 (root); it is owned by uid {st.st_uid}"
+        )
+    if st.st_mode & DIR_FORBIDDEN_BITS and not st.st_mode & stat.S_ISVTX:
+        raise secret_files.SecretConfigError(
+            f"{SETTING}: the directory {shown} is writable by group or others and not sticky"
+        )
+
+
+def _open_checked(path: str) -> int:
+    """Open ``path`` read-only, one component at a time from "/" (openat with O_NOFOLLOW,
+    as secret_files._open_no_follow does), checking each directory on its own descriptor
+    before anything in it is opened."""
+    parts = secret_files._components(SETTING, path)
+    if not parts:
+        raise secret_files.SecretConfigError(f"{SETTING}: not a regular file")
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | cloexec
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | cloexec)
+    try:
+        _check_directory(fd, "/")
+        for i, name in enumerate(parts):
+            last = i == len(parts) - 1
+            shown = "/" + "/".join(parts[: i + 1])
+            try:
+                nfd = os.open(name, file_flags if last else dir_flags, dir_fd=fd)
+            except OSError as exc:
+                code = secret_files._errname(exc)
+                if (last and code in ("ELOOP", "EMLINK")) or (
+                    code in ("ELOOP", "EMLINK", "ENOTDIR") and secret_files._is_link(name, fd)
+                ):
+                    raise secret_files._symlink_error(SETTING, shown) from None
+                raise secret_files.SecretConfigError(f"{SETTING}: the file cannot be opened ({code})") from None
+            os.close(fd)
+            fd = nfd
+            if not last:
+                _check_directory(fd, shown)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def read_header_name(path: str) -> str:
     """The header name in ``path``, or SecretConfigError naming the setting and the
-    rule that failed (never the file's content)."""
+    rule that failed. The error never holds the file's content, except a reserved
+    name (a well-known header name, not a secret)."""
     _platform_check()
-    fd = secret_files._open_no_follow(SETTING, path)
+    fd = _open_checked(path)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise secret_files.SecretConfigError(f"{SETTING}: not a regular file")
+        if st.st_nlink != 1:
+            raise secret_files.SecretConfigError(
+                f"{SETTING}: the file has {st.st_nlink} hard links; it must have exactly one"
+            )
         if st.st_uid != REQUIRED_OWNER_UID:
             raise secret_files.SecretConfigError(
                 f"{SETTING}: the file must be owned by uid {REQUIRED_OWNER_UID} (root); it is owned by uid {st.st_uid}"
@@ -85,7 +152,8 @@ def read_header_name(path: str) -> str:
         perm = st.st_mode & 0o7777
         if perm & FORBIDDEN_MODE_BITS:
             raise secret_files.SecretConfigError(
-                f"{SETTING}: the file's mode {perm & 0o777:04o} lets group or others write; use 0644 or 0444"
+                f"{SETTING}: the file's mode {perm:04o} has a setuid, setgid, sticky, execute (group or "
+                "others) or write (group or others) bit; use 0644 or 0444"
             )
         if st.st_size > MAX_FILE_BYTES:
             raise secret_files.SecretConfigError(f"{SETTING}: the file is larger than {MAX_FILE_BYTES} bytes")
@@ -130,8 +198,20 @@ def resolve(env: Mapping[str, str], dash_user: str | None) -> str | None:
     path = env.get(SETTING, "")
     if not path:
         return None
+    if env.get(PROXY_HEADERS_ENV) is not None:
+        raise secret_files.SecretConfigError(
+            f"{SETTING} is set and so is {PROXY_HEADERS_ENV}: with the trusted header, uvicorn must not "
+            f"take the peer from X-Forwarded-For; unset {PROXY_HEADERS_ENV} and run uvicorn with --no-proxy-headers"
+        )
+    if not (env.get("DASHBOARD_USER", "") or env.get("DASHBOARD_USER_FILE", "")):
+        raise secret_files.SecretConfigError(
+            f"{SETTING} is set but DASHBOARD_USER is not: set DASHBOARD_USER (or DASHBOARD_USER_FILE) "
+            "explicitly, to the front door's operator account"
+        )
+    # An empty DASHBOARD_USER counts as unset above; an empty DASHBOARD_USER_FILE is
+    # refused by secret_files. dash_user is therefore never empty here.
     name = read_header_name(path)
-    if not dash_user:
+    if not dash_user:  # pragma: no cover - unreachable, kept so an empty name never signs in
         raise secret_files.SecretConfigError(f"{SETTING} is set but DASHBOARD_USER is empty")
     return name
 

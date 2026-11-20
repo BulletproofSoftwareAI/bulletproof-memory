@@ -473,7 +473,7 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `DASHBOARD_READ_TOKEN_FILE` | *(unset)* | A file holding a second, read-only credential of at least 32 characters, presented as `Authorization: Bearer <token>`. Details below the table. |
-| `DASHBOARD_TRUSTED_HEADER_FILE` | *(unset: off)* | A file holding the name of a request header that a front door sets to the signed-in user. With it, a request from a loopback peer whose header equals `DASHBOARD_USER` is signed in without the dashboard's own login. Details below the table. |
+| `DASHBOARD_TRUSTED_HEADER_FILE` | *(unset: off)* | A file holding the name of a request header that a front door sets to the signed-in user. With it, a request from a loopback peer whose header equals `DASHBOARD_USER` is signed in without the dashboard's own login, and the header is the only way in. Every process that can reach the dashboard from loopback is then trusted as the operator. Details below the table. |
 | `MEMGRAPH_PROBE_ENABLED` | `true` | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is not part of the overall status either way. |
 
 How the read token behaves:
@@ -497,46 +497,93 @@ stack's Caddy):
 
 - **Off by default.** Unset or empty, the dashboard has only its cookie login, and a
   request carrying any header is handled exactly as before.
-- **The file.** `DASHBOARD_TRUSTED_HEADER_FILE` must name a regular file, with no
-  symbolic link in any part of its path, owned by uid 0 (root), not writable by group or
-  others (0644 or 0444), holding exactly one header name that matches
-  `^[A-Za-z0-9-]{1,64}$`, optionally followed by one line ending. Names a client or an
-  ordinary proxy sets on its own (`Authorization`, `Cookie`, `Host`, `X-Forwarded-For`,
-  `X-Real-IP`, `Forwarded` and the like) are refused. The file is read once, at start.
-  A file that fails any rule refuses to start, with one log line naming the variable and
-  the rule (never the file's content); it never falls back to "on".
-  `DASHBOARD_TRUSTED_HEADER` in the environment, and an empty `DASHBOARD_USER`, refuse to
-  start too.
+- **The trust boundary.** With the mode on, **every process that can open a loopback
+  connection to the dashboard is trusted as the operator**, with no password. That
+  includes any relay or sidecar in the dashboard's network namespace, **and every client
+  such a relay accepts**: a relay forwards each connection it accepts to 127.0.0.1, so
+  each arrives with a loopback peer. Whatever reaches the dashboard's port from loopback
+  must therefore be the front door that strips and sets the header, or something else
+  you trust fully with the operator account.
+- **The file.** `DASHBOARD_TRUSTED_HEADER_FILE` must name a regular file with one link (a
+  second hard link is refused), with no symbolic link in any part of its path, owned by
+  uid 0 (root), with no setuid, setgid, sticky, group or other execute, or group or
+  other write bit (0644 or 0444; anyone may read it, as a header name is not a secret),
+  holding exactly one header name that matches `^[A-Za-z0-9-]{1,64}$`, optionally
+  followed by one line ending. **Every directory from `/` down to the file** must be
+  owned by root and not writable by group or others, or owned by root with the sticky
+  bit (as `/tmp` is). Names a client or an ordinary proxy sets on its own
+  (`Authorization`, `Cookie`, `Host`, `X-Forwarded-For`, `X-Real-IP`, `Forwarded` and the
+  like) are refused. The file is read once, at start.
+- **Start refused.** A file or directory that fails any rule refuses to start, with one
+  log line naming the variable and the rule; it never falls back to "on". No secret is
+  ever in that line: the header name is not one, and it may appear in the refusal of a
+  reserved name and in the start-up line that says the mode is on; the content of a file
+  that breaks the name rule is not shown. The start is also refused when, with the mode
+  on, `DASHBOARD_TRUSTED_HEADER` is set in the environment, **`DASHBOARD_USER` (or
+  `DASHBOARD_USER_FILE`) is not set explicitly** (it no longer defaults to `admin` in
+  this mode), or **`FORWARDED_ALLOW_IPS` is set in the environment** at all.
 - **Loopback only.** The header counts only on a connection whose TCP peer is `127.0.0.1`,
   or `::1` when the dashboard listens on IPv6 (not `::ffff:127.0.0.1`, not the rest of
   127.0.0.0/8). The peer is the socket's, never `X-Forwarded-For`: the image runs uvicorn
   with `--no-proxy-headers`. **If you run uvicorn yourself, pass `--no-proxy-headers`
   too**; otherwise uvicorn takes the client address from `X-Forwarded-For` sent by a peer
-  in `FORWARDED_ALLOW_IPS` (by default 127.0.0.1 and ::1, and every peer when it is `*`).
-  In a container the published port's peer is not loopback, so only a process inside the
-  dashboard's own network namespace (the stack's relay) can use the header.
+  in its trusted list (by default 127.0.0.1 and ::1, every peer with `*`), and
+  `FORWARDED_ALLOW_IPS` in the environment refuses to start for that reason.
+- **Where a published port is not loopback, and where it is.** With rootful Docker
+  (bridge network, including Docker Desktop), a connection to the published port reaches
+  the container from the bridge gateway, not from loopback, so the header from it is
+  ignored. **That does not hold everywhere.** These setups can deliver connections from
+  the host, or from other containers, as 127.0.0.1 or ::1, and then every one of those
+  clients is trusted as the operator:
+  - `network_mode: host` (the dashboard shares the host's loopback);
+  - `network_mode: container:<name>` or `service:<name>` (it shares another container's
+    loopback, and everything that container accepts);
+  - rootless Podman with pasta, where pasta maps host-loopback traffic to the
+    namespace's loopback (this depends on the pasta version and its options), and
+    rootless runtimes whose port forwarder connects to 127.0.0.1 inside the namespace;
+  - `kubectl port-forward` and similar tools, which connect to localhost inside the pod.
+
+  This list was not checked against each runtime here; it says where to look, and the
+  check below says what your setup does.
+
+  To check, send a request to the dashboard from where a client would and read the peer
+  address uvicorn logs for it (`docker compose logs dashboard`): it must not be
+  `127.0.0.1` or `::1` for anything but the front door.
 - **One user.** The value is compared in constant time with `DASHBOARD_USER`. When it
   matches, the request is signed in as that user on every route the cookie login opens.
   Any other value, an empty one, or two copies of the header count as no header. No user
-  is ever created and no other name is accepted.
-- **No cookie.** Nothing is issued from the header: it is checked on every request, so
-  the dashboard's access ends as soon as the front door stops sending it.
-- **Logout.** `/logout` ends the dashboard's own cookie session only. In header mode the
-  front door owns the session: the next request carries the header again and is signed
-  in again. Sign out at the front door. The dashboard's logout is harmless either way.
-- **The cookie login stays.** Without the header, `/login` works as before.
+  is ever created and no other name is accepted. Choose a dedicated `DASHBOARD_USER`,
+  not the default `admin`.
+- **The header is the only way in.** Nothing is issued from it: it is checked on every
+  request, so the dashboard's access ends as soon as the front door stops sending it. A
+  dashboard cookie is not accepted in this mode (not even one made with the password
+  form before the mode was turned on), `GET /login` answers 403 with a page that says to
+  sign in at the front door, and `POST /login` answers 403 without issuing a cookie.
+  The front door's session is the only one.
+- **Logout.** `/logout` deletes the dashboard's own cookie, which in this mode signs no
+  one in. The next request carries the header again and is signed in again: the front
+  door owns the session. Sign out at the front door. The dashboard's logout is harmless.
 
-What the proxy in front MUST do:
+What the front door and the relay in front MUST do:
 
 - **Strip every client-sent copy** of the header on every route to the dashboard, before
-  anything else, and then **set it itself**, only for a signed-in user, to that user's
-  name. A proxy that appends instead of replacing leaves two copies; the dashboard then
-  ignores both, but a proxy that forwards only the client's copy hands out the operator
-  account.
-- **Be the only thing that reaches the dashboard from loopback.** With the mode on, the
-  dashboard trusts anything that can open a connection to it from 127.0.0.1 or ::1 (see
-  SECURITY.md, known limitations): no other process in its network namespace or on its
-  host loopback may be able to reach the port.
+  anything else, and then **set it itself**, only for the signed-in account that is the
+  dashboard's operator, to `DASHBOARD_USER`. Never set it from another account's name: if
+  the front door has several accounts, or lets people sign up, the header must still be
+  set only for the operator (otherwise whoever holds that name at the front door is the
+  dashboard's operator). A proxy that appends instead of replacing leaves two copies; the
+  dashboard then ignores both, but a proxy that forwards only the client's copy hands out
+  the operator account.
+- **The relay accepts only the front door.** A relay or sidecar that forwards to the
+  dashboard's loopback must accept connections only from the front door that strips and
+  sets the header (and from nothing you do not trust fully with the operator account):
+  for example a Unix socket on a volume only the front door mounts, or a network that
+  holds only the front door and the dashboard. Every peer the relay accepts is trusted
+  as the operator.
+- **Nothing else reaches the dashboard from loopback.** No other process in its network
+  namespace, and none on the host when the network is shared (see the list above), may
+  be able to reach the port. **Do not publish the dashboard's port when the mode is on**
+  unless you have checked, as above, that the published port's peer is not loopback.
 - Keep the front door's own session cookie `SameSite=Lax` or `Strict`, as the dashboard's
   own cookie is (`Strict`): the header carries that session to the dashboard.
 
