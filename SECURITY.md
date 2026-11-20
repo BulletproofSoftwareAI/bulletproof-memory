@@ -100,3 +100,15 @@ Accepted for now, each with the file it lives in and why.
   printed on the last line is the only sign. Accepted for now: the behaviour is older
   than 1.1.19, and which exit codes a healthy n8n import returns has not been checked
   against a real n8n, so failing on it could break installs that work today.
+
+### Accepted after the last review round of the trusted-header sign-in (1.1.22)
+
+Two independent reviews passed in round 2: a fresh code review, and a security review of the header handling. These findings are accepted for 1.1.22:
+
+- **Medium.** The repo's own `docker-compose.yml` sets `DASHBOARD_USER: ${DASHBOARD_USER:-admin}`, so the variable is always set. Under that file, the rule that header mode needs an explicitly set `DASHBOARD_USER` never refuses `admin`. A stack that turns the mode on should set its own operator name. The bulletproofsoftware installer sets it from its own compose file.
+- **Low.** The start refusal checks only `FORWARDED_ALLOW_IPS` in the environment. It does not see uvicorn's `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` variables, `--forwarded-allow-ips` on the command line, or `uvicorn.run(..., forwarded_allow_ips=...)`. Any of these lets a forged `X-Forwarded-For: 127.0.0.1` count as a loopback peer. The image starts uvicorn with `--no-proxy-headers`. Any other launcher must do the same.
+- **Low, not run.** The environment variable alone can turn the mode on with a file the operator never wrote. A root-owned 0644 file such as `/etc/hostname` in a container holds a valid header name. The front door would then not strip that header. `DASHBOARD_TRUSTED_HEADER_FILE` must name a file made for this purpose.
+- **Low.** The last part of the path is opened before the regular-file check, so a device node named in the variable is opened before it is refused.
+- **Low, not confirmed.** With the mode on, protection against cross-site request forgery rests on the front door's cookie. The docs allow `SameSite=Lax`, which sends the cookie on cross-site top-level GETs. No one has confirmed that every GET route is free of side effects.
+- **Low (docs).** ADMINISTRATOR.md and the CHANGELOG say `DASHBOARD_TRUSTED_HEADER` in the environment is refused "with the mode on". The code refuses it with the mode off too, which is safer.
+- **Low (tests).** As a non-root user, `test_file_not_owned_by_root_refuses_to_start` passes on the directory-owner refusal rather than the file-owner one, so the file-owner check under the real uid 0 rule is covered only by the in-process tests. A sticky-bit test may error instead of skip on kernels that refuse the bit on a regular file.
