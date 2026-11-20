@@ -1,4 +1,4 @@
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # Upgrade base OS packages at build time so published fixes land on every rebuild.
 RUN apt-get update && apt-get upgrade -y \
