@@ -7,6 +7,48 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.22 — 2026-11-20 the dashboard trusts a front door's identity header
+
+### Added
+- **Sign-in at a front door for the dashboard (trusted header), off by default.** A
+  front door that signs the user in itself (the bulletproofsoftware stack's Caddy) can pass
+  the signed-in name in a header, and the dashboard accepts it without a second login.
+  `DASHBOARD_TRUSTED_HEADER_FILE` names a regular file (no symbolic link in its path),
+  owned by uid 0 and not writable by group or others, holding exactly one header name
+  (`^[A-Za-z0-9-]{1,64}$`; names clients or proxies set themselves, such as
+  `Authorization` or `X-Forwarded-For`, are refused). It is read once at start, and a file
+  that breaks a rule refuses to start; it never falls back to "on". The header counts
+  only on a connection whose TCP peer is 127.0.0.1 or ::1, and only when its value equals
+  `DASHBOARD_USER` (constant-time); any other value, an empty one or two copies count as
+  no header. It is checked on every request and no cookie is issued from it, so
+  `/logout` ends only the dashboard's own cookie session: harmless in header mode, where
+  signing out happens at the front door. The proxy in front must strip any client-sent
+  copy of the header and set it itself. Details in the Administrator Guide,
+  [Dashboard: read-only panel token and Memgraph probe](docs/ADMINISTRATOR.md#dashboard-read-only-panel-token-and-memgraph-probe);
+  the known limitation (with the mode on, anything that can connect from loopback is
+  trusted) is in SECURITY.md.
+
+### Changed
+- **The dashboard image runs uvicorn with `--no-proxy-headers`.** `request.client` is
+  now always the TCP peer: uvicorn no longer replaces it with an address from
+  `X-Forwarded-For` sent by a peer at 127.0.0.1 or ::1 (or any peer `FORWARDED_ALLOW_IPS`
+  names). **What an existing setup can notice:** behind a proxy on the dashboard's own
+  loopback, uvicorn's access log shows the proxy's address instead of the client's, and
+  `X-Forwarded-Proto` no longer changes the request scheme (the dashboard builds no
+  absolute URL from it). Behind the published port nothing changes: that peer was never
+  trusted.
+- **Dependencies:** npm `@modelcontextprotocol/sdk` 1.32.1 → 1.32.2 (declared `^1.32.2`)
+  and Python `python-multipart` 0.0.32 → 0.0.33, merged from Dependabot after 1.1.21
+  (#24, #3). docs/SBOM.md and the CycloneDX file were updated in place.
+
+### Tests
+- `packages/dashboard/tests/test_trusted_header.py`: mode off, the configured user from
+  127.0.0.1 and ::1 on every route the cookie login opens, other values, other peers,
+  forged `X-Forwarded-For` (also through uvicorn's proxy middleware), two copies, the
+  file rules (owner, group or other write, symbolic links, bad or empty names), logout,
+  and the login form without the header. 22 mutants of the checks were each killed by the
+  suite.
+
 ## 1.1.21 — 2026-11-18 the import script stays in its own stack, the Memories page lists a fresh install
 
 ### Fixed
