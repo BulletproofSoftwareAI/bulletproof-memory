@@ -26,6 +26,7 @@ from itsdangerous import URLSafeTimedSerializer
 import discovery
 import credential_hosts
 import secret_files
+import trusted_header
 from backend_errors import (
     body_text_echoes_credential, echoes_credential, hold_credential, qdrant_answer_ok, qdrant_credential_answer,
     qdrant_error_answer, qdrant_malformed_answer, refuse_credential_rows, safe_backend_error,
@@ -76,6 +77,20 @@ except secret_files.SecretConfigError as _exc:
 # Auth config
 DASH_USER = secret_files.value("DASHBOARD_USER", "admin")
 DASH_PASS_HASH = secret_files.value("DASHBOARD_PASS_HASH", "")
+
+# Trusted-header sign-in (trusted_header.py): off unless DASHBOARD_TRUSTED_HEADER_FILE
+# names a root-owned file holding one header name. Read once, here; a file that fails a
+# check refuses to start and never turns the mode on.
+try:
+    TRUSTED_HEADER = trusted_header.resolve(os.environ, DASH_USER)
+except secret_files.SecretConfigError as _exc:
+    log.error("refusing to start: %s", _exc)
+    raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
+if TRUSTED_HEADER is not None:
+    log.info(
+        "Trusted-header sign-in is on: %s from a loopback peer signs in as the dashboard user",
+        TRUSTED_HEADER,
+    )
 _SESSION_SECRET_MIN_LEN = 32
 
 
@@ -242,6 +257,21 @@ def get_session_user(request: Request) -> str | None:
     if not isinstance(user, str) or not hmac.compare_digest(user.encode(), DASH_USER.encode()):
         return None
     return user
+
+
+def get_trusted_header_user(request: Request) -> str | None:
+    """DASH_USER when the trusted header signs this request in (trusted_header.py), else
+    None. Checked on every request; nothing is stored and no cookie is issued, so the
+    front door's session is the only one."""
+    if TRUSTED_HEADER is None:
+        return None
+    peer = request.client.host if request.client else None
+    return trusted_header.signed_in_user(TRUSTED_HEADER, peer, request.headers.getlist(TRUSTED_HEADER), DASH_USER)
+
+
+def get_request_user(request: Request) -> str | None:
+    """The signed-in user: the session cookie, or else the trusted header."""
+    return get_session_user(request) or get_trusted_header_user(request)
 
 
 # Resolve files next to this module, so the app also starts outside the container
@@ -577,7 +607,7 @@ async def auth_middleware(request: Request, call_next):
         )
     if path in _PUBLIC_PATHS or path.startswith("/static"):
         return await call_next(request)
-    user = get_session_user(request)
+    user = get_request_user(request)
     if not user:
         if path.startswith("/api/"):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -625,7 +655,7 @@ app.add_middleware(BackendErrorBarrier)
 # ---------------------------------------------------------------------------
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, error: str = Query(None)):
-    if get_session_user(request):
+    if get_request_user(request):
         return RedirectResponse("/", status_code=307)
     return templates.TemplateResponse(request, "login.html", {"request": request, "error": error})
 
@@ -649,6 +679,9 @@ async def login_submit(username: str = Form(...), password: str = Form(...)):
 
 @app.get("/logout")
 async def logout():
+    # Ends the dashboard's own cookie session only. A request signed in by the trusted
+    # header is signed in again on the next request: the front door owns that session,
+    # and signing out there is what ends it. Harmless either way.
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie("session")
     return response

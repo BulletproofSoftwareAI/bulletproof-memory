@@ -55,6 +55,15 @@ Accepted for now, each with the file it lives in and why.
   operator's terminal with the operator's own key, and relay nothing to an MCP caller.
   Memgraph's answers (`packages/mcp-server/src/lib/mgconsole-parser.ts`) are not checked
   either: it is read through `docker exec mgconsole` and is sent no credential.
+- **With the trusted-header sign-in on, the dashboard trusts anything that can connect
+  from loopback** (`packages/dashboard/app/trusted_header.py`, `signed_in_user`). When
+  `DASHBOARD_TRUSTED_HEADER_FILE` is set, any process that can open a connection to the
+  dashboard from 127.0.0.1 or ::1 and send the configured header with the value
+  `DASHBOARD_USER` is signed in as that user, with no password. Accepted: the mode is off
+  by default, and it exists for a front door that signs users in itself and reaches the
+  dashboard through a relay in the dashboard's own network namespace; the front door must
+  strip client copies of the header and set it itself, and nothing else may reach the
+  dashboard from loopback (`docs/ADMINISTRATOR.md`, the trusted header).
 - **`workflows/import-workflows.sh` reports success when n8n's import failed**
   (`workflows/import-workflows.sh`, the `n8n import:workflow` step). The step's exit
   status is discarded, so a partial import still ends with "Done" and exit 0; the count
