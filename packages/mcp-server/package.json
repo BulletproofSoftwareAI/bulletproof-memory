@@ -83,7 +83,7 @@
     "@types/better-sqlite3": "^7.6.0",
     "@types/node": "^20.0.0",
     "@types/pg": "^8.23.1",
-    "fast-check": "^4.10.2",
+    "fast-check": "^4.10.3",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
