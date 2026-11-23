@@ -132,3 +132,60 @@ def test_explorer_total_when_the_count_is_answered(monkeypatch):
     monkeypatch.setitem(routes_extended._deps, "qdrant_request",
                         _qdrant_answering(LISTING, {"status": "ok", "result": {"count": 0}}))
     assert _client(main).get("/api/collection/memories_hot", cookies=_cookie()).json()["total"] == 0
+
+
+def test_explorer_error_clears_the_headers_and_stops_paging(tmp_path):
+    texts = _page(tmp_path, "explorer.html", {
+        "/api/collections": {"collections": [{"name": "claude_memories", "count": 2}]},
+        "/api/collection/": DOWN,
+    })
+    assert "Qdrant did not answer" in texts
+    assert not any("total" in x for x in texts if x.startswith("Page "))
+
+
+def test_explorer_postgres_table_never_analysed_is_not_estimated_yet(tmp_path):
+    texts = _page(tmp_path, "explorer.html", {
+        "__kind": "pg", "__target": "memory.episodes",
+        "/api/pg2/tables": {"tables": [{"schema": "memory", "table": "episodes", "rows": -1}]},
+        "/api/pg2/table/": {"total": 3, "rows": [{"id": 1}]},
+    })
+    assert "memory.episodes (rows not estimated yet)" in texts
+    assert not any("could not be read" in x for x in texts)
+
+
+@pytest.mark.parametrize("count_answer", [{"status": {"error": "x"}, "http_status": 500}, {"status": "ok", "result": {}}])
+def test_memories_total_is_null_when_the_count_is_not_answered(monkeypatch, count_answer):
+    main, _ = _load(monkeypatch)
+
+    async def fake(method, path, body=None, timeout=10):
+        if path.endswith("/points/count"):
+            return count_answer
+        return {"status": "ok", "result": {"points": [], "next_page_offset": None}}
+
+    monkeypatch.setattr(main, "qdrant_request", fake)
+    d = _client(main).get("/api/memories?sort=type", cookies=_cookie()).json()
+    assert d["total"] is None and d["total_pages"] is None and d["has_more"] is False
+
+
+def test_memories_total_when_the_count_is_answered(monkeypatch):
+    main, _ = _load(monkeypatch)
+
+    async def fake(method, path, body=None, timeout=10):
+        if path.endswith("/points/count"):
+            return {"status": "ok", "result": {"count": 51}}
+        return {"status": "ok", "result": {"points": [], "next_page_offset": None}}
+
+    monkeypatch.setattr(main, "qdrant_request", fake)
+    d = _client(main).get("/api/memories?sort=type", cookies=_cookie()).json()
+    assert d["total"] == 51 and d["total_pages"] == 3
+
+
+def test_memories_page_says_the_count_could_not_be_read(tmp_path):
+    texts = _page(tmp_path, "memories.html", {
+        "/api/projects": {"projects": []}, "/api/tags": {"tags": []},
+        "/api/memories": {"total": None, "page": 1, "total_pages": None, "has_more": True, "memories": [
+            {"id": "00000000-0000-4000-8000-000000000001", "content": "m", "full_content": "m", "type": "fact",
+             "project": "p", "tags": [], "created_at": "2026-11-23T00:00:00Z"}]},
+    })
+    assert "count could not be read" in texts and "Page 1" in texts and "Next" in texts
+    assert not any(x.startswith("null") or x == "Page 1 of null" for x in texts)

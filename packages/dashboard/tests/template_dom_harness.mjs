@@ -52,6 +52,7 @@ lookup("target").value = responses.__target ?? "claude_memories";
 
 const document = {
   createElement: (t) => el(t),
+  createTextNode: (s) => { const n = el("#text"); n.textContent = s; return n; },
   getElementById: (id) => lookup(id),
   querySelector: (sel) => lookup(sel),
   write: (v) => htmlSinks.push(String(v)),

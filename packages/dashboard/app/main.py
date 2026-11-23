@@ -1221,7 +1221,11 @@ async def api_memories(
 
     filter_ = {"must": must_filters} if must_filters else None
 
-    total = await get_collection_count(long_term, filter_=filter_)
+    # None when Qdrant did not answer the count (discovery.answered_count): the page says
+    # so, and pages on while a page is full, instead of reading 0.
+    count_body = {"exact": True, **({"filter": filter_} if filter_ else {})}
+    total = discovery.answered_count(
+        await qdrant_request("POST", f"/collections/{long_term}/points/count", count_body))
 
     start = (page - 1) * page_size
     if sort == "created_at":
@@ -1288,7 +1292,7 @@ async def api_memories(
             "verification_count": len(payload.get("verification_history") or []),
         })
 
-    total_pages = max(1, (total + page_size - 1) // page_size)
+    total_pages = None if total is None else max(1, (total + page_size - 1) // page_size)
 
     return {
         "memories": memories,
@@ -1296,6 +1300,7 @@ async def api_memories(
         "page_size": page_size,
         "total": total,
         "total_pages": total_pages,
+        "has_more": len(memories) == page_size,
         "sort": sort,
         "order": order,
     }

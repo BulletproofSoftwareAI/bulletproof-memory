@@ -53,6 +53,8 @@ async function loadList() {
             eo.textContent = d.error || ('could not be listed (HTTP ' + resp.status + ')');
             sel.appendChild(eo);
             document.getElementById('pginfo').textContent = unreadLine(resp.status);
+            total = 0; lastRows = 0;
+            setRows(document.querySelector('#tbl thead'), []);
             setRows(document.querySelector('#tbl tbody'), []);
             return;
         }
@@ -62,7 +64,8 @@ async function loadList() {
             var n = (it.count != null ? it.count : it.rows);
             var o = document.createElement('option');
             o.value = v;
-            o.textContent = v + ' (' + ((n == null || n < 0) ? 'count could not be read' : n.toLocaleString()) + ')';
+            var unknownText = kind === 'qdrant' ? 'count could not be read' : 'rows not estimated yet';
+            o.textContent = v + ' (' + ((n == null || n < 0) ? unknownText : n.toLocaleString()) + ')';
             sel.appendChild(o);
         });
         if (!items.length) {
@@ -92,6 +95,8 @@ async function render() {
         var resp = await fetch(url);
         var d = await resp.json();
         if (!resp.ok || d.error) {
+            total = 0; lastRows = 0;  // Next stops; nothing is known about this collection now
+            setRows(document.querySelector('#tbl thead'), []);
             setRows(document.querySelector('#tbl tbody'), [textRow([{ text: d.error || 'Error loading rows' }])]);
             document.getElementById('pginfo').textContent = unreadLine(resp.status);
             return;

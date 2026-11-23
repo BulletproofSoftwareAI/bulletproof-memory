@@ -153,7 +153,8 @@ async function loadMemories(page) {
         var resp = await fetch(url);
         var data = await resp.json();
 
-        document.getElementById('total-count').textContent = data.total + ' memories';
+        document.getElementById('total-count').textContent =
+            data.total == null ? 'count could not be read' : data.total + ' memories';
 
         var tableWrap = document.createElement('div');
         tableWrap.className = 'table-wrap';
@@ -305,10 +306,10 @@ async function loadMemories(page) {
 
         var pageInfo = document.createElement('span');
         pageInfo.className = 'page-info';
-        pageInfo.textContent = 'Page ' + data.page + ' of ' + data.total_pages;
+        pageInfo.textContent = 'Page ' + data.page + (data.total_pages == null ? '' : ' of ' + data.total_pages);
         pagDiv.appendChild(pageInfo);
 
-        if (data.page < data.total_pages) {
+        if (data.total_pages == null ? data.has_more : data.page < data.total_pages) {
             var nextBtn = document.createElement('button');
             nextBtn.className = 'btn btn-ghost';
             nextBtn.textContent = 'Next';
