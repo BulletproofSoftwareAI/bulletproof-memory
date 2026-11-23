@@ -110,24 +110,24 @@ and when it runs.
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) installs
 the whole Bulletproof toolset as one Docker Compose stack, and this repo's server and
-dashboard are among its services. That suite's release one is in progress and not
-published yet. The suite does not use this repo's `docker-compose.yml` or `install.sh`.
+dashboard are among its services. That suite's release one is in progress and has no tag
+yet. The suite does not use this repo's `docker-compose.yml` or `install.sh`. What the
+suite's `main` records today:
 
-- The suite's `components.lock` pins this repo at tag `v1.1.20`, commit
-  `ab84968d79b4564663e59901ccf3690882fed1d3`, for its `workspace`, `node-services` and
-  `python-services` images.
-- At the suite's `main` (`2ce8910`), its `compose.yaml` runs three of them, each in its own
-  container: `memory` (the governance HTTP server from `packages/mcp-server`, built by the
-  suite's `build/components/memory.sh`), `memory-setup` (a one-shot that runs
-  `bulletproof-memory-init` for Postgres, then Qdrant) and `memory-dashboard`. The stack's
-  front door routes none of their paths; the stack's home app reads the dashboard's numbers
-  with its read-only token. Ollama is reached only through the stack's `ollama-relay`.
-  Nothing under its `images/workspace/` installs the MCP server yet.
+- `components.lock` pins this repo at tag `v1.1.23`, commit
+  `7b0653bec73bcbd893169f94b7e64ab93913ea9a` (this repo's `main`), for its `workspace`,
+  `node-services` and `python-services` images.
+- Its `compose.yaml` runs three of them, each in its own container: `memory` (the governance
+  HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),
+  `memory-setup` (a one-shot that runs `bulletproof-memory-init` for Postgres, then Qdrant)
+  and `memory-dashboard`. Ollama is reached only through the stack's `ollama-relay`. Nothing
+  under its `images/workspace/` installs the MCP server yet.
+- The stack's front door routes none of their paths. The stack's home app reads the
+  dashboard's numbers with its read-only token for its overview. The dashboard's own pages
+  are not shown inside the stack yet; that page is being built. The dashboard's
+  trusted-header sign-in (v1.1.22, [`CHANGELOG.md`](CHANGELOG.md)) stays off there.
 - The suite has no scheduler in release one, so none of the 33 n8n workflows in
   [`workflows/`](workflows/) runs there.
-- `main` is ahead of that pin: v1.1.21 and v1.1.22 are tagged after it (`git log --oneline
-  v1.1.20..main` lists 13 commits). The dashboard's trusted-header sign-in (`67b8ac7`, in
-  v1.1.22 and described in [`CHANGELOG.md`](CHANGELOG.md)) is not in the pinned commit.
 
 ## License
 
