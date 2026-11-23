@@ -229,7 +229,10 @@ async function loadDashboard() {
                 tal.appendChild(row);
             });
         } else if (tal) {
-            tal.replaceChildren(createText('p', 'No accessed memories yet.', ''));
+            var unreadMem = !data || !Array.isArray(data.top_accessed) ||
+                (data.unread || []).some(function(u) { return u.indexOf('the memories') === 0; });
+            tal.replaceChildren(createText('p', unreadMem ? 'The most accessed memories could not be read.'
+                                                          : 'No accessed memories yet.', ''));
         }
     } catch(e) { /* top-accessed non-critical */ }
 }

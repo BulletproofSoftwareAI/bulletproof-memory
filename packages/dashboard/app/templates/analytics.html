@@ -104,7 +104,9 @@ async function loadAnalytics() {
         var pipeCards = document.getElementById('pipeline-cards');
         pipeCards.replaceChildren();
         var pipe = data.pipeline || {};
-        pipeCards.appendChild(makeCard('Unprocessed Transcripts', pipe.unprocessed === undefined ? null : pipe.unprocessed, pipe.unprocessed > 0 ? '#f59e0b' : '#22c55e'));
+        var unproc = pipe.unprocessed === undefined ? null : pipe.unprocessed;
+        pipeCards.appendChild(makeCard('Unprocessed Transcripts', unproc,
+            unproc == null ? '#64748b' : (unproc > 0 ? '#f59e0b' : '#22c55e')));
         pipeCards.appendChild(makeCard('Processed Transcripts', pipe.processed === undefined ? null : pipe.processed, '#3b82f6'));
         pipeCards.appendChild(makeCard('Extraction Interval', '2h', '#06b6d4'));
         pipeCards.appendChild(makeCard('Abstraction', 'Weekly', '#06b6d4'));

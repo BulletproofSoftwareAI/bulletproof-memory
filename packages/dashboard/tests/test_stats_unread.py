@@ -2,7 +2,8 @@
 
 A count Qdrant did not answer is null and named in "unread"; a collection Qdrant listed
 without it is absent from "counts" ("not in this store"); with no listing at all,
-"collections_answered" is false. An answer that could not read something is not cached.
+"collections_answered" is false. An answer that could not read something is cached for 10 s,
+a full one for 60 s.
 The Dashboard and Analytics pages show "could not be read" and the unread line.
 """
 import shutil
@@ -77,7 +78,7 @@ def test_everything_read(monkeypatch):
     assert d["unread"] == [] and d["collections_answered"] is True
     assert d["counts"]["long_term"] == 7 and d["conflict_count"] == 1
     assert d["tier_counts"]["hot"] == 7
-    assert main._stats_cache["data"] is not None, "a full answer is cached"
+    assert main._stats_cache["data"] is not None and main._stats_cache["ttl"] == 60
 
 
 def test_a_collection_qdrant_did_not_list_is_absent_and_a_missing_tier_is_zero(monkeypatch):
@@ -98,7 +99,7 @@ def test_qdrant_down_gives_nulls_never_zeros(monkeypatch):
     assert d["conflict_count"] is None and d["meta_count"] is None and d["stale_count"] is None
     assert d["hot_count"] is None
     assert "the collection list" in d["unread"] and any("memories" in u for u in d["unread"])
-    assert main._stats_cache["data"] is None, "an answer with unread numbers is not cached"
+    assert main._stats_cache["ttl"] == 10, "an answer with unread numbers is kept 10 s only"
 
 
 def test_a_failed_count_is_null_and_named(monkeypatch):
@@ -162,3 +163,63 @@ def test_analytics_absent_collection_is_not_in_this_store(tmp_path):
 def test_dashboard_shows_the_unread_line(tmp_path):
     texts = _page(tmp_path, "dashboard.html", DOWN)
     assert any(t.startswith("Could not be read: the collection list") for t in texts)
+
+
+def test_an_unread_answer_is_served_from_the_short_cache(monkeypatch):
+    calls = []
+    inner = _qdrant(listing={"status": {"error": "x"}, "http_status": 503}, count=None, scroll_ok=False)
+
+    async def counting(method, path, body=None, timeout=10):
+        calls.append(path)
+        return await inner(method, path, body, timeout)
+
+    main, _ = _stats(monkeypatch, counting)
+    n = len(calls)
+    _client(main).get("/api/stats", cookies=_cookie())
+    assert len(calls) == n, "a second load within 10 s asks Qdrant nothing"
+    main._stats_cache["ts"] -= 11
+    _client(main).get("/api/stats", cookies=_cookie())
+    assert len(calls) > n, "after 10 s it is asked again"
+
+
+def test_a_missing_long_term_collection_is_true_zeros_not_unread(monkeypatch):
+    listing = {"status": "ok", "result": {"collections": [{"name": "memories_hot"}]}}
+
+    async def fake(method, path, body=None, timeout=10):
+        if path == "/collections":
+            return listing
+        if "/claude_memories/" in path:
+            return {"status": {"error": "Not found: Collection `claude_memories` doesn't exist!"}, "http_status": 404}
+        return await _qdrant(listing=listing)(method, path, body, timeout)
+
+    _, d = _stats(monkeypatch, fake)
+    assert d["unread"] == [], d["unread"]
+    assert all(v == 0 for v in d["type_breakdown"].values())
+    assert all(v == 0 for v in d["sensitivity"].values())
+    assert d["conflict_count"] == 0 and d["meta_count"] == 0 and d["stale_count"] == 0
+    assert "long_term" not in d["counts"]
+
+
+def test_dashboard_most_accessed_says_could_not_be_read(tmp_path):
+    texts = _page(tmp_path, "dashboard.html", DOWN)
+    assert "The most accessed memories could not be read." in texts
+    assert "No accessed memories yet." not in texts
+
+
+def test_dashboard_most_accessed_empty_store(tmp_path):
+    texts = _page(tmp_path, "dashboard.html", {"counts": {}, "collections_answered": True, "unread": [],
+                                               "timeline": [], "top_projects": [], "top_accessed": []})
+    assert "No accessed memories yet." in texts
+
+
+def test_analytics_unknown_pipeline_card_is_not_green(tmp_path):
+    import json
+    import os
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    html = open(os.path.join(os.path.dirname(__file__), "..", "app", "templates", "analytics.html")).read()
+    assert "unproc == null ? '#64748b'" in html
+    texts = _page(tmp_path, "analytics.html", DOWN)
+    assert "could not be read" in texts

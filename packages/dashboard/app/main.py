@@ -965,12 +965,13 @@ async def system_page(request: Request):
 # briefly — Analytics + Dashboard both poll this on load.
 _stats_cache: dict = {"data": None, "ts": 0.0}
 _STATS_TTL = 60  # seconds
+_STATS_UNREAD_TTL = 10  # seconds: an answer that could not read something is asked again soon
 
 
 @app.get("/api/stats")
 async def api_stats():
     now = time.time()
-    if _stats_cache["data"] is not None and now - _stats_cache["ts"] < _STATS_TTL:
+    if _stats_cache["data"] is not None and now - _stats_cache["ts"] < _stats_cache.get("ttl", _STATS_TTL):
         return _stats_cache["data"]
     collections = config.get("collections", {})
     # A number that could not be read is null here, never 0, and its label is listed in
@@ -1006,9 +1007,12 @@ async def api_stats():
 
     # Type breakdown
     long_term = collections.get("long_term", "claude_memories")
+    # Qdrant listed its collections without this one: it holds nothing, so its breakdowns
+    # are a true 0 and its scroll is empty, not unread.
+    long_term_missing = collections_answered and long_term not in live
     type_counts = {}
     for mem_type in config.get("memory_types", []):
-        type_counts[mem_type] = await _count_or_none(
+        type_counts[mem_type] = 0 if long_term_missing else await _count_or_none(
             long_term, filter_={"must": [{"key": "type", "match": {"value": mem_type}}]})
     if any(n is None for n in type_counts.values()):
         unread.append("the type breakdown")
@@ -1019,7 +1023,7 @@ async def api_stats():
     all_points: list = []
     scroll_answered = True
     offset = None
-    while True:
+    while not long_term_missing:
         body = {"limit": 100, "with_payload": True, "with_vector": False}
         if offset is not None:
             body["offset"] = offset
@@ -1048,7 +1052,7 @@ async def api_stats():
     # Sensitivity breakdown
     sensitivity_counts = {}
     for level in ["public", "internal", "sensitive", "restricted"]:
-        sensitivity_counts[level] = await _count_or_none(
+        sensitivity_counts[level] = 0 if long_term_missing else await _count_or_none(
             long_term, filter_={"must": [{"key": "sensitivity", "match": {"value": level}}]})
     if any(n is None for n in sensitivity_counts.values()):
         unread.append("the sensitivity breakdown")
@@ -1147,6 +1151,8 @@ async def api_stats():
             corpora[col] = 0
         else:
             corpora[col] = await _count_or_none(col)
+    if any(n is None for n in corpora.values()):
+        unread.append("the document corpora")
 
     result = {
         "counts": counts,
@@ -1168,11 +1174,12 @@ async def api_stats():
         "collections_answered": collections_answered,
         "unread": unread,
     }
-    # Only an answer with every number read is cached: one that could not read something
-    # is asked again on the next load.
-    if not unread:
-        _stats_cache["data"] = result
-        _stats_cache["ts"] = time.time()
+    # An answer with every number read is kept for a minute; one that could not read
+    # something for 10 s only, so it is asked again soon but a degraded store is not
+    # scrolled in full on every load.
+    _stats_cache["data"] = result
+    _stats_cache["ts"] = time.time()
+    _stats_cache["ttl"] = _STATS_TTL if not unread else _STATS_UNREAD_TTL
     return result
 
 
@@ -1272,8 +1279,9 @@ async def api_memories(
     count_body = {"exact": True, **({"filter": filter_} if filter_ else {})}
     count_answer = await qdrant_request("POST", f"/collections/{long_term}/points/count", count_body)
     total = discovery.answered_count(count_answer)
-    # Qdrant's 404 for the collection is an answer: it is not in the store, so it holds 0.
-    if total is None and isinstance(count_answer, dict) and count_answer.get("http_status") == 404:
+    # Qdrant's "Not found: Collection" is an answer: it is not in the store, so it holds
+    # 0. Any other 404 (a proxy, a wrong path) is not, and stays unknown.
+    if total is None and _qdrant_error(count_answer) == "missing":
         total = 0
 
     start = (page - 1) * page_size

@@ -180,6 +180,20 @@ def test_memories_answers_503_when_qdrant_does_not_answer(monkeypatch):
     assert r.status_code == 503 and r.json() == {"error": "Qdrant did not answer"}
 
 
+def test_memories_a_bare_404_is_not_a_missing_collection(monkeypatch):
+    # A proxy or a wrong path answering 404 is not Qdrant saying the collection is missing.
+    main, _ = _load(monkeypatch)
+
+    async def bare404(method, path, body=None, timeout=10):
+        if path == "/collections":
+            return {"status": {"error": "Qdrant answered HTTP 404"}, "http_status": 404}
+        return {"status": {"error": "Qdrant answered HTTP 404"}, "http_status": 404}
+
+    monkeypatch.setattr(main, "qdrant_request", bare404)
+    r = _client(main).get("/api/memories?sort=type", cookies=_cookie())
+    assert r.status_code == 503 and r.json() == {"error": "Qdrant did not answer"}
+
+
 def test_memories_missing_collection_is_zero(monkeypatch):
     main, _ = _load(monkeypatch)
 

@@ -16,20 +16,24 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (meta-memories, stale, conflicts) and the transcript pipeline when memory Postgres did
   not answer. `unread` names each of them; `collections_answered` is false when Qdrant
   gave no collection list. A collection Qdrant listed without it is absent from `counts`
-  (not in the store), and a tier collection that does not exist counts 0. An answer with
-  anything unread is not cached. Before, each of these read 0.
+  (not in the store), and a tier collection, or a long-term collection's breakdowns and
+  scroll, that does not exist counts 0. Before, each of these read 0.
 - **Dashboard: the Dashboard and Analytics pages say what could not be read.** A card
   reads "could not be read" or "not in this store", never 0 for an unknown, and one line
   names what `/api/stats` could not read.
 - **Dashboard: the Memories page says when Qdrant did not answer.** `/api/memories`
   answers 503 "Qdrant did not answer" when neither the count, nor a page, nor the
-  collection list came back, instead of an empty table; Qdrant's 404 for the collection is
-  an answer (0 memories).
+  collection list came back, instead of an empty table; Qdrant's "Not found: Collection"
+  is an answer (0 memories), any other 404 is not.
 
 ### Changed
 - **`/api/stats` and `/api/memories` may return `null` numbers.** A caller of the
   read-only token (`GET /api/stats`) must accept `null` in `counts`, `tier_counts`,
-  `conflict_count`, `meta_count`, `stale_count`, `hot_count` and `pipeline`.
+  `type_breakdown`, `sensitivity`, `corpora`, `conflict_count`, `meta_count`,
+  `stale_count`, `hot_count` and `pipeline`; `top_projects`, `timeline` and `top_accessed`
+  are empty when the scroll failed, which `unread` tells apart from an empty store.
+  `/api/memories` may return `total` and `total_pages` null, with `has_more`. An answer
+  with anything unread is cached for 10 s instead of 60 s.
 
 ## 1.1.24 — 2026-11-23 The dashboard inside a front door's frame
 
