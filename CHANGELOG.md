@@ -7,7 +7,7 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.1.24 — 2026-11-23 The dashboard inside a front door's frame
 
 ### Added
 - **Dashboard: shown inside a front door's frame, under a path prefix**
