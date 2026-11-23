@@ -337,7 +337,7 @@ memory_supersede(args: {
 ### memory_journal (NEW in v1.2)
 The append-only, hash-chained journal of memory changes (`memory.journal` in Postgres). Each entry holds the sha256 of a memory's canonical record, never its text. The canonical record is `content`, `type`, `project`, `tags`, `sensitivity`, `provenance_status`, `can_use_as_instruction`, `status`, `superseded_by` and `supersedes`. An erased memory therefore leaves only ids and hashes in the journal.
 
-Writes made through this server are journaled within a second. `memory-journal-cli cycle`, run on a schedule, records changes from writers that bypass the server. It also anchors the head in `memory.journal_anchor` and in a file outside the database (`MEMORY_JOURNAL_ANCHOR_FILE`). A trigger refuses UPDATE, DELETE and TRUNCATE on the journal. The journal is off when Postgres is not configured or `MEMORY_JOURNAL=off`.
+Writes made through this server are journaled within a second. `memory-journal-cli cycle`, run on a schedule, records changes from writers that bypass the server. It also anchors the head in `memory.journal_anchor` and in a file outside the database (`MEMORY_JOURNAL_ANCHOR_FILE`). A trigger refuses UPDATE, DELETE and TRUNCATE on the journal. `db/init/006_memory_journal.sql` creates only the tables; `memory-journal-cli migrate`, `sweep` or `cycle` applies the triggers, so run one of them once on a new install. The journal is off when Postgres is not configured or `MEMORY_JOURNAL=off`.
 
 **Signature:**
 ```typescript
