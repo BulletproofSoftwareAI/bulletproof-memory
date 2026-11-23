@@ -62,7 +62,7 @@ async function load() {
             var card = document.createElement('div'); card.className = 'card';
             var l = document.createElement('div'); l.className = 'card-label'; l.textContent = c.label; card.appendChild(l);
             var v = document.createElement('div'); v.className = 'card-value' + (c.count > 0 ? ' primary' : '');
-            v.textContent = (c.count != null ? c.count.toLocaleString() : '0'); card.appendChild(v);
+            v.textContent = countText(c, d.store_answered); card.appendChild(v);
             cg.appendChild(card);
         });
 
@@ -83,7 +83,7 @@ async function load() {
         (d.sections || []).forEach(function(s) {
             if (!s.recent || !s.recent.length) return;
             var box = document.createElement('div'); box.className = 'chart-container';
-            var h = document.createElement('h3'); h.textContent = s.label + ' · ' + (s.count || 0).toLocaleString(); box.appendChild(h);
+            var h = document.createElement('h3'); h.textContent = s.label + ' · ' + countText({ present: true, count: s.count }); box.appendChild(h);
             var wrap = document.createElement('div'); wrap.className = 'table-wrap';
             var t = document.createElement('table');
             var th = document.createElement('thead');

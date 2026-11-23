@@ -22,7 +22,7 @@
 {% endblock %}
 {% block scripts %}
 <script>
-var page = 1, kind = 'qdrant', total = 0;
+var page = 1, kind = 'qdrant', total = 0, lastRows = 0;
 
 // Stored rows are untrusted (a memory can hold any text). Tables are built with
 // createElement + textContent, never innerHTML: nothing from a row is parsed as HTML.
@@ -46,14 +46,23 @@ async function loadList() {
     var sel = document.getElementById('target');
     sel.replaceChildren();
     try {
-        var d = await (await fetch(url)).json();
+        var resp = await fetch(url);
+        var d = await resp.json();
+        if (!resp.ok || d.error) {
+            var eo = document.createElement('option');
+            eo.textContent = d.error || ('could not be listed (HTTP ' + resp.status + ')');
+            sel.appendChild(eo);
+            document.getElementById('pginfo').textContent = unreadLine(resp.status);
+            setRows(document.querySelector('#tbl tbody'), []);
+            return;
+        }
         var items = kind === 'qdrant' ? (d.collections || []) : (d.tables || []);
         items.forEach(function(it) {
             var v = kind === 'qdrant' ? it.name : (it.schema + '.' + it.table);
             var n = (it.count != null ? it.count : it.rows);
             var o = document.createElement('option');
             o.value = v;
-            o.textContent = v + ' (' + (n != null ? n.toLocaleString() : '?') + ')';
+            o.textContent = v + ' (' + ((n == null || n < 0) ? 'count could not be read' : n.toLocaleString()) + ')';
             sel.appendChild(o);
         });
         if (!items.length) {
@@ -80,11 +89,19 @@ async function render() {
         url = BASE + '/api/pg2/table/' + encodeURIComponent(parts[0]) + '/' + encodeURIComponent(parts[1]) + '?page=' + page + '&page_size=50';
     }
     try {
-        var d = await (await fetch(url)).json();
+        var resp = await fetch(url);
+        var d = await resp.json();
+        if (!resp.ok || d.error) {
+            setRows(document.querySelector('#tbl tbody'), [textRow([{ text: d.error || 'Error loading rows' }])]);
+            document.getElementById('pginfo').textContent = unreadLine(resp.status);
+            return;
+        }
         var rows = kind === 'qdrant'
             ? (d.points || []).map(function(p) { return Object.assign({ _id: p.id }, p.payload); })
             : (d.rows || []);
-        total = d.total || 0;
+        // null: the count could not be read; paging then goes on while a page is full.
+        total = (typeof d.total === 'number' && d.total >= 0) ? d.total : null;
+        lastRows = rows.length;
         var cols = rows.length ? Object.keys(rows[0]).slice(0, 8) : [];
         setRows(document.querySelector('#tbl thead'),
             [textRow(cols.map(function(c) { return { th: true, text: c }; }))]);
@@ -96,14 +113,15 @@ async function render() {
                 }));
             })
             : [textRow([{ text: 'No rows' }])]);
-        document.getElementById('pginfo').textContent = 'Page ' + page + ' · ' + total.toLocaleString() + ' total';
+        document.getElementById('pginfo').textContent = 'Page ' + page + ' · ' +
+            (total == null ? 'total could not be read' : total.toLocaleString() + ' total');
     } catch (e) {
         setRows(document.querySelector('#tbl tbody'), [textRow([{ text: 'Error loading rows' }])]);
     }
 }
 
 function prev() { if (page > 1) { page--; render(); } }
-function next() { if (page * 50 < total) { page++; render(); } }
+function next() { if (total == null ? lastRows === 50 : page * 50 < total) { page++; render(); } }
 
 loadList();
 </script>

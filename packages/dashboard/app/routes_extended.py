@@ -104,11 +104,11 @@ async def api_collection(
     if name not in {c["name"] for c in cols}:
         return JSONResponse({"error": "Unknown collection"}, status_code=404)
     qreq = _deps["qdrant_request"]
+    # None (JSON null) when the count could not be read: the page says so, never 0.
     try:
-        cr = await qreq("POST", f"/collections/{name}/points/count", {"exact": True})
-        total = cr.get("result", {}).get("count", 0)
+        total = discovery.answered_count(await qreq("POST", f"/collections/{name}/points/count", {"exact": True}))
     except Exception:
-        total = 0
+        total = None
     page_points = await _scroll_to_page(name, page, page_size)
     return {
         "name": name,

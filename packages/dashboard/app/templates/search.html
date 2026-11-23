@@ -44,10 +44,18 @@ function createText(tag, text, className) {
    are offered, to avoid dimension-mismatch searches. */
 async function loadCollections() {
     try {
-        var d = await (await fetch(BASE + '/api/collections')).json();
+        var resp = await fetch(BASE + '/api/collections');
+        var d = await resp.json();
+        if (!resp.ok || d.error) {
+            document.getElementById('search-status').textContent =
+                'The collections could not be listed (' + (d.error || 'HTTP ' + resp.status) +
+                '), so only the default collection is offered.';
+            return;
+        }
         var sel = document.getElementById('search-collection');
+        // A collection whose count could not be read (-1) may hold points: it is offered.
         var cols = (d.collections || []).filter(function(c) {
-            return c.count > 0 && (c.vector_size == null || c.vector_size === 768);
+            return (c.count > 0 || c.count < 0) && (c.vector_size == null || c.vector_size === 768);
         });
         if (!cols.length) return;
         sel.replaceChildren();
@@ -59,7 +67,7 @@ async function loadCollections() {
             byGroup[g].forEach(function(c) {
                 var o = document.createElement('option');
                 o.value = c.name;
-                o.textContent = c.label + ' (' + c.count.toLocaleString() + ')';
+                o.textContent = c.label + ' (' + (c.count < 0 ? 'count could not be read' : c.count.toLocaleString()) + ')';
                 if (c.name === 'claude_memories') o.selected = true;
                 og.appendChild(o);
             });

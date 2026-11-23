@@ -36,6 +36,16 @@ def validate_pg_identifier(name: str) -> bool:
     return bool(name) and len(name) <= 63 and bool(_IDENT_RE.match(name))
 
 
+def answered_count(res) -> int | None:
+    """The count in Qdrant's answer to POST /points/count, or None when the answer holds
+    no integer count (an error, a refusal, a malformed answer): unknown, never 0."""
+    result = res.get("result") if isinstance(res, dict) else None
+    count = result.get("count") if isinstance(result, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool):
+        return None
+    return count
+
+
 def is_collection_listing(res) -> bool:
     """True when ``res`` is Qdrant's answer listing its collections (``result.collections``
     a list), even an empty one. False for an error, a refusal or a malformed answer: then
@@ -63,9 +73,8 @@ async def list_collections(qreq, cat_map: dict, listing: dict | None = None) -> 
             continue
         try:
             cr = await qreq("POST", f"/collections/{name}/points/count", {"exact": True})
-            result = cr.get("result") if isinstance(cr, dict) else None
-            count = result.get("count") if isinstance(result, dict) else None
-            if not isinstance(count, int) or isinstance(count, bool):
+            count = answered_count(cr)
+            if count is None:
                 count = -1  # an error, refused or malformed answer: not known, not empty
         except Exception:
             count = -1

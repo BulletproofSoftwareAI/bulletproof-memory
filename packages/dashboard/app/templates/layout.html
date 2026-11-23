@@ -377,6 +377,14 @@
         if (unread.length) parts.push(unread.length + ' could not be read (' + unread.join(', ') + ')');
         return parts.join('; ') + '.';
     }
+    // A card's number: the count, or what is true instead. storeAnswered: false when
+    // Qdrant gave no listing (then nothing is known about its collections).
+    function countText(c, storeAnswered) {
+        if (storeAnswered === false && !c.notQdrant) return 'could not be read';
+        if (c.unknown || (c.present && (c.count == null || c.count < 0))) return 'could not be read';
+        if (!c.present) return 'not in this store';
+        return c.count.toLocaleString();
+    }
     // The line for a page whose data could not be loaded at all.
     function unreadLine(status) {
         return 'This page could not load its data' + (status ? ' (HTTP ' + status + ')' : '') +
