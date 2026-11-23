@@ -19,8 +19,11 @@ async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record
   // A request carrying the key never follows a redirect; an error answer's body is
   // discarded unread (src/backend-error.ts): it can hold the key the server received.
   // The caller's own signal, if any, still applies: whichever aborts first ends the request.
+  // AbortSignal.any is Node 20.3+ (engines allows 20.0): without it the caller's signal alone
+  // applies (no caller passes one today).
   const timeout = AbortSignal.timeout(QDRANT_TIMEOUT_MS);
-  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  const signal = !opts.signal ? timeout
+    : typeof AbortSignal.any === 'function' ? AbortSignal.any([opts.signal, timeout]) : opts.signal;
   const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers, redirect: 'error', signal });
   if (!resp.ok) {
     const op = `${opts.method ?? 'GET'} ${pathTemplate(path)}`;

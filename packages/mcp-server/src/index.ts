@@ -323,6 +323,9 @@ const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
 const QDRANT_API_KEY = configValue("QDRANT_API_KEY") || "";
 // Upper bound on one Qdrant request: a Qdrant that accepts and never answers fails like an unreachable one.
 const QDRANT_TIMEOUT_MS = 30_000;
+// qdrantRequest also creates collections and writes with ?wait=true, which a large or busy
+// Qdrant can take a while over: a longer bound there, still far short of undici's ~300 s.
+const QDRANT_REQUEST_TIMEOUT_MS = 120_000;
 
 // REQ-A2AJ-015/017: A2A gateway transport configuration (SEC-6 anti-SSRF).
 // These are the ONLY inputs that decide which host is dialed. Nothing supplied
@@ -1057,7 +1060,7 @@ async function qdrantRequest(
     },
     body: body ? JSON.stringify(body) : undefined,
     redirect: "error", // a request carrying the key never follows a redirect
-    signal: AbortSignal.timeout(QDRANT_TIMEOUT_MS),
+    signal: AbortSignal.timeout(QDRANT_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
     // The body is discarded unread (src/backend-error.ts): a server that received the key

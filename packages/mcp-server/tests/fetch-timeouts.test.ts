@@ -76,13 +76,13 @@ describe("Qdrant calls time out into the unreachable-Qdrant path", () => {
     expect(await m.getCachedCollectionCount("fetch_timeout_count_b")).toBeNull();
   });
 
-  it("qdrantRequest (through getPoint): 30 s limit, throws as a transport failure", async () => {
+  it("qdrantRequest (through getPoint): 120 s limit, throws as a transport failure", async () => {
     const m = await import("../src/index.js");
     shrinkTimeouts();
     const id = "0010b423-70fd-4849-8c33-ac78a7663ba0";
     silentBackend();
     const silent = await outcome(() => m.getPoint("claude_memories", id));
-    expect(asked).toEqual([30_000]);
+    expect(asked).toEqual([120_000]);
     unreachableBackend();
     const refused = await outcome(() => m.getPoint("claude_memories", id));
     expect(silent.threw).toBeInstanceOf(Error);

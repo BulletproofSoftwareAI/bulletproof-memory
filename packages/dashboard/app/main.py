@@ -556,6 +556,9 @@ async def lifespan(app: FastAPI):
         database=secret_files.value("DECISIONS_PG_DB", "postgres"),
         min_size=1,
         max_size=3,
+        # A Postgres that accepts and never answers fails each statement after 30 s, so
+        # the three pool slots come free again instead of every page waiting with no limit.
+        command_timeout=30,
         connection_class=GuardedConnection,
     )
     try:
@@ -574,6 +577,9 @@ async def lifespan(app: FastAPI):
         database=secret_files.value("MEMPG_DB", "memory"),
         min_size=1,
         max_size=3,
+        # A Postgres that accepts and never answers fails each statement after 30 s, so
+        # the three pool slots come free again instead of every page waiting with no limit.
+        command_timeout=30,
         connection_class=GuardedConnection,
     )
     try:
