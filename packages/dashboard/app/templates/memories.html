@@ -152,6 +152,14 @@ async function loadMemories(page) {
     try {
         var resp = await fetch(url);
         var data = await resp.json();
+        if (!resp.ok || data.error) {
+            var failP = document.createElement('p');
+            failP.textContent = (data.error || 'Error loading memories') + ': nothing here says the store is empty.';
+            document.getElementById('memory-table').replaceChildren(failP);
+            document.getElementById('total-count').textContent = 'count could not be read';
+            document.getElementById('pagination').replaceChildren();
+            return;
+        }
 
         document.getElementById('total-count').textContent =
             data.total == null ? 'count could not be read' : data.total + ' memories';

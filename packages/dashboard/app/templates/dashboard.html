@@ -7,6 +7,7 @@
     <h2>Dashboard</h2>
     <span class="page-info" id="health-status">Loading...</span>
 </div>
+<p class="page-note" id="stats-unread" hidden></p>
 
 <div class="chart-row">
     <div class="card">
@@ -101,6 +102,7 @@ async function loadDashboard() {
     try {
         var s = await fetch(BASE + '/api/stats');
         data = await s.json();
+        showStatsUnread(data, s.status);
 
         /* Timeline chart */
         if (data.timeline && data.timeline.length > 0) {
@@ -227,7 +229,10 @@ async function loadDashboard() {
                 tal.appendChild(row);
             });
         } else if (tal) {
-            tal.replaceChildren(createText('p', 'No accessed memories yet.', ''));
+            var unreadMem = !data || !Array.isArray(data.top_accessed) ||
+                (data.unread || []).some(function(u) { return u.indexOf('the memories') === 0; });
+            tal.replaceChildren(createText('p', unreadMem ? 'The most accessed memories could not be read.'
+                                                          : 'No accessed memories yet.', ''));
         }
     } catch(e) { /* top-accessed non-critical */ }
 }

@@ -23,9 +23,11 @@ Python `uvicorn` 0.54.0 and `asyncpg` 0.32.0. This document and the CycloneDX fi
 `metadata.properties` says so, its BOM `version` is 2, and the other 143 npm components
 were re-checked against the lock (version and SHA-512). The dev-only `typescript` 7.0.2 is
 outside this inventory.
+**Release 1.1.25 (2026-11-23) changes no component either**: `package-lock.json`,
+`requirements.txt` and the vendored scripts are as in 1.1.24.
 **Release 1.1.24 (2026-11-23) changes no npm or Python component**: `package-lock.json` and
-`requirements.txt` are as in 1.1.23, so the CycloneDX file (the MCP server's npm components)
-is unchanged. The dashboard now serves two browser scripts itself, Chart.js 4.4.7 and d3
+`requirements.txt` are as in 1.1.23, so the CycloneDX file (the MCP server's npm components
+and the dashboard's PyPI requirements) is unchanged. The dashboard now serves two browser scripts itself, Chart.js 4.4.7 and d3
 7.9.0, which it loaded from jsDelivr before (see "Dashboard (Python)" below); htmx, loaded
 from unpkg and used by no page, is gone.
 **Release 1.1.23 (2026-11-23) changes two runtime components**: npm `hono` 4.13.13 →
@@ -75,7 +77,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.24`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.25`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies

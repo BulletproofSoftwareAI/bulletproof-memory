@@ -385,6 +385,25 @@
         if (!c.present) return 'not in this store';
         return c.count.toLocaleString();
     }
+    // A number from /api/stats: null could not be read; a collection count that is absent
+    // is not in this store (unless Qdrant gave no listing); text (an interval) as it is.
+    function statText(value, collectionsAnswered) {
+        if (value === null) return 'could not be read';
+        if (value === undefined) return collectionsAnswered === false ? 'could not be read' : 'not in this store';
+        if (typeof value === 'number') return value.toLocaleString();
+        return String(value);
+    }
+    // The line that names what /api/stats could not read (hidden when it read everything).
+    function showStatsUnread(data, status) {
+        var el = document.getElementById('stats-unread');
+        if (!el) return;
+        var text = '';
+        if (!data || status >= 400 || !Array.isArray(data.unread)) text = unreadLine(status);
+        else if (data.unread.length) text = 'Could not be read: ' + data.unread.join('; ') +
+            '. Those numbers are not shown as 0.';
+        el.textContent = text;
+        el.hidden = !text;
+    }
     // The line for a page whose data could not be loaded at all.
     function unreadLine(status) {
         return 'This page could not load its data' + (status ? ' (HTTP ' + status + ')' : '') +

@@ -160,11 +160,58 @@ def test_memories_total_is_null_when_the_count_is_not_answered(monkeypatch, coun
     async def fake(method, path, body=None, timeout=10):
         if path.endswith("/points/count"):
             return count_answer
+        if path == "/collections":
+            return {"status": "ok", "result": {"collections": [{"name": "claude_memories"}]}}
         return {"status": "ok", "result": {"points": [], "next_page_offset": None}}
 
     monkeypatch.setattr(main, "qdrant_request", fake)
     d = _client(main).get("/api/memories?sort=type", cookies=_cookie()).json()
     assert d["total"] is None and d["total_pages"] is None and d["has_more"] is False
+
+
+def test_memories_answers_503_when_qdrant_does_not_answer(monkeypatch):
+    main, _ = _load(monkeypatch)
+
+    async def down(method, path, body=None, timeout=10):
+        return {"status": {"error": "Qdrant answered HTTP 503"}, "http_status": 503}
+
+    monkeypatch.setattr(main, "qdrant_request", down)
+    r = _client(main).get("/api/memories?sort=type", cookies=_cookie())
+    assert r.status_code == 503 and r.json() == {"error": "Qdrant did not answer"}
+
+
+def test_memories_a_bare_404_is_not_a_missing_collection(monkeypatch):
+    # A proxy or a wrong path answering 404 is not Qdrant saying the collection is missing.
+    main, _ = _load(monkeypatch)
+
+    async def bare404(method, path, body=None, timeout=10):
+        if path == "/collections":
+            return {"status": {"error": "Qdrant answered HTTP 404"}, "http_status": 404}
+        return {"status": {"error": "Qdrant answered HTTP 404"}, "http_status": 404}
+
+    monkeypatch.setattr(main, "qdrant_request", bare404)
+    r = _client(main).get("/api/memories?sort=type", cookies=_cookie())
+    assert r.status_code == 503 and r.json() == {"error": "Qdrant did not answer"}
+
+
+def test_memories_missing_collection_is_zero(monkeypatch):
+    main, _ = _load(monkeypatch)
+
+    async def missing(method, path, body=None, timeout=10):
+        return {"status": {"error": "Not found: Collection"}, "http_status": 404}
+
+    monkeypatch.setattr(main, "qdrant_request", missing)
+    d = _client(main).get("/api/memories?sort=type", cookies=_cookie()).json()
+    assert d["total"] == 0 and d["memories"] == []
+
+
+def test_memories_page_says_qdrant_did_not_answer(tmp_path):
+    texts = _page(tmp_path, "memories.html", {
+        "/api/projects": {"projects": []}, "/api/tags": {"tags": []},
+        "/api/memories": {"__http_status": 503, "error": "Qdrant did not answer"},
+    })
+    assert "Qdrant did not answer: nothing here says the store is empty." in texts
+    assert "count could not be read" in texts
 
 
 def test_memories_total_when_the_count_is_answered(monkeypatch):

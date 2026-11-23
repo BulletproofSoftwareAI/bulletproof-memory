@@ -78,7 +78,9 @@ const layoutPath = new URL("../app/templates/layout.html", import.meta.url);
 const layoutScripts = [...readFileSync(layoutPath, "utf8").matchAll(/<script>([\s\S]*?)<\/script>/g)].map((s) => s[1]);
 const helpers = layoutScripts.find((s) => s.includes("function storesLine"));
 if (!helpers) throw new Error("layout.html has no helper <script> with storesLine");
-const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", READ_ONLY: responses.__read_only === true });
+const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", READ_ONLY: responses.__read_only === true,
+  // Chart.js is a vendored script, not run here: a stub that draws nothing.
+  Chart: Object.assign(function Chart() {}, { defaults: {} }) });
 vm.runInContext(helpers, ctx, { filename: "layout.html" });
 vm.runInContext(m[1], ctx, { filename: templatePath });
 // Let the async loaders (and the loaders they chain to) settle.
