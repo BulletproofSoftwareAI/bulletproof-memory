@@ -63,7 +63,10 @@ async def list_collections(qreq, cat_map: dict, listing: dict | None = None) -> 
             continue
         try:
             cr = await qreq("POST", f"/collections/{name}/points/count", {"exact": True})
-            count = cr.get("result", {}).get("count", 0)
+            result = cr.get("result") if isinstance(cr, dict) else None
+            count = result.get("count") if isinstance(result, dict) else None
+            if not isinstance(count, int) or isinstance(count, bool):
+                count = -1  # an error, refused or malformed answer: not known, not empty
         except Exception:
             count = -1
         vsize = None

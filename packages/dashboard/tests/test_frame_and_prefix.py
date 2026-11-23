@@ -492,8 +492,76 @@ def _card(label, count=0, present=True, unknown=False):
 
 def test_stores_line_when_the_store_did_not_answer():
     line = _stores_line([_card("A", present=False), _card("B", present=False)], False)
-    assert "did not answer" in line and "does not mean they are missing" in line
-    assert "exists" not in line
+    assert line == ("Qdrant did not answer, so this page cannot say what its 2 Qdrant collections hold; "
+                    "that does not mean they are missing.")
+
+
+def test_stores_line_counts_only_qdrant_cards_when_qdrant_did_not_answer():
+    pg = dict(_card("Session Transcripts", 4), notQdrant=True)
+    line = _stores_line([_card("A", present=False), _card("B", present=False), pg], False)
+    assert "its 2 Qdrant collections" in line
+
+
+def _qdrant_answering(listing, count_answer):
+    async def fake(method, path, body=None, timeout=10):
+        if path == "/collections":
+            return listing
+        if path.endswith("/points/count"):
+            if isinstance(count_answer, Exception):
+                raise count_answer
+            return count_answer
+        if path.endswith("/points/scroll"):
+            return {"status": "ok", "result": {"points": [], "next_page_offset": None}}
+        return {"status": "ok", "result": {"config": {"params": {"vectors": {"size": 768}}}}}
+    return fake
+
+
+LISTING = {"status": "ok", "result": {"collections": [{"name": "memories_hot"}]}}
+
+
+@pytest.mark.parametrize("count_answer", [
+    {"status": {"error": "x"}, "http_status": 500},
+    {"status": "ok", "result": None},
+    {"status": "ok", "result": {"count": "7"}},
+    {"status": "ok", "result": {}},
+    RuntimeError("count failed"),
+])
+def test_a_count_qdrant_did_not_answer_is_unknown_not_empty(monkeypatch, count_answer):
+    main, _ = _load(monkeypatch)
+    import routes_extended
+    monkeypatch.setitem(routes_extended._deps, "qdrant_request", _qdrant_answering(LISTING, count_answer))
+    d = _client(main).get("/api/tiers", cookies=_cookie()).json()
+    card = [c for c in d["cards"] if c["key"] == "memories_hot"][0]
+    assert card["present"] is True and card["count"] == -1, card
+
+
+def test_a_count_qdrant_answered_is_used(monkeypatch):
+    main, _ = _load(monkeypatch)
+    import routes_extended
+    monkeypatch.setitem(routes_extended._deps, "qdrant_request",
+                        _qdrant_answering(LISTING, {"status": "ok", "result": {"count": 0}}))
+    d = _client(main).get("/api/tiers", cookies=_cookie()).json()
+    card = [c for c in d["cards"] if c["key"] == "memories_hot"][0]
+    assert card["present"] is True and card["count"] == 0
+
+
+@pytest.mark.parametrize("api", ["/api/tiers", "/api/sessions", "/api/collections", "/api/collection/memories_hot"])
+def test_qdrant_raising_on_the_listing_is_not_answered(monkeypatch, api):
+    import httpx
+
+    main, _ = _load(monkeypatch)
+    import routes_extended
+
+    async def unreachable(method, path, body=None, timeout=10):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setitem(routes_extended._deps, "qdrant_request", unreachable)
+    r = _client(main).get(api, cookies=_cookie())
+    if api in ("/api/tiers", "/api/sessions"):
+        assert r.status_code == 200 and r.json()["store_answered"] is False
+    else:
+        assert r.status_code == 503 and r.json() == {"error": "Qdrant did not answer"}
+    assert routes_extended._col_cache["data"] is None
 
 
 def test_stores_line_when_none_exists():

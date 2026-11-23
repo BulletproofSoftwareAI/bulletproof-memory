@@ -83,7 +83,9 @@ async def _scroll_to_page(name: str, page: int, page_size: int) -> list:
 # ---- generic discovery / browse --------------------------------------------
 @router.get("/api/collections")
 async def api_collections():
-    cols = await _collections()
+    cols, answered = await _collections_read()
+    if not answered:
+        return JSONResponse({"error": "Qdrant did not answer"}, status_code=503)
     groups: dict = {}
     for c in cols:
         groups[c["group"]] = groups.get(c["group"], 0) + 1
@@ -96,7 +98,9 @@ async def api_collection(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ):
-    cols = await _collections()
+    cols, answered = await _collections_read()
+    if not answered:
+        return JSONResponse({"error": "Qdrant did not answer"}, status_code=503)
     if name not in {c["name"] for c in cols}:
         return JSONResponse({"error": "Unknown collection"}, status_code=404)
     qreq = _deps["qdrant_request"]

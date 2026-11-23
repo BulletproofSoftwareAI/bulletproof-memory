@@ -349,14 +349,16 @@
     // One plain sentence on what a page's collections hold in this store: which have
     // items, which exist empty, which do not exist, and which could not be read. A
     // collection is called missing only when its store answered. cards: [{label, count,
-    // present, unknown}]; storeAnswered: false when Qdrant gave no listing.
+    // present, unknown, notQdrant}]; storeAnswered: false when Qdrant gave no listing (a
+    // card marked notQdrant comes from another store and is reported on its own).
     function storesLine(cards, storeAnswered) {
         cards = cards || [];
         var n = cards.length;
         if (!n) return 'This page reads no collections.';
         if (storeAnswered === false) {
-            return 'The store did not answer, so this page cannot say what its ' + n +
-                ' collections hold; it does not mean they are missing.';
+            var q = cards.filter(function(c) { return !c.notQdrant; }).length;
+            return 'Qdrant did not answer, so this page cannot say what its ' + q +
+                ' Qdrant collections hold; that does not mean they are missing.';
         }
         var full = [], empty = [], missing = [], unread = [];
         cards.forEach(function(c) {

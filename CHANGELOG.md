@@ -22,7 +22,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   One line names the collections that hold items, exist empty, do not exist in the store,
   or could not be read. A collection is called missing only when Qdrant answered with its
   listing; when it did not, the line says so (and the failed listing is no longer cached
-  for 60 s). The Search page says when Ollama fails the health check or the embedding
+  for 60 s), and `/api/collections` and `/api/collection/{name}` answer 503. A count
+  Qdrant did not answer is -1 ("could not be read"), not 0. The Search page says when Ollama fails the health check or the embedding
   call, since search needs it for the query's vector.
 
 ### Changed

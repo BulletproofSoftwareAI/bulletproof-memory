@@ -55,7 +55,8 @@ async function load() {
         cg.replaceChildren();
         var cards = (d.cards || []).slice();
         if (d.transcripts) cards.push({ label: 'Session Transcripts', count: d.transcripts.count,
-                                        present: d.transcripts.available, unknown: !d.transcripts.available });
+                                        present: d.transcripts.available, unknown: !d.transcripts.available,
+                                        notQdrant: true });
         document.getElementById('stores-line').textContent = storesLine(cards, d.store_answered);
         cards.forEach(function(c) {
             var card = document.createElement('div'); card.className = 'card';
