@@ -3,9 +3,9 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 4,
+  "version": 5,
   "metadata": {
-    "timestamp": "2026-11-20T00:00:00+00:00",
+    "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
       "components": [
         {
@@ -42,6 +42,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "1.1.22 (2026-11-20): npm @modelcontextprotocol/sdk 1.32.1 -> 1.32.2; pypi python-multipart 0.0.32 -> 0.0.33. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "1.1.23 (2026-11-23): npm @hono/node-server 2.1.5 -> 2.1.6; npm hono 4.13.13 -> 4.13.16. Entries edited from package-lock.json; not a fresh Trivy run."
       }
     ]
   },
@@ -77,11 +81,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/%40hono/node-server@2.1.5",
+      "bom-ref": "pkg:npm/%40hono/node-server@2.1.6",
       "type": "library",
       "group": "@hono",
       "name": "node-server",
-      "version": "2.1.5",
+      "version": "2.1.6",
       "licenses": [
         {
           "license": {
@@ -89,11 +93,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/%40hono/node-server@2.1.5",
+      "purl": "pkg:npm/%40hono/node-server@2.1.6",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "@hono/node-server@2.1.5"
+          "value": "@hono/node-server@2.1.6"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -107,7 +111,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "3203ff234e8676fb22943b29324fea991ce993c2ce512b4fea31406d2462e345b4f43868c949fe323edec8a2023ea7982b26ce8d514b548010cefbb56df21aed"
+          "content": "a7f287f4c9df35cb26dec47ac7894d826e63f9037812df2cacaade765f4365f5e2c99d54437690d9856914b6ea92d60de4923e0c1f9564528cd8fa84e612ca8d"
         }
       ]
     },
@@ -1981,10 +1985,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/hono@4.13.13",
+      "bom-ref": "pkg:npm/hono@4.13.16",
       "type": "library",
       "name": "hono",
-      "version": "4.13.13",
+      "version": "4.13.16",
       "licenses": [
         {
           "license": {
@@ -1992,11 +1996,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/hono@4.13.13",
+      "purl": "pkg:npm/hono@4.13.16",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "hono@4.13.13"
+          "value": "hono@4.13.16"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2010,7 +2014,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "090e3a53466400699b4ffe14c5dcf3189a5a70fd8878a818e1ae7fb4e23d00005ba4e31f2bbdfdc1f0d79afd6eb0293edd190a8f5850cb8fdf8e18b06b6c65ac"
+          "content": "00e2ce121beb57e887f76c570a716bff9fb72a33ca708df13fadd726d5f9b290279339cf7478a3948b144e98bbffd1215aaad309e930e5ce738752be62c570ec"
         }
       ]
     },
@@ -5353,15 +5357,15 @@
       ]
     },
     {
-      "ref": "pkg:npm/%40hono/node-server@2.1.5",
+      "ref": "pkg:npm/%40hono/node-server@2.1.6",
       "dependsOn": [
-        "pkg:npm/hono@4.13.13"
+        "pkg:npm/hono@4.13.16"
       ]
     },
     {
       "ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
       "dependsOn": [
-        "pkg:npm/%40hono/node-server@2.1.5",
+        "pkg:npm/%40hono/node-server@2.1.6",
         "pkg:npm/ajv-formats@3.0.1",
         "pkg:npm/ajv@8.20.0",
         "pkg:npm/content-type@1.0.5",
@@ -5371,7 +5375,7 @@
         "pkg:npm/eventsource@3.0.7",
         "pkg:npm/express-rate-limit@8.5.2",
         "pkg:npm/express@5.2.1",
-        "pkg:npm/hono@4.13.13",
+        "pkg:npm/hono@4.13.16",
         "pkg:npm/jose@6.2.3",
         "pkg:npm/json-schema-typed@8.0.2",
         "pkg:npm/pkce-challenge@5.0.1",
@@ -5714,7 +5718,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/hono@4.13.13",
+      "ref": "pkg:npm/hono@4.13.16",
       "dependsOn": []
     },
     {
