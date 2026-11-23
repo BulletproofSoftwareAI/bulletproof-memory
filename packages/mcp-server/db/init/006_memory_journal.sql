@@ -1,6 +1,7 @@
 -- Memory journal (1.2.0): append-only, hash-chained record of memory changes.
--- Generated from journalSchemaSql() in src/memory-journal.ts; tests/memory-journal-schema-file.test.ts
--- fails if the two drift. Idempotent: safe to re-run (db/apply-schema.sh).
+-- Generated from journalTablesSql() in src/memory-journal.ts; tests/memory-journal-schema-file.test.ts
+-- fails if the two drift. Idempotent. The append-only guard (function and triggers) is applied by
+-- memory-journal-cli migrate / sweep / cycle, not here: db/init holds only checkable CREATEs.
 CREATE TABLE IF NOT EXISTS memory.journal (
   seq          bigint PRIMARY KEY,
   ts           timestamptz NOT NULL,
@@ -19,16 +20,3 @@ CREATE TABLE IF NOT EXISTS memory.journal_anchor (
   entry_hash text NOT NULL,
   ts         timestamptz NOT NULL DEFAULT now()
 );
-CREATE OR REPLACE FUNCTION memory.journal_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  RAISE EXCEPTION 'memory journal is append-only: % refused on %', TG_OP, TG_TABLE_NAME;
-END $$;
-DROP TRIGGER IF EXISTS journal_no_update_delete ON memory.journal;
-CREATE TRIGGER journal_no_update_delete BEFORE UPDATE OR DELETE ON memory.journal
-  FOR EACH ROW EXECUTE FUNCTION memory.journal_append_only();
-DROP TRIGGER IF EXISTS journal_no_truncate ON memory.journal;
-CREATE TRIGGER journal_no_truncate BEFORE TRUNCATE ON memory.journal
-  FOR EACH STATEMENT EXECUTE FUNCTION memory.journal_append_only();
-DROP TRIGGER IF EXISTS journal_anchor_no_update_delete ON memory.journal_anchor;
-CREATE TRIGGER journal_anchor_no_update_delete BEFORE UPDATE OR DELETE ON memory.journal_anchor
-  FOR EACH ROW EXECUTE FUNCTION memory.journal_append_only();

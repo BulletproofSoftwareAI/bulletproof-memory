@@ -85,6 +85,7 @@ async function main(): Promise<number> {
         return 0;
       }
       case "sweep": {
+        if (!process.argv.includes("--dry-run")) await journal.ensureSchema();
         const r = await sweep(deps, { dryRun: process.argv.includes("--dry-run") });
         console.log(json ? JSON.stringify(r, null, 2)
           : `sweep (${r.origin}${r.dry_run ? ", dry run" : ""}): live=${r.live} created=${r.drift.created.length} changed=${r.drift.changed.length} gone=${r.drift.gone.length} written=${r.written}`);
@@ -96,6 +97,8 @@ async function main(): Promise<number> {
         return r.exit_code;
       }
       case "cycle": {
+        // Idempotent: tables shipped by db/init get the append-only guard here too.
+        await journal.ensureSchema();
         // Verify FIRST against the previous anchor, so tampering since the last run is
         // reported before the sweep folds later changes into the chain; then sweep and anchor.
         const before = await verifyJournal(deps, { anchorFile });

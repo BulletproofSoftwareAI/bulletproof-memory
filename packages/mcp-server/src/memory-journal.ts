@@ -296,11 +296,17 @@ export function createStoreReader(qdrant: QdrantRequest, pool: Pool | null): Sto
 
 const TABLE_NAME = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/;
 
-export function journalSchemaSql(table = "memory.journal"): string {
+function checkedTable(table: string): { table: string; anchor: string; fn: string; trg: string } {
   if (!TABLE_NAME.test(table)) throw new Error(`memory-journal: invalid table name ${table}`);
-  const anchor = `${table}_anchor`;
-  const fn = `${table}_append_only`;
-  const trg = table.split(".")[1];
+  return { table, anchor: `${table}_anchor`, fn: `${table}_append_only`, trg: table.split(".")[1] };
+}
+
+/**
+ * Tables and index only: every statement is IF NOT EXISTS with a schema-qualified name,
+ * so it can ship as a db/init file that a store initialiser can --check.
+ */
+export function journalTablesSql(table = "memory.journal"): string {
+  const { anchor, trg } = checkedTable(table);
   return `
 CREATE TABLE IF NOT EXISTS ${table} (
   seq          bigint PRIMARY KEY,
@@ -320,20 +326,33 @@ CREATE TABLE IF NOT EXISTS ${anchor} (
   entry_hash text NOT NULL,
   ts         timestamptz NOT NULL DEFAULT now()
 );
+`;
+}
+
+/**
+ * The append-only guard: a function and triggers refusing UPDATE, DELETE and TRUNCATE.
+ * Idempotent (CREATE OR REPLACE, Postgres 14+). Applied by ensureSchema(), which the CLI
+ * runs on migrate, sweep and cycle, so an install whose tables came from db/init gets it too.
+ */
+export function journalGuardSql(table = "memory.journal"): string {
+  const { anchor, fn, trg } = checkedTable(table);
+  return `
 CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'memory journal is append-only: % refused on %', TG_OP, TG_TABLE_NAME;
 END $$;
-DROP TRIGGER IF EXISTS ${trg}_no_update_delete ON ${table};
-CREATE TRIGGER ${trg}_no_update_delete BEFORE UPDATE OR DELETE ON ${table}
+CREATE OR REPLACE TRIGGER ${trg}_no_update_delete BEFORE UPDATE OR DELETE ON ${table}
   FOR EACH ROW EXECUTE FUNCTION ${fn}();
-DROP TRIGGER IF EXISTS ${trg}_no_truncate ON ${table};
-CREATE TRIGGER ${trg}_no_truncate BEFORE TRUNCATE ON ${table}
+CREATE OR REPLACE TRIGGER ${trg}_no_truncate BEFORE TRUNCATE ON ${table}
   FOR EACH STATEMENT EXECUTE FUNCTION ${fn}();
-DROP TRIGGER IF EXISTS ${trg}_anchor_no_update_delete ON ${anchor};
-CREATE TRIGGER ${trg}_anchor_no_update_delete BEFORE UPDATE OR DELETE ON ${anchor}
+CREATE OR REPLACE TRIGGER ${trg}_anchor_no_update_delete BEFORE UPDATE OR DELETE ON ${anchor}
   FOR EACH ROW EXECUTE FUNCTION ${fn}();
 `;
+}
+
+/** Full schema: tables, then the append-only guard. */
+export function journalSchemaSql(table = "memory.journal"): string {
+  return journalTablesSql(table) + journalGuardSql(table);
 }
 
 export interface PendingEvent {

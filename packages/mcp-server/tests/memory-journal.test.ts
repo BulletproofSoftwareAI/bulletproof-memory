@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   GENESIS_HASH, canonicalJson, canonicalRecord, computeEntryHash, contentHash, diffAgainstHeads,
-  journalEnabled, journalSchemaSql, sweep, syncJournal, touchesCanonicalField, verifyChain, verifyJournal,
+  journalEnabled, journalGuardSql, journalSchemaSql, journalTablesSql, sweep, syncJournal, touchesCanonicalField, verifyChain, verifyJournal,
   type JournalEntry, type JournalOrigin, type PendingEvent, type PgJournal, type StoreReader,
 } from "../src/memory-journal.js";
 
@@ -97,6 +97,8 @@ describe("canonical record and hashes", () => {
   it("refuses an unsafe table name in the schema SQL", () => {
     expect(() => journalSchemaSql("memory.journal; drop table x")).toThrow(/invalid table name/);
     expect(journalSchemaSql("memory.journal_scratch")).toContain("BEFORE UPDATE OR DELETE ON memory.journal_scratch");
+    expect(journalTablesSql("memory.journal")).not.toMatch(/TRIGGER|FUNCTION/);
+    expect(journalGuardSql("memory.journal")).toMatch(/CREATE OR REPLACE TRIGGER journal_no_truncate/);
   });
 
   it("is off without Postgres settings or with MEMORY_JOURNAL=off", () => {
