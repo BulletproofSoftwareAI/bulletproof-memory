@@ -631,7 +631,10 @@ async def lifespan(app: FastAPI):
     log.info("Dashboard shutting down")
 
 
-app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan)
+# redirect_slashes off: Starlette's own redirect (/memories/ to /memories) is an absolute
+# URL built from the request, without the prefix a front door strips, so it would leave
+# the prefix. A path with a trailing slash is 404 instead.
+app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan, redirect_slashes=False)
 templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
 # Every template writes its URLs as {{ base }}/..., and its scripts as BASE + '/...'.
 templates.env.globals["base"] = BASE_PATH
@@ -669,7 +672,7 @@ async def auth_middleware(request: Request, call_next):
     # Trusted-header mode: the password form issues no cookie (none would be accepted).
     if TRUSTED_HEADER is not None and path == "/login" and request.method not in ("GET", "HEAD"):
         return JSONResponse({"error": _HEADER_MODE_LOGIN_REFUSED}, status_code=403)
-    if path in _PUBLIC_PATHS or path.startswith("/static"):
+    if path in _PUBLIC_PATHS or path.startswith("/static/"):
         return await call_next(request)
     user = get_request_user(request)
     if not user:
@@ -680,7 +683,7 @@ async def auth_middleware(request: Request, call_next):
 
 
 class BackendErrorBarrier:
-    """The outermost application layer: an exception that escapes a route never reaches
+    """The outermost layer but one (FrameHeaders wraps it): an exception that escapes a route never reaches
     the server, which would log it with its text (an asyncpg error carries the
     PostgreSQL server's message, detail and hint; any exception raised while handling a
     store's answer can quote it). It is logged by class only (backend_errors.py) and

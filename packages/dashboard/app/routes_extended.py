@@ -33,15 +33,29 @@ _col_cache: dict = {"data": None, "ts": 0.0}
 _COL_TTL = 60
 
 
-async def _collections() -> list[dict]:
+async def _collections_read() -> tuple[list[dict], bool]:
+    """The live collections, and whether Qdrant answered with a listing. A failed or
+    malformed answer gives ([], False) and is not cached, so a page never reports
+    collections as missing because the store could not be read."""
     now = time.time()
     if _col_cache["data"] is not None and now - _col_cache["ts"] < _COL_TTL:
-        return _col_cache["data"]
+        return _col_cache["data"], True
     cfg = _deps["get_config"]()
-    data = await discovery.list_collections(_deps["qdrant_request"], cfg.get("categories", {}))
+    try:
+        res = await _deps["qdrant_request"]("GET", "/collections")
+    except Exception as exc:  # noqa: BLE001 - unreachable is an answer here, not an error page
+        log.warning("Qdrant collection listing failed: %s", safe_backend_error(exc, "Qdrant", "collections"))
+        return [], False
+    if not discovery.is_collection_listing(res):
+        return [], False
+    data = await discovery.list_collections(_deps["qdrant_request"], cfg.get("categories", {}), listing=res)
     _col_cache["data"] = data
     _col_cache["ts"] = now
-    return data
+    return data, True
+
+
+async def _collections() -> list[dict]:
+    return (await _collections_read())[0]
 
 
 def _coerce(v):
@@ -153,9 +167,13 @@ _RECENT_SCAN_CAP = 500
 
 
 async def _summary(names: list[str], recent: int = 5) -> dict:
-    """Counts (exact) + a small best-effort 'recent' sample for each collection."""
+    """Counts (exact) + a small best-effort 'recent' sample for each collection.
+
+    ``store_answered`` is False when Qdrant gave no listing: then every card reads
+    present False only because nothing is known, and the page must say so."""
     scroll = _deps["scroll_points"]
-    cols = {c["name"]: c for c in await _collections()}
+    listing, answered = await _collections_read()
+    cols = {c["name"]: c for c in listing}
     cards, sections = [], []
     for name in names:
         meta = cols.get(name)
@@ -191,7 +209,7 @@ async def _summary(names: list[str], recent: int = 5) -> dict:
                 for p in pts[:recent]
             ],
         })
-    return {"cards": cards, "sections": sections}
+    return {"cards": cards, "sections": sections, "store_answered": answered}
 
 
 @router.get("/api/tiers")
@@ -230,7 +248,8 @@ async def api_sessions():
     names = cfg.get("session_collections", ["tg_sessions", "session_recordings"])
     data = await _summary(names)
     # session_transcripts live in memory Postgres (memory schema)
-    transcripts = {"count": 0, "recent": [], "available": False}
+    transcripts = {"count": 0, "recent": [], "available": False,
+                   "error": "memory Postgres not connected"}
     pool = await _deps["ensure_mempg_pool"]()
     if pool is not None:
         try:

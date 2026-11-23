@@ -19,9 +19,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Dashboard: read-only mode.** `DASHBOARD_READ_ONLY=true` refuses `PUT`, `PATCH` and
   `DELETE` with 403 before any route runs, and the Memories page shows no Edit or Delete.
 - **Dashboard: the Tiers, Knowledge, Governance and Sessions pages say what is empty.**
-  One line names the collections that hold items, exist empty, or do not exist in the
-  store. The Search page says when no Ollama answers, since search needs one for the
-  query's vector.
+  One line names the collections that hold items, exist empty, do not exist in the store,
+  or could not be read. A collection is called missing only when Qdrant answered with its
+  listing; when it did not, the line says so (and the failed listing is no longer cached
+  for 60 s). The Search page says when Ollama fails the health check or the embedding
+  call, since search needs it for the query's vector.
+
+### Changed
+- **Dashboard: no trailing-slash redirect.** `/memories/` was redirected by Starlette to an
+  absolute URL built from the request, without a front door's prefix; it is now 404.
 
 ### Security
 - **Dashboard: framing only by its own origin.** Every answer carries

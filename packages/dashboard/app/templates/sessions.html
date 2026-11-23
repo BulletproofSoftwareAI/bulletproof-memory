@@ -44,13 +44,19 @@ function tsOf(p) {
 
 async function load() {
     try {
-        var d = await (await fetch(BASE + '/api/sessions')).json();
+        var resp = await fetch(BASE + '/api/sessions');
+        var d = await resp.json();
+        if (!resp.ok || d.error || !Array.isArray(d.cards)) {
+            document.getElementById('stores-line').textContent = unreadLine(resp.status);
+            return;
+        }
 
         var cg = document.getElementById('cards');
         cg.replaceChildren();
         var cards = (d.cards || []).slice();
-        if (d.transcripts) cards.push({ label: 'Session Transcripts', count: d.transcripts.count, present: d.transcripts.available });
-        document.getElementById('stores-line').textContent = storesLine(cards);
+        if (d.transcripts) cards.push({ label: 'Session Transcripts', count: d.transcripts.count,
+                                        present: d.transcripts.available, unknown: !d.transcripts.available });
+        document.getElementById('stores-line').textContent = storesLine(cards, d.store_answered);
         cards.forEach(function(c) {
             var card = document.createElement('div'); card.className = 'card';
             var l = document.createElement('div'); l.className = 'card-label'; l.textContent = c.label; card.appendChild(l);
@@ -97,6 +103,7 @@ async function load() {
         document.getElementById('sub').textContent = (d.cards || []).length + ' session stores';
     } catch (e) {
         document.getElementById('sections').textContent = 'Error loading sessions';
+        document.getElementById('stores-line').textContent = unreadLine();
     }
 }
 load();

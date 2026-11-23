@@ -347,17 +347,24 @@
         document.getElementById('sidebar-overlay').classList.remove('open');
     }
     // One plain sentence on what a page's collections hold in this store: which have
-    // items, which exist empty, which do not exist. cards: [{label, count, present}].
-    function storesLine(cards) {
+    // items, which exist empty, which do not exist, and which could not be read. A
+    // collection is called missing only when its store answered. cards: [{label, count,
+    // present, unknown}]; storeAnswered: false when Qdrant gave no listing.
+    function storesLine(cards, storeAnswered) {
         cards = cards || [];
-        var full = [], empty = [], missing = [];
+        var n = cards.length;
+        if (!n) return 'This page reads no collections.';
+        if (storeAnswered === false) {
+            return 'The store did not answer, so this page cannot say what its ' + n +
+                ' collections hold; it does not mean they are missing.';
+        }
+        var full = [], empty = [], missing = [], unread = [];
         cards.forEach(function(c) {
-            if (!c.present) missing.push(c.label);
+            if (c.unknown || (c.present && c.count < 0)) unread.push(c.label);
+            else if (!c.present) missing.push(c.label);
             else if (c.count > 0) full.push(c.label);
             else empty.push(c.label);
         });
-        var n = cards.length;
-        if (!n) return 'This page reads no collections.';
         if (missing.length === n) {
             return 'None of the ' + n + ' collections this page reads exists in this store (' +
                 missing.join(', ') + '), so there is nothing to show here.';
@@ -365,7 +372,13 @@
         var parts = [full.length + ' of ' + n + ' collections this page reads hold items'];
         if (empty.length) parts.push(empty.length + ' exist but are empty (' + empty.join(', ') + ')');
         if (missing.length) parts.push(missing.length + ' do not exist in this store (' + missing.join(', ') + ')');
+        if (unread.length) parts.push(unread.length + ' could not be read (' + unread.join(', ') + ')');
         return parts.join('; ') + '.';
+    }
+    // The line for a page whose data could not be loaded at all.
+    function unreadLine(status) {
+        return 'This page could not load its data' + (status ? ' (HTTP ' + status + ')' : '') +
+            ', so it says nothing about what the store holds.';
     }
     </script>
     {% block scripts %}{% endblock %}

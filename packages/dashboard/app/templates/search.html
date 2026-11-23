@@ -89,7 +89,7 @@ async function doSearch() {
 
         if (data.error) {
             document.getElementById('search-status').textContent = 'Error: ' + data.error;
-            if (resp.status === 503 && data.error === 'Embedding failed') showSearchOff();
+            if (resp.status === 503 && data.error === 'Embedding failed') showSearchOff('embed');
             return;
         }
 
@@ -149,18 +149,22 @@ async function doSearch() {
     }
 }
 
-var SEARCH_OFF = 'Search is off: it turns each query into a vector with Ollama, and no Ollama ' +
-    'answers this dashboard. In the bulletproofsoftware stack that is the Ollama BP_OLLAMA_URL names; ' +
-    'with BP_OLLAMA_URL unset, search stays off. The other pages do not need it.';
-function showSearchOff() {
+var OLLAMA_NOTE = ' Search turns each query into a vector with Ollama. In the bulletproofsoftware ' +
+    'stack that is the Ollama BP_OLLAMA_URL names; with BP_OLLAMA_URL unset, search is off. ' +
+    'The other pages do not need it.';
+var SEARCH_OFF = {
+    health: "Ollama did not answer this dashboard's health check, so search may not work." + OLLAMA_NOTE,
+    embed: 'The embedding call to Ollama failed, so this search could not run.' + OLLAMA_NOTE
+};
+function showSearchOff(why) {
     var el = document.getElementById('search-off');
-    el.textContent = SEARCH_OFF;
+    el.textContent = SEARCH_OFF[why];
     el.hidden = false;
 }
 async function checkOllama() {
     try {
         var h = await (await fetch(BASE + '/health')).json();
-        if (h.ollama !== 'ok') showSearchOff();
+        if (h.ollama !== 'ok') showSearchOff('health');
     } catch (e) { /* the search itself reports a failure */ }
 }
 

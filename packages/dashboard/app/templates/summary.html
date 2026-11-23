@@ -96,13 +96,19 @@ function renderSections(sections) {
 
 async function load() {
     try {
-        var d = await (await fetch(BASE + ENDPOINT)).json();
+        var resp = await fetch(BASE + ENDPOINT);
+        var d = await resp.json();
+        if (!resp.ok || d.error || !Array.isArray(d.cards)) {
+            document.getElementById('stores-line').textContent = unreadLine(resp.status);
+            return;
+        }
         renderCards(d.cards);
-        document.getElementById('stores-line').textContent = storesLine(d.cards);
+        document.getElementById('stores-line').textContent = storesLine(d.cards, d.store_answered);
         renderSections(d.sections);
         document.getElementById('sub').textContent = (d.cards || []).length + ' collections';
     } catch (e) {
         document.getElementById('sections').textContent = 'Error loading ' + ENDPOINT;
+        document.getElementById('stores-line').textContent = unreadLine();
     }
 }
 load();
