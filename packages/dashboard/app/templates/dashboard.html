@@ -73,7 +73,7 @@ function createText(tag, text, className) {
 async function loadDashboard() {
     /* Health */
     try {
-        var h = await fetch('/health');
+        var h = await fetch(BASE + '/health');
         var hd = await h.json();
         var el = document.getElementById('health-status');
         el.replaceChildren();
@@ -99,7 +99,7 @@ async function loadDashboard() {
     /* Stats — charts and top-accessed */
     var data = null;
     try {
-        var s = await fetch('/api/stats');
+        var s = await fetch(BASE + '/api/stats');
         data = await s.json();
 
         /* Timeline chart */
@@ -147,14 +147,14 @@ async function loadDashboard() {
 
     /* Graph stats */
     try {
-        var gr = await fetch('/api/graph-data');
+        var gr = await fetch(BASE + '/api/graph-data');
         var gd = await gr.json();
         var gs = document.getElementById('graph-stats');
         gs.replaceChildren();
         var p = document.createElement('p');
         p.textContent = (gd.count || 0) + ' links connecting ' + (gd.nodes ? gd.nodes.length : 0) + ' memories. ';
         var link = document.createElement('a');
-        link.href = '/graph';
+        link.href = BASE + '/graph';
         link.textContent = 'View graph';
         link.style.color = '#3b82f6';
         p.appendChild(link);
@@ -174,7 +174,7 @@ async function loadDashboard() {
 
     /* Recent */
     try {
-        var r = await fetch('/api/recent?limit=8');
+        var r = await fetch(BASE + '/api/recent?limit=8');
         var rd = await r.json();
         var rl = document.getElementById('recent-list');
         if (rl && rd.memories) {

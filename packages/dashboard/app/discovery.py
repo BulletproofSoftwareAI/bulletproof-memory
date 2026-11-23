@@ -36,13 +36,35 @@ def validate_pg_identifier(name: str) -> bool:
     return bool(name) and len(name) <= 63 and bool(_IDENT_RE.match(name))
 
 
-async def list_collections(qreq, cat_map: dict) -> list[dict]:
+def answered_count(res) -> int | None:
+    """The count in Qdrant's answer to POST /points/count, or None when the answer holds
+    no integer count (an error, a refusal, a malformed answer): unknown, never 0."""
+    result = res.get("result") if isinstance(res, dict) else None
+    count = result.get("count") if isinstance(result, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool):
+        return None
+    return count
+
+
+def is_collection_listing(res) -> bool:
+    """True when ``res`` is Qdrant's answer listing its collections (``result.collections``
+    a list), even an empty one. False for an error, a refusal or a malformed answer: then
+    nothing is known about which collections exist."""
+    if not isinstance(res, dict):
+        return False
+    result = res.get("result")
+    return isinstance(result, dict) and isinstance(result.get("collections"), list)
+
+
+async def list_collections(qreq, cat_map: dict, listing: dict | None = None) -> list[dict]:
     """List live Qdrant collections with counts, vector size, and category.
 
     qreq: async callable(method, path, body=None) -> dict  (main.qdrant_request)
-    Returns dicts sorted by (group, -count).
+    listing: the answer of GET /collections when the caller already asked for it.
+    Returns dicts sorted by (group, -count). A collection whose count could not be read
+    has count -1.
     """
-    res = await qreq("GET", "/collections")
+    res = listing if listing is not None else await qreq("GET", "/collections")
     cols = (res.get("result", {}) or {}).get("collections", []) or []
     out = []
     for c in cols:
@@ -51,7 +73,9 @@ async def list_collections(qreq, cat_map: dict) -> list[dict]:
             continue
         try:
             cr = await qreq("POST", f"/collections/{name}/points/count", {"exact": True})
-            count = cr.get("result", {}).get("count", 0)
+            count = answered_count(cr)
+            if count is None:
+                count = -1  # an error, refused or malformed answer: not known, not empty
         except Exception:
             count = -1
         vsize = None

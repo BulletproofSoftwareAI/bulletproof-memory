@@ -7,6 +7,7 @@
     <h2>Memories</h2>
     <span class="page-info" id="total-count"></span>
 </div>
+{% if read_only %}<p class="page-note">Read-only here: memories can be viewed and their audit log read, not edited or deleted.</p>{% endif %}
 
 <div class="filter-bar">
     <select class="input" id="filter-type" onchange="loadMemories(1)">
@@ -111,7 +112,7 @@ var TIER_COLORS = {
 
 async function loadFilters() {
     try {
-        var responses = await Promise.all([fetch('/api/projects'), fetch('/api/tags')]);
+        var responses = await Promise.all([fetch(BASE + '/api/projects'), fetch(BASE + '/api/tags')]);
         var projData = await responses[0].json();
         var tagData = await responses[1].json();
 
@@ -141,7 +142,7 @@ async function loadMemories(page) {
     var temporal = document.getElementById('filter-temporal').value;
     var sensitivity = document.getElementById('filter-sensitivity').value;
 
-    var url = '/api/memories?page=' + currentPage + '&sort=' + currentSort + '&order=' + currentOrder;
+    var url = BASE + '/api/memories?page=' + currentPage + '&sort=' + currentSort + '&order=' + currentOrder;
     if (type) url += '&mem_type=' + encodeURIComponent(type);
     if (project) url += '&project=' + encodeURIComponent(project);
     if (tag) url += '&tag=' + encodeURIComponent(tag);
@@ -152,7 +153,8 @@ async function loadMemories(page) {
         var resp = await fetch(url);
         var data = await resp.json();
 
-        document.getElementById('total-count').textContent = data.total + ' memories';
+        document.getElementById('total-count').textContent =
+            data.total == null ? 'count could not be read' : data.total + ' memories';
 
         var tableWrap = document.createElement('div');
         tableWrap.className = 'table-wrap';
@@ -304,10 +306,10 @@ async function loadMemories(page) {
 
         var pageInfo = document.createElement('span');
         pageInfo.className = 'page-info';
-        pageInfo.textContent = 'Page ' + data.page + ' of ' + data.total_pages;
+        pageInfo.textContent = 'Page ' + data.page + (data.total_pages == null ? '' : ' of ' + data.total_pages);
         pagDiv.appendChild(pageInfo);
 
-        if (data.page < data.total_pages) {
+        if (data.total_pages == null ? data.has_more : data.page < data.total_pages) {
             var nextBtn = document.createElement('button');
             nextBtn.className = 'btn btn-ghost';
             nextBtn.textContent = 'Next';
@@ -392,12 +394,14 @@ function showDetail(m) {
     var btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)';
 
-    var editBtn = document.createElement('button');
-    editBtn.className = 'btn';
-    editBtn.style.cssText = 'background:var(--primary);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
-    editBtn.textContent = 'Edit';
-    editBtn.addEventListener('click', function() { showEditForm(m); });
-    btnRow.appendChild(editBtn);
+    if (!READ_ONLY) {
+        var editBtn = document.createElement('button');
+        editBtn.className = 'btn';
+        editBtn.style.cssText = 'background:var(--primary);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', function() { showEditForm(m); });
+        btnRow.appendChild(editBtn);
+    }
 
     var auditBtn = document.createElement('button');
     auditBtn.className = 'btn btn-ghost';
@@ -410,11 +414,13 @@ function showDetail(m) {
     spacer.style.flex = '1';
     btnRow.appendChild(spacer);
 
-    var delBtn = document.createElement('button');
-    delBtn.style.cssText = 'background:var(--danger);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
-    delBtn.textContent = 'Delete';
-    delBtn.addEventListener('click', function() { confirmDelete(m); });
-    btnRow.appendChild(delBtn);
+    if (!READ_ONLY) {
+        var delBtn = document.createElement('button');
+        delBtn.style.cssText = 'background:var(--danger);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', function() { confirmDelete(m); });
+        btnRow.appendChild(delBtn);
+    }
 
     modal.appendChild(btnRow);
 
@@ -511,7 +517,7 @@ function showEditForm(m) {
             tags: tagsInput.value.split(',').map(function(t) { return t.trim(); }).filter(Boolean),
         };
         try {
-            var resp = await fetch('/api/memories/' + encodeURIComponent(m.id), {
+            var resp = await fetch(BASE + '/api/memories/' + encodeURIComponent(m.id), {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
@@ -548,7 +554,7 @@ function showEditForm(m) {
 
 function confirmDelete(m) {
     if (!confirm('Delete this memory and every copy of it, pinned or not? This action is logged but cannot be undone.\n\n' + (m.content || '').slice(0, 100))) return;
-    fetch('/api/memories/' + encodeURIComponent(m.id), { method: 'DELETE' })
+    fetch(BASE + '/api/memories/' + encodeURIComponent(m.id), { method: 'DELETE' })
         .then(function(r) { return r.json(); })
         .then(function(result) {
             if (result.status === 'ok') {
@@ -582,7 +588,7 @@ function showAuditLog(memoryId) {
     overlay.appendChild(modal);
     container.appendChild(overlay);
 
-    fetch('/api/audit?memory_id=' + encodeURIComponent(memoryId) + '&limit=50')
+    fetch(BASE + '/api/audit?memory_id=' + encodeURIComponent(memoryId) + '&limit=50')
         .then(function(r) { return r.json(); })
         .then(function(data) {
             modal.removeChild(loading);

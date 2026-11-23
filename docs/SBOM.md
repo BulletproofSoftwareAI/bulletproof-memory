@@ -133,6 +133,17 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 **All permissive** (MIT / BSD-3-Clause / Apache-2.0). Exact pinning means reproducible
 builds — the same versions install every time.
 
+Two browser scripts are vendored in
+[`packages/dashboard/app/static/vendor/`](../packages/dashboard/app/static/vendor/README.md)
+(since 1.1.24; before, the pages loaded them from jsDelivr, and htmx from unpkg, which no
+page used). Each is the unchanged file from its npm release, pinned by SHA-384 in
+`packages/dashboard/tests/test_supply_chain_pins.py`:
+
+| Package | Version | License | Role |
+|---------|---------|---------|------|
+| `chart.js` | 4.4.7 | MIT | Charts on the Dashboard page |
+| `d3` | 7.9.0 | ISC | The Graph page |
+
 ---
 
 ## Base images

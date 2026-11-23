@@ -13,7 +13,9 @@ import vm from "node:vm";
 
 const [templatePath, responsesPath] = process.argv.slice(2);
 const html = readFileSync(templatePath, "utf8");
-const m = html.match(/<script>([\s\S]*?)<\/script>/);
+// summary.html's script carries one Jinja expression; it is filled from responses.json.
+const m = html.replace(/\{\{\s*api_endpoint\s*\|\s*tojson\s*\}\}/g, () => JSON.stringify(JSON.parse(readFileSync(process.argv[3], "utf8")).__endpoint ?? "/api/tiers"))
+  .match(/<script>([\s\S]*?)<\/script>/);
 if (!m) throw new Error("no inline <script> in " + templatePath);
 const responses = JSON.parse(readFileSync(responsesPath, "utf8"));
 
@@ -31,6 +33,7 @@ function el(tag) {
     setAttribute(k, v) { this["attr_" + k] = String(v); },
     addEventListener(type, fn) { if (type === "click") clickListeners.push([this, fn]); },
     get options() { return this.children; },
+    focus() {},
   };
   Object.defineProperty(node, "textContent", { get() { return this._text; }, set(v) { this._text = String(v); } });
   Object.defineProperty(node, "title", { get() { return this._title; }, set(v) { this._title = String(v); } });
@@ -49,6 +52,7 @@ lookup("target").value = responses.__target ?? "claude_memories";
 
 const document = {
   createElement: (t) => el(t),
+  createTextNode: (s) => { const n = el("#text"); n.textContent = s; return n; },
   getElementById: (id) => lookup(id),
   querySelector: (sel) => lookup(sel),
   write: (v) => htmlSinks.push(String(v)),
@@ -60,10 +64,22 @@ async function fetch(url) {
   const key = Object.keys(responses).filter((k) => !k.startsWith("__") && String(url).startsWith(k))
     .sort((a, b) => b.length - a.length)[0];
   if (key === undefined) throw new Error("unexpected fetch " + url);
-  return { ok: true, json: async () => structuredClone(responses[key]) };
+  // A body with "__http_status" is answered with that status (ok false unless 2xx).
+  const body = structuredClone(responses[key]);
+  const status = body && typeof body === "object" && "__http_status" in body ? body.__http_status : 200;
+  if (body && typeof body === "object") delete body.__http_status;
+  return { ok: status >= 200 && status < 300, status, json: async () => body };
 }
 
-const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0 });
+// The page runs inside layout.html, which defines BASE and READ_ONLY (rendered by Jinja;
+// here with no prefix, and read-only only with "__read_only": true in responses.json) and the shared helpers in its last inline
+// <script> (storesLine), so the helpers' own DOM writes are covered too.
+const layoutPath = new URL("../app/templates/layout.html", import.meta.url);
+const layoutScripts = [...readFileSync(layoutPath, "utf8").matchAll(/<script>([\s\S]*?)<\/script>/g)].map((s) => s[1]);
+const helpers = layoutScripts.find((s) => s.includes("function storesLine"));
+if (!helpers) throw new Error("layout.html has no helper <script> with storesLine");
+const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", READ_ONLY: responses.__read_only === true });
+vm.runInContext(helpers, ctx, { filename: "layout.html" });
 vm.runInContext(m[1], ctx, { filename: templatePath });
 // Let the async loaders (and the loaders they chain to) settle.
 for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));

@@ -55,6 +55,16 @@ Accepted for now, each with the file it lives in and why.
   operator's terminal with the operator's own key, and relay nothing to an MCP caller.
   Memgraph's answers (`packages/mcp-server/src/lib/mgconsole-parser.ts`) are not checked
   either: it is read through `docker exec mgconsole` and is sent no credential.
+- **Read-only mode is enforced by method, not by route** (`packages/dashboard/app/main.py`,
+  `auth_middleware`; 1.1.24). `DASHBOARD_READ_ONLY=true` refuses `PUT`, `PATCH` and
+  `DELETE`; `POST` still reaches `/login` and `/api/search`, which change no store.
+  `tests/test_frame_and_prefix.py` lists every non-GET route, so a new write route fails
+  that test until the rule covers it. A search still costs one embedding call per query.
+- **The pages keep inline scripts and inline event handlers** (`packages/dashboard/app/templates`).
+  The framing policy is `frame-ancestors 'self'` only, not a `script-src` policy, so a
+  value that reached an HTML-parsing sink could still run. Accepted: every row is written
+  as text (`tests/test_template_xss.py`), and no script is loaded from another origin since
+  1.1.24 (Chart.js and d3 are served from `/static/vendor/`).
 - **With the trusted-header sign-in on, the dashboard trusts anything that can connect
   from loopback** (`packages/dashboard/app/trusted_header.py`, `signed_in_user`). When
   `DASHBOARD_TRUSTED_HEADER_FILE` is set, any process that can open a connection to the

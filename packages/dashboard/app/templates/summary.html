@@ -5,6 +5,7 @@
     <h2>{{ page_title }}</h2>
     <span class="page-info" id="sub"></span>
 </div>
+<p class="page-note" id="stores-line"></p>
 <div class="card-grid" id="cards"></div>
 <div id="sections"></div>
 {% endblock %}
@@ -32,7 +33,7 @@ function tsOf(payload) {
     return '';
 }
 
-function renderCards(cards) {
+function renderCards(cards, storeAnswered) {
     var cg = document.getElementById('cards');
     cg.replaceChildren();
     (cards || []).forEach(function(c) {
@@ -44,7 +45,7 @@ function renderCards(cards) {
         card.appendChild(l);
         var v = document.createElement('div');
         v.className = 'card-value' + (c.present && c.count > 0 ? ' primary' : '');
-        v.textContent = (c.count != null ? c.count.toLocaleString() : '0');
+        v.textContent = countText(c, storeAnswered);
         card.appendChild(v);
         cg.appendChild(card);
     });
@@ -60,7 +61,7 @@ function renderSections(sections) {
         var box = document.createElement('div');
         box.className = 'chart-container';
         var title = document.createElement('h3');
-        title.textContent = s.label + ' · ' + (s.count != null ? s.count.toLocaleString() : 0);
+        title.textContent = s.label + ' · ' + countText({ present: true, count: s.count });
         box.appendChild(title);
         var wrap = document.createElement('div');
         wrap.className = 'table-wrap';
@@ -95,12 +96,19 @@ function renderSections(sections) {
 
 async function load() {
     try {
-        var d = await (await fetch(ENDPOINT)).json();
-        renderCards(d.cards);
+        var resp = await fetch(BASE + ENDPOINT);
+        var d = await resp.json();
+        if (!resp.ok || d.error || !Array.isArray(d.cards)) {
+            document.getElementById('stores-line').textContent = unreadLine(resp.status);
+            return;
+        }
+        renderCards(d.cards, d.store_answered);
+        document.getElementById('stores-line').textContent = storesLine(d.cards, d.store_answered);
         renderSections(d.sections);
         document.getElementById('sub').textContent = (d.cards || []).length + ' collections';
     } catch (e) {
         document.getElementById('sections').textContent = 'Error loading ' + ENDPOINT;
+        document.getElementById('stores-line').textContent = unreadLine();
     }
 }
 load();

@@ -6,6 +6,7 @@
     <h2>Sessions</h2>
     <span class="page-info" id="sub"></span>
 </div>
+<p class="page-note" id="stores-line"></p>
 <div class="card-grid" id="cards"></div>
 <div class="chart-container">
     <h3>Session Transcripts (memory Postgres)</h3>
@@ -43,17 +44,25 @@ function tsOf(p) {
 
 async function load() {
     try {
-        var d = await (await fetch('/api/sessions')).json();
+        var resp = await fetch(BASE + '/api/sessions');
+        var d = await resp.json();
+        if (!resp.ok || d.error || !Array.isArray(d.cards)) {
+            document.getElementById('stores-line').textContent = unreadLine(resp.status);
+            return;
+        }
 
         var cg = document.getElementById('cards');
         cg.replaceChildren();
         var cards = (d.cards || []).slice();
-        if (d.transcripts) cards.push({ label: 'Session Transcripts', count: d.transcripts.count, present: d.transcripts.available });
+        if (d.transcripts) cards.push({ label: 'Session Transcripts', count: d.transcripts.count,
+                                        present: d.transcripts.available, unknown: !d.transcripts.available,
+                                        notQdrant: true });
+        document.getElementById('stores-line').textContent = storesLine(cards, d.store_answered);
         cards.forEach(function(c) {
             var card = document.createElement('div'); card.className = 'card';
             var l = document.createElement('div'); l.className = 'card-label'; l.textContent = c.label; card.appendChild(l);
             var v = document.createElement('div'); v.className = 'card-value' + (c.count > 0 ? ' primary' : '');
-            v.textContent = (c.count != null ? c.count.toLocaleString() : '0'); card.appendChild(v);
+            v.textContent = countText(c, d.store_answered); card.appendChild(v);
             cg.appendChild(card);
         });
 
@@ -74,7 +83,7 @@ async function load() {
         (d.sections || []).forEach(function(s) {
             if (!s.recent || !s.recent.length) return;
             var box = document.createElement('div'); box.className = 'chart-container';
-            var h = document.createElement('h3'); h.textContent = s.label + ' · ' + (s.count || 0).toLocaleString(); box.appendChild(h);
+            var h = document.createElement('h3'); h.textContent = s.label + ' · ' + countText({ present: true, count: s.count }); box.appendChild(h);
             var wrap = document.createElement('div'); wrap.className = 'table-wrap';
             var t = document.createElement('table');
             var th = document.createElement('thead');
@@ -95,6 +104,7 @@ async function load() {
         document.getElementById('sub').textContent = (d.cards || []).length + ' session stores';
     } catch (e) {
         document.getElementById('sections').textContent = 'Error loading sessions';
+        document.getElementById('stores-line').textContent = unreadLine();
     }
 }
 load();

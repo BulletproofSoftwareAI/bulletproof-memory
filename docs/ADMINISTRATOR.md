@@ -474,7 +474,15 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 |----------|---------|---------|
 | `DASHBOARD_READ_TOKEN_FILE` | *(unset)* | A file holding a second, read-only credential of at least 32 characters, presented as `Authorization: Bearer <token>`. Details below the table. |
 | `DASHBOARD_TRUSTED_HEADER_FILE` | *(unset: off)* | A file holding the name of a request header that a front door sets to the signed-in user. With it, a request from a loopback peer whose header equals `DASHBOARD_USER` is signed in without the dashboard's own login, and the header is the only way in. Every process that can reach the dashboard from loopback is then trusted as the operator. Details below the table. |
+| `DASHBOARD_BASE_PATH` | *(empty)* | The path prefix a front door shows the dashboard under, for example `/memory`: empty, or `/` and 1 to 32 lower-case letters, digits or `-`; anything else refuses to start. The front door strips it before relaying (the routes answer the unprefixed paths); the pages write every link, fetch and redirect, and the cookie's `Path`, under it. Not uvicorn's `--root-path`. |
+| `DASHBOARD_READ_ONLY` | `false` | `true`: `PUT`, `PATCH` and `DELETE` are refused with 403 before any route runs (the only writes are `PUT` and `DELETE /api/memories/{id}`), and the Memories page shows no Edit or Delete. `true`, `false` or empty; anything else refuses to start. |
 | `MEMGRAPH_PROBE_ENABLED` | `true` | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is not part of the overall status either way. |
+
+Framing: every answer carries `Content-Security-Policy: frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN` (1.1.24), so only a page of the dashboard's own origin can
+show it in a frame: a front door that serves its own pages and the dashboard's from one
+origin. The pages load no script from another origin: Chart.js and d3 are served from
+`/static/vendor/` (`packages/dashboard/app/static/vendor/README.md`).
 
 How the read token behaves:
 

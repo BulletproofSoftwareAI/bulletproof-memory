@@ -89,7 +89,7 @@ async function loadDecisions() {
     if (statusFilter.value) params.set('status', statusFilter.value);
 
     try {
-        var resp = await fetch('/api/decisions?' + params.toString());
+        var resp = await fetch(BASE + '/api/decisions?' + params.toString());
         var data = await resp.json();
 
         if (data.error) {

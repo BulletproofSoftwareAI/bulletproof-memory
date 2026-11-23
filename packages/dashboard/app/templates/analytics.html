@@ -58,7 +58,7 @@ function makeCard(label, value, color) {
 async function loadAnalytics() {
     /* Health */
     try {
-        var h = await fetch('/health');
+        var h = await fetch(BASE + '/health');
         var hd = await h.json();
         var el = document.getElementById('health-status');
         el.replaceChildren();
@@ -83,7 +83,7 @@ async function loadAnalytics() {
 
     /* Stats */
     try {
-        var s = await fetch('/api/stats');
+        var s = await fetch(BASE + '/api/stats');
         var data = await s.json();
         var counts = data.counts || {};
 
