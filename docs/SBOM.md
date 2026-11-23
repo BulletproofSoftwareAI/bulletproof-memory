@@ -23,6 +23,13 @@ Python `uvicorn` 0.54.0 and `asyncpg` 0.32.0. This document and the CycloneDX fi
 `metadata.properties` says so, its BOM `version` is 2, and the other 143 npm components
 were re-checked against the lock (version and SHA-512). The dev-only `typescript` 7.0.2 is
 outside this inventory.
+**Release 1.1.23 (2026-11-23) changes two runtime components**: npm `hono` 4.13.13 →
+4.13.16 and `@hono/node-server` 2.1.5 → 2.1.6, transitive dependencies of the MCP SDK
+(`overrides` `^4.13.16` and `^2.1.6`). This document and the CycloneDX file describe 1.1.23.
+Those two entries were edited in place (version, purl, and the publisher hash from
+`package-lock.json` `integrity`), not produced by a fresh Trivy run; the file's
+`metadata.properties` says so and its BOM `version` is 5. No other component changed in
+`package-lock.json` or `requirements.txt`.
 **Release 1.1.22 (2026-11-20) changes two runtime components**: npm
 `@modelcontextprotocol/sdk` 1.32.1 → 1.32.2 (declared `^1.32.2`) and Python
 `python-multipart` 0.0.32 → 0.0.33. This document and the CycloneDX file describe 1.1.22.
@@ -63,7 +70,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.22`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.23`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
@@ -76,8 +83,8 @@ resolving to **147 total runtime components** (transitive included; dev dependen
 | `pg` | ^8.23.1 | 8.23.1 | MIT |
 | `zod` | ^4.6.7 | 4.6.7 | MIT |
 
-`overrides` pins `@hono/node-server` to `^2.0.5` (locked 2.1.5), a transitive dependency of the
-MCP SDK.
+`overrides` pins `@hono/node-server` to `^2.1.6` (locked 2.1.6) and `hono` to `^4.13.16`
+(locked 4.13.16), transitive dependencies of the MCP SDK.
 
 `better-sqlite3` builds a native addon (needs a build toolchain at image build time —
 handled in the multi-stage `Dockerfile`). `pg` talks to the Postgres tiers; `neo4j-driver`

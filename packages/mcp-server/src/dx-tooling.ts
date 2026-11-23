@@ -15,6 +15,9 @@ import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorBenchmarkRuns } from "./postgres-mirror.js";
 
+// Upper bound on one Ollama generate request: generous, since a cold model load is slow.
+const OLLAMA_GENERATE_TIMEOUT_MS = 120_000;
+
 // ---------------------------------------------------------------------------
 // Dependency injection interface
 // ---------------------------------------------------------------------------
@@ -2033,6 +2036,7 @@ Extract structured annotations from the image description. Output JSON:
           prompt: `Transcribe audio from: ${params.source_path}`,
           stream: false,
         }),
+        signal: AbortSignal.timeout(OLLAMA_GENERATE_TIMEOUT_MS),
       });
 
       if (response.ok) {

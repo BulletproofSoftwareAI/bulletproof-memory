@@ -105,6 +105,10 @@ def test_store_credentials_come_from_files(monkeypatch, tmp_path):
         assert main._pg_params["password"] == "dec-" + VALUE
         assert main._pg_params["user"] == "decrole"
         assert main._pg_params["database"] == "decdb"
+        # A Postgres that accepts and never answers ends each statement, not the pool (Code
+        # Hardener, 2026-11-23: STRIDE-D-001 on the asyncpg calls).
+        assert main._mempg_params["command_timeout"] == 30
+        assert main._pg_params["command_timeout"] == 30
 
 
 def test_no_file_variables_keeps_env_behaviour(monkeypatch):

@@ -4,6 +4,10 @@ import { httpError, pathTemplate, readJsonAnswer, readQdrantAnswer } from './bac
 
 const QDRANT_URL = process.env.QDRANT_URL || 'http://localhost:6333';
 const COLLECTION = 'pheromone_trails';
+// Upper bound on one Qdrant request: a Qdrant that accepts and never answers fails like an unreachable one.
+const QDRANT_TIMEOUT_MS = 30_000;
+// Upper bound on one Ollama embeddings request; a stalled Ollama fails like an unreachable one.
+const OLLAMA_EMBED_TIMEOUT_MS = 60_000;
 
 async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record<string, unknown>> {
   const headers = new Headers(opts.headers || {});
@@ -14,7 +18,13 @@ async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record
   if (opts.body) headers.set('content-type', 'application/json');
   // A request carrying the key never follows a redirect; an error answer's body is
   // discarded unread (src/backend-error.ts): it can hold the key the server received.
-  const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers, redirect: 'error' });
+  // The caller's own signal, if any, still applies: whichever aborts first ends the request.
+  // AbortSignal.any is Node 20.3+ (engines allows 20.0): without it the caller's signal alone
+  // applies (no caller passes one today).
+  const timeout = AbortSignal.timeout(QDRANT_TIMEOUT_MS);
+  const signal = !opts.signal ? timeout
+    : typeof AbortSignal.any === 'function' ? AbortSignal.any([opts.signal, timeout]) : opts.signal;
+  const resp = await fetch(`${QDRANT_URL}${path}`, { ...opts, headers, redirect: 'error', signal });
   if (!resp.ok) {
     const op = `${opts.method ?? 'GET'} ${pathTemplate(path)}`;
     throw await httpError('Qdrant', op, resp, `Qdrant error: ${resp.status} (${op})`);
@@ -31,6 +41,7 @@ async function embed(text: string): Promise<number[]> {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, prompt: text }),
+    signal: AbortSignal.timeout(OLLAMA_EMBED_TIMEOUT_MS),
   });
   if (!resp.ok) throw await httpError('Ollama', 'embeddings', resp, `Ollama embed ${resp.status}`);
   const data = await readJsonAnswer<{ embedding: number[] }>('Ollama', 'embeddings', resp, (v) => {

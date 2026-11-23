@@ -1,6 +1,6 @@
 {
   "name": "@bulletproofsoftware/memory-mcp",
-  "version": "1.1.22",
+  "version": "1.1.23",
   "description": "MCP server for persistent, tiered agent memory with semantic recall over Qdrant + Postgres",
   "type": "module",
   "main": "dist/index.js",
@@ -111,7 +111,8 @@
     "url": "https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues"
   },
   "overrides": {
-    "@hono/node-server": "^2.0.5"
+    "@hono/node-server": "^2.1.6",
+    "hono": "^4.13.16"
   },
   "publishConfig": {
     "access": "public"
