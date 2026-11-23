@@ -20,6 +20,7 @@ import httpx
 import yaml
 from fastapi import FastAPI, Query, Request, Form
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
 
@@ -91,6 +92,36 @@ if TRUSTED_HEADER is not None:
         "Trusted-header sign-in is on: %s from a loopback peer signs in as the dashboard user",
         TRUSTED_HEADER,
     )
+
+# Serving under a path prefix (a front door that shows these pages at, say, /memory/).
+# The front door strips the prefix before it relays a request, so every route, the auth
+# rules and the read-token routes keep matching the paths below unchanged; the prefix is
+# used only to write URLs: links, fetches, redirects and the cookie's Path. Not uvicorn's
+# --root-path: with it request.url.path would carry the prefix and the exact path checks
+# below would stop matching. Unset or empty: no prefix, the pages are as before.
+BASE_PATH_SETTING = "DASHBOARD_BASE_PATH"
+_BASE_PATH_RE = re.compile(r"\A(/[a-z0-9-]{1,32})?\Z")
+BASE_PATH = os.environ.get(BASE_PATH_SETTING, "")
+if not _BASE_PATH_RE.match(BASE_PATH):
+    raise SystemExit(
+        f"memory-dashboard: refusing to start: {BASE_PATH_SETTING} must be empty or one path "
+        "segment of 1 to 32 lower-case letters, digits or '-' after a '/' (for example /memory)"
+    )
+
+# Read-only mode: the pages show the store and change nothing in it. PUT, PATCH and
+# DELETE are refused with 403 before any route runs (the only writes are PUT and DELETE
+# /api/memories/{id}; POST reaches only /login and /api/search, which change no store),
+# and the Memories page shows no Edit or Delete control. "true" or "false"; unset or
+# empty is false; anything else refuses to start.
+READ_ONLY_SETTING = "DASHBOARD_READ_ONLY"
+_read_only_value = os.environ.get(READ_ONLY_SETTING, "")
+if _read_only_value not in ("", "true", "false"):
+    raise SystemExit(f"memory-dashboard: refusing to start: {READ_ONLY_SETTING} must be true or false")
+READ_ONLY = _read_only_value == "true"
+_READ_ONLY_REFUSED_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
+if READ_ONLY:
+    log.info("Read-only mode is on: PUT, PATCH and DELETE are refused")
+
 _SESSION_SECRET_MIN_LEN = 32
 
 
@@ -602,14 +633,29 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan)
 templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
+# Every template writes its URLs as {{ base }}/..., and its scripts as BASE + '/...'.
+templates.env.globals["base"] = BASE_PATH
+templates.env.globals["read_only"] = READ_ONLY
+# The pages' two third-party scripts (Chart.js, d3) are served from here, copied from
+# their npm releases (static/vendor/README.md), never from another origin: on a front
+# door's origin a script from a CDN would run with that origin's signed-in session.
+app.mount("/static", StaticFiles(directory=str(_APP_DIR / "static")), name="static")
 
 # Public paths that don't require auth
 _PUBLIC_PATHS = {"/health", "/login", "/logout"}
 
 
+def _at_base(path: str) -> str:
+    """A URL path of this app as the browser must ask for it: under the prefix."""
+    return BASE_PATH + path
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    # Read-only mode refuses every write method first, whoever asks.
+    if READ_ONLY and request.method in _READ_ONLY_REFUSED_METHODS:
+        return JSONResponse({"error": "Forbidden: this dashboard is read-only here"}, status_code=403)
     # A presented read token is classified first, before the public-path bypass: it is
     # accepted on exactly the three GET routes and refused everywhere else, public
     # routes included.
@@ -629,7 +675,7 @@ async def auth_middleware(request: Request, call_next):
     if not user:
         if path.startswith("/api/"):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        return RedirectResponse("/login", status_code=307)
+        return RedirectResponse(_at_base("/login"), status_code=307)
     return await call_next(request)
 
 
@@ -664,8 +710,41 @@ class BackendErrorBarrier:
                 await JSONResponse({"error": "Internal error"}, status_code=500)(scope, receive, send)
 
 
-# Added last, so it wraps every other middleware (auth included) and every route.
+# Added after every other middleware, so it wraps them (auth included) and every route.
 app.add_middleware(BackendErrorBarrier)
+
+
+class FrameHeaders:
+    """Every answer may be shown in a frame only by a page of its own origin:
+    ``Content-Security-Policy: frame-ancestors 'self'``, and ``X-Frame-Options:
+    SAMEORIGIN`` for a browser that does not read frame-ancestors. A front door that
+    shows these pages inside its own frame serves both from one origin. Added last, so
+    it is the outermost layer and the barrier's own 500 carries them too."""
+
+    HEADERS = (
+        (b"content-security-policy", b"frame-ancestors 'self'"),
+        (b"x-frame-options", b"SAMEORIGIN"),
+    )
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+
+        async def framed_send(message):
+            if message["type"] == "http.response.start":
+                names = {k for k, _ in self.HEADERS}
+                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in names]
+                message = {**message, "headers": headers + list(self.HEADERS)}
+            await send(message)
+
+        await self.inner(scope, receive, framed_send)
+
+
+app.add_middleware(FrameHeaders)
 
 
 # ---------------------------------------------------------------------------
@@ -674,7 +753,7 @@ app.add_middleware(BackendErrorBarrier)
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, error: str = Query(None)):
     if get_request_user(request):
-        return RedirectResponse("/", status_code=307)
+        return RedirectResponse(_at_base("/"), status_code=307)
     if TRUSTED_HEADER is not None:
         return HTMLResponse(
             "<!doctype html><title>Sign in at the front door</title><p>"
@@ -688,17 +767,18 @@ async def login_page(request: Request, error: str = Query(None)):
 async def login_submit(username: str = Form(...), password: str = Form(...)):
     if username == DASH_USER and verify_password(password):
         token = create_session_token(username)
-        response = RedirectResponse("/", status_code=303)
+        response = RedirectResponse(_at_base("/"), status_code=303)
         response.set_cookie(
             "session", token,
             httponly=True,
             samesite="strict",
             max_age=SESSION_MAX_AGE,
+            path=BASE_PATH or "/",
         )
         log.info("Login successful for %s", _lg(username))
         return response
     log.warning("Login failed for %s", _lg(username))
-    return RedirectResponse("/login?error=invalid", status_code=303)
+    return RedirectResponse(_at_base("/login?error=invalid"), status_code=303)
 
 
 @app.get("/logout")
@@ -707,8 +787,8 @@ async def logout():
     # none (no cookie is accepted): the next request carries the header again and is
     # signed in again. The front door owns that session, and signing out there is what
     # ends it. Harmless either way.
-    response = RedirectResponse("/login", status_code=303)
-    response.delete_cookie("session")
+    response = RedirectResponse(_at_base("/login"), status_code=303)
+    response.delete_cookie("session", path=BASE_PATH or "/")
     return response
 
 

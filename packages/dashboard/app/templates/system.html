@@ -29,7 +29,7 @@ function statusCard(label, val) {
 
 async function loadHealth() {
     try {
-        var d = await (await fetch('/health')).json();
+        var d = await (await fetch(BASE + '/health')).json();
         var grid = document.getElementById('health');
         grid.replaceChildren();
         var order = ['status', 'qdrant', 'claude_memory_pg', 'drm_canary', 'memgraph', 'decisions_db', 'ollama', 'n8n'];
@@ -62,7 +62,7 @@ function textRow(cells) {
 
 async function loadPg() {
     try {
-        var d = await (await fetch('/api/pg2/tables')).json();
+        var d = await (await fetch(BASE + '/api/pg2/tables')).json();
         var tb = document.querySelector('#pg tbody');
         var rows = d.tables || [];
         tb.replaceChildren.apply(tb, rows.length

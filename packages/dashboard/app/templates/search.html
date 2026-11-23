@@ -24,6 +24,7 @@
     </div>
 </div>
 
+<p class="page-note" id="search-off" hidden></p>
 <div id="search-status" style="margin-bottom: 16px; font-size: 13px; color: var(--text-muted);"></div>
 <div id="search-results"></div>
 {% endblock %}
@@ -43,7 +44,7 @@ function createText(tag, text, className) {
    are offered, to avoid dimension-mismatch searches. */
 async function loadCollections() {
     try {
-        var d = await (await fetch('/api/collections')).json();
+        var d = await (await fetch(BASE + '/api/collections')).json();
         var sel = document.getElementById('search-collection');
         var cols = (d.collections || []).filter(function(c) {
             return c.count > 0 && (c.vector_size == null || c.vector_size === 768);
@@ -79,7 +80,7 @@ async function doSearch() {
     document.getElementById('search-results').replaceChildren();
 
     try {
-        var resp = await fetch('/api/search', {
+        var resp = await fetch(BASE + '/api/search', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query: query, collection: collection, threshold: threshold, limit: limit })
@@ -88,6 +89,7 @@ async function doSearch() {
 
         if (data.error) {
             document.getElementById('search-status').textContent = 'Error: ' + data.error;
+            if (resp.status === 503 && data.error === 'Embedding failed') showSearchOff();
             return;
         }
 
@@ -147,6 +149,22 @@ async function doSearch() {
     }
 }
 
+var SEARCH_OFF = 'Search is off: it turns each query into a vector with Ollama, and no Ollama ' +
+    'answers this dashboard. In the bulletproofsoftware stack that is the Ollama BP_OLLAMA_URL names; ' +
+    'with BP_OLLAMA_URL unset, search stays off. The other pages do not need it.';
+function showSearchOff() {
+    var el = document.getElementById('search-off');
+    el.textContent = SEARCH_OFF;
+    el.hidden = false;
+}
+async function checkOllama() {
+    try {
+        var h = await (await fetch(BASE + '/health')).json();
+        if (h.ollama !== 'ok') showSearchOff();
+    } catch (e) { /* the search itself reports a failure */ }
+}
+
+checkOllama();
 loadCollections();
 document.getElementById('search-query').focus();
 </script>

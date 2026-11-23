@@ -4,8 +4,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Memory Dashboard{% endblock %}</title>
-    <script src="https://unpkg.com/htmx.org@2.0.4" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous"></script>
+    <script>
+    var BASE = {{ base | tojson }};
+    var READ_ONLY = {{ read_only | tojson }};
+    </script>
+    <script src="{{ base }}/static/vendor/chart-4.4.7.umd.js"></script>
     <style>
         :root {
             --bg: #0f1117;
@@ -229,9 +232,10 @@
         .search-result .content { margin-top: 6px; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
         .search-result .meta { margin-top: 6px; font-size: 12px; color: var(--text-muted); }
 
+        /* A plain line under a page's title: what the page can and cannot show here */
+        .page-note { margin: -8px 0 16px; font-size: 13px; color: var(--text-muted); }
+
         /* Loading */
-        .htmx-indicator { display: none; }
-        .htmx-request .htmx-indicator { display: inline-block; }
         .spinner {
             width: 16px; height: 16px;
             border: 2px solid var(--border); border-top-color: var(--primary);
@@ -312,21 +316,21 @@
                 <span>Claude Backend</span>
             </div>
             <div class="nav-section">Overview</div>
-            <a href="/" class="nav-item {% if active == 'dashboard' %}active{% endif %}" onclick="closeSidebar()">Dashboard</a>
-            <a href="/analytics" class="nav-item {% if active == 'analytics' %}active{% endif %}" onclick="closeSidebar()">Analytics</a>
-            <a href="/memories" class="nav-item {% if active == 'memories' %}active{% endif %}" onclick="closeSidebar()">Memories</a>
-            <a href="/search" class="nav-item {% if active == 'search' %}active{% endif %}" onclick="closeSidebar()">Search</a>
+            <a href="{{ base }}/" class="nav-item {% if active == 'dashboard' %}active{% endif %}" onclick="closeSidebar()">Dashboard</a>
+            <a href="{{ base }}/analytics" class="nav-item {% if active == 'analytics' %}active{% endif %}" onclick="closeSidebar()">Analytics</a>
+            <a href="{{ base }}/memories" class="nav-item {% if active == 'memories' %}active{% endif %}" onclick="closeSidebar()">Memories</a>
+            <a href="{{ base }}/search" class="nav-item {% if active == 'search' %}active{% endif %}" onclick="closeSidebar()">Search</a>
             <div class="nav-section">Tiers &amp; Knowledge</div>
-            <a href="/tiers" class="nav-item {% if active == 'tiers' %}active{% endif %}" onclick="closeSidebar()">Tiers</a>
-            <a href="/knowledge" class="nav-item {% if active == 'knowledge' %}active{% endif %}" onclick="closeSidebar()">Knowledge</a>
-            <a href="/graph" class="nav-item {% if active == 'graph' %}active{% endif %}" onclick="closeSidebar()">Graph</a>
-            <a href="/decisions" class="nav-item {% if active == 'decisions' %}active{% endif %}" onclick="closeSidebar()">Decisions</a>
+            <a href="{{ base }}/tiers" class="nav-item {% if active == 'tiers' %}active{% endif %}" onclick="closeSidebar()">Tiers</a>
+            <a href="{{ base }}/knowledge" class="nav-item {% if active == 'knowledge' %}active{% endif %}" onclick="closeSidebar()">Knowledge</a>
+            <a href="{{ base }}/graph" class="nav-item {% if active == 'graph' %}active{% endif %}" onclick="closeSidebar()">Graph</a>
+            <a href="{{ base }}/decisions" class="nav-item {% if active == 'decisions' %}active{% endif %}" onclick="closeSidebar()">Decisions</a>
             <div class="nav-section">Governance &amp; Sessions</div>
-            <a href="/governance" class="nav-item {% if active == 'governance' %}active{% endif %}" onclick="closeSidebar()">Governance</a>
-            <a href="/sessions" class="nav-item {% if active == 'sessions' %}active{% endif %}" onclick="closeSidebar()">Sessions</a>
+            <a href="{{ base }}/governance" class="nav-item {% if active == 'governance' %}active{% endif %}" onclick="closeSidebar()">Governance</a>
+            <a href="{{ base }}/sessions" class="nav-item {% if active == 'sessions' %}active{% endif %}" onclick="closeSidebar()">Sessions</a>
             <div class="nav-section">System</div>
-            <a href="/explorer" class="nav-item {% if active == 'explorer' %}active{% endif %}" onclick="closeSidebar()">Explorer</a>
-            <a href="/system" class="nav-item {% if active == 'system' %}active{% endif %}" onclick="closeSidebar()">System</a>
+            <a href="{{ base }}/explorer" class="nav-item {% if active == 'explorer' %}active{% endif %}" onclick="closeSidebar()">Explorer</a>
+            <a href="{{ base }}/system" class="nav-item {% if active == 'system' %}active{% endif %}" onclick="closeSidebar()">System</a>
         </nav>
         <main class="main">
             {% block content %}{% endblock %}
@@ -341,6 +345,27 @@
     function closeSidebar() {
         document.getElementById('sidebar').classList.remove('open');
         document.getElementById('sidebar-overlay').classList.remove('open');
+    }
+    // One plain sentence on what a page's collections hold in this store: which have
+    // items, which exist empty, which do not exist. cards: [{label, count, present}].
+    function storesLine(cards) {
+        cards = cards || [];
+        var full = [], empty = [], missing = [];
+        cards.forEach(function(c) {
+            if (!c.present) missing.push(c.label);
+            else if (c.count > 0) full.push(c.label);
+            else empty.push(c.label);
+        });
+        var n = cards.length;
+        if (!n) return 'This page reads no collections.';
+        if (missing.length === n) {
+            return 'None of the ' + n + ' collections this page reads exists in this store (' +
+                missing.join(', ') + '), so there is nothing to show here.';
+        }
+        var parts = [full.length + ' of ' + n + ' collections this page reads hold items'];
+        if (empty.length) parts.push(empty.length + ' exist but are empty (' + empty.join(', ') + ')');
+        if (missing.length) parts.push(missing.length + ' do not exist in this store (' + missing.join(', ') + ')');
+        return parts.join('; ') + '.';
     }
     </script>
     {% block scripts %}{% endblock %}

@@ -42,7 +42,7 @@ function textRow(cells) {
 
 async function loadList() {
     kind = document.getElementById('kind').value;
-    var url = kind === 'qdrant' ? '/api/collections' : '/api/pg2/tables';
+    var url = BASE + (kind === 'qdrant' ? '/api/collections' : '/api/pg2/tables');
     var sel = document.getElementById('target');
     sel.replaceChildren();
     try {
@@ -74,10 +74,10 @@ async function render() {
     if (!target) return;
     var url;
     if (kind === 'qdrant') {
-        url = '/api/collection/' + encodeURIComponent(target) + '?page=' + page + '&page_size=50';
+        url = BASE + '/api/collection/' + encodeURIComponent(target) + '?page=' + page + '&page_size=50';
     } else {
         var parts = target.split('.');
-        url = '/api/pg2/table/' + encodeURIComponent(parts[0]) + '/' + encodeURIComponent(parts[1]) + '?page=' + page + '&page_size=50';
+        url = BASE + '/api/pg2/table/' + encodeURIComponent(parts[0]) + '/' + encodeURIComponent(parts[1]) + '?page=' + page + '&page_size=50';
     }
     try {
         var d = await (await fetch(url)).json();

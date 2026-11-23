@@ -5,6 +5,7 @@
     <h2>{{ page_title }}</h2>
     <span class="page-info" id="sub"></span>
 </div>
+<p class="page-note" id="stores-line"></p>
 <div class="card-grid" id="cards"></div>
 <div id="sections"></div>
 {% endblock %}
@@ -95,8 +96,9 @@ function renderSections(sections) {
 
 async function load() {
     try {
-        var d = await (await fetch(ENDPOINT)).json();
+        var d = await (await fetch(BASE + ENDPOINT)).json();
         renderCards(d.cards);
+        document.getElementById('stores-line').textContent = storesLine(d.cards);
         renderSections(d.sections);
         document.getElementById('sub').textContent = (d.cards || []).length + ' collections';
     } catch (e) {

@@ -5,3 +5,9 @@ This product includes software developed by bulletproofsoftware-ai.
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file
 for the full text.
+
+This package includes, unchanged, in app/static/vendor/:
+- Chart.js 4.4.7, Copyright (c) 2014-2024 Chart.js Contributors, MIT License
+  (app/static/vendor/LICENSE-chart.js.md).
+- d3 7.9.0, Copyright 2010-2023 Mike Bostock, ISC License
+  (app/static/vendor/LICENSE-d3.txt).

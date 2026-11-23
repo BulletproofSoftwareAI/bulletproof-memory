@@ -7,6 +7,31 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Dashboard: shown inside a front door's frame, under a path prefix**
+  (`packages/dashboard/app/main.py`, `app/templates/`). `DASHBOARD_BASE_PATH` (for
+  example `/memory`) is the prefix a front door strips before it relays. The routes and
+  the auth rules keep matching the unprefixed paths. The pages write every link, fetch and
+  redirect under the prefix, and the cookie's `Path` too. Empty, the default: the pages
+  are as before.
+- **Dashboard: read-only mode.** `DASHBOARD_READ_ONLY=true` refuses `PUT`, `PATCH` and
+  `DELETE` with 403 before any route runs, and the Memories page shows no Edit or Delete.
+- **Dashboard: the Tiers, Knowledge, Governance and Sessions pages say what is empty.**
+  One line names the collections that hold items, exist empty, or do not exist in the
+  store. The Search page says when no Ollama answers, since search needs one for the
+  query's vector.
+
+### Security
+- **Dashboard: framing only by its own origin.** Every answer carries
+  `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`.
+  Before, it sent neither, so any site could frame it.
+- **Dashboard: no script from another origin.** Chart.js 4.4.7 and d3 7.9.0 are served
+  from `/static/vendor/`: the unchanged files from their npm releases, pinned by SHA-384.
+  htmx, loaded from unpkg on every page and used by none, is removed. On a front door's
+  origin, a CDN's script would have run with that origin's signed-in session.
+
 ## 1.1.23 — 2026-11-23 Code Hardener findings
 
 ### Security

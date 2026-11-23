@@ -87,6 +87,17 @@ variable the app reads.
   `DASHBOARD_READ_TOKEN_FILE` adds a read-only token for `GET /api/stats`, `/api/recent`
   and `/api/decisions`; `MEMGRAPH_PROBE_ENABLED=false` turns off the Memgraph health probe.
   See [Running in a hardened container](../../docs/ADMINISTRATOR.md#running-in-a-hardened-container).
+- **Under a path prefix, inside a front door's frame** (off by default; 1.1.24).
+  `DASHBOARD_BASE_PATH` (for example `/memory`: empty, or one segment of 1 to 32
+  lower-case letters, digits or `-`) is the prefix a front door strips before it relays a
+  request. The routes still answer the unprefixed paths; every link, fetch, redirect and
+  the cookie's `Path` carry the prefix. Every answer carries
+  `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so
+  only a page of the same origin can frame it. Chart.js and d3 are served from
+  `/static/vendor/` (`app/static/vendor/README.md`), never from a CDN.
+  `DASHBOARD_READ_ONLY=true` refuses `PUT`, `PATCH` and `DELETE` with 403 before any
+  route runs, and the Memories page shows no Edit or Delete. Any other value than
+  `true`, `false` or empty refuses to start, as does a bad prefix.
 - **Sign-in at a front door** (off by default). `DASHBOARD_TRUSTED_HEADER_FILE` names a
   file, owned by root in root-owned directories, not writable by group or others,
   holding one header name (`^[A-Za-z0-9-]{1,64}$`); `DASHBOARD_USER` must then be set

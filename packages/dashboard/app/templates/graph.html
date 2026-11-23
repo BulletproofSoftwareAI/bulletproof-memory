@@ -59,7 +59,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous"></script>
+<script src="{{ base }}/static/vendor/d3-7.9.0.min.js"></script>
 <script>
 var graphData = null;
 var currentView = 'project';
@@ -174,7 +174,7 @@ async function loadGraph() {
     var statusEl = document.getElementById('graph-status');
     statusEl.textContent = 'Loading...';
     try {
-        var url = '/api/graph-data?view=' + currentView;
+        var url = BASE + '/api/graph-data?view=' + currentView;
         if (currentView === 'memory') {
             var ms = document.getElementById('min-strength').value;
             url += '&min_strength=' + ms;

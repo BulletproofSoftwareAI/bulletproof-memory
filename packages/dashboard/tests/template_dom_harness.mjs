@@ -63,7 +63,15 @@ async function fetch(url) {
   return { ok: true, json: async () => structuredClone(responses[key]) };
 }
 
-const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0 });
+// The page runs inside layout.html, which defines BASE and READ_ONLY (rendered by Jinja;
+// here with no prefix and read-only off) and the shared helpers in its last inline
+// <script> (storesLine), so the helpers' own DOM writes are covered too.
+const layoutPath = new URL("../app/templates/layout.html", import.meta.url);
+const layoutScripts = [...readFileSync(layoutPath, "utf8").matchAll(/<script>([\s\S]*?)<\/script>/g)].map((s) => s[1]);
+const helpers = layoutScripts.find((s) => s.includes("function storesLine"));
+if (!helpers) throw new Error("layout.html has no helper <script> with storesLine");
+const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", READ_ONLY: false });
+vm.runInContext(helpers, ctx, { filename: "layout.html" });
 vm.runInContext(m[1], ctx, { filename: templatePath });
 // Let the async loaders (and the loaders they chain to) settle.
 for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));

@@ -3,10 +3,15 @@
 docker-compose.yml used to run qdrant, ollama, n8n and memgraph from `:latest`, and
 the graph page loaded d3 from a URL that follows the newest 7.x release with no
 integrity hash, so whatever those names pointed at on the day was what ran. Now each
-of the four images names a version and its registry digest, and every script a
-template loads from another origin names an exact version and carries a
-Subresource Integrity hash.
+of the four images names a version and its registry digest.
+
+Since 1.1.24 no template loads a script from another origin: a front door may show the
+pages on its own origin, where a CDN's script would run with its signed-in session.
+Chart.js and d3 are served from app/static/vendor/, each file pinned here by its
+SHA-384 (app/static/vendor/README.md says where each came from).
 """
+import base64
+import hashlib
 import os
 import re
 
@@ -15,6 +20,12 @@ import pytest
 HERE = os.path.dirname(__file__)
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 TEMPLATES = os.path.join(HERE, "..", "app", "templates")
+VENDOR = os.path.join(HERE, "..", "app", "static", "vendor")
+# Each vendored file and its SHA-384, as in app/static/vendor/README.md.
+VENDORED = {
+    "chart-4.4.7.umd.js": "zYPBGXwO4633CABX/5Spf6emCKUJCfoOkhOMYyxMsatqQZPnDblmmOewfjsIVWCM",
+    "d3-7.9.0.min.js": "CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i",
+}
 PINNED_IMAGES = ["qdrant/qdrant", "ollama/ollama", "n8nio/n8n", "memgraph/memgraph"]
 
 
@@ -23,11 +34,11 @@ def _images():
     return re.findall(r"^\s*image:\s*(\S+)\s*$", text, flags=re.M)
 
 
-def _external_scripts():
+def _script_tags():
     found = []
     for name in sorted(os.listdir(TEMPLATES)):
         text = open(os.path.join(TEMPLATES, name)).read()
-        for tag in re.findall(r"<script\b[^>]*\bsrc=[\"'](?:https?:)?//[^>]*>", text):
+        for tag in re.findall(r"<script\b[^>]*\bsrc=[^>]*>", text):
             found.append((name, tag))
     return found
 
@@ -48,19 +59,35 @@ def test_compose_pins_image_to_a_version_and_a_digest(repository):
     assert re.fullmatch(re.escape(repository) + r":v?\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", matching[0]), matching[0]
 
 
-def test_templates_load_external_scripts():
-    # Guards the two tests below against passing on an empty list.
-    names = {name for name, _ in _external_scripts()}
-    assert {"layout.html", "graph.html"} <= names, names
-
-
-def test_every_external_script_carries_an_integrity_hash():
-    for name, tag in _external_scripts():
-        assert re.search(r"\bintegrity=\"sha(384|512)-[A-Za-z0-9+/]+=*\"", tag), f"{name}: {tag}"
-        assert re.search(r"\bcrossorigin=\"anonymous\"", tag), f"{name}: {tag}"
-
-
-def test_every_external_script_url_names_an_exact_version():
-    for name, tag in _external_scripts():
+def test_templates_load_their_scripts_from_the_dashboard_itself():
+    tags = _script_tags()
+    # Guards the tests below against passing on an empty list.
+    assert {name for name, _ in tags} >= {"layout.html", "graph.html"}, tags
+    for name, tag in tags:
         src = re.search(r"\bsrc=[\"']([^\"']+)[\"']", tag).group(1)
-        assert re.search(r"@\d+\.\d+\.\d+(/|$)", src), f"{name}: {src} follows a moving release"
+        assert re.fullmatch(r"\{\{ base \}\}/static/vendor/[A-Za-z0-9.-]+\.js", src), f"{name}: {src}"
+
+
+def test_every_script_a_template_loads_is_a_pinned_vendored_file():
+    for name, tag in _script_tags():
+        file = re.search(r"/static/vendor/([A-Za-z0-9.-]+\.js)", tag).group(1)
+        assert file in VENDORED, f"{name}: {file} is not pinned in this test"
+
+
+@pytest.mark.parametrize("file", sorted(VENDORED))
+def test_vendored_file_matches_its_pinned_hash(file):
+    with open(os.path.join(VENDOR, file), "rb") as f:
+        digest = base64.b64encode(hashlib.sha384(f.read()).digest()).decode()
+    assert digest == VENDORED[file], file
+
+
+def test_vendor_holds_only_the_pinned_scripts_their_licences_and_the_readme():
+    expected = set(VENDORED) | {"LICENSE-chart.js.md", "LICENSE-d3.txt", "README.md"}
+    assert set(os.listdir(VENDOR)) == expected
+
+
+def test_no_template_names_another_origin():
+    for name in sorted(os.listdir(TEMPLATES)):
+        text = open(os.path.join(TEMPLATES, name)).read()
+        assert not re.search(r"(?:src|href|action)=[\"'](?:https?:)?//", text), name
+        assert "unpkg.com" not in text and "cdn.jsdelivr.net" not in text, name
