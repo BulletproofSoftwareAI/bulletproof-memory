@@ -407,13 +407,21 @@ def _qdrant_answer(resp, method: str = "GET", path: str = "/") -> dict:
     return qdrant_error_answer(resp.status_code, body)
 
 
-async def get_collection_count(collection: str, filter_: dict | None = None) -> int:
-    """Get point count for a collection with optional filter."""
+async def get_collection_count(collection: str, filter_: dict | None = None) -> int | None:
+    """Point count for a collection with an optional filter; None when Qdrant did not
+    answer it with a count (an error, a refusal, a malformed answer): unknown, never 0."""
     body = {"exact": True}
     if filter_:
         body["filter"] = filter_
     result = await qdrant_request("POST", f"/collections/{collection}/points/count", body)
-    return result.get("result", {}).get("count", 0)
+    return discovery.answered_count(result)
+
+
+async def _count_or_none(collection: str, filter_: dict | None = None) -> int | None:
+    try:
+        return await get_collection_count(collection, filter_=filter_)
+    except Exception:
+        return None
 
 
 async def scroll_points(
@@ -965,41 +973,71 @@ async def api_stats():
     if _stats_cache["data"] is not None and now - _stats_cache["ts"] < _STATS_TTL:
         return _stats_cache["data"]
     collections = config.get("collections", {})
-    counts = {}
-    for key, name in collections.items():
-        try:
-            counts[key] = await get_collection_count(name)
-        except Exception:
-            counts[key] = 0
-
-    # Merge in every live-discovered Qdrant collection keyed by its own name,
-    # so counts[<collection_name>] resolves for cards beyond the 5-key shim above.
+    # A number that could not be read is null here, never 0, and its label is listed in
+    # "unread", which the pages show. A collection Qdrant listed without it is absent
+    # from "counts" ("not in this store"); when Qdrant gave no listing at all,
+    # "collections_answered" is false and nothing is known about any of them.
+    unread: list[str] = []
+    counts: dict = {}
     try:
-        for col in await discovery.list_collections(qdrant_request, config.get("categories", {})):
-            if col["count"] >= 0:
-                counts.setdefault(col["name"], col["count"])
+        listing = await qdrant_request("GET", "/collections")
     except Exception:
-        pass
+        listing = None
+    collections_answered = discovery.is_collection_listing(listing)
+    live: dict = {}
+    if collections_answered:
+        try:
+            for col in await discovery.list_collections(qdrant_request, config.get("categories", {}), listing=listing):
+                live[col["name"]] = col["count"] if col["count"] >= 0 else None
+        except Exception:
+            collections_answered = False
+    if not collections_answered:
+        unread.append("the collection list")
+    for key, name in collections.items():
+        if not collections_answered:
+            counts[key] = None
+        elif name in live:
+            counts[key] = live[name]
+    # Every live collection keyed by its own name too, for the cards beyond the shim above.
+    for name, n in live.items():
+        counts.setdefault(name, n)
+    if collections_answered and any(n is None for n in live.values()):
+        unread.append("the counts of " + ", ".join(sorted(k for k, n in live.items() if n is None)))
 
     # Type breakdown
     long_term = collections.get("long_term", "claude_memories")
     type_counts = {}
     for mem_type in config.get("memory_types", []):
-        try:
-            type_counts[mem_type] = await get_collection_count(
-                long_term,
-                filter_={"must": [{"key": "type", "match": {"value": mem_type}}]},
-            )
-        except Exception:
-            type_counts[mem_type] = 0
+        type_counts[mem_type] = await _count_or_none(
+            long_term, filter_={"must": [{"key": "type", "match": {"value": mem_type}}]})
+    if any(n is None for n in type_counts.values()):
+        unread.append("the type breakdown")
 
-    # Top projects
+    # Top projects. Every page of the scroll must be a real answer: a failed page would
+    # otherwise end the scroll early and every number below would be too low.
     project_counts = {}
-    points, offset = await scroll_points(long_term, limit=100)
-    all_points = list(points)
-    while offset is not None:
-        points, offset = await scroll_points(long_term, limit=100, offset=offset)
-        all_points.extend(points)
+    all_points: list = []
+    scroll_answered = True
+    offset = None
+    while True:
+        body = {"limit": 100, "with_payload": True, "with_vector": False}
+        if offset is not None:
+            body["offset"] = offset
+        try:
+            res = await qdrant_request("POST", f"/collections/{long_term}/points/scroll", body)
+        except Exception:
+            res = None
+        result = res.get("result") if isinstance(res, dict) else None
+        if not isinstance(result, dict) or not isinstance(result.get("points"), list):
+            scroll_answered = False
+            break
+        all_points.extend(result["points"])
+        offset = result.get("next_page_offset")
+        if offset is None:
+            break
+    if not scroll_answered:
+        all_points = []
+        unread.append("the memories (projects, timeline, meta-memories, stale, conflicts, most accessed)")
 
     for pt in all_points:
         project = pt.get("payload", {}).get("project", "unknown")
@@ -1010,13 +1048,10 @@ async def api_stats():
     # Sensitivity breakdown
     sensitivity_counts = {}
     for level in ["public", "internal", "sensitive", "restricted"]:
-        try:
-            sensitivity_counts[level] = await get_collection_count(
-                long_term,
-                filter_={"must": [{"key": "sensitivity", "match": {"value": level}}]},
-            )
-        except Exception:
-            sensitivity_counts[level] = 0
+        sensitivity_counts[level] = await _count_or_none(
+            long_term, filter_={"must": [{"key": "sensitivity", "match": {"value": level}}]})
+    if any(n is None for n in sensitivity_counts.values()):
+        unread.append("the sensitivity breakdown")
 
     # Timeline (group by date from created_at)
     timeline = {}
@@ -1071,8 +1106,8 @@ async def api_stats():
     # Pipeline: unprocessed/processed transcript counts.
     # session_transcripts lives in memory Postgres (memory.session_transcripts),
     # not Qdrant. "Processed" = extraction_tier has been assigned.
-    unprocessed = 0
-    processed = 0
+    unprocessed = None
+    processed = None
     try:
         mempg = await ensure_mempg_pool()
         if mempg:
@@ -1084,7 +1119,10 @@ async def api_stats():
                     "SELECT count(*) FROM memory.session_transcripts WHERE extraction_tier IS NOT NULL"
                 )
     except Exception:
-        pass
+        unprocessed = processed = None
+    if unprocessed is None or processed is None:
+        unprocessed = processed = None
+        unread.append("the transcript pipeline")
 
     # Tier counts (live, across the hot/warm/cold pipeline)
     tier_counts = {}
@@ -1093,19 +1131,22 @@ async def api_stats():
         ("long_term", long_term), ("short_term", "short_term_memory"),
         ("working", "working_memory"),
     ]:
-        try:
-            tier_counts[key] = await get_collection_count(col)
-        except Exception:
+        # A tier collection Qdrant listed without it holds nothing: 0 is true there.
+        if collections_answered and col not in live:
             tier_counts[key] = 0
-    hot_count = tier_counts.get("hot", 0)
+        else:
+            tier_counts[key] = await _count_or_none(col)
+    if any(n is None for n in tier_counts.values()):
+        unread.append("the tier counts")
+    hot_count = tier_counts.get("hot")
 
     # RAG corpora (large document stores)
     corpora = {}
     for col in ["obsidian_docs", "file_search"]:
-        try:
-            corpora[col] = await get_collection_count(col)
-        except Exception:
+        if collections_answered and col not in live:
             corpora[col] = 0
+        else:
+            corpora[col] = await _count_or_none(col)
 
     result = {
         "counts": counts,
@@ -1113,9 +1154,9 @@ async def api_stats():
         "top_projects": top_projects,
         "sensitivity": sensitivity_counts,
         "timeline": timeline_sorted,
-        "meta_count": meta_count,
-        "stale_count": stale_count,
-        "conflict_count": conflict_count,
+        "meta_count": meta_count if scroll_answered else None,
+        "stale_count": stale_count if scroll_answered else None,
+        "conflict_count": conflict_count if scroll_answered else None,
         "hot_count": hot_count,
         "tier_counts": tier_counts,
         "corpora": corpora,
@@ -1124,9 +1165,14 @@ async def api_stats():
             "unprocessed": unprocessed,
             "processed": processed,
         },
+        "collections_answered": collections_answered,
+        "unread": unread,
     }
-    _stats_cache["data"] = result
-    _stats_cache["ts"] = time.time()
+    # Only an answer with every number read is cached: one that could not read something
+    # is asked again on the next load.
+    if not unread:
+        _stats_cache["data"] = result
+        _stats_cache["ts"] = time.time()
     return result
 
 
@@ -1224,8 +1270,11 @@ async def api_memories(
     # None when Qdrant did not answer the count (discovery.answered_count): the page says
     # so, and pages on while a page is full, instead of reading 0.
     count_body = {"exact": True, **({"filter": filter_} if filter_ else {})}
-    total = discovery.answered_count(
-        await qdrant_request("POST", f"/collections/{long_term}/points/count", count_body))
+    count_answer = await qdrant_request("POST", f"/collections/{long_term}/points/count", count_body)
+    total = discovery.answered_count(count_answer)
+    # Qdrant's 404 for the collection is an answer: it is not in the store, so it holds 0.
+    if total is None and isinstance(count_answer, dict) and count_answer.get("http_status") == 404:
+        total = 0
 
     start = (page - 1) * page_size
     if sort == "created_at":
@@ -1293,6 +1342,15 @@ async def api_memories(
         })
 
     total_pages = None if total is None else max(1, (total + page_size - 1) // page_size)
+    if total is None and not memories:
+        # No count and an empty page: if Qdrant does not answer its collection list either,
+        # it did not answer, and the page says so rather than show an empty table.
+        try:
+            listing = await qdrant_request("GET", "/collections")
+        except Exception:
+            listing = None
+        if not discovery.is_collection_listing(listing):
+            return JSONResponse({"error": "Qdrant did not answer"}, status_code=503)
 
     return {
         "memories": memories,

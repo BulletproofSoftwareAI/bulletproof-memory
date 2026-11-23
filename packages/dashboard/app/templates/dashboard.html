@@ -7,6 +7,7 @@
     <h2>Dashboard</h2>
     <span class="page-info" id="health-status">Loading...</span>
 </div>
+<p class="page-note" id="stats-unread" hidden></p>
 
 <div class="chart-row">
     <div class="card">
@@ -101,6 +102,7 @@ async function loadDashboard() {
     try {
         var s = await fetch(BASE + '/api/stats');
         data = await s.json();
+        showStatsUnread(data, s.status);
 
         /* Timeline chart */
         if (data.timeline && data.timeline.length > 0) {

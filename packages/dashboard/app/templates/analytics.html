@@ -7,6 +7,7 @@
     <h2>Analytics</h2>
     <span class="page-info" id="health-status">Loading...</span>
 </div>
+<p class="page-note" id="stats-unread" hidden></p>
 
 <!-- PRTM Stats -->
 <div class="card-grid" id="prtm-cards"></div>
@@ -36,6 +37,7 @@ function createText(tag, text, className) {
     return el;
 }
 
+var STATS_ANSWERED = true;
 function makeCard(label, value, color) {
     var card = document.createElement('div');
     card.className = 'card';
@@ -44,7 +46,7 @@ function makeCard(label, value, color) {
 
     var val = document.createElement('div');
     val.style.cssText = 'font-size:28px;font-weight:600;color:' + color;
-    val.textContent = (value || 0).toLocaleString();
+    val.textContent = statText(value, STATS_ANSWERED);
 
     var lbl = document.createElement('div');
     lbl.style.cssText = 'font-size:12px;color:var(--text-muted);margin-top:4px';
@@ -85,23 +87,25 @@ async function loadAnalytics() {
     try {
         var s = await fetch(BASE + '/api/stats');
         var data = await s.json();
+        showStatsUnread(data, s.status);
+        if (!s.ok || data.error) return;
+        STATS_ANSWERED = data.collections_answered !== false;
         var counts = data.counts || {};
 
         /* PRTM cards */
         var prtmCards = document.getElementById('prtm-cards');
         prtmCards.replaceChildren();
-        prtmCards.appendChild(makeCard('Meta-Memories', data.meta_count || 0, '#a855f7'));
-        prtmCards.appendChild(makeCard('Hot Tier', data.hot_count || 0, '#06b6d4'));
-        prtmCards.appendChild(makeCard('Stale (30d+)', data.stale_count || 0, '#f59e0b'));
-        var totalMem = counts.long_term || 0;
-        prtmCards.appendChild(makeCard('Total Memories', totalMem, '#3b82f6'));
+        prtmCards.appendChild(makeCard('Meta-Memories', data.meta_count, '#a855f7'));
+        prtmCards.appendChild(makeCard('Hot Tier', data.hot_count, '#06b6d4'));
+        prtmCards.appendChild(makeCard('Stale (30d+)', data.stale_count, '#f59e0b'));
+        prtmCards.appendChild(makeCard('Total Memories', counts.long_term, '#3b82f6'));
 
         /* Pipeline cards */
         var pipeCards = document.getElementById('pipeline-cards');
         pipeCards.replaceChildren();
         var pipe = data.pipeline || {};
-        pipeCards.appendChild(makeCard('Unprocessed Transcripts', pipe.unprocessed || 0, pipe.unprocessed > 0 ? '#f59e0b' : '#22c55e'));
-        pipeCards.appendChild(makeCard('Processed Transcripts', pipe.processed || 0, '#3b82f6'));
+        pipeCards.appendChild(makeCard('Unprocessed Transcripts', pipe.unprocessed === undefined ? null : pipe.unprocessed, pipe.unprocessed > 0 ? '#f59e0b' : '#22c55e'));
+        pipeCards.appendChild(makeCard('Processed Transcripts', pipe.processed === undefined ? null : pipe.processed, '#3b82f6'));
         pipeCards.appendChild(makeCard('Extraction Interval', '2h', '#06b6d4'));
         pipeCards.appendChild(makeCard('Abstraction', 'Weekly', '#06b6d4'));
 
