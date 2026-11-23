@@ -677,7 +677,9 @@ def test_the_app_reads_rows_only_through_the_guarded_methods():
 
 def test_echoes_credential_itself(monkeypatch):
     import backend_errors as be
-    import secret_files
+    # The copy backend_errors reads: other tests pop secret_files from sys.modules, so a
+    # fresh `import secret_files` here can be a different module object.
+    secret_files = be.secret_files
 
     for s in secret_files.DASHBOARD_FILE_SETTINGS:
         monkeypatch.delenv(s.name, raising=False)
