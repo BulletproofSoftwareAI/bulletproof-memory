@@ -117,15 +117,19 @@ suite's `main` records today:
 - `components.lock` pins this repo at tag `v1.1.23`, commit
   `7b0653bec73bcbd893169f94b7e64ab93913ea9a` (this repo's `main`), for its `workspace`,
   `node-services` and `python-services` images.
-- Its `compose.yaml` runs three of them, each in its own container: `memory` (the governance
+- Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),
   `memory-setup` (a one-shot that runs `bulletproof-memory-init` for Postgres, then Qdrant)
-  and `memory-dashboard`. Ollama is reached only through the stack's `ollama-relay`. Nothing
+  and `memory-dashboard`. memory and memory-dashboard reach Ollama only through the stack's
+  `ollama-relay`. Nothing
   under its `images/workspace/` installs the MCP server yet.
 - The stack's front door routes none of their paths. The stack's home app reads the
   dashboard's numbers with its read-only token for its overview. The dashboard's own pages
-  are not shown inside the stack yet; that page is being built. The dashboard's
-  trusted-header sign-in (v1.1.22, [`CHANGELOG.md`](CHANGELOG.md)) stays off there.
+  are not shown inside the stack yet. The suite's design shows each product's own UI inside
+  its frame (`docs/dashboard.md`, "Full views inside the frame"); for this dashboard that needs
+  a sub-path setting and same-origin framing in a later release of this repo, and is not built
+  yet. The dashboard's trusted-header sign-in (v1.1.22, [`CHANGELOG.md`](CHANGELOG.md)) is off
+  there today.
 - The suite has no scheduler in release one, so none of the 33 n8n workflows in
   [`workflows/`](workflows/) runs there.
 
