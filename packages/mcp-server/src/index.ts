@@ -321,6 +321,8 @@ try {
 // Configuration
 const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
 const QDRANT_API_KEY = configValue("QDRANT_API_KEY") || "";
+// Upper bound on one Qdrant request: a Qdrant that accepts and never answers fails like an unreachable one.
+const QDRANT_TIMEOUT_MS = 30_000;
 
 // REQ-A2AJ-015/017: A2A gateway transport configuration (SEC-6 anti-SSRF).
 // These are the ONLY inputs that decide which host is dialed. Nothing supplied
@@ -351,7 +353,7 @@ export async function getCachedCollectionCount(collection: string): Promise<numb
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (QDRANT_API_KEY) headers["api-key"] = QDRANT_API_KEY;
     const path = `/collections/${encodeURIComponent(collection)}`;
-    const res = await fetch(`${QDRANT_URL}${path}`, { headers, redirect: "error" });
+    const res = await fetch(`${QDRANT_URL}${path}`, { headers, redirect: "error", signal: AbortSignal.timeout(QDRANT_TIMEOUT_MS) });
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       return null;
@@ -418,6 +420,10 @@ export function computeExactTokenBoost(content: string | undefined, rareTokens: 
   return boost;
 }
 const OLLAMA_URL = process.env.OLLAMA_URL || "http://localhost:11434";
+// Upper bound on one Ollama embeddings request; a stalled Ollama fails like an unreachable one.
+const OLLAMA_EMBED_TIMEOUT_MS = 60_000;
+// Upper bound on one Ollama generate request: generous, since a cold model load is slow.
+const OLLAMA_GENERATE_TIMEOUT_MS = 120_000;
 // Embedding model (Ollama tag). Must produce vectors of the collection dimension
 // (768 for the default nomic-embed-text); changing it means re-initialising collections.
 const EMBED_MODEL = process.env.EMBED_MODEL || process.env.OLLAMA_EMBEDDING_MODEL || "nomic-embed-text";
@@ -992,6 +998,7 @@ async function generateEmbedding(text: string): Promise<number[] | null> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: EMBED_MODEL, prompt: text }),
+      signal: AbortSignal.timeout(OLLAMA_EMBED_TIMEOUT_MS),
     });
     if (!response.ok) throw await httpError("Ollama", "embeddings", response);
     // Through the boundary: an embedding is an array of finite numbers, or a failure.
@@ -1050,6 +1057,7 @@ async function qdrantRequest(
     },
     body: body ? JSON.stringify(body) : undefined,
     redirect: "error", // a request carrying the key never follows a redirect
+    signal: AbortSignal.timeout(QDRANT_TIMEOUT_MS),
   });
   if (!response.ok) {
     // The body is discarded unread (src/backend-error.ts): a server that received the key
@@ -1272,6 +1280,7 @@ async function ollamaGenerate(prompt: string): Promise<string | null> {
         // between a store and a gate call. The prompt carries at most 500 chars of content.
         options: { temperature: 0, num_predict: 10, num_ctx: POLARITY_NUM_CTX },
       }),
+      signal: AbortSignal.timeout(OLLAMA_GENERATE_TIMEOUT_MS),
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
@@ -5039,7 +5048,7 @@ server.tool(
               // Substitute context variables
               if (args.context) {
                 for (const [key, value] of Object.entries(args.context)) {
-                  template = template.replace(new RegExp(`\\$${key}`, "g"), value);
+                  template = template.split(`$${key}`).join(String(value));
                 }
               }
               formatted += `- Command: \`${template}\`\n`;
