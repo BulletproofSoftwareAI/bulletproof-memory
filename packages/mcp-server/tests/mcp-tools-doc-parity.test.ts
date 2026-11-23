@@ -72,7 +72,7 @@ function documentedArgs(name: string, body: string): Map<string, boolean> {
 describe("MCP-TOOLS.md matches tools/list", () => {
   it("documents only tools the server registers", () => {
     const names = new Set(tools.map((t) => t.name));
-    expect(tools.length).toBe(74);
+    expect(tools.length).toBe(76);
     const phantom = [...sections().keys()].filter((n) => !names.has(n));
     expect(phantom).toEqual([]);
   });

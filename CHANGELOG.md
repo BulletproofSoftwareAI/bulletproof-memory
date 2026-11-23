@@ -9,6 +9,14 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- **Memory journal.** `memory.journal` is an append-only, hash-chained record of memory changes (`db/init/006_memory_journal.sql`, or `memory-journal-cli migrate`). It stores the sha256 of each memory's canonical record, never its text. Writes made through the server are journaled inline. `memory-journal-cli cycle`, run on a schedule, records changes from writers that bypass the server (n8n workflows, scripts) and anchors the head in a table and in a file outside the database. A trigger refuses UPDATE, DELETE and TRUNCATE.
+- **Model-free verify.** `memory_journal verify` (and `memory-journal-cli verify`) recomputes the chain, checks the anchors and compares every live memory with its latest entry. It exits 0 when clean, 1 when a memory changed without a journal entry (naming the id), and 2 when the journal was edited or truncated (naming the seq).
+- **Supersession.** `memory_store` takes `supersedes` (up to 10 ids). The old memories are retired, not deleted: `status: "superseded"`, `superseded_by` and `superseded_at` are set on every copy, and the new memory carries `supersedes` and a `previously` preview. An unknown id rejects the store. Trust rule: only a `user_confirmed` or `imported` memory can retire an instruction-grade one; from any other memory the link is kept as `supersession_pending`.
+- **Recall.** `memory_recall` no longer returns superseded memories unless `include_superseded: true`.
+- **New tool `memory_supersede`** (`link`, `undo`, `history`, `candidates`). `candidates` lists the keyword-guessed `supersedes` edges whose target is still active, for review.
+
 ### Changed
 
 - **Breaking for npm users on Node.js 20: `@bulletproofsoftware/memory-mcp` now needs Node.js 22

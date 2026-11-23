@@ -2,7 +2,7 @@
 // verification_test / unverified fields added to memory_store by a later ruling that day.
 //
 // Under zod 3 the SDK advertised additionalProperties:false for every tool with a
-// non-empty input shape (73 of 74; session_recalled has no inputs) while the
+// non-empty input shape (75 of 76 since memory_supersede and memory_journal; session_recalled has no inputs) while the
 // runtime silently stripped unknown keys. With zod 4 the server registers each
 // such tool with a strict object, so:
 //   1. an unknown key is REJECTED with an MCP tool error and nothing is written;
@@ -29,7 +29,7 @@ const DOCUMENTED_STORE_KEYS = [
   "can_use_as_evidence", "can_use_as_instruction", "content", "deadline_date",
   "decay_halflife_days", "gov_approval_status", "last_verified_date", "polarity",
   "project", "provenance_status", "requires_user_confirmation", "sector",
-  "sensitivity", "source", "tags", "temporal_class", "type", "unverified",
+  "sensitivity", "source", "supersedes", "tags", "temporal_class", "type", "unverified",
   "verification_test",
 ];
 
@@ -122,9 +122,9 @@ describe("advertised schema", () => {
 
   it("keeps zod-3 parity: every tool with inputs advertises additionalProperties:false, session_recalled does not", async () => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(74);
+    expect(tools).toHaveLength(76);
     const withInputs = tools.filter((t) => Object.keys((t.inputSchema as any).properties ?? {}).length > 0);
-    expect(withInputs).toHaveLength(73);
+    expect(withInputs).toHaveLength(75);
     const notStrict = withInputs.filter((t) => (t.inputSchema as any).additionalProperties !== false).map((t) => t.name);
     expect(notStrict).toEqual([]);
     const sr = tools.find((t) => t.name === "session_recalled")!.inputSchema as Record<string, any>;
@@ -191,6 +191,7 @@ describe("documented keys are still accepted", () => {
       requires_user_confirmation: false,
       polarity: "constraint",
       gov_approval_status: "pending_review",
+      supersedes: [],  // accepted; an empty list supersedes nothing (a real id must exist)
     };
     expect(Object.keys(args).sort()).toEqual(DOCUMENTED_STORE_KEYS);
     const res = (await client.callTool({ name: "memory_store", arguments: args })) as ToolResult;

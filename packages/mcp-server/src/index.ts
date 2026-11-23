@@ -284,6 +284,15 @@ function safeToolError(err: unknown): string {
 }
 import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
+import {
+  JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createStoreReader, defaultAnchorFile,
+  getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
+  type JournalDeps, type StoreReader,
+} from "./memory-journal.js";
+import {
+  SupersessionError, applySupersession, linkExisting, planSupersession,
+  undoSupersession, type SupersessionDeps,
+} from "./supersession.js";
 // *_FILE credentials: values read from files, never copied into process.env.
 import { SecretConfigError, configValue, loadServerFileSettings } from "./secret-env.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
@@ -775,6 +784,8 @@ export const StoreMemorySchema = z.object({
     .describe("Rule polarity: constraint (a prohibition), directive (an instruction) or preference (anything else). Omit it and the server classifies locally (a replica configured CLAUDE_MEMORY_POLARITY_MODE=off stores it unlabelled for later propagation). An explicit value is stored as given and never overridden. It ranks the same as a classified label: a constraint gets the trust-gated 1.5x recall boost either way."),
   gov_approval_status: z.literal("pending_review").optional()
     .describe("Governance review queue tag, set by the memory hook for confidential content. Only 'pending_review' is accepted; memory_store cannot clear or approve it."),
+  supersedes: z.union([z.string(), z.array(z.string()).max(10)]).optional()
+    .describe("Id(s) of memories this one corrects or replaces (max 10). They are retired, not deleted: status becomes superseded and recall stops returning them, and this memory shows them as 'previously'. Use this instead of writing a prose SUPERSEDES note. A memory that is not user_confirmed/imported cannot retire an instruction-grade memory; that link is kept as supersession_pending."),
 });
 
 export type StoreMemoryArgs = z.infer<typeof StoreMemorySchema>;
@@ -797,6 +808,8 @@ export const RecallMemorySchema = z.object({
   // Stage #9 REQ-S0-005: optional explicit verification of top result
   verify_top: z.boolean().optional().default(false)
     .describe("If true, run memory_verify on the top result and annotate the response (paper's explicit-verification escape hatch)"),
+  include_superseded: z.boolean().optional().default(false)
+    .describe("Also return memories that a newer memory has superseded (they carry status: superseded and superseded_by). Off by default."),
 });
 
 const RagSearchSchema = z.object({
@@ -1102,6 +1115,7 @@ async function storePoint(
   await qdrantRequest("PUT", `/collections/${collection}/points?wait=true`, {
     points: [{ id, vector, payload: canonicalizeIdFields(collection, payload) }],
   });
+  if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync([String(id)]);
 }
 
 // Helper to search Qdrant
@@ -1181,6 +1195,119 @@ async function deletePoints(collection: string, ids: Array<string | number>): Pr
   await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
     points: ids,
   });
+  if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync(ids.map(String));
+}
+
+// ── Memory journal (spec 2026-11-23 §3.3) ──────────────────────────────────
+// Inline writes are journaled fire-and-forget, batched over a short window: Qdrant
+// applies un-awaited (wait=false) writes asynchronously, so reading straight back
+// could see the old state. A failure here never touches the write itself; the
+// scheduled sweep records anything the inline path missed, as origin 'sweep'.
+const JOURNAL_FLUSH_MS = 750;
+const journalPending = new Set<string>();
+let journalTimer: NodeJS.Timeout | null = null;
+let journalDepsCache: JournalDeps | null | undefined;
+let storeReaderCache: StoreReader | null = null;
+
+function memoryStoreReader(): StoreReader {
+  if (!storeReaderCache) {
+    storeReaderCache = createStoreReader(qdrantRequest, journalEnabled() ? getJournalPool() : null);
+  }
+  return storeReaderCache;
+}
+
+function memoryJournalDeps(): JournalDeps | null {
+  if (journalDepsCache === undefined) {
+    journalDepsCache = journalEnabled()
+      ? {
+        journal: new PgJournal(getJournalPool(), process.env.MEMORY_JOURNAL_TABLE || "memory.journal"),
+        reader: memoryStoreReader(),
+      }
+      : null;
+  }
+  return journalDepsCache;
+}
+
+function scheduleJournalSync(ids: string[]): void {
+  if (!memoryJournalDeps()) return;
+  for (const id of ids) journalPending.add(String(id));
+  if (journalTimer) return;
+  journalTimer = setTimeout(() => {
+    journalTimer = null;
+    const batch = [...journalPending];
+    journalPending.clear();
+    const deps = memoryJournalDeps();
+    if (!deps || batch.length === 0) return;
+    syncJournal(deps, batch, `mcp:${SESSION_ID}`, "inline").catch((err) => {
+      process.stderr.write(`[memory-journal] inline sync skipped: ${err instanceof Error ? err.message : String(err)}\n`);
+    });
+  }, JOURNAL_FLUSH_MS);
+  journalTimer.unref?.();
+}
+
+// ── Supersession (spec 2026-11-23 §4) ──────────────────────────────────────
+async function updateEverywhere(id: string, fields: Record<string, unknown>): Promise<number> {
+  let n = 0;
+  for (const collection of MEMORY_COLLECTIONS) {
+    let point: unknown = null;
+    try { point = await getPoint(collection, id); } catch { continue; }
+    if (!point) continue;
+    await updatePayload(collection, [id], fields);
+    n += 1;
+  }
+  if (journalEnabled()) {
+    const res = await getJournalPool().query(
+      "UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1",
+      [id, JSON.stringify(fields)],
+    );
+    n += res.rowCount ?? 0;
+  }
+  scheduleJournalSync([id]);
+  return n;
+}
+
+async function deleteKeysEverywhere(id: string, keys: string[]): Promise<number> {
+  let n = 0;
+  for (const collection of MEMORY_COLLECTIONS) {
+    let point: unknown = null;
+    try { point = await getPoint(collection, id); } catch { continue; }
+    if (!point) continue;
+    await qdrantRequest("POST", `/collections/${collection}/points/payload/delete`, { keys, points: [id] });
+    n += 1;
+  }
+  if (journalEnabled()) {
+    const res = await getJournalPool().query(
+      "UPDATE memory.memories_cold SET payload = payload - $2::text[] WHERE qdrant_id = $1",
+      [id, keys],
+    );
+    n += res.rowCount ?? 0;
+  }
+  scheduleJournalSync([id]);
+  return n;
+}
+
+function supersessionDeps(): SupersessionDeps {
+  return {
+    readCurrent: (ids) => memoryStoreReader().readCurrent(ids),
+    updateEverywhere,
+    deleteKeysEverywhere,
+    async writeLink(sourceId, targetId, edgeType) {
+      const embedding = await generateEmbedding(`${sourceId} ${edgeType} ${targetId}`);
+      if (!embedding) throw new Error("no embedding for link");
+      await storePoint(COLLECTIONS.LINKS, generateUUID(), embedding, {
+        source_id: sourceId,
+        target_id: targetId,
+        edge_type: edgeType,
+        relationship: edgeType,
+        confidence: 1.0,
+        strength: 1.0,
+        origin: "explicit",
+        auto_generated: false,
+        created_at: new Date().toISOString(),
+      });
+    },
+    now: () => new Date().toISOString(),
+  };
 }
 
 async function ensureCollection(name: string, size: number = 768): Promise<void> {
@@ -1551,6 +1678,8 @@ async function updatePayload(
     payload,
     points: ids,
   });
+  // Bookkeeping updates (access counts, tier, decay) are not memory changes: skip them.
+  if (JOURNALED_COLLECTIONS.has(collection) && touchesCanonicalField(payload)) scheduleJournalSync(ids);
 }
 
 // Create server
@@ -2251,6 +2380,21 @@ export async function handleMemoryStore(args: StoreMemoryArgs, deps: MemoryStore
     const requires_user_confirmation = usePolicy.requires_user_confirmation;
     const project = args.project || ACTIVE_PROJECT;
 
+    // Spec 2026-11-23 §4.1: validate `supersedes` BEFORE anything is written. An unknown
+    // or malformed target rejects the whole store, so a typo never silently drops a link.
+    let supersession: Awaited<ReturnType<typeof planSupersession>> = null;
+    try {
+      supersession = await planSupersession(supersessionDeps(), args.supersedes, provenance_status, id);
+    } catch (err) {
+      if (err instanceof SupersessionError) {
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: err.message }, null, 2) }],
+          isError: true,
+        };
+      }
+      throw err;
+    }
+
     const pol = await polarityPromise;   // already carries its .catch; it cannot reject
 
     const payload = buildStorePayload(args, {
@@ -2270,7 +2414,21 @@ export async function handleMemoryStore(args: StoreMemoryArgs, deps: MemoryStore
       polarity_source: pol?.polarity_source ?? null,
     });
 
+    if (supersession) Object.assign(payload as Record<string, unknown>, supersession.payloadFields);
+
     await storePoint(COLLECTIONS.LONG_TERM, id, embedding, payload);
+
+    // Spec §4.1 step 3: retire the targets this write may retire (never deletes).
+    let supersessionResult: { retired: string[]; copies_updated: number; link_failures: number } | null = null;
+    if (supersession && supersession.retire.length > 0) {
+      supersessionResult = await applySupersession(supersessionDeps(), id, supersession);
+      await logAudit("supersede", {
+        memory_id: id,
+        superseded_ids: supersessionResult.retired,
+        copies_updated: supersessionResult.copies_updated,
+        project,
+      }, sensitivity, project);
+    }
 
     // REQ-EVO-001: Fire-and-forget causal edge detection
     createCausalEdgesAsync(id, args.content, embedding).catch(() => {});
@@ -2321,6 +2479,13 @@ export async function handleMemoryStore(args: StoreMemoryArgs, deps: MemoryStore
           // OD-34: an unlabelled store echoes neither polarity key.
           ...(pol ? { polarity: pol.polarity, polarity_source: pol.polarity_source } : {}),
           ...(args.gov_approval_status ? { gov_approval_status: "pending_review" as const } : {}),
+          ...(supersessionResult ? { superseded: supersessionResult.retired } : {}),
+          ...(supersession && supersession.pending.length > 0
+            ? {
+              supersession_pending: supersession.pending,
+              supersession_note: "Not retired: these are instruction-grade memories and this one is not user_confirmed. Confirm with memory_supersede link from a user_confirmed memory.",
+            }
+            : {}),
           message: `Memory stored (${sensitivity}, project: ${project})${expires_at ? `, expires ${expires_at}` : ""}`,
         }, null, 2),
       }],
@@ -3646,6 +3811,8 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
         if (!args.sector) return true;
         return inferSector(r.payload || {}) === args.sector;
       })
+      // Spec 2026-11-23 §4.2: a superseded memory is retired; it returns only on request.
+      .filter((r: any) => args.include_superseded === true || r.payload?.status !== "superseded")
       // Deduplicate by content (same memory might exist in multiple tiers)
       .filter((r: any, i: number, arr: any[]) => {
         const content = r.payload?.content;
@@ -7836,6 +8003,134 @@ server.tool(
         content: [{ type: "text" as const, text: `Context budget error: ${msg}` }],
         isError: true,
       };
+    }
+  }
+);
+
+// ============================================
+// Spec 2026-11-23: supersession and the memory journal
+// ============================================
+
+function jsonResult(value: unknown, isError = false) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+server.tool(
+  "memory_supersede",
+  "Retire memories that a newer memory replaces, without deleting them. Operations: link (new_id retires old_ids; the trust rule applies: only a user_confirmed/imported memory can retire an instruction-grade one), undo (restore a retired memory), history (what a memory replaced, what replaced it, and its journal entries), candidates (heuristic 'supersedes' edges whose target is still active, for review; changes nothing).",
+  z.object({
+    operation: z.enum(["link", "undo", "history", "candidates"]),
+    new_id: z.string().optional().describe("The current memory (link)"),
+    old_ids: z.union([z.string(), z.array(z.string()).max(10)]).optional().describe("Memories it replaces (link)"),
+    id: z.string().optional().describe("The memory to restore (undo) or inspect (history)"),
+    limit: z.number().int().min(1).max(200).optional().default(25).describe("Max rows (candidates)"),
+  }).shape,
+  async (args) => {
+    const deps = supersessionDeps();
+    try {
+      switch (args.operation) {
+        case "link": {
+          if (!args.new_id || !args.old_ids) return jsonResult({ success: false, error: "link needs new_id and old_ids" }, true);
+          const r = await linkExisting(deps, args.new_id, args.old_ids);
+          await logAudit("supersede", { memory_id: args.new_id, superseded_ids: r.retired, pending: r.pending, via: "memory_supersede" });
+          return jsonResult({ success: true, new_id: args.new_id, superseded: r.retired, supersession_pending: r.pending, copies_updated: r.copies_updated });
+        }
+        case "undo": {
+          if (!args.id) return jsonResult({ success: false, error: "undo needs id" }, true);
+          const r = await undoSupersession(deps, args.id);
+          await logAudit("supersede_undo", { memory_id: args.id, successor: r.successor });
+          return jsonResult({ success: true, ...r });
+        }
+        case "history": {
+          if (!args.id) return jsonResult({ success: false, error: "history needs id" }, true);
+          const seen = new Set<string>();
+          const back: Array<{ id: string; preview: string; superseded_at?: string }> = [];
+          const forward: Array<{ id: string; preview: string }> = [];
+          const self = (await deps.readCurrent([args.id])).get(args.id);
+          if (!self) return jsonResult({ success: false, error: `no memory with id ${args.id}` }, true);
+          let frontier: string[] = Array.isArray(self.supersedes) ? self.supersedes.map(String) : [];
+          while (frontier.length && back.length < 50) {
+            const cur = await deps.readCurrent(frontier);
+            const next: string[] = [];
+            for (const fid of frontier) {
+              if (seen.has(fid)) continue;
+              seen.add(fid);
+              const p = cur.get(fid);
+              back.push({ id: fid, preview: String(p?.content ?? "(not found)").slice(0, 200), superseded_at: p?.superseded_at as string | undefined });
+              if (p && Array.isArray(p.supersedes)) next.push(...p.supersedes.map(String));
+            }
+            frontier = next;
+          }
+          let succ = typeof self.superseded_by === "string" ? self.superseded_by : null;
+          while (succ && !seen.has(succ) && forward.length < 50) {
+            seen.add(succ);
+            const p = (await deps.readCurrent([succ])).get(succ);
+            forward.push({ id: succ, preview: String(p?.content ?? "(not found)").slice(0, 200) });
+            succ = p && typeof p.superseded_by === "string" ? p.superseded_by : null;
+          }
+          const jd = memoryJournalDeps();
+          const journal = jd ? await jd.journal.entriesFor(args.id) : null;
+          return jsonResult({
+            success: true, id: args.id, status: self.status ?? "active",
+            replaced: back, replaced_by: forward,
+            ...(Array.isArray(self.supersession_pending) ? { supersession_pending: self.supersession_pending } : {}),
+            journal: journal ?? "journal not configured on this host",
+          });
+        }
+        case "candidates": {
+          const links = await scrollPoints(COLLECTIONS.LINKS, {
+            must: [{ key: "edge_type", match: { value: "supersedes" } }],
+            must_not: [{ key: "origin", match: { value: "explicit" } }],
+          }, 1000) as Array<{ payload?: Record<string, unknown> }>;
+          const pairs = links
+            .map((l) => ({ source: String(l.payload?.source_id ?? ""), target: String(l.payload?.target_id ?? "") }))
+            .filter((p) => p.source && p.target);
+          const ids = [...new Set(pairs.flatMap((p) => [p.source, p.target]))];
+          const cur = ids.length ? await deps.readCurrent(ids) : new Map();
+          const out = pairs
+            .filter((p) => cur.get(p.target) && cur.get(p.source) && cur.get(p.target)!.status !== "superseded")
+            .slice(0, args.limit)
+            .map((p) => ({
+              new_id: p.source,
+              new_preview: String(cur.get(p.source)!.content ?? "").slice(0, 160),
+              old_id: p.target,
+              old_preview: String(cur.get(p.target)!.content ?? "").slice(0, 160),
+            }));
+          return jsonResult({ success: true, heuristic_edges: pairs.length, active_candidates_listed: out.length, candidates: out, note: "Keyword-guessed links. Review each; confirm with operation link." });
+        }
+      }
+    } catch (err) {
+      if (err instanceof SupersessionError) return jsonResult({ success: false, error: err.message }, true);
+      return jsonResult({ success: false, error: err instanceof Error ? err.message : String(err) }, true);
+    }
+  }
+);
+
+server.tool(
+  "memory_journal",
+  "The append-only, hash-chained journal of memory changes. Operations: verify (model-free check: chain intact, anchors match, every live memory matches its latest journal entry; exit_code 0 clean, 1 unjournaled drift, 2 tampered), status (entry counts and head), history (journal entries for one memory id).",
+  z.object({
+    operation: z.enum(["verify", "status", "history"]),
+    id: z.string().optional().describe("Memory id (history)"),
+  }).shape,
+  async (args) => {
+    const deps = memoryJournalDeps();
+    if (!deps) return jsonResult({ success: false, error: "JournalNotConfigured: Postgres is not configured for this server, or MEMORY_JOURNAL=off" }, true);
+    try {
+      if (args.operation === "verify") {
+        const report = await verifyJournal(deps, { anchorFile: defaultAnchorFile() });
+        return jsonResult({ success: true, ...report });
+      }
+      if (args.operation === "status") {
+        return jsonResult({ success: true, table: deps.journal.table, ...(await deps.journal.stats()), head: await deps.journal.head() });
+      }
+      if (!args.id) return jsonResult({ success: false, error: "history needs id" }, true);
+      return jsonResult({ success: true, id: args.id, entries: await deps.journal.entriesFor(args.id) });
+    } catch (err) {
+      return jsonResult({ success: false, error: err instanceof Error ? err.message : String(err) }, true);
     }
   }
 );

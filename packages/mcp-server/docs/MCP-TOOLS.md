@@ -29,6 +29,7 @@ memory_store(args: {
   can_use_as_instruction?: boolean;  // Enforced: true only if provenance is user_confirmed|imported (caller-supplied, see below)
   can_use_as_evidence?: boolean;     // Default: true
   requires_user_confirmation?: boolean;  // Safety floor: true for inferred|generated
+  supersedes?: string | string[];  // Ids this memory corrects (max 10): retired, not deleted (1.2.0)
 }) => {
   success: boolean;
   id: string;
@@ -141,6 +142,7 @@ memory_recall(args: {
   created_after?: string;
   last_accessed_after?: string;
   verify_top?: boolean;  // touch last_verified_date on returned memories
+  include_superseded?: boolean;  // also return superseded memories (default false) (1.2.0)
 }) => {
   success: boolean;
   trace_id: string;  // Feature 2 (v1.1): durable trace ID for this recall
@@ -303,6 +305,57 @@ memory_verify(args: {
 **Returns:** an MCP text result (JSON).
 
 ---
+### memory_supersede (NEW in v1.2)
+Retire memories that a newer memory replaces, without deleting them. A retired memory gets `status: "superseded"`, `superseded_by` and `superseded_at` on every copy (each Qdrant tier and the Postgres cold row). `memory_recall` stops returning it unless `include_superseded: true`, and the successor carries `supersedes` and a `previously` preview. `memory_store` does the same through its `supersedes` argument.
+
+**Trust rule:** only a `user_confirmed` or `imported` memory can retire an instruction-grade memory (`can_use_as_instruction: true`). From any other memory the link is kept as `supersession_pending`, and the target stays active.
+
+**Signature:**
+```typescript
+memory_supersede(args: {
+  operation: "link" | "undo" | "history" | "candidates";
+  new_id?: string;              // link: the current memory
+  old_ids?: string | string[];  // link: the memories it replaces (max 10)
+  id?: string;                  // undo: memory to restore; history: memory to inspect
+  limit?: number;               // candidates: max rows (default 25, max 200)
+}) => {
+  success: boolean;
+  superseded?: string[];            // link
+  supersession_pending?: string[];  // link
+  restored?: string;                // undo
+  successor?: string | null;        // undo
+  replaced?: Array<{ id: string; preview: string }>;     // history
+  replaced_by?: Array<{ id: string; preview: string }>;  // history
+  candidates?: Array<{ new_id: string; old_id: string; new_preview: string; old_preview: string }>;
+}
+```
+
+- `link`: the trust rule is decided by `new_id`'s own provenance. A pending target is cleared once a trusted link retires it.
+- `undo`: removes `status`, `superseded_by` and `superseded_at`, sets `restored_at`, and drops the id from the successor's `supersedes` and `previously`.
+- `candidates`: lists the keyword-guessed `supersedes` edges in `memory_links` whose target is still active, for review. Changes nothing.
+
+### memory_journal (NEW in v1.2)
+The append-only, hash-chained journal of memory changes (`memory.journal` in Postgres). Each entry holds the sha256 of a memory's canonical record, never its text. The canonical record is `content`, `type`, `project`, `tags`, `sensitivity`, `provenance_status`, `can_use_as_instruction`, `status`, `superseded_by` and `supersedes`. An erased memory therefore leaves only ids and hashes in the journal.
+
+Writes made through this server are journaled within a second. `memory-journal-cli cycle`, run on a schedule, records changes from writers that bypass the server. It also anchors the head in `memory.journal_anchor` and in a file outside the database (`MEMORY_JOURNAL_ANCHOR_FILE`). A trigger refuses UPDATE, DELETE and TRUNCATE on the journal. The journal is off when Postgres is not configured or `MEMORY_JOURNAL=off`.
+
+**Signature:**
+```typescript
+memory_journal(args: {
+  operation: "verify" | "status" | "history";
+  id?: string;  // history: memory id
+}) => {
+  success: boolean;
+  exit_code?: 0 | 1 | 2;  // verify: 0 clean, 1 memory changed without a journal entry, 2 journal tampered or truncated
+  chain?: { ok: boolean; checked: number; head_seq: number; head_hash: string; broken: { seq: number; memory_id: string | null; reason: string } | null };
+  anchors?: { ok: boolean; checked_table: number; checked_file: number; problems: string[] };
+  drift?: { ok: boolean; live: number; counts: { created: number; changed: number; gone: number }; created: string[]; changed: string[]; gone: string[] };
+  entries?: Array<{ seq: number; ts: string; op: "put" | "gone"; content_hash: string | null; origin: "baseline" | "inline" | "sweep"; actor: string }>;
+}
+```
+
+CLI: `node dist/memory-journal-cli.js migrate | sweep [--dry-run] | verify [--json] | anchor | status | cycle`, using the server's Qdrant and `CLAUDE_MEMORY_PG_*` settings. `verify` and `cycle` exit with the codes above. `cycle` also exits 1 when an existing memory's content or trust fields changed outside the server since the last run.
+
 ### memory_trace_feedback (NEW in v1.1)
 Report which memories from a prior `memory_recall` were actually used, and why others were ignored.
 
