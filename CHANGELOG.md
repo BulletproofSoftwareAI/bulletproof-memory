@@ -25,11 +25,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Requests to Qdrant and Ollama have a time limit.** A Qdrant or Ollama that accepted the
   connection and never answered left the tool waiting with no limit of its own. Each
   request now ends after a bound and takes the failure path an unreachable backend already
-  takes: Qdrant 30 s (the collection count and the stigmergy tools) and 120 s for
-  `qdrantRequest`, which also creates collections and writes with `?wait=true`; Ollama
-  embeddings 60 s; Ollama generate 120 s (the classifier and the DX tooling's
-  transcription request), since a cold model load is slow. The stigmergy Qdrant call still
-  honours a caller's own abort signal where Node has `AbortSignal.any` (20.3+).
+  takes: Qdrant 30 s (the collection count and the stigmergy tools) and 120 s for the
+  requests that create collections and write points (`?wait=true`); Ollama embeddings 60 s;
+  Ollama generate 120 s (the classifier and the DX tooling's transcription request), since
+  a cold model load is slow. On Node before 20.3, which lacks `AbortSignal.any`, a
+  stigmergy Qdrant call given its own abort signal keeps only that signal, without the
+  30 s limit; no caller passes one today.
 - **The dashboard's Postgres pools have a statement time limit.** Both pools (decisions and
   memory, 3 connections each) set `command_timeout=30`. A Postgres that accepts and never
   answers used to hold every slot, after which every page that uses the database waited
