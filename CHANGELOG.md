@@ -7,6 +7,49 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.23 — 2026-11-23 Code Hardener findings
+
+### Security
+- **npm `hono` 4.13.13 → 4.13.16 and `@hono/node-server` 2.1.5 → 2.1.6**, transitive
+  dependencies of the MCP SDK. These are the first versions that close 7 CVEs
+  (CVE-2026-126210, CVE-2026-126343, CVE-2026-126355 to CVE-2026-126359). `package.json`
+  `overrides` sets them as floors (`^4.13.16`, `^2.1.6`), so later patches are not blocked.
+  `package-lock.json` changes only these two entries; docs/SBOM.md and the CycloneDX file
+  were updated in place.
+
+### Fixed
+- **The procedure tool substitutes context variables literally.** A context key with
+  regular-expression syntax (such as `a.b(`) made the tool fail with "Invalid regular
+  expression", and `$&` in a value was expanded to the matched text. Each `$key` in a
+  step's command template is now replaced by the value exactly as given.
+- **Requests to Qdrant and Ollama have a time limit.** A Qdrant or Ollama that accepted the
+  connection and never answered left the tool waiting with no limit of its own. Each
+  request now ends after a bound and takes the failure path an unreachable backend already
+  takes: Qdrant 30 s (the collection count and the stigmergy tools) and 120 s for
+  `qdrantRequest`, which also creates collections and writes with `?wait=true`; Ollama
+  embeddings 60 s; Ollama generate 120 s (the classifier and the DX tooling's
+  transcription request), since a cold model load is slow. The stigmergy Qdrant call still
+  honours a caller's own abort signal where Node has `AbortSignal.any` (20.3+).
+- **The dashboard's Postgres pools have a statement time limit.** Both pools (decisions and
+  memory, 3 connections each) set `command_timeout=30`. A Postgres that accepts and never
+  answers used to hold every slot, after which every page that uses the database waited
+  with no limit; now each statement fails after 30 s and the slot comes free.
+
+### Changed
+- **Dependabot waits 14 days after a release before proposing it** (`cooldown:
+  { default-days: 14 }`) on all five entries in `.github/dependabot.yml` (npm, pip, both
+  Docker images, GitHub Actions).
+
+### Tests
+- `packages/mcp-server/tests/fetch-timeouts.test.ts` (7) and
+  `tests/procedure-template-literal.test.ts` (2): all 9 fail against the previous source
+  and pass now.
+- `packages/dashboard/tests/test_secret_files.py` pins `command_timeout=30` on both pools.
+- `packages/dashboard/tests/test_backend_answer_leak.py`: `test_echoes_credential_itself`
+  failed when it ran after `test_secret_files.py`, because other tests pop `secret_files`
+  from `sys.modules` and the test patched a different copy from the one `backend_errors`
+  reads. It now patches `backend_errors.secret_files` and passes in either order.
+
 ## 1.1.22 — 2026-11-20 the dashboard trusts a front door's identity header
 
 ### Added
