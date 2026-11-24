@@ -220,6 +220,6 @@ def test_analytics_unknown_pipeline_card_is_not_green(tmp_path):
     if shutil.which("node") is None:
         pytest.skip("node is not installed")
     html = open(os.path.join(os.path.dirname(__file__), "..", "app", "templates", "analytics.html")).read()
-    assert "unproc == null ? '#64748b'" in html
+    assert "unproc == null ? 'var(--text-muted)'" in html  # grey, the light theme's muted ink
     texts = _page(tmp_path, "analytics.html", DOWN)
     assert "could not be read" in texts
