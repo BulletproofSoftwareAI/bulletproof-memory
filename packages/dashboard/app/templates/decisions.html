@@ -9,10 +9,10 @@
 </div>
 
 <div style="margin-bottom: 16px; display: flex; gap: 12px;">
-    <select id="project-filter" style="background: var(--bg-card); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px;">
+    <select id="project-filter" style="background: var(--surface); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px;">
         <option value="">All Projects</option>
     </select>
-    <select id="status-filter" style="background: var(--bg-card); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px;">
+    <select id="status-filter" style="background: var(--surface); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px;">
         <option value="">All Statuses</option>
         <option value="active">Active</option>
         <option value="contested">Contested</option>
@@ -94,7 +94,7 @@ async function loadDecisions() {
 
         if (data.error) {
             statusEl.textContent = 'Could not load decisions';
-            statusEl.style.color = '#f87171';
+            statusEl.style.color = 'var(--danger)';
             tbody.replaceChildren();
             emptyEl.style.display = 'block';
             emptyEl.textContent = data.error;
@@ -138,8 +138,8 @@ async function loadDecisions() {
             var statusSpan = document.createElement('span');
             statusSpan.className = 'tag';
             statusSpan.textContent = d.status || '';
-            if (d.status === 'active') statusSpan.style.background = '#064e3b';
-            else if (d.status === 'superseded') statusSpan.style.background = '#4a4a4a';
+            if (d.status === 'active') { statusSpan.style.background = 'var(--success-wash)'; statusSpan.style.color = 'var(--success)'; }
+            else if (d.status === 'superseded') { statusSpan.style.background = 'var(--surface-hover)'; statusSpan.style.color = 'var(--text-2)'; }
             statusTd.appendChild(statusSpan);
             tr.appendChild(statusTd);
 
@@ -210,7 +210,7 @@ async function loadDecisions() {
 
     } catch (err) {
         statusEl.textContent = 'Could not load decisions';
-        statusEl.style.color = '#f87171';
+        statusEl.style.color = 'var(--danger)';
     }
 }
 
