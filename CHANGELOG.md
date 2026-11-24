@@ -7,6 +7,22 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.26 — 2026-11-24 Light theme to match the BPS.ai dashboard (W24)
+
+### Changed
+- **Dashboard: every page uses the home app's light theme** (`packages/dashboard/app/templates`).
+  The pages are shown inside the BulletproofSoftware.ai frame at `/memory/` and in their own
+  tab, and now look like the home app around them: its paper `#f8fafc`, white surfaces, ink
+  `#0f1b2d`, lines `#dbe3ee` and blue `#3b82f6` (links and text in `#1d4ed8`), its type stack
+  (IBM Plex Sans, then the system font), and `color-scheme: light`. The sidebar, panels,
+  tables, tags, badges, the modal backdrop and the sign-in page are light; no background
+  is dark. There is no dark theme and no switch.
+- **Dashboard: charts are readable on light.** Chart.js tick, axis and legend text is
+  `#44546b` and grid lines `#dbe3ee`, set once in `layout.html`; the doughnut legends no
+  longer force a near-white label colour.
+- No behaviour, route, API or dependency changed. `tests/test_light_theme.py` checks the
+  tokens, that no old dark colour is left in any template, and the chart defaults.
+
 ## 1.1.25 — 2026-11-23 No number the dashboard could not read is shown as 0
 
 ### Fixed

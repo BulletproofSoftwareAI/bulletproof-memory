@@ -61,9 +61,6 @@
 <script>
 var CHART_COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#a855f7', '#ec4899', '#64748b'];
 
-Chart.defaults.color = '#8b8d97';
-Chart.defaults.borderColor = '#2a2e3a';
-
 function createText(tag, text, className) {
     var el = document.createElement(tag);
     el.textContent = text || '';
@@ -79,19 +76,19 @@ async function loadDashboard() {
         var el = document.getElementById('health-status');
         el.replaceChildren();
         var qSpan = createText('span', 'Qdrant: ' + hd.qdrant);
-        qSpan.style.color = hd.qdrant === 'ok' ? '#22c55e' : '#ef4444';
+        qSpan.style.color = hd.qdrant === 'ok' ? 'var(--success)' : 'var(--danger)';
         el.appendChild(qSpan);
         el.appendChild(document.createTextNode(' · '));
         var oSpan = createText('span', 'Ollama: ' + hd.ollama);
-        oSpan.style.color = hd.ollama === 'ok' ? '#22c55e' : '#ef4444';
+        oSpan.style.color = hd.ollama === 'ok' ? 'var(--success)' : 'var(--danger)';
         el.appendChild(oSpan);
         el.appendChild(document.createTextNode(' · '));
         var sSpan = createText('span', 'Decisions DB: ' + hd.decisions_db);
-        sSpan.style.color = hd.decisions_db === 'ok' ? '#22c55e' : '#ef4444';
+        sSpan.style.color = hd.decisions_db === 'ok' ? 'var(--success)' : 'var(--danger)';
         el.appendChild(sSpan);
         el.appendChild(document.createTextNode(' · '));
         var nSpan = createText('span', 'n8n: ' + (hd.n8n || 'unknown'));
-        nSpan.style.color = hd.n8n === 'ok' ? '#22c55e' : '#ef4444';
+        nSpan.style.color = hd.n8n === 'ok' ? 'var(--success)' : 'var(--danger)';
         el.appendChild(nSpan);
     } catch(e) {
         document.getElementById('health-status').textContent = 'Error';
@@ -121,7 +118,7 @@ async function loadDashboard() {
             new Chart(document.getElementById('type-chart'), {
                 type: 'doughnut',
                 data: { labels: Object.keys(data.type_breakdown), datasets: [{ data: Object.values(data.type_breakdown), backgroundColor: CHART_COLORS }] },
-                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right', labels: { color: '#d1d5db' } } } }
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right' } } }
             });
         }
 
@@ -140,7 +137,7 @@ async function loadDashboard() {
             new Chart(document.getElementById('sensitivity-chart'), {
                 type: 'doughnut',
                 data: { labels: Object.keys(data.sensitivity), datasets: [{ data: Object.values(data.sensitivity), backgroundColor: Object.keys(data.sensitivity).map(function(k) { return senColors[k] || '#64748b'; }) }] },
-                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right', labels: { color: '#d1d5db' } } } }
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right' } } }
             });
         }
     } catch(e) {
@@ -158,7 +155,7 @@ async function loadDashboard() {
         var link = document.createElement('a');
         link.href = BASE + '/graph';
         link.textContent = 'View graph';
-        link.style.color = '#3b82f6';
+        link.style.color = 'var(--primary-ink)';
         p.appendChild(link);
         gs.appendChild(p);
 
@@ -210,13 +207,13 @@ async function loadDashboard() {
                 row.style.cssText = 'padding:8px 12px;border-bottom:1px solid var(--border);font-size:12px;display:flex;align-items:center;gap:8px';
 
                 var countBadge = createText('span', m.access_count + 'x', 'tag');
-                countBadge.style.cssText = 'background:' + (m.access_count >= 5 ? '#065f46' : '#1e3a5f') + ';color:' + (m.access_count >= 5 ? '#6ee7b7' : '#93c5fd') + ';min-width:36px;text-align:center';
+                countBadge.style.cssText = 'background:' + (m.access_count >= 5 ? 'var(--success-wash)' : 'var(--primary-wash)') + ';color:' + (m.access_count >= 5 ? 'var(--success)' : 'var(--primary-ink)') + ';min-width:36px;text-align:center';
                 row.appendChild(countBadge);
 
                 row.appendChild(createText('span', m.type, 'tag tag-type'));
                 if (m.is_meta) {
                     var metaTag = createText('span', 'meta', 'tag');
-                    metaTag.style.cssText = 'background:#4c1d95;color:#c4b5fd';
+                    metaTag.style.cssText = 'background:var(--meta-wash);color:var(--meta)';
                     row.appendChild(metaTag);
                 }
                 row.appendChild(createText('span', m.project || 'global', 'tag tag-project'));

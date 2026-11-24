@@ -236,7 +236,7 @@ async function loadMemories(page) {
             var contentText = m.content || '';
             if (m.is_meta_memory) {
                 var metaSpan = createText('span', 'META ', '');
-                metaSpan.style.cssText = 'color:#a855f7;font-weight:600;font-size:10px';
+                metaSpan.style.cssText = 'color:var(--meta);font-weight:600;font-size:10px';
                 tdContent.appendChild(metaSpan);
             }
             if (m.conflict_status && ['conflict', 'contested', 'contradiction'].indexOf(m.conflict_status) !== -1) {
@@ -254,7 +254,7 @@ async function loadMemories(page) {
             tdHits.style.textAlign = 'center';
             if (ac > 0) {
                 var hitSpan = createText('span', ac.toString(), 'tag');
-                hitSpan.style.cssText = 'background:' + (ac >= 5 ? '#065f46' : '#1e3a5f') + ';color:' + (ac >= 5 ? '#6ee7b7' : '#93c5fd');
+                hitSpan.style.cssText = 'background:' + (ac >= 5 ? 'var(--success-wash)' : 'var(--primary-wash)') + ';color:' + (ac >= 5 ? 'var(--success)' : 'var(--primary-ink)');
                 tdHits.appendChild(hitSpan);
             } else {
                 tdHits.style.color = 'var(--text-muted)';
@@ -405,7 +405,7 @@ function showDetail(m) {
     if (!READ_ONLY) {
         var editBtn = document.createElement('button');
         editBtn.className = 'btn';
-        editBtn.style.cssText = 'background:var(--primary);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        editBtn.style.cssText = 'background:var(--primary-ink);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         editBtn.textContent = 'Edit';
         editBtn.addEventListener('click', function() { showEditForm(m); });
         btnRow.appendChild(editBtn);
@@ -511,7 +511,7 @@ function showEditForm(m) {
     btnRow.style.cssText = 'display:flex;gap:8px;margin-top:8px';
 
     var saveBtn = document.createElement('button');
-    saveBtn.style.cssText = 'background:var(--primary);color:#fff;border:none;padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px';
+    saveBtn.style.cssText = 'background:var(--primary-ink);color:#fff;border:none;padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px';
     saveBtn.textContent = 'Save';
     saveBtn.addEventListener('click', async function() {
         saveBtn.disabled = true;
