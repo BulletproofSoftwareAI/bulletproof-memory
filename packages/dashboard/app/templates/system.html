@@ -39,7 +39,8 @@ async function loadHealth() {
             ollama: 'Ollama', n8n: 'n8n'
         };
         order.forEach(function(k) {
-            if (d[k] != null) grid.appendChild(statusCard(labels[k] || k, d[k]));
+            // an optional service this install does not use ("disabled") gets no card
+            if (d[k] != null && d[k] !== 'disabled') grid.appendChild(statusCard(labels[k] || k, d[k]));
         });
         document.getElementById('sub').textContent = 'overall: ' + (d.status || '?');
     } catch (e) {

@@ -7,6 +7,24 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.27 — 2026-11-24 What an install does not have is not shown as a fault
+
+### Changed
+- **`/health`: n8n is optional, like Memgraph.** Without `N8N_HEALTH_URL` it reads
+  `"disabled"` (it read `"unreachable"`, and nothing was dialled either way). The memory
+  stack's own compose file sets the URL, so a standalone install still shows n8n.
+- **Dashboard: a service the install does not use is not shown.** The Dashboard and Analytics
+  health lines show n8n only when it is configured, and the System page gives no card to a
+  service that reads `"disabled"` (n8n, Memgraph). A configured service that is down still
+  shows red.
+- **Analytics: no tile for a collection the store does not have.** Those collections are named
+  once in "Not used by this install: ..." instead of a tile each reading "not in this store".
+  A count that could not be read keeps its tile, and when Qdrant gave no collection list
+  every tile stays (nothing is known).
+- **Dashboard: the sidebar runs the page's full height.** Its white column and right-hand
+  line are painted on the layout too, as the home app's shell does, so a long page in a frame
+  sized to its height, or a full-page capture, no longer shows it ending part-way down.
+
 ## 1.1.26 — 2026-11-24 Light theme to match the BPS.ai dashboard (W24)
 
 ### Changed

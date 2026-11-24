@@ -152,11 +152,15 @@ def test_analytics_shows_could_not_be_read_never_zero(tmp_path):
     assert "Could not be read: the collection list; the memories (projects). Those numbers are not shown as 0." in texts
 
 
-def test_analytics_absent_collection_is_not_in_this_store(tmp_path):
+def test_analytics_absent_collection_is_named_not_counted(tmp_path):
+    # 1.1.27: a collection the store does not have gets no tile; it is named once in
+    # "Not used by this install: ..." (never shown as 0)
     texts = _page(tmp_path, "analytics.html", {"counts": {"long_term": 3}, "meta_count": 0, "hot_count": 2,
                                                "stale_count": 0, "pipeline": {"unprocessed": 0, "processed": 1},
                                                "collections_answered": True, "unread": []})
-    assert "not in this store" in texts and "3" in texts and "2h" in texts
+    assert "3" in texts and "2h" in texts and "not in this store" not in texts
+    assert any(t.startswith("Not used by this install: ") and "Links" in t for t in texts)
+    assert "Links" not in texts
     assert not any(t.startswith("Could not be read") for t in texts)
 
 

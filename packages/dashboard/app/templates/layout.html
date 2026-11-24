@@ -59,7 +59,16 @@
             line-height: 1.5;
         }
 
-        .layout { display: flex; min-height: 100vh; }
+        /* The sidebar column is painted on the layout too (white, with its right-hand line), as
+           the home app's shell does, so it runs the page's full height: the fixed sidebar
+           itself is one viewport tall, which a full-page capture or a frame sized to the
+           page's height shows ending part-way down. */
+        .layout {
+            display: flex; min-height: 100vh;
+            background: linear-gradient(90deg, var(--surface) calc(var(--sidebar-w) - 1px),
+                var(--border) calc(var(--sidebar-w) - 1px), var(--border) var(--sidebar-w),
+                transparent var(--sidebar-w));
+        }
 
         /* Mobile top bar */
         .topbar {
@@ -295,6 +304,7 @@
 
         @media (max-width: 768px) {
             .topbar { display: flex; }
+            .layout { background: none; }
             .sidebar {
                 transform: translateX(-100%);
                 transition: transform 0.25s ease;
