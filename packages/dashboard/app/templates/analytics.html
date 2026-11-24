@@ -22,10 +22,13 @@
 <div class="card-grid" id="core-cards"></div>
 
 <!-- Extended collection stats -->
-<div style="margin-bottom: 24px;">
+<div style="margin-bottom: 24px;" id="extended-section">
     <h3 style="font-size: 14px; color: var(--text-muted); margin-bottom: 12px;">Extended Collections</h3>
     <div class="card-grid" id="extended-cards"></div>
 </div>
+
+<!-- The collections this store does not have: named once, not shown as tiles -->
+<p class="page-note" id="unused-line" hidden></p>
 {% endblock %}
 
 {% block scripts %}
@@ -38,6 +41,19 @@ function createText(tag, text, className) {
 }
 
 var STATS_ANSWERED = true;
+// A collection tile is left out when Qdrant answered and the collection is not in this store
+// (its count is absent, not null): it is named in one line instead. A count that could not
+// be read (null), or any count when Qdrant gave no listing, keeps its tile.
+var UNUSED = [];
+function addCollectionCard(grid, label, value, color) {
+    if (STATS_ANSWERED && value === undefined) { UNUSED.push(label); return; }
+    grid.appendChild(makeCard(label, value, color));
+}
+function showUnused() {
+    var el = document.getElementById('unused-line');
+    el.textContent = UNUSED.length ? 'Not used by this install: ' + UNUSED.join(', ') + '.' : '';
+    el.hidden = !UNUSED.length;
+}
 function makeCard(label, value, color) {
     var card = document.createElement('div');
     card.className = 'card';
@@ -75,10 +91,14 @@ async function loadAnalytics() {
         var sSpan = createText('span', 'Decisions DB: ' + hd.decisions_db);
         sSpan.style.color = hd.decisions_db === 'ok' ? 'var(--success)' : 'var(--danger)';
         el.appendChild(sSpan);
-        el.appendChild(document.createTextNode(' · '));
-        var nSpan = createText('span', 'n8n: ' + (hd.n8n || 'unknown'));
-        nSpan.style.color = hd.n8n === 'ok' ? 'var(--success)' : 'var(--danger)';
-        el.appendChild(nSpan);
+        // n8n is optional: shown only when this install configures it (N8N_HEALTH_URL);
+        // "disabled" means it is not part of this install, which is not a fault.
+        if (hd.n8n && hd.n8n !== 'disabled') {
+            el.appendChild(document.createTextNode(' · '));
+            var nSpan = createText('span', 'n8n: ' + hd.n8n);
+            nSpan.style.color = hd.n8n === 'ok' ? 'var(--success)' : 'var(--danger)';
+            el.appendChild(nSpan);
+        }
     } catch(e) {
         document.getElementById('health-status').textContent = 'Error';
     }
@@ -91,6 +111,7 @@ async function loadAnalytics() {
         if (!s.ok || data.error) return;
         STATS_ANSWERED = data.collections_answered !== false;
         var counts = data.counts || {};
+        UNUSED = [];
 
         /* PRTM cards */
         var prtmCards = document.getElementById('prtm-cards');
@@ -98,7 +119,7 @@ async function loadAnalytics() {
         prtmCards.appendChild(makeCard('Meta-Memories', data.meta_count, 'var(--meta)'));
         prtmCards.appendChild(makeCard('Hot Tier', data.hot_count, 'var(--info)'));
         prtmCards.appendChild(makeCard('Stale (30d+)', data.stale_count, 'var(--warning)'));
-        prtmCards.appendChild(makeCard('Total Memories', counts.long_term, 'var(--primary-ink)'));
+        addCollectionCard(prtmCards, 'Total Memories', counts.long_term, 'var(--primary-ink)');
 
         /* Pipeline cards */
         var pipeCards = document.getElementById('pipeline-cards');
@@ -125,7 +146,7 @@ async function loadAnalytics() {
             { label: 'Audit Log', key: 'audit_log', color: 'var(--text-muted)' },
         ];
         coreData.forEach(function(cd) {
-            coreCards.appendChild(makeCard(cd.label, counts[cd.key], cd.color));
+            addCollectionCard(coreCards, cd.label, counts[cd.key], cd.color);
         });
 
         /* Extended cards */
@@ -144,8 +165,10 @@ async function loadAnalytics() {
             { label: 'Sandboxes', key: 'sandbox_runs', color: 'var(--orange)' },
         ];
         extData.forEach(function(cd) {
-            extCards.appendChild(makeCard(cd.label, counts[cd.key], cd.color));
+            addCollectionCard(extCards, cd.label, counts[cd.key], cd.color);
         });
+        document.getElementById('extended-section').hidden = !extCards.children.length;
+        showUnused();
     } catch(e) {
         console.error('Stats error:', e);
     }

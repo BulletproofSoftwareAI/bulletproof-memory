@@ -86,10 +86,14 @@ async function loadDashboard() {
         var sSpan = createText('span', 'Decisions DB: ' + hd.decisions_db);
         sSpan.style.color = hd.decisions_db === 'ok' ? 'var(--success)' : 'var(--danger)';
         el.appendChild(sSpan);
-        el.appendChild(document.createTextNode(' · '));
-        var nSpan = createText('span', 'n8n: ' + (hd.n8n || 'unknown'));
-        nSpan.style.color = hd.n8n === 'ok' ? 'var(--success)' : 'var(--danger)';
-        el.appendChild(nSpan);
+        // n8n is optional: shown only when this install configures it (N8N_HEALTH_URL);
+        // "disabled" means it is not part of this install, which is not a fault.
+        if (hd.n8n && hd.n8n !== 'disabled') {
+            el.appendChild(document.createTextNode(' · '));
+            var nSpan = createText('span', 'n8n: ' + hd.n8n);
+            nSpan.style.color = hd.n8n === 'ok' ? 'var(--success)' : 'var(--danger)';
+            el.appendChild(nSpan);
+        }
     } catch(e) {
         document.getElementById('health-status').textContent = 'Error';
     }

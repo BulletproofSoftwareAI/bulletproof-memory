@@ -876,7 +876,9 @@ async def health():
         "claude_memory_pg": "ok" if mempg_ok else "unreachable",
         "drm_canary": "ok" if canary_ok else "unreachable",
         "memgraph": ("ok" if memgraph_ok else "unreachable") if MEMGRAPH_PROBE_ENABLED else "disabled",
-        "n8n": "ok" if n8n_ok else "unreachable",
+        # Optional, like Memgraph: "disabled" when N8N_HEALTH_URL is unset (not part of this
+        # install), so an install without n8n is never reported as unreachable.
+        "n8n": ("ok" if n8n_ok else "unreachable") if n8n_health_url else "disabled",
     }
 
 
