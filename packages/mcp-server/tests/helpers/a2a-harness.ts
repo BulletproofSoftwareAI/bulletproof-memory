@@ -141,7 +141,7 @@ export function taskRecord(overrides: Partial<A2ATaskRecord> = {}): A2ATaskRecor
       advisories: [],
     },
     gateway_endpoint: `/api/v1/agents/${TARGET_CARD.gateway_agent_id}/invoke`,
-    gateway_base_url: "http://127.0.0.1:8420",
+    gateway_base_url: "http://127.0.0.1:8100",
     invoke_http_status: 202,
     poll_attempts: 5,
     polled_for_ms: 360_000,
@@ -390,7 +390,7 @@ export function a2aHarness(options: HarnessOptions = {}): A2AHarness {
   };
 
   const gateway: A2AGatewayContext = {
-    baseUrl: "http://127.0.0.1:8420",
+    baseUrl: "http://127.0.0.1:8100",
     credentialClass: "standard",
     apiKeyConfigured: true,
     ...options.gateway,

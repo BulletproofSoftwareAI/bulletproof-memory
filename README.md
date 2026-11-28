@@ -42,8 +42,16 @@ dashboard at **http://localhost:8092**.
 > `http://host.docker.internal:11434`); the MCP server, dashboard and workflows all read it.
 > No cloud API key is needed anywhere in the stack.
 >
-> The `qdrant`, `ollama`, `n8n` and `memgraph` images are pinned in `docker-compose.yml`
+> The `qdrant`, `postgres`, `ollama`, `n8n` and `memgraph` images are pinned in `docker-compose.yml`
 > to a version and its registry digest; change both there to move to a newer release.
+
+**Ports.** Every published port binds `127.0.0.1` (`BIND_ADDR`) and can be moved in `.env`:
+`DASHBOARD_PORT` (8092), `GOVERNANCE_HTTP_PORT` (5681, the MCP server's governance HTTP),
+`QDRANT_PORT` (6333), `MEMPG_PORT` (5432), `OLLAMA_PORT` (11434), `N8N_PORT` (5679) and
+`MEMGRAPH_PORT` (7687). The MCP server's `A2A_GATEWAY_URL` defaults to
+`http://127.0.0.1:8100`, the port [bulletproof-a2a-gateway](https://github.com/BulletproofSoftwareAI/bulletproof-a2a-gateway)
+listens on. The [shared port table](https://github.com/BulletproofSoftwareAI/bulletproof-marketplace/blob/main/PORTS.md)
+lists which suite repository owns which port.
 
 ## Architecture
 
@@ -114,8 +122,8 @@ dashboard are among its services. That suite's release one is in progress and ha
 yet. The suite does not use this repo's `docker-compose.yml` or `install.sh`. What the
 suite's `main` records today:
 
-- `components.lock` pins this repo at tag `v1.1.23`, commit
-  `7b0653bec73bcbd893169f94b7e64ab93913ea9a` (this repo's `main`), for its `workspace`,
+- `components.lock` pins this repo at tag `v1.1.27`, commit
+  `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-28), for its `workspace`,
   `node-services` and `python-services` images.
 - Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),

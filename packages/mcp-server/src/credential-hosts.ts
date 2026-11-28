@@ -37,7 +37,7 @@ interface ServerRule extends CredentialHostRule {
 export const CREDENTIAL_HOST_RULES: Readonly<Record<string, ServerRule>> = Object.freeze({
   QDRANT_API_KEY: { destination: "QDRANT_URL", kind: "url", defaults: [...LOOPBACK_HOSTS, "qdrant"], fallback: "http://localhost:6333" },
   // No gateway service in this compose stack: loopback only until one is listed.
-  A2A_GATEWAY_API_KEY: { destination: "A2A_GATEWAY_URL", kind: "url", defaults: [...LOOPBACK_HOSTS], fallback: "http://127.0.0.1:8420" },
+  A2A_GATEWAY_API_KEY: { destination: "A2A_GATEWAY_URL", kind: "url", defaults: [...LOOPBACK_HOSTS], fallback: "http://127.0.0.1:8100" },
   CLAUDE_MEMORY_PG_PASSWORD: { destination: "CLAUDE_MEMORY_PG_HOST", kind: "host", defaults: [...LOOPBACK_HOSTS, "postgres"], fallback: "127.0.0.1" },
 });
 
