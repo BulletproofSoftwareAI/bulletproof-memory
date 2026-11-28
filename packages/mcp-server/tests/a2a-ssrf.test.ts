@@ -35,7 +35,7 @@ describe("createGatewayRequest anti-SSRF", () => {
   ])("refuses path %j with status 0 and never calls fetch", async (path) => {
     const spy = fetchSpy();
     const request = createGatewayRequest({
-      baseUrl: "http://127.0.0.1:8420",
+      baseUrl: "http://127.0.0.1:8100",
       apiKey: "test-credential",
       fetchImpl: spy.impl,
     });
@@ -52,7 +52,7 @@ describe("createGatewayRequest anti-SSRF", () => {
   it("dials only the configured base URL for an accepted path", async () => {
     const spy = fetchSpy();
     const request = createGatewayRequest({
-      baseUrl: "http://127.0.0.1:8420/",
+      baseUrl: "http://127.0.0.1:8100/",
       apiKey: "test-credential",
       fetchImpl: spy.impl,
     });
@@ -62,16 +62,16 @@ describe("createGatewayRequest anti-SSRF", () => {
     expect(spy.calls.length).toBe(1);
     // Trailing slashes on the base URL are stripped, so no double slash.
     expect(spy.calls[0].url).toBe(
-      "http://127.0.0.1:8420/api/v1/agents/conductor-dev:conductor-architect/invoke"
+      "http://127.0.0.1:8100/api/v1/agents/conductor-dev:conductor-architect/invoke"
     );
   });
 
   it("never throws: a fetch rejection becomes status 0 with the reason", async () => {
     const request = createGatewayRequest({
-      baseUrl: "http://127.0.0.1:8420",
+      baseUrl: "http://127.0.0.1:8100",
       apiKey: "test-credential",
       fetchImpl: (async () => {
-        const err = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8420"), { code: "ECONNREFUSED" });
+        const err = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8100"), { code: "ECONNREFUSED" });
         err.name = "TypeError";
         throw err;
       }) as unknown as typeof fetch,
@@ -86,7 +86,7 @@ describe("createGatewayRequest anti-SSRF", () => {
 
   it("reports an abort as status 0 so the caller can classify it as a timeout", async () => {
     const request = createGatewayRequest({
-      baseUrl: "http://127.0.0.1:8420",
+      baseUrl: "http://127.0.0.1:8100",
       apiKey: "test-credential",
       fetchImpl: (async () => {
         const err = new Error("This operation was aborted");
@@ -102,7 +102,7 @@ describe("createGatewayRequest anti-SSRF", () => {
   it("discards the body of an error answer (it is the gateway's text, not ours)", async () => {
     const spy = fetchSpy(new Response("<html>502</html>", { status: 502 }));
     const request = createGatewayRequest({
-      baseUrl: "http://127.0.0.1:8420",
+      baseUrl: "http://127.0.0.1:8100",
       apiKey: "test-credential",
       fetchImpl: spy.impl,
     });

@@ -221,7 +221,7 @@ before any `*_FILE` is read:
 | Credential | Destination (unset) | Allowed hosts when `<NAME>_ALLOWED_HOSTS` is unset |
 |------------|---------------------|-----------------------------------------------------|
 | `QDRANT_API_KEY` | `QDRANT_URL` (server `http://localhost:6333`; dashboard `config.yaml`, `http://qdrant:6333`) | from `QDRANT_API_KEY_FILE`: `localhost`, `127.0.0.1`, `::1`, `qdrant` |
-| `A2A_GATEWAY_API_KEY` | `A2A_GATEWAY_URL` (`http://127.0.0.1:8420`) | from the file: `localhost`, `127.0.0.1`, `::1` (the stack runs no gateway service) |
+| `A2A_GATEWAY_API_KEY` | `A2A_GATEWAY_URL` (`http://127.0.0.1:8100`) | from the file: `localhost`, `127.0.0.1`, `::1` (the stack runs no gateway service) |
 | `CLAUDE_MEMORY_PG_PASSWORD` | `CLAUDE_MEMORY_PG_HOST` (`127.0.0.1`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
 | `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD` (dashboard) | `MEMPG_HOST` (`postgres`), `DECISIONS_PG_HOST` (`localhost`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
 

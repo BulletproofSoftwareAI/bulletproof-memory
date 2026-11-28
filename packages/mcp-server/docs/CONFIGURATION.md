@@ -77,7 +77,7 @@ On an empty Qdrant the first start creates several dozen collections before the 
 | `RERANK_ENABLED` | `true` | Cross-encoder reranking of recall candidates through a `/rerank` service. Recall fails open (unreranked) when the service is unreachable; set `false` if you do not run one. |
 | `RERANK_URL` | `http://127.0.0.1:11435` | Reranker endpoint. |
 | `RERANK_TIMEOUT_MS`, `RERANK_CANDIDATES` (50), `RERANK_OVERFETCH` (3), `RERANK_WEIGHT` (1) | | Tuning. |
-| `A2A_GATEWAY_URL` | `http://127.0.0.1:8420` | A2A gateway for the `a2a_protocol` delegate/poll tools. |
+| `A2A_GATEWAY_URL` | `http://127.0.0.1:8100` | A2A gateway for the `a2a_protocol` delegate/poll tools. |
 | `A2A_GATEWAY_API_KEY` | *(empty)* | Credential for that gateway. |
 | `A2A_GATEWAY_KEY_CLASS` | `standard` | `standard` or `elevated`. |
 | `PROOF_STATE_DIR` | *(unset)* | Absolute directory (a volume) for the proof engine's state: the database defaults to `<dir>/guardrail-proofs.db`, the keys to `<dir>/keys/ed25519-{private,public}.pem`, and the server generates the private key when it is absent and derives the public key from it. Set, a proof engine that cannot start stops the server (exit 1). See [Running in a hardened container](../../../docs/ADMINISTRATOR.md#proof-engine-state-and-rekor). |

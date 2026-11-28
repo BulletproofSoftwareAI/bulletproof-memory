@@ -91,7 +91,7 @@ describe("loadServerFileSettings checks destinations before reading any secret f
     expect(refusal()).toMatch(/CLAUDE_MEMORY_PG_PASSWORD_FILE.*CLAUDE_MEMORY_PG_HOST.*CLAUDE_MEMORY_PG_PASSWORD_ALLOWED_HOSTS/);
   });
   it("an A2A gateway key file bound for a non-loopback gateway: refused", () => {
-    withEnv({ A2A_GATEWAY_API_KEY_FILE: join(dir, "absent"), A2A_GATEWAY_URL: "http://gateway:8420" });
+    withEnv({ A2A_GATEWAY_API_KEY_FILE: join(dir, "absent"), A2A_GATEWAY_URL: "http://gateway:8100" });
     expect(refusal()).toMatch(/A2A_GATEWAY_API_KEY_FILE.*A2A_GATEWAY_URL/);
   });
   it("the same key file toward a default destination is read (QDRANT_URL unset: http://localhost:6333)", () => {
