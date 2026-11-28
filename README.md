@@ -110,12 +110,13 @@ and when it runs.
 
 [bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) installs
 the whole Bulletproof toolset as one Docker Compose stack, and this repo's server and
-dashboard are among its services. That suite's release one is in progress and has no tag
-yet. The suite does not use this repo's `docker-compose.yml` or `install.sh`. What the
-suite's `main` records today:
+dashboard are among its services. That suite's release one,
+[v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0), was
+published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use this repo's
+`docker-compose.yml` or `install.sh`. What that release records:
 
-- `components.lock` pins this repo at tag `v1.1.23`, commit
-  `7b0653bec73bcbd893169f94b7e64ab93913ea9a` (this repo's `main`), for its `workspace`,
+- `components.lock` pins this repo at tag `v1.1.27`, commit
+  `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main`), for its `workspace`,
   `node-services` and `python-services` images.
 - Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),
@@ -123,13 +124,14 @@ suite's `main` records today:
   and `memory-dashboard`. memory and memory-dashboard reach Ollama only through the stack's
   `ollama-relay`. Nothing
   under its `images/workspace/` installs the MCP server yet.
-- The stack's front door routes none of their paths. The stack's home app reads the
-  dashboard's numbers with its read-only token for its overview. The dashboard's own pages
-  are not shown inside the stack yet. The suite's design shows each product's own UI inside
-  its frame (`docs/dashboard.md`, "Full views inside the frame"); for this dashboard that needs
-  a sub-path setting and same-origin framing in a later release of this repo, and is not built
-  yet. The dashboard's trusted-header sign-in (v1.1.22, [`CHANGELOG.md`](CHANGELOG.md)) is off
-  there today.
+- The stack's front door shows the dashboard's own pages inside the home app's frame, under
+  `/memory/` (the suite's `docs/dashboard.md`, "Full views inside the frame"), read-only:
+  `DASHBOARD_BASE_PATH=/memory` and `DASHBOARD_READ_ONLY=true`, and only `GET`, `HEAD` and a
+  `POST` to `/memory/api/search` pass. The dashboard's trusted-header sign-in (v1.1.22,
+  [`CHANGELOG.md`](CHANGELOG.md)) is on there: the header the front door adds for a session
+  signed in to the stack's home page is its only sign-in. The home app also reads the
+  dashboard's numbers with its read-only token for its overview. The front door routes none
+  of the `memory` server's paths.
 - The suite has no scheduler in release one, so none of the 33 n8n workflows in
   [`workflows/`](workflows/) runs there.
 
