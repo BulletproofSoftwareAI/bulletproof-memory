@@ -330,7 +330,7 @@ const QDRANT_REQUEST_TIMEOUT_MS = 120_000;
 // REQ-A2AJ-015/017: A2A gateway transport configuration (SEC-6 anti-SSRF).
 // These are the ONLY inputs that decide which host is dialed. Nothing supplied
 // by a caller, an envelope, a task payload or an agent card can reach them.
-const A2A_GATEWAY_URL = (process.env.A2A_GATEWAY_URL || "http://127.0.0.1:8420").replace(/\/+$/, "");
+const A2A_GATEWAY_URL = (process.env.A2A_GATEWAY_URL || "http://127.0.0.1:8100").replace(/\/+$/, "");
 const A2A_GATEWAY_CREDENTIAL = configValue("A2A_GATEWAY_API_KEY") || "";
 const A2A_GATEWAY_KEY_CLASS: "standard" | "elevated" =
   process.env.A2A_GATEWAY_KEY_CLASS === "elevated" ? "elevated" : "standard";

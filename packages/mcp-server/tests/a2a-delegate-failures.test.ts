@@ -274,7 +274,7 @@ describe("failure table — invoke (rows 9-18)", () => {
     const { result, h } = await run({
       respond: (call) =>
         call.method === "POST"
-          ? transportFailure("TypeError: connect ECONNREFUSED 127.0.0.1:8420")
+          ? transportFailure("TypeError: connect ECONNREFUSED 127.0.0.1:8100")
           : httpResult(200, { status: "completed" }),
     });
     expectFailure(result, "A2A_GATEWAY_UNREACHABLE");

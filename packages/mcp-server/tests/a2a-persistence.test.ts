@@ -64,7 +64,7 @@ describe("a2a_tasks record", () => {
   });
 
   it("records the terminal side with the outcome, counters and both trust vocabularies", async () => {
-    const h = a2aHarness({ gateway: { credentialClass: "elevated", apiKeyConfigured: true, baseUrl: "http://127.0.0.1:8420" } });
+    const h = a2aHarness({ gateway: { credentialClass: "elevated", apiKeyConfigured: true, baseUrl: "http://127.0.0.1:8100" } });
     const bridge = new A2AProtocolBridge(h.deps, h.poll, h.gateway);
 
     await bridge.delegateTask(TARGET_CARD.id, "code_review", {});
@@ -82,7 +82,7 @@ describe("a2a_tasks record", () => {
       // is what actually governs. Both are recorded so a 403 stays explicable.
       card_trust_level: "verified",
       gateway_credential_class: "elevated",
-      gateway_base_url: "http://127.0.0.1:8420",
+      gateway_base_url: "http://127.0.0.1:8100",
     });
     expect(terminal.completed_at).toBeTruthy();
     expect((terminal.result as Record<string, unknown>).output).toBe("REAL AGENT OUTPUT");
@@ -177,7 +177,7 @@ describe("buildA2ATaskEmbeddingText", () => {
     card_trust_level: "verified",
     governance_check: { passed: true, checks_performed: [], violations: [] },
     gateway_endpoint: null,
-    gateway_base_url: "http://127.0.0.1:8420",
+    gateway_base_url: "http://127.0.0.1:8100",
     invoke_http_status: null,
     poll_attempts: 0,
     polled_for_ms: 0,

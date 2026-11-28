@@ -7,6 +7,18 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+- **`A2A_GATEWAY_URL` defaults to `http://127.0.0.1:8100`** (it was `:8420`), the port
+  bulletproof-a2a-gateway listens on by default, so the two meet without configuration.
+  An explicit `A2A_GATEWAY_URL` is unaffected. The same fallback moves in
+  `credential-hosts.ts`, `packages/mcp-server/.env.example`, the docs and the tests.
+- **`postgres` is pinned by digest** (`pgvector/pgvector:pg16@sha256:484e8380…`, the image
+  `pg16` named on 2026-11-28), like the other images in `docker-compose.yml`.
+- README: a Ports paragraph (every host port and its `.env` variable, a link to the suite's
+  shared port table) and the suite's current `components.lock` pin (`v1.1.27`).
+
 ## 1.1.27 — 2026-11-24 What an install does not have is not shown as a fault
 
 ### Changed

@@ -133,7 +133,7 @@ describe("discoverAgents federation", () => {
   it("degrades to Qdrant-only with an explicit indicator when the gateway is down", async () => {
     const h = a2aHarness({
       agentSearchResult: [{ id: TARGET_CARD.id, payload: TARGET_CARD }],
-      respond: () => transportFailure("TypeError: connect ECONNREFUSED 127.0.0.1:8420"),
+      respond: () => transportFailure("TypeError: connect ECONNREFUSED 127.0.0.1:8100"),
     });
     const bridge = new A2AProtocolBridge(h.deps, h.poll, h.gateway);
 
