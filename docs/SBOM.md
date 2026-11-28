@@ -176,8 +176,10 @@ package's `Dockerfile` and `docker-compose.yml`):
 | `memgraph/memgraph:3.14.0` *(optional)* | Link graph |
 
 OS-level CVEs reported against these base images originate upstream, not from this
-project's code; keep them current with `docker compose pull` (see the
-[Administrator Guide](ADMINISTRATOR.md#upgrades)). For the 1.1.0 images, the OS-package
+project's code. Every image is pinned by digest, so `docker compose pull` does not move it:
+to update one, change its tag and digest (see the
+[Administrator Guide](ADMINISTRATOR.md#upgrades)); the two images this repo builds run
+`apt-get upgrade` at build time. For the 1.1.0 images, the OS-package
 findings with no upstream fix are listed in [SECURITY-ACCEPTED-RISK.md](SECURITY-ACCEPTED-RISK.md);
 the [Scan Report](scan/scan-report.md) covers the 1.0.0 tree.
 

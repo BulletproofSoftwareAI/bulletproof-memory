@@ -35,7 +35,7 @@ dashboard and the maintenance automation that keeps it healthy.
 |------|------------|
 | [`packages/mcp-server/`](../packages/mcp-server/) | The MCP server (TypeScript): `memory_store` / `memory_recall` and 74 tools over Qdrant + Postgres |
 | [`packages/dashboard/`](../packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
-| [`workflows/`](../workflows/) | 33 scheduled n8n workflows (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
+| [`workflows/`](../workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
 | [`init/`](../init/) | Qdrant/Postgres initialization scripts (collections, indexes, governance schema, transcripts) |
 | [`integrations/claude-code/`](../integrations/claude-code/) | Optional Claude Code hooks (prompt-time recall and project-memory loading; no capture hooks ship yet) |
 | `docker-compose.yml`, `install.sh` | The turnkey stack — one clone, one command |

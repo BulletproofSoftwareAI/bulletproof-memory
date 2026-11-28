@@ -70,7 +70,7 @@ Per the plan's §5, and independent of each other:
 |---|---|
 | G-34 CHECK | `ALTER TABLE memory.session_concepts DROP CONSTRAINT IF EXISTS session_concepts_promoted_is_approved_check;` |
 | G-20 index rider | `DROP INDEX IF EXISTS memory.session_concepts_promotable_idx;` then re-create the stage-15 form: `CREATE INDEX session_concepts_promotable_idx ON memory.session_concepts (created_at) WHERE valid_until IS NULL AND promoted_at IS NULL;` — the pre-change `indexdef` is also printed by guard G4 into the run log |
-| App layer (`transcript_lifecycle.py`, `db.py`) | `git revert` the commit, then re-run `scripts/lifecycle/deploy.sh` from the reverted tree. No `dist/` involvement |
+| App layer (`transcript_lifecycle.py`, `db.py`) | `git revert` the commit, then re-run `scripts/lifecycle/deploy.sh` from the reverted tree. No `dist/` involvement. That app layer is not part of this repository |
 
 **Break-glass is not rollback** (C-S18-7). Re-grading one promoted record without
 reverting anything means `DROP CONSTRAINT` → raw `UPDATE` → re-`ADD CONSTRAINT`

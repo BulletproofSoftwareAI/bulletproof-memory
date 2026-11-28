@@ -133,8 +133,8 @@ Postgres.
 
 ## What runs on a schedule
 
-You don't have to trigger maintenance manually. After install, 33 n8n workflows run on
-schedules (encoded in each workflow's filename) inside the n8n container — no host cron,
+You don't have to trigger maintenance manually. After install, 31 of the 33 n8n workflows run on
+schedules (most encoded in the workflow's filename; the other two are webhook-only helpers) inside the n8n container — no host cron,
 so it's identical on macOS, Linux, and Windows. Examples:
 
 - **Daily:** contradiction check, exact-dedup, TTL sweep, hippocampal consolidation,

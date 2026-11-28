@@ -119,4 +119,5 @@ correct repair is to re-apply stage-19, not to soften the app layer.
 If the T1 application code needs to go with it: `git revert` the commit, then
 re-run `scripts/lifecycle/deploy.sh` from the reverted tree. No `dist/`
 involvement — `scripts/lifecycle/` is Python and is deployed to the
-operator's scripts directory, not built.
+operator's scripts directory, not built. That app layer (`scripts/lifecycle/`,
+`transcript_lifecycle.py`, `db.py`) is not part of this repository.

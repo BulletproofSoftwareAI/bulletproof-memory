@@ -8,7 +8,7 @@
 > 1.0.0 scanner totals and must not be read as a claim about today's images.
 
 This repository is scanned with
-[Code Hardener](https://github.com/bulletproofsoftware-ai/bulletproof-codehardener) using
+Code Hardener (a separate Bulletproof product; its repository is not public) using
 its **standard** code-assurance profile (12 scanners: SAST, SCA, secrets, IaC, container,
 supply-chain). The profile is chosen deliberately: it runs the scanners that produce
 meaningful results against a **static repository** and omits the ones that require a
