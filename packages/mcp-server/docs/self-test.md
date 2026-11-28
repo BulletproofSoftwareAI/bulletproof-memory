@@ -35,14 +35,14 @@ The harness reads **all** config from environment variables and does not load a 
 file. Export the variables first, for example `set -a; . ./.env; set +a` from a directory
 holding your `.env`.
 
-## Categories & checks (~22)
+## Categories & checks (26)
 
 | Category | Checks |
 |----------|--------|
 | `qdrant` | Q1 reachable, Q2 correct-key accepted, Q3 wrong-key rejected |
 | `postgres` | P1 connects, P2 schemas (`audit`,`memory`,`operational`), P3 tables (`audit.memory_health`, `memory.memories_cold`, `operational.audit_log`) |
 | `memgraph` | M1 bolt reachable, M2 cypher returns result |
-| `ollama` | O1 reachable, O2 configured model present |
+| `ollama` | O1 reachable, O2 configured model present, O3 polarity model pinned, O4 polarity fallback share (24 h), O5 polarity model keep-alive |
 | `mcp` | MC0 pre-sweep, MC1 embed, MC2 store, MC3 recall-top-hit, MC4 forget |
 | `governance` | G1 health+key, G2 wrong-key 401, G3 tools/call recall, G4 wrong-key 401, G5 unknown-tool 400 |
 | `n8n` | N1 reachable, N2 DRM canary exists+active, N3 n8n `GENERIC_TIMEZONE` matches the expected zone |

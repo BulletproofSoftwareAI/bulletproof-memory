@@ -15,7 +15,7 @@ The stack is seven services (Memgraph optional) orchestrated by `docker-compose.
 | **qdrant** | `qdrant/qdrant` | Vector store — hot / warm / long-term / short-term tiers | 6333 → 6333 |
 | **postgres** | `pgvector/pgvector:pg16` | Cold tier (FTS + trigram), episodes, transcripts, audit; also n8n's backing store. Schema: `packages/mcp-server/db/init` | 5432 |
 | **ollama** | `ollama/ollama` | Local embeddings (`nomic-embed-text`, 768-dim) and local LLM (`MEMORY_LLM_MODEL`) | 11434 |
-| **n8n** | `n8nio/n8n` | Runs the 33 scheduled maintenance workflows | 5679 → 5678 |
+| **n8n** | `n8nio/n8n` | Runs the 33 maintenance workflows (31 scheduled) | 5679 → 5678 |
 | **mcp-server** | built from `packages/mcp-server` | MCP tools (stdio) + governance HTTP | 5681 |
 | **dashboard** | built from `packages/dashboard` | FastAPI web UI | 8092 |
 | **memgraph** *(optional)* | `memgraph/memgraph` | Memory-link graph | 7687 |
@@ -69,8 +69,8 @@ must match) — existing vectors are not automatically re-embedded.
 
 ## The scheduled workflows
 
-33 n8n workflows run maintenance on schedules encoded in their filenames — **inside the
-n8n container**, so there is no host cron/launchd and scheduling is identical across
+31 of the 33 n8n workflows run maintenance on schedules (most encoded in their filenames;
+the other two are webhook-only helpers) — **inside the n8n container**, so there is no host cron/launchd and scheduling is identical across
 macOS, Linux, and Windows. Full catalog and timing: [`operations.md`](operations.md).
 
 Administration:
@@ -134,14 +134,13 @@ plan.
 
 ```bash
 git pull
-docker compose pull            # pull newer base images (qdrant/postgres/ollama/n8n)
 docker compose up -d --build   # rebuild app images + recreate changed services
 bash init/run-init.sh          # idempotent; Qdrant collections and indexes only
 bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres schema
 ```
 
-- `qdrant`, `ollama`, `n8n` and `memgraph` are pinned in `docker-compose.yml` to a version
-  and its registry digest, so `docker compose pull` does not move them. To update one,
+- `qdrant`, `postgres`, `ollama`, `n8n` and `memgraph` are pinned in `docker-compose.yml` to
+  a version and its registry digest, so `docker compose pull` does not move them. To update one,
   change its tag and digest there. An n8n data volume written by a newer n8n than the
   pinned one may not start on the older version.
 
@@ -305,24 +304,24 @@ process holds is refused whole, with the class `credential in answer`
 
 | Site | Backend | Could carry text | Now |
 |---|---|---|---|
-| `index.ts:1040` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
-| `index.ts:344` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
-| `stigmergy-tools.ts:24` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
+| `index.ts:1050` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
+| `index.ts:349` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
+| `stigmergy-tools.ts:12` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
 | `advanced-memory.ts:2456` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
 | `advanced-memory.ts:3648, 3726, 4084, 3122, 3133` | A2A gateway, cred | `detail`; a bad `job_id` (quoted and recorded); job status; job error text | fixed phrases, lengths only, status `other` (changed) |
 | `guardrail-proofs.ts:522` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
-| `index.ts:989` generateEmbedding, `stigmergy-tools.ts:36` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
-| `index.ts:1255` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
-| `index.ts:2606, 3159` rerank | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
+| `index.ts:998` generateEmbedding, `stigmergy-tools.ts:37` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
+| `index.ts:1266` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
+| `index.ts:2626, 3190` rerank | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
 | `constitutional-monitor.ts:514`, `dx-tooling.ts:2039`, `polarity.ts:309, 672` | Ollama, no cred | parse error | caught silently or to a fixed outcome; unchanged |
 | `postgres-cold.ts:48`, `postgres-mirror.ts:73`, `recall-trace.ts:60` | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
 | `store-init.ts:185, 617` | Qdrant and PostgreSQL, cred | bodies, driver messages | status, SQLSTATE or errno only; unchanged |
 | `polarity-backfill-cli.ts:370`, `polarity-tunnel.ts:346` | Qdrant, cred | parse error | `null` on failure, shapes checked by the callers; unchanged |
 | `lib/mgconsole-parser.ts:68, 150` | Memgraph, no cred (docker exec) | stdout of a failed query | fixed phrase (150 changed) |
-| `main.py:307` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
-| `main.py:376` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
-| `main.py:547` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
-| `routes_extended.py:249` | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
+| `main.py:383` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
+| `main.py:468` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
+| `main.py:693` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
+| `routes_extended.py:268` | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
 | `discovery.py:39, 83` | Qdrant, PostgreSQL | shapes | through `_qdrant_answer` and the barrier |
 | `init/init-qdrant.sh`, `init-collections-v3.sh`, `init-session-transcripts.sh`, `init-evo-indexes.sh` | Qdrant, cred | bodies printed (`jq .`, raw, `head -c 200`) | `HTTP <code>`; numbers or names only (changed) |
 | `integrations/claude-code/hooks/*.sh`, `init/backup-qdrant.sh` | Qdrant, cred | parse errors | `2>/dev/null`; output is stored data; unchanged |
@@ -599,13 +598,14 @@ What the front door and the relay in front MUST do:
 
 ## Security hardening
 
-- **Rotate all default secrets** (see the must-change table). The single most important
-  step.
+- **Rotate any published placeholder secret.** There are no default secrets, but an install
+  created by an older release may still hold one (see [Secrets](#secrets);
+  `init/ensure-secrets.sh` names each it finds). The single most important step.
 - **Rotate `QDRANT_API_KEY` periodically.** All services read it from `.env`; update the
   value and `docker compose up -d` to roll it. Empty is *not* the same as unset — Qdrant
   enables auth whenever the key is non-empty.
 - **Ports are loopback-only by default.** Every `ports:` mapping binds `BIND_ADDR`
-  (`127.0.0.1`). Reach the stack from elsewhere via SSH tunnel or a reverse proxy with
+  (`127.0.0.1`), except the governance HTTP port, which always binds `127.0.0.1`. Reach the stack from elsewhere via SSH tunnel or a reverse proxy with
   TLS; set `BIND_ADDR` to another address only on a firewalled host. Memgraph and Ollama
   have no authentication of their own.
 - **Governance HTTP (`:5681`)** requires `GOVERNANCE_API_KEY` for `/tools/call`. Keep this

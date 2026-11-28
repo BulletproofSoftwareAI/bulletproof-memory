@@ -7,7 +7,7 @@ memory recall and project-memory loading at session start.
 ## Hooks
 
 - **`hooks/prompt-memory-recall.sh`** — on each user prompt, embeds the prompt
-  (via Ollama), searches Qdrant (`claude_memories` + `episodes`), and injects the
+  (via Ollama), searches Qdrant (`claude_memories`, `episodes` and `trajectories`), and injects the
   top matches as context.
 - **`hooks/load-project-memory.sh`** — at session start, loads memories scoped to
   the current project.

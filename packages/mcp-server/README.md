@@ -37,8 +37,13 @@ repository root:
 ```bash
 git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
-./install.sh               # or: cp .env.example .env && docker compose up -d
+./install.sh
 ```
+
+To run `docker compose up -d` yourself instead, first write the required secrets into `.env`
+(`cp .env.example .env && bash init/ensure-secrets.sh .env && bash init/ensure-session-secret.sh .env`;
+compose refuses to start while one is empty), then run `bash init/run-init.sh` once the stack
+is healthy to create the Qdrant collections.
 
 > **Bring your own Ollama.** The compose file includes an Ollama service and pulls the
 > `nomic-embed-text` embedding model and a small chat model (`llama3.2:3b`) on first run
@@ -63,8 +68,9 @@ node dist/index.js
 
 ## Install from npm (after the release is published)
 
-The npm package `@bulletproofsoftware/memory-mcp` is published at release time by the
-release workflow. Until a release is on npm, `npm install` and `npx` for it return
+The npm package `@bulletproofsoftware/memory-mcp` is published by the release workflow when
+a GitHub release is published; that step has not succeeded for any release so far, so it is
+not on npm yet. Until it is, `npm install` and `npx` for it return
 `404 Not Found`; use the source install above.
 
 ```bash

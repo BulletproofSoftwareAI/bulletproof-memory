@@ -1,7 +1,7 @@
 # Install Guide — bulletproof-memory
 
 This guide takes you from a clean machine to a running memory system: the MCP server,
-the web dashboard, and the 33 scheduled maintenance workflows, all backed by Qdrant,
+the web dashboard, and the 33 maintenance workflows (31 of them scheduled), all backed by Qdrant,
 Postgres (with pgvector), Ollama, and n8n.
 
 There are two paths:
@@ -59,7 +59,10 @@ cd bulletproof-memory
    indexes (including the `session_transcripts` collection) and the Ed25519 keypair for
    `guardrail_proof` in `packages/mcp-server/keys`. The Postgres schema comes from step 3.
 6. **Workflow import** — waits for n8n's first-boot migration, then runs
-   `workflows/import-workflows.sh` to load the 33 scheduled workflows.
+   `workflows/import-workflows.sh` to load the 33 workflows (31 scheduled, 2 webhook-only).
+7. **Webhooks and canary fixtures** — restarts n8n so the imported webhook workflows
+   register their endpoints, then runs `init/seed-canary-fixtures.sh` to seed the memories
+   the weekly DRM canary probes. If seeding fails, re-run that script once the stack is up.
 
 When it finishes you'll see the service URLs printed:
 
@@ -145,7 +148,7 @@ start while one is empty, and `install.sh` generates each one that is missing.
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `BIND_ADDR` | `127.0.0.1` | Address every published port binds. Leave it on loopback unless the host is firewalled or fronted by a TLS reverse proxy. |
+| `BIND_ADDR` | `127.0.0.1` | Address every published port binds, except the governance HTTP port, which always binds `127.0.0.1`. Leave it on loopback unless the host is firewalled or fronted by a TLS reverse proxy. |
 | `QDRANT_API_KEY` | *(empty; generated)* | Required. Read by init, server, dashboard and n8n. |
 | `MEMPG_PASSWORD` | *(empty; generated)* | Required. Postgres password; stored in the data volume on first start, so keep it with the volume. |
 | `N8N_ENCRYPTION_KEY` | *(empty; generated)* | Required. Encrypts stored n8n credentials; keep it with the n8n data. |

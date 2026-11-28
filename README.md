@@ -19,7 +19,7 @@ One clone, one command, and it runs.
 | [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (npm `@bulletproofsoftware/memory-mcp`) — `memory_store` / `memory_recall` and 70+ tools over Qdrant + Postgres |
 | [`packages/mcp-server/db/`](packages/mcp-server/db/) | Postgres schema (audit / memory / operational), applied on first start |
 | [`packages/dashboard/`](packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
-| [`workflows/`](workflows/) | 33 scheduled n8n workflows (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
+| [`workflows/`](workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
 | [`init/`](init/) | Qdrant/Postgres initialization scripts |
 | [`integrations/claude-code/`](integrations/claude-code/) | Optional Claude Code hooks (prompt-time recall and project-memory loading; no capture hooks ship yet) |
 | `docker-compose.yml`, `install.sh` | The turnkey stack |
@@ -45,7 +45,8 @@ dashboard at **http://localhost:8092**.
 > The `qdrant`, `postgres`, `ollama`, `n8n` and `memgraph` images are pinned in `docker-compose.yml`
 > to a version and its registry digest; change both there to move to a newer release.
 
-**Ports.** Every published port binds `127.0.0.1` (`BIND_ADDR`) and can be moved in `.env`:
+**Ports.** Every published port binds `127.0.0.1` by default and can be moved in `.env`
+(the governance HTTP port always stays on `127.0.0.1`; the others follow `BIND_ADDR`):
 `DASHBOARD_PORT` (8092), `GOVERNANCE_HTTP_PORT` (5681, the MCP server's governance HTTP),
 `QDRANT_PORT` (6333), `MEMPG_PORT` (5432), `OLLAMA_PORT` (11434), `N8N_PORT` (5679) and
 `MEMGRAPH_PORT` (7687). The MCP server's `A2A_GATEWAY_URL` defaults to
@@ -104,9 +105,10 @@ cd packages/mcp-server && npm ci && npm run build
 }
 ```
 
-The npm package `@bulletproofsoftware/memory-mcp` is published at release time. Until a
-release is on npm, `npx -y @bulletproofsoftware/memory-mcp` returns `404 Not Found`; once it
-is published, `"command": "npx", "args": ["-y", "@bulletproofsoftware/memory-mcp"]` works
+The npm package `@bulletproofsoftware/memory-mcp` is not on npm yet: the release workflow
+publishes it when a GitHub release is published, and that step has not succeeded for any
+release so far. Until it does, `npx -y @bulletproofsoftware/memory-mcp` returns
+`404 Not Found`; once it is published, `"command": "npx", "args": ["-y", "@bulletproofsoftware/memory-mcp"]` works
 instead of the source build.
 
 ## Operations
@@ -124,7 +126,8 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
 `docker-compose.yml` or `install.sh`. What that release records:
 
 - `components.lock` pins this repo at tag `v1.1.27`, commit
-  `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-28), for its `workspace`,
+  `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-24; `main` has since
+  moved to `v1.1.28`), for its `workspace`,
   `node-services` and `python-services` images.
 - Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),
