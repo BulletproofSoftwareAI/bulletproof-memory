@@ -109,7 +109,8 @@ services:
         condition: service_healthy
 
   mcp-server:
-    build: ./packages/mcp-server
+    # The published release image, pinned by digest (built from this repo's release tag).
+    image: ghcr.io/bulletproofsoftware-ai/bulletproof-memory-mcp-server:1.1.28@sha256:e51142acf663ceb98c0e8bac0b04f9fc26785fe99e4749c1060fc110ac74e496
     restart: unless-stopped
     environment:
       QDRANT_URL: http://qdrant:6333
@@ -146,7 +147,8 @@ services:
         condition: service_healthy
 
   dashboard:
-    build: ./packages/dashboard
+    # The published release image, pinned by digest (built from this repo's release tag).
+    image: ghcr.io/bulletproofsoftware-ai/bulletproof-memory-dashboard:1.1.28@sha256:dfef8da508d41c26ff28f83fa9ad02a45988f0a73f89a1d4cb00c89cb3759822
     restart: unless-stopped
     environment:
       QDRANT_URL: http://qdrant:6333

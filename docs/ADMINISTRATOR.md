@@ -134,7 +134,8 @@ plan.
 
 ```bash
 git pull
-docker compose up -d --build   # rebuild app images + recreate changed services
+docker compose pull            # fetch the images the pulled docker-compose.yml pins
+docker compose up -d           # recreate changed services
 bash init/run-init.sh          # idempotent; Qdrant collections and indexes only
 bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres schema
 ```

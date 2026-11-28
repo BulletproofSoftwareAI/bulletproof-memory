@@ -26,7 +26,9 @@ VENDORED = {
     "chart-4.4.7.umd.js": "zYPBGXwO4633CABX/5Spf6emCKUJCfoOkhOMYyxMsatqQZPnDblmmOewfjsIVWCM",
     "d3-7.9.0.min.js": "CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i",
 }
-PINNED_IMAGES = ["qdrant/qdrant", "ollama/ollama", "n8nio/n8n", "memgraph/memgraph"]
+PINNED_IMAGES = ["qdrant/qdrant", "ollama/ollama", "n8nio/n8n", "memgraph/memgraph",
+                 "ghcr.io/bulletproofsoftware-ai/bulletproof-memory-mcp-server",
+                 "ghcr.io/bulletproofsoftware-ai/bulletproof-memory-dashboard"]
 
 
 def _images():
@@ -45,7 +47,7 @@ def _script_tags():
 
 def test_compose_runs_no_image_from_latest_or_without_a_tag():
     images = _images()
-    assert len(images) == 5, images  # qdrant, postgres, ollama, n8n, memgraph
+    assert len(images) == 7, images  # qdrant, postgres, ollama, n8n, memgraph, mcp-server, dashboard
     for image in images:
         name_and_tag = image.split("@", 1)[0]
         assert ":" in name_and_tag, image
