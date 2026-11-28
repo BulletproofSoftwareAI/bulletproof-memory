@@ -23,6 +23,9 @@ Python `uvicorn` 0.54.0 and `asyncpg` 0.32.0. This document and the CycloneDX fi
 `metadata.properties` says so, its BOM `version` is 2, and the other 143 npm components
 were re-checked against the lock (version and SHA-512). The dev-only `typescript` 7.0.2 is
 outside this inventory.
+**Release 1.1.28 (2026-11-28) changes no component either**: `package-lock.json`,
+`requirements.txt` and the vendored scripts are as in 1.1.27 (the base images are now pinned
+by digest; the digests are the ones the tags named on 2026-11-28).
 **Release 1.1.27 (2026-11-24) changes no component either**: `package-lock.json`,
 `requirements.txt` and the vendored scripts are as in 1.1.26.
 **Release 1.1.26 (2026-11-24) changes no component either**: `package-lock.json`,
@@ -81,7 +84,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.27`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.28`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
