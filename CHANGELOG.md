@@ -7,7 +7,7 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.1.28 — 2026-11-28 Standalone defaults: the A2A gateway on 8100, every image pinned
 
 ### Changed
 - **`A2A_GATEWAY_URL` defaults to `http://127.0.0.1:8100`** (it was `:8420`), the port
@@ -18,6 +18,10 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `pg16` named on 2026-11-28), like the other images in `docker-compose.yml`.
 - README: a Ports paragraph (every host port and its `.env` variable, a link to the suite's
   shared port table) and the suite's current `components.lock` pin (`v1.1.27`).
+- **The two images this repo builds pin their base by digest**: `packages/mcp-server` on
+  `node:26-slim@sha256:abe7e5a8…`, `packages/dashboard` on `python:3.14-slim@sha256:f57c4c23…`
+  (the images those tags named on 2026-11-28).
+- README: the suite's v1.0.0 is published and pins v1.1.27 (#48).
 
 ## 1.1.27 — 2026-11-24 What an install does not have is not shown as a fault
 

@@ -1,15 +1,14 @@
 # Accepted security risk — container images — bulletproof-memory
 
-Generated 2026-10-29 by `image-risk.py` from `trivy image --severity HIGH,CRITICAL` on the release image.
-Base OS: debian 13.7.
+Generated 2026-11-28 by `image-risk.py` from `trivy image --severity HIGH,CRITICAL` on the release images, one run per image and platform (linux/amd64 and linux/arm64, `--no-cache --pull` builds of 1.1.28); the two platforms report the same findings.
+Base OS: debian 13.8.
 
-These HIGH/CRITICAL findings are in **base operating-system packages for which the distribution has published no fixed version**. They cannot be removed by upgrading. They are accepted until a fix ships; rebuilding the image picks the fix up automatically (the Dockerfile upgrades OS packages at build time).
+These HIGH/CRITICAL findings are in **base operating-system packages for which the distribution has published no fixed version**. They cannot be removed by upgrading. They are accepted until a fix ships; rebuilding the image picks the fix up automatically if the Dockerfile upgrades OS packages at build time (check that it does).
 Any vulnerability that HAS a fix, and any vulnerability in an application (language) dependency, blocks a release instead and is never listed here.
-
 
 ## packages/mcp-server image (`node:26-slim` runtime)
 
-Accepted: **43** (CRITICAL 0, HIGH 43).
+Accepted: **50** (CRITICAL 0, HIGH 50).
 
 | Severity | Package | Installed | CVE |
 |---|---|---|---|
@@ -34,6 +33,11 @@ Accepted: **43** (CRITICAL 0, HIGH 43).
 | HIGH | libsmartcols1 | 2.41.5-0+deb13u1 | CVE-2026-78408 |
 | HIGH | libsmartcols1 | 2.41.5-0+deb13u1 | CVE-2026-78409 |
 | HIGH | libsmartcols1 | 2.41.5-0+deb13u1 | CVE-2026-78410 |
+| HIGH | libsqlite3-0 | 3.46.1-7+deb13u2 | CVE-2026-119373 |
+| HIGH | libsqlite3-0 | 3.46.1-7+deb13u2 | CVE-2026-119374 |
+| HIGH | libsqlite3-0 | 3.46.1-7+deb13u2 | CVE-2026-119379 |
+| HIGH | libssl3t64 | 3.5.9-1~deb13u1 | CVE-2026-107494 |
+| HIGH | libssl3t64 | 3.5.9-1~deb13u1 | CVE-2026-124709 |
 | HIGH | libsystemd0 | 257.13-1~deb13u1 | CVE-2026-16742 |
 | HIGH | libtinfo6 | 6.5+20250216-2 | CVE-2025-69720 |
 | HIGH | libudev1 | 257.13-1~deb13u1 | CVE-2026-16742 |
@@ -51,16 +55,17 @@ Accepted: **43** (CRITICAL 0, HIGH 43).
 | HIGH | mount | 2.41.5-0+deb13u1 | CVE-2026-78410 |
 | HIGH | ncurses-base | 6.5+20250216-2 | CVE-2025-69720 |
 | HIGH | ncurses-bin | 6.5+20250216-2 | CVE-2025-69720 |
+| HIGH | openssl-provider-legacy | 3.5.9-1~deb13u1 | CVE-2026-107494 |
+| HIGH | openssl-provider-legacy | 3.5.9-1~deb13u1 | CVE-2026-124709 |
 | HIGH | perl-base | 5.40.1-6+deb13u1 | CVE-2026-9538 |
 | HIGH | util-linux | 2.41.5-0+deb13u1 | CVE-2026-76642 |
 | HIGH | util-linux | 2.41.5-0+deb13u1 | CVE-2026-78408 |
 | HIGH | util-linux | 2.41.5-0+deb13u1 | CVE-2026-78409 |
 | HIGH | util-linux | 2.41.5-0+deb13u1 | CVE-2026-78410 |
 
-
 ## packages/dashboard image (`python:3.14-slim`)
 
-Accepted: **44** (CRITICAL 0, HIGH 44).
+Accepted: **53** (CRITICAL 0, HIGH 53).
 
 | Severity | Package | Installed | CVE |
 |---|---|---|---|
@@ -86,6 +91,11 @@ Accepted: **44** (CRITICAL 0, HIGH 44).
 | HIGH | libsmartcols1 | 2.41.5-0+deb13u1 | CVE-2026-78408 |
 | HIGH | libsmartcols1 | 2.41.5-0+deb13u1 | CVE-2026-78409 |
 | HIGH | libsmartcols1 | 2.41.5-0+deb13u1 | CVE-2026-78410 |
+| HIGH | libsqlite3-0 | 3.46.1-7+deb13u2 | CVE-2026-119373 |
+| HIGH | libsqlite3-0 | 3.46.1-7+deb13u2 | CVE-2026-119374 |
+| HIGH | libsqlite3-0 | 3.46.1-7+deb13u2 | CVE-2026-119379 |
+| HIGH | libssl3t64 | 3.5.9-1~deb13u1 | CVE-2026-107494 |
+| HIGH | libssl3t64 | 3.5.9-1~deb13u1 | CVE-2026-124709 |
 | HIGH | libsystemd0 | 257.13-1~deb13u1 | CVE-2026-16742 |
 | HIGH | libtinfo6 | 6.5+20250216-2 | CVE-2025-69720 |
 | HIGH | libudev1 | 257.13-1~deb13u1 | CVE-2026-16742 |
@@ -103,6 +113,10 @@ Accepted: **44** (CRITICAL 0, HIGH 44).
 | HIGH | mount | 2.41.5-0+deb13u1 | CVE-2026-78410 |
 | HIGH | ncurses-base | 6.5+20250216-2 | CVE-2025-69720 |
 | HIGH | ncurses-bin | 6.5+20250216-2 | CVE-2025-69720 |
+| HIGH | openssl | 3.5.9-1~deb13u1 | CVE-2026-107494 |
+| HIGH | openssl | 3.5.9-1~deb13u1 | CVE-2026-124709 |
+| HIGH | openssl-provider-legacy | 3.5.9-1~deb13u1 | CVE-2026-107494 |
+| HIGH | openssl-provider-legacy | 3.5.9-1~deb13u1 | CVE-2026-124709 |
 | HIGH | perl-base | 5.40.1-6+deb13u1 | CVE-2026-9538 |
 | HIGH | util-linux | 2.41.5-0+deb13u1 | CVE-2026-76642 |
 | HIGH | util-linux | 2.41.5-0+deb13u1 | CVE-2026-78408 |
