@@ -7,6 +7,15 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Documentation
+
+- README and `docs/HOW-TO-USE.md` say which MCP registration names the Bulletproof suite accepts:
+  `bulletproof-memory` (the documented name) and `claude-memory`. conductor-kernel, conductor-dev
+  and the governance plugin now accept both tool prefixes (`mcp__bulletproof-memory__*`,
+  `mcp__claude-memory__*`); before, they recognised only `claude-memory`.
+
 ## 1.1.28 — 2026-11-28 Standalone defaults: the A2A gateway on 8100, every image pinned
 
 ### Changed
