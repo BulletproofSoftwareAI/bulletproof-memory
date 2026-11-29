@@ -105,6 +105,14 @@ cd packages/mcp-server && npm ci && npm run build
 }
 ```
 
+The key under `mcpServers` is the registration name, and Claude Code names each tool after it
+(`mcp__<name>__memory_recall`). The Bulletproof suite accepts two names: `bulletproof-memory`, as
+above, and `claude-memory`, which older installs use. The conductor-kernel and conductor-dev agents
+list each memory tool under both prefixes, and the governance plugin's memory guards match both, so
+either registration works (in the releases after conductor-kernel 0.2.10, conductor-dev 1.2.10 and
+governance 0.3.15; those releases and earlier recognise `claude-memory` only). Under any other name
+those agents cannot call the tools and those guards do not see them.
+
 The npm package `@bulletproofsoftware/memory-mcp` is not on npm yet: the release workflow
 publishes it when a GitHub release is published, and that step has not succeeded for any
 release so far. Until it does, `npx -y @bulletproofsoftware/memory-mcp` returns

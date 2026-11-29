@@ -44,6 +44,14 @@ Claude Code, or your own). Point it at the built server and your running backend
 }
 ```
 
+The key under `mcpServers` is the registration name, and Claude Code names each tool after it
+(`mcp__<name>__memory_recall`). The Bulletproof suite accepts two names: `bulletproof-memory`, as
+above, and `claude-memory`, which older installs use. The conductor-kernel and conductor-dev agents
+list each memory tool under both prefixes, and the governance plugin's memory guards match both, so
+either registration works (in the releases after conductor-kernel 0.2.10, conductor-dev 1.2.10 and
+governance 0.3.15; those releases and earlier recognise `claude-memory` only). Under any other name
+those agents cannot call the tools and those guards do not see them.
+
 Restart the client; the memory tools appear. (If you ran the turnkey stack, the server is
 also running in Docker — this config runs a second, client-attached stdio instance
 sharing the same Qdrant/Ollama. That's expected and fine.)
