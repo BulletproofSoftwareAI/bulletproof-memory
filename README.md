@@ -43,7 +43,9 @@ dashboard at **http://localhost:8092**.
 > No cloud API key is needed anywhere in the stack.
 >
 > The `qdrant`, `postgres`, `ollama`, `n8n` and `memgraph` images are pinned in `docker-compose.yml`
-> to a version and its registry digest; change both there to move to a newer release.
+> to a version and its registry digest; change both there to move to a newer release. The MCP
+> server and the dashboard run this repo's release images from `ghcr.io/bulletproofsoftware-ai`,
+> pinned the same way.
 
 **Ports.** Every published port binds `127.0.0.1` by default and can be moved in `.env`
 (the governance HTTP port always stays on `127.0.0.1`; the others follow `BIND_ADDR`):
