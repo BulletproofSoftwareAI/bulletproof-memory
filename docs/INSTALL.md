@@ -50,8 +50,9 @@ cd bulletproof-memory
    (`QDRANT_API_KEY`, `MEMPG_PASSWORD`, `N8N_ENCRYPTION_KEY`, `WEBHOOK_API_KEY`,
    `GOVERNANCE_API_KEY`, `SESSION_SECRET`). Compose refuses to start without them. Values
    that are already set are left alone (see [Configuration](#configuration)).
-3. **`docker compose up -d --build`** — builds and starts Qdrant, Postgres, Ollama, n8n,
-   the MCP server, and the dashboard. On a fresh data volume Postgres runs
+3. **`docker compose up -d`** — pulls and starts Qdrant, Postgres, Ollama, n8n,
+   the MCP server, and the dashboard (the last two are this repo's release images, pinned by
+   digest in `docker-compose.yml`). On a fresh data volume Postgres runs
    `packages/mcp-server/db/init/*.sql`, creating the `audit`, `memory` and `operational`
    schemas (cold tier, episodes, transcripts, audit, recall traces).
 4. **Health wait** — polls until Qdrant and Postgres report healthy (up to ~5 minutes).

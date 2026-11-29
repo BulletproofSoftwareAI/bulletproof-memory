@@ -30,7 +30,7 @@ bash init/ensure-session-secret.sh .env
 
 # 3. Bring up the stack
 say "Starting containers (docker compose up -d)"
-$DOCKER compose up -d --build
+$DOCKER compose up -d
 
 # 4. Wait for core backends to be healthy
 say "Waiting for Qdrant + Postgres to be healthy"
