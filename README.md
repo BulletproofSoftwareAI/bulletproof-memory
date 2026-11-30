@@ -91,15 +91,16 @@ inside that container, over stdio, so nothing is built or installed on your mach
 checkout, after `./install.sh`:
 
 ```bash
-claude mcp add --scope user bulletproof-memory -- \
-  docker compose -f "$PWD/docker-compose.yml" exec -T mcp-server node dist/index.js
+claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
 claude mcp list
 ```
 
-`$PWD` is expanded when you run the command, so Claude Code stores the absolute path of this
-checkout's `docker-compose.yml`; `docker compose` reads this checkout's `.env` from the same
-directory. `claude mcp list` should show
-`bulletproof-memory: docker compose -f <checkout>/docker-compose.yml exec -T mcp-server node dist/index.js - ✓ Connected`.
+`$PWD` is expanded when you run the command, so Claude Code stores the absolute path of the
+script. [`mcp-stdio.sh`](integrations/claude-code/mcp-stdio.sh) runs
+`docker compose -f <checkout>/docker-compose.yml exec -T mcp-server node dist/index.js`, which reads
+this checkout's `.env`, and passes the directory Claude Code was started in as `CLAUDE_PROJECT`, so
+memories are scoped to your project (not to the container's `/app`). `claude mcp list` should show
+`bulletproof-memory: <checkout>/integrations/claude-code/mcp-stdio.sh - ✓ Connected`.
 `--scope user` writes the server to your user configuration (`~/.claude.json`), so it is there
 in every project; leave the flag out to add it to the current project only. The copy Claude Code
 starts uses the container's settings (Qdrant, Postgres, Ollama inside the stack) and exits when

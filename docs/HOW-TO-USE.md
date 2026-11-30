@@ -29,13 +29,13 @@ The MCP server exposes **74 tools**, but 90% of use is two of them: `memory_stor
 `./install.sh`:
 
 ```bash
-claude mcp add --scope user bulletproof-memory -- \
-  docker compose -f "$PWD/docker-compose.yml" exec -T mcp-server node dist/index.js
+claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
 claude mcp list
 ```
 
 Claude Code starts a copy of the server inside the running `mcp-server` container over stdio,
-with the container's settings; `claude mcp list` shows `bulletproof-memory: … - ✓ Connected`.
+with the container's settings, scoped to the project directory Claude Code runs in;
+`claude mcp list` shows `bulletproof-memory: … - ✓ Connected`.
 See the [README](../README.md#claude-code-connect-to-the-running-stack-nothing-to-build).
 
 **Any other [MCP](https://modelcontextprotocol.io) client, or a server built from source.**

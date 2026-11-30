@@ -19,12 +19,13 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation
 
-- **Claude Code connects without a build.** README, `docs/HOW-TO-USE.md`, the MCP server README
-  and `install.sh`'s closing message give one command:
-  `claude mcp add --scope user bulletproof-memory -- docker compose -f "$PWD/docker-compose.yml" exec -T mcp-server node dist/index.js`.
-  Claude Code starts a stdio copy of the server inside the stack's running `mcp-server`
-  container (the published image), so no `npm ci` / `npm run build` is needed. The source
-  build stays documented for other clients.
+- **Claude Code connects without a build.** New `integrations/claude-code/mcp-stdio.sh` runs a
+  stdio copy of the server inside the stack's running `mcp-server` container (the published
+  image) and passes the client's directory as `CLAUDE_PROJECT` (inside the container the
+  server's own directory is `/app`, which would scope every memory to "app"). README,
+  `docs/HOW-TO-USE.md`, the MCP server README and `install.sh`'s closing message give one
+  command: `claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"`.
+  No `npm ci` / `npm run build` is needed. The source build stays documented for other clients.
 
 - README and `docs/HOW-TO-USE.md` say which MCP registration names the Bulletproof suite accepts:
   `bulletproof-memory` (the documented name) and `claude-memory`. conductor-kernel, conductor-dev

@@ -78,8 +78,7 @@ cat <<EOF
     1. Set your dashboard password hash in .env (DASHBOARD_PASS_HASH) and
        re-run: docker compose up -d
     2. Connect Claude Code to the MCP server (nothing to build):
-         claude mcp add --scope user bulletproof-memory -- \\
-           docker compose -f "$PWD/docker-compose.yml" exec -T mcp-server node dist/index.js
+         claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
        Other MCP clients: see the README, "Using it with an MCP client".
 
   No cloud API key is needed: embeddings and the LLM-backed workflows run on

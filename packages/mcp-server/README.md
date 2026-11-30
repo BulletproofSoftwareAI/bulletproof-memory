@@ -96,8 +96,7 @@ Postgres run `bash db/apply-schema.sh` (idempotent).
 repository root, after `./install.sh`:
 
 ```bash
-claude mcp add --scope user bulletproof-memory -- \
-  docker compose -f "$PWD/docker-compose.yml" exec -T mcp-server node dist/index.js
+claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
 claude mcp list
 ```
 
