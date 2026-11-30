@@ -2,6 +2,7 @@
 # Print the ~/.claude/settings.json hook snippet with absolute paths resolved.
 set -euo pipefail
 HOOK_DIR="$(cd "$(dirname "$0")/hooks" && pwd)"
+REPO_ENV="$(cd "$(dirname "$0")/../.." && pwd)/.env"
 cat <<JSON
 Add this to the "hooks" section of ~/.claude/settings.json:
 
@@ -14,6 +15,6 @@ Add this to the "hooks" section of ~/.claude/settings.json:
       "command": "bash $HOOK_DIR/load-project-memory.sh" }] }
   ]
 
-Then set (or add to your shell profile):
-  export BPM_ENV_FILE="\$HOME/.bulletproof-memory/.env"
+The hooks read QDRANT_API_KEY from $REPO_ENV (the .env install.sh
+writes). To use another file, set BPM_ENV_FILE to its path.
 JSON

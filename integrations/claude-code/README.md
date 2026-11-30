@@ -12,13 +12,13 @@ memory recall and project-memory loading at session start.
 - **`hooks/load-project-memory.sh`** — at session start, loads memories scoped to
   the current project.
 
-Both read your Qdrant API key from an env file. Point them at it with:
+Both read your Qdrant API key (`QDRANT_API_KEY=...`) from an env file. By default that is
+the `.env` that `install.sh` writes at the root of this checkout, so there is nothing to set.
+To use another file, point them at it:
 
 ```bash
-export BPM_ENV_FILE="$HOME/.bulletproof-memory/.env"   # defaults to this if unset
+export BPM_ENV_FILE=/path/to/your.env   # unset: <checkout>/.env, else ~/.bulletproof-memory/.env
 ```
-
-(That `.env` just needs `QDRANT_API_KEY=...`; the stack's root `.env` works too.)
 
 ## Install
 

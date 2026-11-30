@@ -13,7 +13,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { createServer, type Server } from "node:http";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -163,5 +163,54 @@ describe("prompt-memory-recall.sh project scope", () => {
     expect(context).toContain("OTHER-TRAJECTORY");
     expect(context).toContain("OTHER-MEMORY");
     expect(context).not.toContain("MINE-MEMORY");
+  });
+});
+
+// Which env file the hooks read when BPM_ENV_FILE is unset: the .env install.sh writes at
+// the checkout root (they once defaulted to ~/.bulletproof-memory/.env, which install.sh
+// never writes, so a standalone install recalled nothing until the user exported a path).
+describe("hooks: default env file", () => {
+  /** A copy of the hook at <root>/integrations/claude-code/hooks/, the repo layout. */
+  function layout(script: string) {
+    const root = mkdtempSync(join(tmpdir(), "bpm-hook-root-"));
+    temps.push(root);
+    const dir = join(root, "integrations", "claude-code", "hooks");
+    mkdirSync(dir, { recursive: true });
+    copyFileSync(join(HOOKS, script), join(dir, script));
+    const home = join(root, "home");
+    mkdirSync(home);
+    writeFileSync(join(root, "input.json"), JSON.stringify({ cwd: "/srv/work/p" }));
+    return { root, home, hook: join(dir, script) };
+  }
+  function run(hook: string, root: string, home: string, url: string) {
+    return new Promise<{ code: number; stderr: string }>((resolve) => {
+      execFile("bash", ["-c", 'exec bash "$1" < "$2"', "bash", hook, join(root, "input.json")], {
+        cwd: root,
+        env: { PATH: process.env.PATH, HOME: home, OLLAMA_URL: url, QDRANT_URL: url },
+      }, (err, _stdout, stderr) => resolve({ code: err ? ((err as any).code ?? 1) : 0, stderr }));
+    });
+  }
+
+  it("reads the checkout's .env when BPM_ENV_FILE is unset", async () => {
+    const { url, searches } = await fakeStack("p", "q");
+    const { root, home, hook } = layout("load-project-memory.sh");
+    const key = randomBytes(16).toString("hex");
+    writeFileSync(join(root, ".env"), `QDRANT_API_KEY=${key}\n`);
+    mkdirSync(join(home, ".bulletproof-memory"));
+    writeFileSync(join(home, ".bulletproof-memory", ".env"), "QDRANT_API_KEY=not-this-one\n");
+    const r = await run(hook, root, home, url);
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.key)).toEqual([key]);
+  });
+
+  it("falls back to ~/.bulletproof-memory/.env when the checkout has no .env", async () => {
+    const { url, searches } = await fakeStack("p", "q");
+    const { root, home, hook } = layout("load-project-memory.sh");
+    const key = randomBytes(16).toString("hex");
+    mkdirSync(join(home, ".bulletproof-memory"));
+    writeFileSync(join(home, ".bulletproof-memory", ".env"), `QDRANT_API_KEY=${key}\n`);
+    const r = await run(hook, root, home, url);
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.key)).toEqual([key]);
   });
 });

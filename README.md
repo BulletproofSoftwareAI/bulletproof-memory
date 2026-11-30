@@ -84,8 +84,32 @@ Each package has its own README with standalone setup:
 
 ## Using it with an MCP client
 
-The stack above runs the MCP server for you. To wire it into an MCP client (Claude Desktop,
-Claude Code), build it from this checkout and point `node` at it:
+### Claude Code: connect to the running stack (nothing to build)
+
+The stack above runs the MCP server image. Claude Code starts its own copy of the server
+inside that container, over stdio, so nothing is built or installed on your machine. From the
+checkout, after `./install.sh`:
+
+```bash
+claude mcp add --scope user bulletproof-memory -- \
+  docker compose -f "$PWD/docker-compose.yml" exec -T mcp-server node dist/index.js
+claude mcp list
+```
+
+`$PWD` is expanded when you run the command, so Claude Code stores the absolute path of this
+checkout's `docker-compose.yml`; `docker compose` reads this checkout's `.env` from the same
+directory. `claude mcp list` should show
+`bulletproof-memory: docker compose -f <checkout>/docker-compose.yml exec -T mcp-server node dist/index.js - ✓ Connected`.
+`--scope user` writes the server to your user configuration (`~/.claude.json`), so it is there
+in every project; leave the flag out to add it to the current project only. The copy Claude Code
+starts uses the container's settings (Qdrant, Postgres, Ollama inside the stack) and exits when
+the session ends; the stack's own server keeps the governance HTTP port. The stack must be
+running (`docker compose up -d`) for the server to connect.
+
+### Other MCP clients, or a server built from source
+
+To run the server outside Docker (Claude Desktop, or any client that cannot run `docker`),
+build it from this checkout and point `node` at it:
 
 ```bash
 cd packages/mcp-server && npm ci && npm run build

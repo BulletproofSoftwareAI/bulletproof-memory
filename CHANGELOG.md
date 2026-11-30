@@ -9,7 +9,22 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+- **The Claude Code hooks and `init/backup-qdrant.sh` read the `.env` that `install.sh`
+  writes.** With `BPM_ENV_FILE` unset they read `<checkout>/.env`, then
+  `~/.bulletproof-memory/.env`; before, they read only `~/.bulletproof-memory/.env`, which
+  `install.sh` never writes, so on a standalone install the hooks found no Qdrant key and
+  recalled nothing. `BPM_ENV_FILE` still wins when set.
+
 ### Documentation
+
+- **Claude Code connects without a build.** README, `docs/HOW-TO-USE.md`, the MCP server README
+  and `install.sh`'s closing message give one command:
+  `claude mcp add --scope user bulletproof-memory -- docker compose -f "$PWD/docker-compose.yml" exec -T mcp-server node dist/index.js`.
+  Claude Code starts a stdio copy of the server inside the stack's running `mcp-server`
+  container (the published image), so no `npm ci` / `npm run build` is needed. The source
+  build stays documented for other clients.
 
 - README and `docs/HOW-TO-USE.md` say which MCP registration names the Bulletproof suite accepts:
   `bulletproof-memory` (the documented name) and `claude-memory`. conductor-kernel, conductor-dev

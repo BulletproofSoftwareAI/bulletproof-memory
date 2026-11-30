@@ -11,7 +11,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { createServer, type Server } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, readdirSync, readFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -87,6 +87,23 @@ describe("init/backup-qdrant.sh", () => {
     const dir = tmp("bpm-backup-");
     const r = await backup("http://127.0.0.1:9", dir);
     expect(r.code).not.toBe(0);
+  });
+});
+
+describe("init/backup-qdrant.sh default env file", () => {
+  it("reads QDRANT_API_KEY from the checkout's .env (where install.sh writes it) when nothing else is set", async () => {
+    const { url, seen } = await fakeQdrant(["claude_memories"]);
+    // Same layout as the repo: <root>/init/backup-qdrant.sh, <root>/.env.
+    const root = tmp("bpm-backup-root-");
+    mkdirSync(join(root, "init"));
+    copyFileSync(join(REPO, "init", "backup-qdrant.sh"), join(root, "init", "backup-qdrant.sh"));
+    writeFileSync(join(root, ".env"), "QDRANT_API_KEY=from-checkout-env\n");
+    const r = await run("bash", [join(root, "init", "backup-qdrant.sh")], {
+      env: { PATH: process.env.PATH, HOME: root, QDRANT_URL: url, BACKUP_DIR: join(root, "out") },
+    });
+    expect(r.stdout).toMatch(/Backup complete/);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((s) => s.endsWith("key=from-checkout-env"))).toBe(true);
   });
 });
 
