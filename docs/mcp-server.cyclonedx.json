@@ -3,7 +3,7 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 5,
+  "version": 6,
   "metadata": {
     "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
@@ -46,6 +46,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "1.1.23 (2026-11-23): npm @hono/node-server 2.1.5 -> 2.1.6; npm hono 4.13.13 -> 4.13.16. Entries edited from package-lock.json; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "1.1.29 (2026-11-30): npm neo4j-driver 6.3.0 -> 6.3.2; npm neo4j-driver-bolt-connection 6.3.0 -> 6.3.2; npm neo4j-driver-core 6.3.0 -> 6.3.2; pypi fastapi 0.140.0 -> 0.165.0; pypi python-multipart 0.0.33 -> 0.0.34; pypi pyyaml 6.0.3 -> 6.0.4. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
       }
     ]
   },
@@ -2801,10 +2805,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
+      "bom-ref": "pkg:npm/neo4j-driver-bolt-connection@6.3.2",
       "type": "library",
       "name": "neo4j-driver-bolt-connection",
-      "version": "6.3.0",
+      "version": "6.3.2",
       "licenses": [
         {
           "license": {
@@ -2812,11 +2816,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
+      "purl": "pkg:npm/neo4j-driver-bolt-connection@6.3.2",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "neo4j-driver-bolt-connection@6.3.0"
+          "value": "neo4j-driver-bolt-connection@6.3.2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2830,15 +2834,15 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "505284ed397ff44570efdaad6e726c53e0436cadce5d2767400f8f951cd3a2133ea4575061c13bfa93fbeec5d4afb5152a85d63f9b59fa3af74c09e4085b0488"
+          "content": "619de43123a2d76c56be8b80b8216b0dd1dbb4de97752760d96404521b6eda40373182c309b748209037694515c378472f4275f89287b6fb0f4f85435d60d729"
         }
       ]
     },
     {
-      "bom-ref": "pkg:npm/neo4j-driver-core@6.3.0",
+      "bom-ref": "pkg:npm/neo4j-driver-core@6.3.2",
       "type": "library",
       "name": "neo4j-driver-core",
-      "version": "6.3.0",
+      "version": "6.3.2",
       "licenses": [
         {
           "license": {
@@ -2846,11 +2850,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/neo4j-driver-core@6.3.0",
+      "purl": "pkg:npm/neo4j-driver-core@6.3.2",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "neo4j-driver-core@6.3.0"
+          "value": "neo4j-driver-core@6.3.2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2864,15 +2868,15 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "1d2dc9d5dab36e9a5e552842bdbe3c35813d37ea9c015bc6c54d792c5eee2e50b4f42767d66535d141d8d00532509eda7981a940c47d7782b7b74c663e50b27c"
+          "content": "654858d61a27f356ddb05798b0faa59e028e08464f6e6694789003cb26012c7305605f6fa7147137515d8a0da92d9093c922aae8bf67c7175c03093ad24c2bab"
         }
       ]
     },
     {
-      "bom-ref": "pkg:npm/neo4j-driver@6.3.0",
+      "bom-ref": "pkg:npm/neo4j-driver@6.3.2",
       "type": "library",
       "name": "neo4j-driver",
-      "version": "6.3.0",
+      "version": "6.3.2",
       "licenses": [
         {
           "license": {
@@ -2880,11 +2884,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/neo4j-driver@6.3.0",
+      "purl": "pkg:npm/neo4j-driver@6.3.2",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "neo4j-driver@6.3.0"
+          "value": "neo4j-driver@6.3.2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2898,7 +2902,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "932ec4b27f6c770cf02978108ae277bde2b93493695a16432ba4288b427329c84981ec40e5fca5d56302d08bc414d20447f06b650fd47ef475245cf59b5d1945"
+          "content": "adce11e8aa531be6b8df8b6813d88561086c06ab36a6fa78165197480e9e5b78c665035ee60d7616113f6637ad7cc5275c8f5bc6358f6b0d0939488cf6cbe5dd"
         }
       ]
     },
@@ -5107,11 +5111,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/fastapi@0.140.0",
+      "bom-ref": "pkg:pypi/fastapi@0.165.0",
       "type": "library",
       "name": "fastapi",
-      "version": "0.140.0",
-      "purl": "pkg:pypi/fastapi@0.140.0",
+      "version": "0.165.0",
+      "purl": "pkg:pypi/fastapi@0.165.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -5119,17 +5123,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:fastapi-0.140.0-py3-none-any.whl"
+          "value": "pypi:fastapi-0.165.0-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:fastapi-0.140.0 info"
+          "value": "pypi:fastapi-0.165.0 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "e951c0a0d9540bf5d9a2a9e078fd415da2ab7e312d435139e7d9e2e7fe9f0b23"
+          "content": "896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b"
         }
       ],
       "licenses": [
@@ -5231,10 +5235,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/python-multipart@0.0.33",
+      "bom-ref": "pkg:pypi/python-multipart@0.0.34",
       "type": "library",
       "name": "python-multipart",
-      "version": "0.0.33",
+      "version": "0.0.34",
       "licenses": [
         {
           "license": {
@@ -5242,7 +5246,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/python-multipart@0.0.33",
+      "purl": "pkg:pypi/python-multipart@0.0.34",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -5250,21 +5254,21 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:python_multipart-0.0.33-py3-none-any.whl"
+          "value": "pypi:python_multipart-0.0.34-py3-none-any.whl"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8f16c07b36add9da6b2ee87d3efcaf0a45a6de9c3d0a5dd94e9ccf7675a7bc45"
+          "content": "ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91"
         }
       ]
     },
     {
-      "bom-ref": "pkg:pypi/pyyaml@6.0.3",
+      "bom-ref": "pkg:pypi/pyyaml@6.0.4",
       "type": "library",
       "name": "pyyaml",
-      "version": "6.0.3",
+      "version": "6.0.4",
       "licenses": [
         {
           "license": {
@@ -5272,7 +5276,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/pyyaml@6.0.3",
+      "purl": "pkg:pypi/pyyaml@6.0.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -5280,13 +5284,13 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:pyyaml-6.0.3.tar.gz"
+          "value": "pypi:pyyaml-6.0.4.tar.gz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f"
+          "content": "e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a"
         }
       ]
     },
@@ -5337,12 +5341,12 @@
       "ref": "3043bfb7-c411-432f-8cf8-5e09cac59ceb",
       "dependsOn": [
         "pkg:pypi/asyncpg@0.32.0",
-        "pkg:pypi/fastapi@0.140.0",
+        "pkg:pypi/fastapi@0.165.0",
         "pkg:pypi/httpx@0.28.1",
         "pkg:pypi/itsdangerous@2.2.0",
         "pkg:pypi/jinja2@3.1.6",
-        "pkg:pypi/python-multipart@0.0.33",
-        "pkg:pypi/pyyaml@6.0.3",
+        "pkg:pypi/python-multipart@0.0.34",
+        "pkg:pypi/pyyaml@6.0.4",
         "pkg:pypi/uvicorn@0.54.0"
       ]
     },
@@ -5351,7 +5355,7 @@
       "dependsOn": [
         "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
         "pkg:npm/better-sqlite3@12.11.1",
-        "pkg:npm/neo4j-driver@6.3.0",
+        "pkg:npm/neo4j-driver@6.3.2",
         "pkg:npm/pg@8.23.1",
         "pkg:npm/zod@4.6.7"
       ]
@@ -5824,22 +5828,22 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
+      "ref": "pkg:npm/neo4j-driver-bolt-connection@6.3.2",
       "dependsOn": [
         "pkg:npm/buffer@6.0.3",
-        "pkg:npm/neo4j-driver-core@6.3.0",
+        "pkg:npm/neo4j-driver-core@6.3.2",
         "pkg:npm/string_decoder@1.3.0"
       ]
     },
     {
-      "ref": "pkg:npm/neo4j-driver-core@6.3.0",
+      "ref": "pkg:npm/neo4j-driver-core@6.3.2",
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/neo4j-driver@6.3.0",
+      "ref": "pkg:npm/neo4j-driver@6.3.2",
       "dependsOn": [
-        "pkg:npm/neo4j-driver-bolt-connection@6.3.0",
-        "pkg:npm/neo4j-driver-core@6.3.0",
+        "pkg:npm/neo4j-driver-bolt-connection@6.3.2",
+        "pkg:npm/neo4j-driver-core@6.3.2",
         "pkg:npm/rxjs@7.8.2"
       ]
     },
@@ -6239,7 +6243,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/fastapi@0.140.0",
+      "ref": "pkg:pypi/fastapi@0.165.0",
       "dependsOn": []
     },
     {
@@ -6255,11 +6259,11 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/python-multipart@0.0.33",
+      "ref": "pkg:pypi/python-multipart@0.0.34",
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/pyyaml@6.0.3",
+      "ref": "pkg:pypi/pyyaml@6.0.4",
       "dependsOn": []
     },
     {

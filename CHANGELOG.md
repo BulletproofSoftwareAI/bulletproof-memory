@@ -7,10 +7,19 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.1.29 — 2026-11-30 Standalone without a build: compose pulls the release images, Claude Code connects in one command
 
 ### Changed
 
+- **`docker-compose.yml` runs the published release images instead of building them** (#51):
+  `ghcr.io/bulletproofsoftware-ai/bulletproof-memory-mcp-server:1.1.29` and
+  `…/bulletproof-memory-dashboard:1.1.29`, each pinned by the digest of its multi-platform
+  index (linux/amd64 + linux/arm64). `install.sh` and the docs no longer pass `--build`.
+- **Dependencies** (Dependabot, #55, #54/#58, #60, #63): npm `neo4j-driver`,
+  `neo4j-driver-bolt-connection` and `neo4j-driver-core` 6.3.0 → 6.3.2; Python `fastapi`
+  0.140.0 → 0.165.0, `pyyaml` 6.0.3 → 6.0.4, `python-multipart` 0.0.33 → 0.0.34; dev-only
+  `fast-check` (#61). `docs/SBOM.md` and the CycloneDX file describe 1.1.29.
+- `docs/SECURITY-ACCEPTED-RISK.md` is regenerated from the 1.1.29 images.
 - **The Claude Code hooks and `init/backup-qdrant.sh` read the `.env` that `install.sh`
   writes.** With `BPM_ENV_FILE` unset they read `<checkout>/.env`, then
   `~/.bulletproof-memory/.env`; before, they read only `~/.bulletproof-memory/.env`, which

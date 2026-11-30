@@ -23,6 +23,15 @@ Python `uvicorn` 0.54.0 and `asyncpg` 0.32.0. This document and the CycloneDX fi
 `metadata.properties` says so, its BOM `version` is 2, and the other 143 npm components
 were re-checked against the lock (version and SHA-512). The dev-only `typescript` 7.0.2 is
 outside this inventory.
+**Release 1.1.29 (2026-11-30) changes six runtime components**: npm `neo4j-driver`,
+`neo4j-driver-bolt-connection` and `neo4j-driver-core`, each 6.3.0 → 6.3.2 (declared
+`^6.3.2`); Python `fastapi` 0.140.0 → 0.165.0, `pyyaml` 6.0.3 → 6.0.4 and `python-multipart`
+0.0.33 → 0.0.34. This document and the CycloneDX file describe 1.1.29. Those six entries were
+edited in place (version, purl, and the publisher hash from `package-lock.json` `integrity` or
+PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says so, its BOM
+`version` is 6, and the other 144 npm components were re-checked against the lock (version and
+SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
+inventory.
 **Release 1.1.28 (2026-11-28) changes no component either**: `package-lock.json`,
 `requirements.txt` and the vendored scripts are as in 1.1.27 (the base images are now pinned
 by digest; the digests are the ones the tags named on 2026-11-28).
@@ -84,7 +93,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.28`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.29`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
@@ -93,7 +102,7 @@ resolving to **147 total runtime components** (transitive included; dev dependen
 |---------|---------|--------|---------|
 | `@modelcontextprotocol/sdk` | ^1.32.2 | 1.32.2 | MIT |
 | `better-sqlite3` | ^12.11.1 | 12.11.1 | MIT |
-| `neo4j-driver` | ^6.3.0 | 6.3.0 | Apache-2.0 |
+| `neo4j-driver` | ^6.3.2 | 6.3.2 | Apache-2.0 |
 | `pg` | ^8.23.1 | 8.23.1 | MIT |
 | `zod` | ^4.6.7 | 4.6.7 | MIT |
 
@@ -135,13 +144,13 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 
 | Package | Version | License | Role |
 |---------|---------|---------|------|
-| `fastapi` | 0.140.0 | MIT | Web framework |
+| `fastapi` | 0.165.0 | MIT | Web framework |
 | `uvicorn` | 0.54.0 | BSD-3-Clause | ASGI server |
 | `httpx` | 0.28.1 | BSD-3-Clause | Async HTTP client (talks to Qdrant/Ollama) |
 | `jinja2` | 3.1.6 | BSD-3-Clause | HTML templating |
-| `pyyaml` | 6.0.3 | MIT | Config parsing (`config.yaml`) |
+| `pyyaml` | 6.0.4 | MIT | Config parsing (`config.yaml`) |
 | `asyncpg` | 0.32.0 | Apache-2.0 | Async Postgres driver |
-| `python-multipart` | 0.0.33 | Apache-2.0 | Form parsing |
+| `python-multipart` | 0.0.34 | Apache-2.0 | Form parsing |
 | `itsdangerous` | 2.2.0 | BSD-3-Clause | Session-cookie signing |
 
 **All permissive** (MIT / BSD-3-Clause / Apache-2.0). Exact pinning means reproducible
