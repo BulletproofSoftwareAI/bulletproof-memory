@@ -25,8 +25,22 @@ The MCP server exposes **74 tools**, but 90% of use is two of them: `memory_stor
 
 ## Connecting an MCP client
 
-Add the server to any [MCP](https://modelcontextprotocol.io) client (Claude Desktop,
-Claude Code, or your own). Point it at the built server and your running backends:
+**Claude Code, with the turnkey stack running (nothing to build).** From the checkout, after
+`./install.sh`:
+
+```bash
+claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
+claude mcp list
+```
+
+Claude Code starts a copy of the server inside the running `mcp-server` container over stdio,
+with the container's settings, scoped to the project directory Claude Code runs in;
+`claude mcp list` shows `bulletproof-memory: … - ✓ Connected`.
+See the [README](../README.md#claude-code-connect-to-the-running-stack-nothing-to-build).
+
+**Any other [MCP](https://modelcontextprotocol.io) client, or a server built from source.**
+Point the client at the built server (`cd packages/mcp-server && npm ci && npm run build`) and
+your running backends:
 
 ```json
 {

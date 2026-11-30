@@ -5,8 +5,14 @@ QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/.bulletproof-memory/backups/qdrant}"
 DATE=$(date +%Y-%m-%d)
 
-# API key: from env, or from an optional env file (override with BPM_ENV_FILE).
-ENV_FILE="${BPM_ENV_FILE:-$HOME/.bulletproof-memory/.env}"
+# API key: from env, or from an env file: $BPM_ENV_FILE if set, else the .env that
+# install.sh writes at the root of this checkout, else ~/.bulletproof-memory/.env.
+if [ -n "${BPM_ENV_FILE:-}" ]; then
+    ENV_FILE="$BPM_ENV_FILE"
+else
+    ENV_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/.env"
+    [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.bulletproof-memory/.env"
+fi
 QDRANT_API_KEY="${QDRANT_API_KEY:-}"
 if [ -z "$QDRANT_API_KEY" ] && [ -f "$ENV_FILE" ]; then
     QDRANT_API_KEY=$(grep '^QDRANT_API_KEY=' "$ENV_FILE" | cut -d'=' -f2)

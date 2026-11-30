@@ -92,8 +92,19 @@ Postgres run `bash db/apply-schema.sh` (idempotent).
 
 ## Wiring it into an MCP client
 
-Add the server to your MCP client config (Claude Desktop, Claude Code, etc.). From a source
-checkout (the primary path), point `node` at the built server:
+**Claude Code with the repository's compose stack running:** nothing to build. From the
+repository root, after `./install.sh`:
+
+```bash
+claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
+claude mcp list
+```
+
+This runs the published `mcp-server` image's server inside the running container, over stdio
+(see the [root README](../../README.md#claude-code-connect-to-the-running-stack-nothing-to-build)).
+
+**Any MCP client, from a source checkout:** add the server to your MCP client config (Claude
+Desktop, Claude Code, etc.) and point `node` at the built server:
 
 ```json
 {

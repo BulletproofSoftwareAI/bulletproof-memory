@@ -77,7 +77,9 @@ cat <<EOF
   Next steps:
     1. Set your dashboard password hash in .env (DASHBOARD_PASS_HASH) and
        re-run: docker compose up -d
-    2. Point your MCP client at the MCP server (see bulletproof-memory README).
+    2. Connect Claude Code to the MCP server (nothing to build):
+         claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
+       Other MCP clients: see the README, "Using it with an MCP client".
 
   No cloud API key is needed: embeddings and the LLM-backed workflows run on
   the local Ollama (EMBED_MODEL and MEMORY_LLM_MODEL in .env). The workflows

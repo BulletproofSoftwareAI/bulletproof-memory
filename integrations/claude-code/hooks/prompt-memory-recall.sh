@@ -17,8 +17,14 @@ if [ -z "$USER_MESSAGE" ] || [ "$USER_MESSAGE" = "null" ]; then
   exit 0
 fi
 
-# Env file holding QDRANT_API_KEY etc. Override with BPM_ENV_FILE.
-ENV_FILE="${BPM_ENV_FILE:-$HOME/.bulletproof-memory/.env}"
+# Env file holding QDRANT_API_KEY etc.: $BPM_ENV_FILE if set, else the .env that
+# install.sh writes at the root of this checkout, else ~/.bulletproof-memory/.env.
+if [ -n "${BPM_ENV_FILE:-}" ]; then
+  ENV_FILE="$BPM_ENV_FILE"
+else
+  ENV_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd)/.env"
+  [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.bulletproof-memory/.env"
+fi
 
 OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
 QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"

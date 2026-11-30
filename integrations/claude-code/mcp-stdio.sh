@@ -1,0 +1,19 @@
+#!/bin/sh
+# Run the memory MCP server over stdio for Claude Code (or any MCP client), with nothing
+# built on this machine: a copy of the server starts inside this checkout's running
+# `mcp-server` container (the published image) and uses the container's settings.
+#
+#   claude mcp add --scope user bulletproof-memory -- /path/to/checkout/integrations/claude-code/mcp-stdio.sh
+#
+# The server scopes memories to a project named after its working directory. Inside the
+# container that would always be /app, so the client's directory is passed in as
+# CLAUDE_PROJECT (an explicit CLAUDE_PROJECT wins), the way the source-built server and
+# the hooks name it. The stack must be running (docker compose up -d).
+set -eu
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+if [ -z "${CLAUDE_PROJECT:-}" ]; then
+  CLAUDE_PROJECT="$(basename "${PWD:-/}")"
+  [ "$CLAUDE_PROJECT" = "/" ] && CLAUDE_PROJECT=global
+fi
+exec "${DOCKER:-docker}" compose -f "$ROOT/docker-compose.yml" exec -T \
+  -e CLAUDE_PROJECT="$CLAUDE_PROJECT" mcp-server node dist/index.js

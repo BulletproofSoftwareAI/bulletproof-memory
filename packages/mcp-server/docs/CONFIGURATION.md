@@ -2,8 +2,9 @@
 
 Every setting is an environment variable with a neutral default. Three things are read
 from fixed home-directory paths: the `ollama` polarity mode checks the pinned model's files
-under `~/.ollama/models`, the Claude Code hooks default `BPM_ENV_FILE` to
-`$HOME/.bulletproof-memory/.env`, and the polarity scripts default to the paths listed under
+under `~/.ollama/models`, the Claude Code hooks and `init/backup-qdrant.sh`
+read the checkout's `.env` (the one `install.sh` writes) when `BPM_ENV_FILE` is unset, falling back
+to `$HOME/.bulletproof-memory/.env`, and the polarity scripts default to the paths listed under
 [Polarity backfill CLI](#polarity-backfill-cli-and-scripts). The server does not load a
 `.env` file; export the variables (for example `set -a; . ./.env; set +a`). The compose stack
 (`docker-compose.yml` at the repository root) sets the service-to-service values for you;
