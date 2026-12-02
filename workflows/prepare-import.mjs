@@ -14,8 +14,10 @@
 //   node /workflows/prepare-import.mjs /workflows [output-dir]
 //
 // Without an output directory the files go to a new private directory in the temp dir
-// (mkdtemp: a name nobody can guess or create first, mode 0700). The output directory's
-// path is the only line written to stdout; the summary goes to stderr. Each file is
+// (mkdtemp: a name nobody can guess or create first, mode 0700). stdout carries the output
+// directory's path on its first line and then the name of each file written, one per line
+// (import-workflows.sh removes exactly those after a successful import); the summary goes
+// to stderr. Each file is
 // created with mode 0600 and O_EXCL ("wx"), so an entry already at that path (a file, or a
 // link someone planted) fails the run instead of being followed or overwritten.
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from "node:fs";
@@ -31,9 +33,13 @@ if (outArg) {
   dst = mkdtempSync(join(tmpdir(), "bpm-workflows-import-"));
 }
 
-let count = 0;
+const written = [];
 for (const file of readdirSync(src).sort()) {
   if (!file.endsWith(".json") || file.startsWith("_")) continue;
+  if (/[\r\n]/.test(file)) {
+    console.error(`skip ${JSON.stringify(file)}: a line break in the name`);
+    continue;
+  }
   const wf = JSON.parse(readFileSync(join(src, file), "utf8"));
   const published = wf.activeVersion && Array.isArray(wf.activeVersion.nodes) ? wf.activeVersion : null;
   const out = {
@@ -48,7 +54,7 @@ for (const file of readdirSync(src).sort()) {
     continue;
   }
   writeFileSync(join(dst, file), JSON.stringify(out, null, 2), { mode: 0o600, flag: "wx" });
-  count++;
+  written.push(file);
 }
-console.error(`prepared ${count} workflows in ${dst}`);
-console.log(dst);
+console.error(`prepared ${written.length} workflows in ${dst}`);
+console.log([dst, ...written].join("\n"));
