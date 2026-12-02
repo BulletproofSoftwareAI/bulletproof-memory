@@ -39,11 +39,27 @@ else
 fi
 
 echo "==> Preparing workflows for import (published versions)"
-$DOCKER exec "$N8N_CONTAINER" node /workflows/prepare-import.mjs /workflows /tmp/bpm-workflows-import
+# prepare-import.mjs writes to a new private temp directory. It prints that directory on
+# its first line and the name of each file it wrote on the lines after.
+PREPARED="$($DOCKER exec "$N8N_CONTAINER" node /workflows/prepare-import.mjs /workflows)"
+IMPORT_DIR=""
+WRITTEN=()
+while IFS= read -r line; do
+  if [ -z "$IMPORT_DIR" ]; then
+    IMPORT_DIR="$line"
+  elif [ -n "$line" ]; then
+    WRITTEN+=("$IMPORT_DIR/$line")
+  fi
+done <<< "$PREPARED"
 
 echo "==> Importing workflows (container: $N8N_CONTAINER)"
-$DOCKER exec "$N8N_CONTAINER" n8n import:workflow --separate --input=/tmp/bpm-workflows-import "${PROJ_ARG[@]}" 2>&1 \
-  | grep -vE 'Error tracking' || true
+IMPORT_STATUS=0
+IMPORT_OUT="$($DOCKER exec "$N8N_CONTAINER" n8n import:workflow --separate --input="$IMPORT_DIR" "${PROJ_ARG[@]}" 2>&1)" \
+  || IMPORT_STATUS=$?
+printf '%s\n' "$IMPORT_OUT" | grep -vE 'Error tracking' || true
+if [ "$IMPORT_STATUS" -ne 0 ]; then
+  echo "WARNING: the import failed (exit $IMPORT_STATUS); the prepared files are kept for inspection in $IMPORT_DIR (container $N8N_CONTAINER)" >&2
+fi
 
 echo "==> Activating imported workflows"
 $DOCKER exec "$N8N_CONTAINER" sh -c '
@@ -54,3 +70,22 @@ $DOCKER exec "$N8N_CONTAINER" sh -c '
 
 COUNT=$($DOCKER exec "$N8N_CONTAINER" sh -c 'n8n list:workflow 2>/dev/null | grep -vcE "Error tracking"' | tr -d ' ')
 echo "==> Done. Workflows present in n8n: $COUNT"
+
+# After a successful import, remove the files prepare-import.mjs wrote, each by its own
+# name, then the directory with rmdir, which fails unless it is empty: nothing this script
+# did not write is ever removed. After a failed import everything is left in place.
+if [ "$IMPORT_STATUS" -eq 0 ]; then
+  case "$IMPORT_DIR" in
+    /*)
+      if [ "${#WRITTEN[@]}" -gt 0 ]; then
+        $DOCKER exec "$N8N_CONTAINER" rm -- "${WRITTEN[@]}"
+      fi
+      if ! $DOCKER exec "$N8N_CONTAINER" rmdir -- "$IMPORT_DIR"; then
+        echo "ERROR: $IMPORT_DIR (container $N8N_CONTAINER) holds files this script did not write; it was left in place" >&2
+        exit 1
+      fi
+      echo "==> Removed the prepared files and $IMPORT_DIR"
+      ;;
+    *) echo "WARNING: prepare-import.mjs reported no output directory; nothing was removed" >&2 ;;
+  esac
+fi

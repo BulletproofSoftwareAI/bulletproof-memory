@@ -11,12 +11,23 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
+// A <script> element as a browser reads one: any case, with attributes, and closed by any
+// end tag a browser accepts ("</script >", "</SCRIPT foo>"). Every "<script" in the text
+// must open one of the elements read, so a block written another way fails the run
+// instead of going unexecuted (and its HTML sinks unrecorded).
+function inlineScripts(text, where) {
+  const found = [...text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)];
+  const opened = (text.match(/<script\b/gi) ?? []).length;
+  if (found.length !== opened) throw new Error(`${where}: ${opened} <script> tags, ${found.length} read`);
+  return found.filter((s) => !/\bsrc\s*=/i.test(s[1])).map((s) => s[2]);
+}
+
 const [templatePath, responsesPath] = process.argv.slice(2);
 const html = readFileSync(templatePath, "utf8");
 // summary.html's script carries one Jinja expression; it is filled from responses.json.
-const m = html.replace(/\{\{\s*api_endpoint\s*\|\s*tojson\s*\}\}/g, () => JSON.stringify(JSON.parse(readFileSync(process.argv[3], "utf8")).__endpoint ?? "/api/tiers"))
-  .match(/<script>([\s\S]*?)<\/script>/);
-if (!m) throw new Error("no inline <script> in " + templatePath);
+const pageScripts = inlineScripts(html.replace(/\{\{\s*api_endpoint\s*\|\s*tojson\s*\}\}/g, () => JSON.stringify(JSON.parse(readFileSync(process.argv[3], "utf8")).__endpoint ?? "/api/tiers")),
+  templatePath);
+if (pageScripts.length === 0) throw new Error("no inline <script> in " + templatePath);
 const responses = JSON.parse(readFileSync(responsesPath, "utf8"));
 
 const htmlSinks = [];
@@ -75,14 +86,15 @@ async function fetch(url) {
 // here with no prefix, and read-only only with "__read_only": true in responses.json) and the shared helpers in its last inline
 // <script> (storesLine), so the helpers' own DOM writes are covered too.
 const layoutPath = new URL("../app/templates/layout.html", import.meta.url);
-const layoutScripts = [...readFileSync(layoutPath, "utf8").matchAll(/<script>([\s\S]*?)<\/script>/g)].map((s) => s[1]);
+const layoutScripts = inlineScripts(readFileSync(layoutPath, "utf8"), "layout.html");
 const helpers = layoutScripts.find((s) => s.includes("function storesLine"));
 if (!helpers) throw new Error("layout.html has no helper <script> with storesLine");
 const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", READ_ONLY: responses.__read_only === true,
   // Chart.js is a vendored script, not run here: a stub that draws nothing.
   Chart: Object.assign(function Chart() {}, { defaults: {} }) });
 vm.runInContext(helpers, ctx, { filename: "layout.html" });
-vm.runInContext(m[1], ctx, { filename: templatePath });
+// Every inline script of the page, in page order, as a browser runs them.
+for (const script of pageScripts) vm.runInContext(script, ctx, { filename: templatePath });
 // Let the async loaders (and the loaders they chain to) settle.
 for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
 if (typeof ctx.render === "function") { await ctx.render(); }

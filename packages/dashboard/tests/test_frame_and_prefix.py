@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from itsdangerous import URLSafeTimedSerializer
 
 import test_trusted_header as tth
+from test_template_xss import inline_scripts
 
 SESSION = "k" * 48
 QDRANT_OK = {"status": "ok", "result": {"points": [], "next_page_offset": None, "count": 0, "collections": []}}
@@ -141,7 +142,7 @@ def _root_literals_without_base(script):
 def test_no_script_writes_a_root_path_of_its_own():
     for name in sorted(os.listdir(TEMPLATES)):
         text = open(os.path.join(TEMPLATES, name)).read()
-        for script in re.findall(r"<script>(.*?)</script>", text, flags=re.S):
+        for script in inline_scripts(text):
             assert _root_literals_without_base(script) == [], name
 
 
@@ -478,7 +479,7 @@ def _stores_line(cards, answered):
     if shutil.which("node") is None:
         pytest.skip("node is not installed")
     layout = open(os.path.join(TEMPLATES, "layout.html")).read()
-    helpers = [s for s in re.findall(r"<script>(.*?)</script>", layout, flags=re.S) if "function storesLine" in s]
+    helpers = [s for s in inline_scripts(layout) if "function storesLine" in s]
     assert len(helpers) == 1
     js = helpers[0] + "\nconsole.log(JSON.stringify(storesLine(%s, %s)));" % (json.dumps(cards), json.dumps(answered))
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
