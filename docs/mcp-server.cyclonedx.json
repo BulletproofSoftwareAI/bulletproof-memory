@@ -3,7 +3,7 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 6,
+  "version": 7,
   "metadata": {
     "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
@@ -50,6 +50,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "1.1.29 (2026-11-30): npm neo4j-driver 6.3.0 -> 6.3.2; npm neo4j-driver-bolt-connection 6.3.0 -> 6.3.2; npm neo4j-driver-core 6.3.0 -> 6.3.2; pypi fastapi 0.140.0 -> 0.165.0; pypi python-multipart 0.0.33 -> 0.0.34; pypi pyyaml 6.0.3 -> 6.0.4. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "Unreleased (2026-12-02): npm better-sqlite3 12.11.1 -> 13.2.0; npm node-addon-api 8.9.2 added; removed (prebuild-install and bindings trees, no longer required): better-sqlite3@12.11.1, bindings@1.5.0, bl@4.1.0, buffer@5.7.1, chownr@1.1.4, decompress-response@6.0.0, deep-extend@0.6.0, detect-libc@2.1.2, end-of-stream@1.4.5, expand-template@2.0.3, file-uri-to-path@1.0.0, fs-constants@1.0.0, github-from-package@0.0.0, ini@1.3.8, mimic-response@3.1.0, minimist@1.2.8, mkdirp-classic@0.5.3, napi-build-utils@2.0.0, node-abi@3.90.0, prebuild-install@7.1.3, pump@3.0.4, rc@1.2.8, readable-stream@3.6.2, semver@7.7.4, simple-concat@1.0.1, simple-get@4.0.1, strip-json-comments@2.0.1, tar-fs@2.1.4, tar-stream@2.2.0, tunnel-agent@0.6.0, util-deprecate@1.0.2. Components and dependency edges taken from a Trivy 0.69.1 run on the updated lock, hashes from package-lock.json integrity; Python entries unchanged."
       }
     ]
   },
@@ -291,10 +295,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/better-sqlite3@12.11.1",
+      "bom-ref": "pkg:npm/better-sqlite3@13.2.0",
       "type": "library",
       "name": "better-sqlite3",
-      "version": "12.11.1",
+      "version": "13.2.0",
       "licenses": [
         {
           "license": {
@@ -302,11 +306,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/better-sqlite3@12.11.1",
+      "purl": "pkg:npm/better-sqlite3@13.2.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "better-sqlite3@12.11.1"
+          "value": "better-sqlite3@13.2.0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -320,75 +324,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "76af40b40a608393c616d0733c54819771d94231e893981a40233ace1d989346929830acd426e7548f3f1e001242434ab16169b1e20ef5b7a0e71c696216c87c"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/bindings@1.5.0",
-      "type": "library",
-      "name": "bindings",
-      "version": "1.5.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/bindings@1.5.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "bindings@1.5.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "a76abfb7f9a1bee3a3fd478b955eb9eba183fe0ba8c25af4847c42948d16f66ecc59890bd45d212e8fb401ec6cf4748f0ad4754974344c3dcc30aad765a8db89"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/bl@4.1.0",
-      "type": "library",
-      "name": "bl",
-      "version": "4.1.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/bl@4.1.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "bl@4.1.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "d56d3b70cf604ba0dc2e97ab65f1528fe6d62ed68f1923875a13e21b35e6bd525b44b746f36b07fca9fc12d5b556a595039e0029fda1e64e416e721bc05de1eb"
+          "content": "67c43ff71fee3722b1035bf814da1dc88b51551c354de281ae68f7d89871851d1c78d70163ec0ca1bb7f06fecced3cf03c05e39d946d35a12c0139d465229665"
         }
       ]
     },
@@ -423,40 +359,6 @@
         {
           "alg": "SHA-512",
           "content": "21f93529c2ebc5a1add6871c41a81034534d3aa46dd4b16e7a11271c7cc1f19e9c460231454d5305a888b14882740fa0cb93cbed8d485f7d4334a9119b1b578d"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/buffer@5.7.1",
-      "type": "library",
-      "name": "buffer",
-      "version": "5.7.1",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/buffer@5.7.1",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "buffer@5.7.1"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "10773220f050e0148696f8c1d7a9392a0009dbb088b0763fd8906609145ea38f32f6b43731a533597dca56505ae14eccc97d361dd563d0aec2dd6681de3bbb15"
         }
       ]
     },
@@ -593,40 +495,6 @@
         {
           "alg": "SHA-512",
           "content": "fb2b3df7b53dea9a382b1fc0069042aa103d12ec49690583420ef6f791f8841a61bf72198346e804abb0629b78617a7a319e4099942753fb72313951a5a49e8e"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/chownr@1.1.4",
-      "type": "library",
-      "name": "chownr",
-      "version": "1.1.4",
-      "licenses": [
-        {
-          "license": {
-            "id": "ISC"
-          }
-        }
-      ],
-      "purl": "pkg:npm/chownr@1.1.4",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "chownr@1.1.4"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "8c9d1bab36b296626d567360cd37923acf033dabe96d8804aff6f460bf3fd863b7c4912122716684a3149c42508d9ba62bb297185854cbcf4faec25695a90156"
         }
       ]
     },
@@ -903,74 +771,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/decompress-response@6.0.0",
-      "type": "library",
-      "name": "decompress-response",
-      "version": "6.0.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/decompress-response@6.0.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "decompress-response@6.0.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "696df9c9933a05bff8a099599dc307d8b0a866d2574d1c444b5eef137868462a305369161da24a1644810e70d1f9c9bd27ef5085799113221fbf4a638bd7a309"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/deep-extend@0.6.0",
-      "type": "library",
-      "name": "deep-extend",
-      "version": "0.6.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/deep-extend@0.6.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "deep-extend@0.6.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "2ce1f120e68f61d1e5251b4241f0c8559b5fc3fb9f33cfab563eb8f51207cdc9bfbc6c1045716de8e3ea2055ac9b65c432b34812d591eb8b18d4b10a0f6bc038"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/depd@2.0.0",
       "type": "library",
       "name": "depd",
@@ -1001,40 +801,6 @@
         {
           "alg": "SHA-512",
           "content": "83b9c7e8fe9dc838a8268800006a6b1a90ad5489898693e4feba02cdd6f77c887ad7fb3f9cfb1f47aa27c8cc2408047f3a50b7c810b49444af52840402cb08af"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/detect-libc@2.1.2",
-      "type": "library",
-      "name": "detect-libc",
-      "version": "2.1.2",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0"
-          }
-        }
-      ],
-      "purl": "pkg:npm/detect-libc@2.1.2",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "detect-libc@2.1.2"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "06d8f604e38ef37a375b21f9f5ef0c817b3111055c6ab9143a9118aee6c1d2eaf09cdd74c90dfae2bb22072535d67665a966199b4e62fe87fb8a8e26ce2841b5"
         }
       ]
     },
@@ -1137,40 +903,6 @@
         {
           "alg": "SHA-512",
           "content": "4349fd1d18b89ba26e188575785966bc907b644571bbddc8accca232c182d25acc24c5b3460c7a586aaec9f4206556f7d6f8468179df98f34d5e6c673a4441ae"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/end-of-stream@1.4.5",
-      "type": "library",
-      "name": "end-of-stream",
-      "version": "1.4.5",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/end-of-stream@1.4.5",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "end-of-stream@1.4.5"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "a2810673a1cfdbac57abf37e18218e4f424a08b0c6aead9b41466b43b832ac989900d27ff180d3c53a5005718c9fe59b2105cd569c96ca69bb2985480909f23a"
         }
       ]
     },
@@ -1413,38 +1145,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/expand-template@2.0.3",
-      "type": "library",
-      "name": "expand-template",
-      "version": "2.0.3",
-      "licenses": [
-        {
-          "expression": "MIT OR WTFPL"
-        }
-      ],
-      "purl": "pkg:npm/expand-template@2.0.3",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "expand-template@2.0.3"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "5d87ee28cbe3e0edf97ffa4e5cb39b9dd211bf243effee8084e0e1f8e2968fd4bde3df291c79ff20cb331fe82dd1f04245630d7e4d594a9e71dc089f9a7236be"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/express-rate-limit@8.5.2",
       "type": "library",
       "name": "express-rate-limit",
@@ -1581,40 +1281,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/file-uri-to-path@1.0.0",
-      "type": "library",
-      "name": "file-uri-to-path",
-      "version": "1.0.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/file-uri-to-path@1.0.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "file-uri-to-path@1.0.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "d19b7eb372fb55fd5b8b0599dbd6804625582f1ee23069c4525f71df77db07f8f78d1f35bbf3b62dba8af819b508348d0ca56d27f623c18ed351de5291e2d02f"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/finalhandler@2.1.1",
       "type": "library",
       "name": "finalhandler",
@@ -1717,40 +1383,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/fs-constants@1.0.0",
-      "type": "library",
-      "name": "fs-constants",
-      "version": "1.0.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/fs-constants@1.0.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "fs-constants@1.0.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "cba380c284887fb1728cc22ff78bbe6f9add85e6448f347adc64f26499b9aa1e018bed988302c2708fdf3c56642f93d28b13ade9934a9bec3e1dfa7f05c8b0a3"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/function-bind@1.1.2",
       "type": "library",
       "name": "function-bind",
@@ -1849,40 +1481,6 @@
         {
           "alg": "SHA-512",
           "content": "b1349f063a17069f3d26f20a21e7eac3b53608279bb1cef892263a6b0886a202ada1219b823604fc6ffe97db05dcc5853cd73d21ca0e0b83837ca1dfc459a9d2"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/github-from-package@0.0.0",
-      "type": "library",
-      "name": "github-from-package",
-      "version": "0.0.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/github-from-package@0.0.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "github-from-package@0.0.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "4b21f2dd3d6fd8d5179f6f4eb1677198ae91c070febe48f7bfc7a7f00381675c0143f842010e5b0104c3d36916e16f6d529ff7421e89f2bf44be7b62c8298e3b"
         }
       ]
     },
@@ -2155,40 +1753,6 @@
         {
           "alg": "SHA-512",
           "content": "93fbc6697e3f6256b75b3c8c0af4d039761e207bea38ab67a8176ecd31e9ce9419cc0b2428c859d8af849c189233dcc64a820578ca572b16b8758799210a9ec1"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/ini@1.3.8",
-      "type": "library",
-      "name": "ini",
-      "version": "1.3.8",
-      "licenses": [
-        {
-          "license": {
-            "id": "ISC"
-          }
-        }
-      ],
-      "purl": "pkg:npm/ini@1.3.8",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "ini@1.3.8"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "255ff2ba0576bb35b988c4528990320ed41dfa7c6d5278de2edd1a70d770f7c90a2ebbee455c81f34b6c444384ef2bc65606a5859e913570a61079142812b17b"
         }
       ]
     },
@@ -2601,108 +2165,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/mimic-response@3.1.0",
-      "type": "library",
-      "name": "mimic-response",
-      "version": "3.1.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/mimic-response@3.1.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "mimic-response@3.1.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "cf4c9623ee050ebaf0792f199ade048f91dd266932d79f8bd9ee96827dfe88ae5f5b36fa4f77e1345ab6f8c79345bd3ae1ce96af837fc2fd03cd04e33731cd19"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/minimist@1.2.8",
-      "type": "library",
-      "name": "minimist",
-      "version": "1.2.8",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/minimist@1.2.8",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "minimist@1.2.8"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "db2c8047ca8190ddd8ba17896a7529582e54ddb6f9a2c0f2c0d07c4730d5943c031dba1c009bdeaaa8f5bbcf92543ee39164f8cafb070a95aaa96a80c5bd3308"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/mkdirp-classic@0.5.3",
-      "type": "library",
-      "name": "mkdirp-classic",
-      "version": "0.5.3",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/mkdirp-classic@0.5.3",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "mkdirp-classic@0.5.3"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "80a2dc444321b6e651c1101fa8fdd1156f932b826a029541b4e21fb55823b8006902da7184f19a0dc7ef6e136f0f407c883d6852bfedc57df936371a63a36cfc"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/ms@2.1.3",
       "type": "library",
       "name": "ms",
@@ -2733,40 +2195,6 @@
         {
           "alg": "SHA-512",
           "content": "e85973b9b4cb646dc9d9afcd542025784863ceae68c601f268253dc985ef70bb2fa1568726afece715c8ebf5d73fab73ed1f7100eb479d23bfb57b45dd645394"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/napi-build-utils@2.0.0",
-      "type": "library",
-      "name": "napi-build-utils",
-      "version": "2.0.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/napi-build-utils@2.0.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "napi-build-utils@2.0.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "1846eb6246df17b32835aa21da2186f383277ff5997c1d0674612c33cc33ec4c69c7f2e559fe54f2df67bc92974a9deaaf922c11b2b4e1c04686897f2b03ac58"
         }
       ]
     },
@@ -2907,10 +2335,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/node-abi@3.90.0",
+      "bom-ref": "pkg:npm/node-addon-api@8.9.2",
       "type": "library",
-      "name": "node-abi",
-      "version": "3.90.0",
+      "name": "node-addon-api",
+      "version": "8.9.2",
       "licenses": [
         {
           "license": {
@@ -2918,11 +2346,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/node-abi@3.90.0",
+      "purl": "pkg:npm/node-addon-api@8.9.2",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "node-abi@3.90.0"
+          "value": "node-addon-api@8.9.2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2936,7 +2364,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "a593504fb527625330301cb9375955e57fd82d36d93399dccad377c4bec21c4ce10cdf2e55ed2ee79c9a3d42480882636825bc36b33904576aafb1cbc1e4ad34"
+          "content": "5628cb5db8b750008debd2342555c9b17e2d8c00a336840382fda04c5eacc76c16122f2d912836797f29e60488162f33dbe0cbde81e663a3b229c7b7f120e896"
         }
       ]
     },
@@ -3621,40 +3049,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/prebuild-install@7.1.3",
-      "type": "library",
-      "name": "prebuild-install",
-      "version": "7.1.3",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/prebuild-install@7.1.3",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "prebuild-install@7.1.3"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "f0c7f671b57bc757173d420b003188df0ba17ea5afb622c0d627254c36c54599204504b436ab0f6698676bd57e1f24c469d85eb8f9a368932c6f329014eccbba"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/proxy-addr@2.0.8",
       "type": "library",
       "name": "proxy-addr",
@@ -3685,40 +3079,6 @@
         {
           "alg": "SHA-512",
           "content": "e679f1d321b2554718eadf519d6700456b704fd1750fc3bdaedd3c86d3ef9dde3d5b522066d98b921bbd59f333423d5c1718c720ee9ca279d43555b993b015c9"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/pump@3.0.4",
-      "type": "library",
-      "name": "pump",
-      "version": "3.0.4",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/pump@3.0.4",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "pump@3.0.4"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "552eec8dce8a47b7b5ba4445850498e4b336b8158050f88e3dafc0de690a9a23304a64455084edd31ba3fbf95eb209c2bfe74f204625933adcc9782ab881cc70"
         }
       ]
     },
@@ -3821,72 +3181,6 @@
         {
           "alg": "SHA-512",
           "content": "2b9cd08c3965c5691fed9e7125d574fc1d164cdab1eafc46ef4cc9138374901b382e8be6118589cd01b10bd6d2f5100abb76e0338d25adde73a0b275d8c43904"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/rc@1.2.8",
-      "type": "library",
-      "name": "rc",
-      "version": "1.2.8",
-      "licenses": [
-        {
-          "expression": "BSD-2-Clause OR MIT OR Apache-2.0"
-        }
-      ],
-      "purl": "pkg:npm/rc@1.2.8",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "rc@1.2.8"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "cb76c682a2a3dd005dc4b6cb9289a5a2192fb00f207408944254812670617e7f813f18386dceb677c4dc056d79c1abc37e07b10a071c72485c66fcb0c9060f3b"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/readable-stream@3.6.2",
-      "type": "library",
-      "name": "readable-stream",
-      "version": "3.6.2",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/readable-stream@3.6.2",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "readable-stream@3.6.2"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "f6efec9e20ab6370f959db04447cc71381b66025eaa06e454c7522082e1221bafa5dc2d9058d39c9af442a361e93d3b9c4e0308c6abed497460404bb43d49ca0"
         }
       ]
     },
@@ -4057,40 +3351,6 @@
         {
           "alg": "SHA-512",
           "content": "619a372bcd920fb462ca2d04d4440fa232f3ee4a5ea6749023d2323db1c78355d75debdbe5d248eeda72376003c467106c71bbbdcc911e4d1c6f0a9c42b894b6"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/semver@7.7.4",
-      "type": "library",
-      "name": "semver",
-      "version": "7.7.4",
-      "licenses": [
-        {
-          "license": {
-            "id": "ISC"
-          }
-        }
-      ],
-      "purl": "pkg:npm/semver@7.7.4",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "semver@7.7.4"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "bc5282d8812d427561a53efc875629f30cf0adff0233e33328c1c62597c1b738593727111675ec1e4e84e53c4892432c80d4bb99d5f700607bc7640cd9d8b894"
         }
       ]
     },
@@ -4401,74 +3661,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/simple-concat@1.0.1",
-      "type": "library",
-      "name": "simple-concat",
-      "version": "1.0.1",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/simple-concat@1.0.1",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "simple-concat@1.0.1"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "71216d00fb518658efebd20ad214d5650f8e7c4f6778f8bfaed266c395231de57256ba04a895cfd6c173b4a532d6a53ec6fcf7bbfb1f6092daf78edbee700dd9"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/simple-get@4.0.1",
-      "type": "library",
-      "name": "simple-get",
-      "version": "4.0.1",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/simple-get@4.0.1",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "simple-get@4.0.1"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "6ebbfba795a01f48e6409af56430df2833927965a0f8e572a46f7d03fe6f6063ea27aa7189a1cbcbc9f1b458c103ba0c6b4d5e6c0f607e1d6e30216a3ae5f1bc"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/split2@4.2.0",
       "type": "library",
       "name": "split2",
@@ -4571,108 +3763,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/strip-json-comments@2.0.1",
-      "type": "library",
-      "name": "strip-json-comments",
-      "version": "2.0.1",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/strip-json-comments@2.0.1",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "strip-json-comments@2.0.1"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "e2007c9dad3b7de715564388e91b387bb4fa34e4e48b91262fb4d476e4ece9bbb711d9d2c9c9ed549e2b7bc920640fb0c7d22e788d98d756df6e0c2dcee13429"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/tar-fs@2.1.4",
-      "type": "library",
-      "name": "tar-fs",
-      "version": "2.1.4",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/tar-fs@2.1.4",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "tar-fs@2.1.4"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "983023c2665d87b2d34faa4d95e674e58b7ae470b713e36243397aef6bd01b7f2322b7a1b4993f27798dc0883ebd28503dc2c5fcb57b08c9c35babe38fab1f61"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/tar-stream@2.2.0",
-      "type": "library",
-      "name": "tar-stream",
-      "version": "2.2.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/tar-stream@2.2.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "tar-stream@2.2.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "ba37aa6dc780060c0c6711099e4d870d8d83967519fbda0471bd4acd355f6078a8d1413a746ef59fad1df03d88e2a36f95e5abad7a668e9b7bbd9785d4b9cc65"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/toidentifier@1.0.1",
       "type": "library",
       "name": "toidentifier",
@@ -4741,40 +3831,6 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/tunnel-agent@0.6.0",
-      "type": "library",
-      "name": "tunnel-agent",
-      "version": "0.6.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0"
-          }
-        }
-      ],
-      "purl": "pkg:npm/tunnel-agent@0.6.0",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "tunnel-agent@0.6.0"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "31c9cd895d65f1161e63cb41804a6ea1d082d662d475b48df826012fb909b093489ce3fc5230c3130764e8cc3ad2f74b2ebaf934729984c00e4ab476359b90fb"
-        }
-      ]
-    },
-    {
       "bom-ref": "pkg:npm/type-is@2.1.0",
       "type": "library",
       "name": "type-is",
@@ -4839,40 +3895,6 @@
         {
           "alg": "SHA-512",
           "content": "a63cb66d8852b2e7f05a52b03dcfa5ddc37bfb0b8994aeaecf461d2443a54036e5ea3a3f6253e2e266fc6a0524542f0117b57c36ecdec8f36a464b00de1ced29"
-        }
-      ]
-    },
-    {
-      "bom-ref": "pkg:npm/util-deprecate@1.0.2",
-      "type": "library",
-      "name": "util-deprecate",
-      "version": "1.0.2",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
-      "purl": "pkg:npm/util-deprecate@1.0.2",
-      "properties": [
-        {
-          "name": "aquasecurity:trivy:PkgID",
-          "value": "util-deprecate@1.0.2"
-        },
-        {
-          "name": "aquasecurity:trivy:PkgType",
-          "value": "npm"
-        },
-        {
-          "name": "bulletproof:hash-source",
-          "value": "npm:package-lock.json integrity"
-        }
-      ],
-      "hashes": [
-        {
-          "alg": "SHA-512",
-          "content": "10f0f9ab5b97c85c49a42acb9c27359c79eade039ae83641a1c008888d93692080ed5089d5424331a802cc891736c5187c3d5d68afff2d3110f318886eb1ed73"
         }
       ]
     },
@@ -5354,7 +4376,7 @@
       "ref": "da44f97e-028d-459b-b1e7-f0c312fde93c",
       "dependsOn": [
         "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
-        "pkg:npm/better-sqlite3@12.11.1",
+        "pkg:npm/better-sqlite3@13.2.0",
         "pkg:npm/neo4j-driver@6.3.2",
         "pkg:npm/pg@8.23.1",
         "pkg:npm/zod@4.6.7"
@@ -5415,24 +4437,9 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/better-sqlite3@12.11.1",
+      "ref": "pkg:npm/better-sqlite3@13.2.0",
       "dependsOn": [
-        "pkg:npm/bindings@1.5.0",
-        "pkg:npm/prebuild-install@7.1.3"
-      ]
-    },
-    {
-      "ref": "pkg:npm/bindings@1.5.0",
-      "dependsOn": [
-        "pkg:npm/file-uri-to-path@1.0.0"
-      ]
-    },
-    {
-      "ref": "pkg:npm/bl@4.1.0",
-      "dependsOn": [
-        "pkg:npm/buffer@5.7.1",
-        "pkg:npm/inherits@2.0.4",
-        "pkg:npm/readable-stream@3.6.2"
+        "pkg:npm/node-addon-api@8.9.2"
       ]
     },
     {
@@ -5447,13 +4454,6 @@
         "pkg:npm/qs@6.17.0",
         "pkg:npm/raw-body@3.0.2",
         "pkg:npm/type-is@2.1.0"
-      ]
-    },
-    {
-      "ref": "pkg:npm/buffer@5.7.1",
-      "dependsOn": [
-        "pkg:npm/base64-js@1.5.1",
-        "pkg:npm/ieee754@1.2.1"
       ]
     },
     {
@@ -5480,10 +4480,6 @@
         "pkg:npm/call-bind-apply-helpers@1.0.2",
         "pkg:npm/get-intrinsic@1.3.0"
       ]
-    },
-    {
-      "ref": "pkg:npm/chownr@1.1.4",
-      "dependsOn": []
     },
     {
       "ref": "pkg:npm/content-disposition@1.1.0",
@@ -5527,21 +4523,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/decompress-response@6.0.0",
-      "dependsOn": [
-        "pkg:npm/mimic-response@3.1.0"
-      ]
-    },
-    {
-      "ref": "pkg:npm/deep-extend@0.6.0",
-      "dependsOn": []
-    },
-    {
       "ref": "pkg:npm/depd@2.0.0",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/detect-libc@2.1.2",
       "dependsOn": []
     },
     {
@@ -5559,12 +4541,6 @@
     {
       "ref": "pkg:npm/encodeurl@2.0.0",
       "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/end-of-stream@1.4.5",
-      "dependsOn": [
-        "pkg:npm/once@1.4.0"
-      ]
     },
     {
       "ref": "pkg:npm/es-define-property@1.0.1",
@@ -5597,10 +4573,6 @@
       "dependsOn": [
         "pkg:npm/eventsource-parser@3.0.8"
       ]
-    },
-    {
-      "ref": "pkg:npm/expand-template@2.0.3",
-      "dependsOn": []
     },
     {
       "ref": "pkg:npm/express-rate-limit@8.5.2",
@@ -5651,10 +4623,6 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/file-uri-to-path@1.0.0",
-      "dependsOn": []
-    },
-    {
       "ref": "pkg:npm/finalhandler@2.1.1",
       "dependsOn": [
         "pkg:npm/debug@4.4.3",
@@ -5671,10 +4639,6 @@
     },
     {
       "ref": "pkg:npm/fresh@2.0.0",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/fs-constants@1.0.0",
       "dependsOn": []
     },
     {
@@ -5702,10 +4666,6 @@
         "pkg:npm/dunder-proto@1.0.1",
         "pkg:npm/es-object-atoms@1.1.2"
       ]
-    },
-    {
-      "ref": "pkg:npm/github-from-package@0.0.0",
-      "dependsOn": []
     },
     {
       "ref": "pkg:npm/gopd@1.2.0",
@@ -5747,10 +4707,6 @@
     },
     {
       "ref": "pkg:npm/inherits@2.0.4",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/ini@1.3.8",
       "dependsOn": []
     },
     {
@@ -5804,23 +4760,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/mimic-response@3.1.0",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/minimist@1.2.8",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/mkdirp-classic@0.5.3",
-      "dependsOn": []
-    },
-    {
       "ref": "pkg:npm/ms@2.1.3",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/napi-build-utils@2.0.0",
       "dependsOn": []
     },
     {
@@ -5848,10 +4788,8 @@
       ]
     },
     {
-      "ref": "pkg:npm/node-abi@3.90.0",
-      "dependsOn": [
-        "pkg:npm/semver@7.7.4"
-      ]
+      "ref": "pkg:npm/node-addon-api@8.9.2",
+      "dependsOn": []
     },
     {
       "ref": "pkg:npm/object-assign@4.1.1",
@@ -5957,34 +4895,10 @@
       ]
     },
     {
-      "ref": "pkg:npm/prebuild-install@7.1.3",
-      "dependsOn": [
-        "pkg:npm/detect-libc@2.1.2",
-        "pkg:npm/expand-template@2.0.3",
-        "pkg:npm/github-from-package@0.0.0",
-        "pkg:npm/minimist@1.2.8",
-        "pkg:npm/mkdirp-classic@0.5.3",
-        "pkg:npm/napi-build-utils@2.0.0",
-        "pkg:npm/node-abi@3.90.0",
-        "pkg:npm/pump@3.0.4",
-        "pkg:npm/rc@1.2.8",
-        "pkg:npm/simple-get@4.0.1",
-        "pkg:npm/tar-fs@2.1.4",
-        "pkg:npm/tunnel-agent@0.6.0"
-      ]
-    },
-    {
       "ref": "pkg:npm/proxy-addr@2.0.8",
       "dependsOn": [
         "pkg:npm/forwarded@0.2.0",
         "pkg:npm/ipaddr.js@1.9.1"
-      ]
-    },
-    {
-      "ref": "pkg:npm/pump@3.0.4",
-      "dependsOn": [
-        "pkg:npm/end-of-stream@1.4.5",
-        "pkg:npm/once@1.4.0"
       ]
     },
     {
@@ -6005,23 +4919,6 @@
         "pkg:npm/http-errors@2.0.1",
         "pkg:npm/iconv-lite@0.7.3",
         "pkg:npm/unpipe@1.0.0"
-      ]
-    },
-    {
-      "ref": "pkg:npm/rc@1.2.8",
-      "dependsOn": [
-        "pkg:npm/deep-extend@0.6.0",
-        "pkg:npm/ini@1.3.8",
-        "pkg:npm/minimist@1.2.8",
-        "pkg:npm/strip-json-comments@2.0.1"
-      ]
-    },
-    {
-      "ref": "pkg:npm/readable-stream@3.6.2",
-      "dependsOn": [
-        "pkg:npm/inherits@2.0.4",
-        "pkg:npm/string_decoder@1.3.0",
-        "pkg:npm/util-deprecate@1.0.2"
       ]
     },
     {
@@ -6050,10 +4947,6 @@
     },
     {
       "ref": "pkg:npm/safer-buffer@2.1.2",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/semver@7.7.4",
       "dependsOn": []
     },
     {
@@ -6132,18 +5025,6 @@
       ]
     },
     {
-      "ref": "pkg:npm/simple-concat@1.0.1",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/simple-get@4.0.1",
-      "dependsOn": [
-        "pkg:npm/decompress-response@6.0.0",
-        "pkg:npm/once@1.4.0",
-        "pkg:npm/simple-concat@1.0.1"
-      ]
-    },
-    {
       "ref": "pkg:npm/split2@4.2.0",
       "dependsOn": []
     },
@@ -6158,41 +5039,12 @@
       ]
     },
     {
-      "ref": "pkg:npm/strip-json-comments@2.0.1",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/tar-fs@2.1.4",
-      "dependsOn": [
-        "pkg:npm/chownr@1.1.4",
-        "pkg:npm/mkdirp-classic@0.5.3",
-        "pkg:npm/pump@3.0.4",
-        "pkg:npm/tar-stream@2.2.0"
-      ]
-    },
-    {
-      "ref": "pkg:npm/tar-stream@2.2.0",
-      "dependsOn": [
-        "pkg:npm/bl@4.1.0",
-        "pkg:npm/end-of-stream@1.4.5",
-        "pkg:npm/fs-constants@1.0.0",
-        "pkg:npm/inherits@2.0.4",
-        "pkg:npm/readable-stream@3.6.2"
-      ]
-    },
-    {
       "ref": "pkg:npm/toidentifier@1.0.1",
       "dependsOn": []
     },
     {
       "ref": "pkg:npm/tslib@2.8.1",
       "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/tunnel-agent@0.6.0",
-      "dependsOn": [
-        "pkg:npm/safe-buffer@5.2.1"
-      ]
     },
     {
       "ref": "pkg:npm/type-is@2.1.0",
@@ -6204,10 +5056,6 @@
     },
     {
       "ref": "pkg:npm/unpipe@1.0.0",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/util-deprecate@1.0.2",
       "dependsOn": []
     },
     {

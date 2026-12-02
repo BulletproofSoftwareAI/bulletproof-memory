@@ -21,7 +21,7 @@ There are two paths:
 | **Disk** | ~8–10 GB free. The Ollama service pulls `nomic-embed-text` and `llama3.2:3b` (multi-GB) on first run. |
 | **RAM** | 4 GB is enough for a local install; 8 GB comfortable with Memgraph enabled. |
 | **Ports** | Defaults: `6333` (Qdrant), `5432` (Postgres), `11434` (Ollama), `5679` (n8n), `5681` (governance HTTP), `8092` (dashboard), `7687` (Memgraph). All overridable in `.env`. |
-| **Node.js 20+** | Only for the *MCP-server-only* path (§2). Not needed for the turnkey stack. |
+| **Node.js 22+** | Only for the *MCP-server-only* path (§2). Not needed for the turnkey stack. |
 
 > **Bring your own Ollama.** The `ollama` service in the compose file pulls
 > `EMBED_MODEL` and `MEMORY_LLM_MODEL` on first boot. If you already run Ollama, comment out that service

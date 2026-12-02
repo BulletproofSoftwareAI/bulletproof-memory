@@ -7,6 +7,18 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- **Breaking for npm users on Node.js 20: `@bulletproofsoftware/memory-mcp` now needs Node.js 22
+  or newer.** `better-sqlite3` 12.11.1 → 13.2.0 (Dependabot #36) declares `engines.node >=22`,
+  so the package's `engines.node` moves from `>=20.0.0` to `>=22` and `docs/INSTALL.md` says
+  Node.js 22+. The compose stack is unaffected: its image runs `node:26-slim`, and CI already
+  runs Node 22. 13.x ships its Node-API binaries inside the package, so `prebuild-install`,
+  `bindings` and their 28 transitive packages leave the runtime tree (147 → 118 npm
+  components); `docs/SBOM.md` and the CycloneDX file describe the new tree.
+
 ## 1.1.29 — 2026-11-30 Standalone without a build: compose pulls the release images, Claude Code connects in one command
 
 ### Changed
