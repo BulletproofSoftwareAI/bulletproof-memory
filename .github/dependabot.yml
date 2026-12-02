@@ -4,6 +4,11 @@ updates:
     directory: "/packages/mcp-server"
     schedule: { interval: "weekly" }
     open-pull-requests-limit: 5
+    ignore:
+      # @types/node follows the Node major CI runs (22). A newer major
+      # types APIs that Node 22 does not have, so tsc would accept calls that fail at runtime.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "pip"
     directory: "/packages/dashboard/app"
     schedule: { interval: "weekly" }
