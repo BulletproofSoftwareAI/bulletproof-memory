@@ -1073,11 +1073,15 @@ export async function initGuardrailProofs(opts: {
 
     const rekorUrl = opts.rekorUrl === undefined ? "https://rekor.sigstore.dev" : opts.rekorUrl;
 
+    // What is published to Rekor is the SPKI encoding of the parsed public key, never the
+    // key file's own bytes: createPublicKey() also accepts a PRIVATE key PEM (it derives
+    // the public half), so a public-key path that holds the private key would otherwise
+    // put the private key into a public transparency log.
     return new GuardrailProofEngine(
       db,
       privateKey,
       publicKey,
-      publicPem,
+      spkiPem(publicKey),
       opts.policyVersion,
       rekorUrl
     );

@@ -17,7 +17,7 @@
  *   - /tmp/conductor-drops.log line per drop.
  */
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsc, openSync } from "node:fs";
 import pg from "pg";
 import { qdrantConfig, pgConn } from "../stage-8/lib/env.js";
 
@@ -29,9 +29,21 @@ const LOG_FILE = "/tmp/conductor-drops.log";
 
 if (ALLOWLIST.length === 0) throw new Error("ALLOWLIST cannot be empty");
 
+// LOG_FILE is a fixed name in a shared directory: never follow a link planted there, and
+// create it readable by the operator only. It records our own lines; Qdrant's answer text
+// goes to stderr (remoteDetail), never into the file.
 function logLine(line: string): void {
-  appendFileSync(LOG_FILE, line + "\n", { encoding: "utf8" });
+  const fd = openSync(LOG_FILE, fsc.O_WRONLY | fsc.O_APPEND | fsc.O_CREAT | fsc.O_NOFOLLOW, 0o600);
+  try {
+    appendFileSync(fd, line + "\n", { encoding: "utf8" });
+  } finally {
+    closeSync(fd);
+  }
   process.stdout.write(line + "\n");
+}
+
+function remoteDetail(collection: string, what: string, body: string): void {
+  process.stderr.write(`[stage-15-drop][${collection}] ${what} answer: ${body}\n`);
 }
 
 async function qdrantPointCount(collection: string): Promise<number | null> {
@@ -42,8 +54,13 @@ async function qdrantPointCount(collection: string): Promise<number | null> {
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`qdrantPointCount(${collection}): ${res.status}`);
-  const body = (await res.json()) as { result?: { points_count?: number } };
-  return body.result?.points_count ?? 0;
+  const body = (await res.json()) as { result?: { points_count?: unknown } };
+  const n = body.result?.points_count ?? 0;
+  // Logged and compared below: a count, or a HALT, never whatever text the answer held.
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
+    throw new Error(`qdrantPointCount(${collection}): points_count is not a count`);
+  }
+  return n;
 }
 
 async function qdrantDelete(collection: string): Promise<{ ok: boolean; status: number; body: string }> {
@@ -140,8 +157,9 @@ async function main(): Promise<void> {
 
       const del = await qdrantDelete(collection);
       if (!del.ok) {
-        r.reason = `DELETE ${del.status}: ${del.body}`;
+        r.reason = `DELETE ${del.status}`;
         results.push(r);
+        remoteDetail(collection, "DELETE", del.body);
         logLine(`[stage-15-drop][${collection}] HALT — ${r.reason}`);
         throw new Error(r.reason);
       }

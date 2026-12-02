@@ -11159,14 +11159,19 @@ server.tool(
 
 // Constant-time key comparison — a naive `!==` string compare leaks timing information
 // that becomes a practical network-observable side channel now that this server is
-// LAN-reachable (0.0.0.0 bind). timingSafeEqual requires equal-length buffers, so a
-// length mismatch is checked first (this leaks length, not content, which is standard
-// practice for this primitive) and hashed to a fixed size to avoid any length signal.
+// LAN-reachable (0.0.0.0 bind). The key's bytes are compared directly with
+// timingSafeEqual, never hashed first: an unkeyed fast hash of a credential is what a
+// password-hash audit flags, and it buys nothing here. timingSafeEqual needs equal-length
+// buffers, so a candidate of another length is replaced by the expected key itself: the
+// comparison then always runs over the expected key's length (no length signal) and the
+// separate length check rejects it.
+const GOVERNANCE_API_KEY_BYTES = Buffer.from(GOVERNANCE_API_KEY, "utf8");
 function isValidGovernanceKey(provided: string | string[] | undefined): boolean {
   if (typeof provided !== "string" || !GOVERNANCE_API_KEY) return false;
-  const a = createHash("sha256").update(provided).digest();
-  const b = createHash("sha256").update(GOVERNANCE_API_KEY).digest();
-  return timingSafeEqual(a, b);
+  const candidate = Buffer.from(provided, "utf8");
+  const sameLength = candidate.length === GOVERNANCE_API_KEY_BYTES.length;
+  const equal = timingSafeEqual(sameLength ? candidate : GOVERNANCE_API_KEY_BYTES, GOVERNANCE_API_KEY_BYTES);
+  return sameLength && equal;
 }
 
 // Hard cap on any governance-bridge request body. This daemon also serves all 74

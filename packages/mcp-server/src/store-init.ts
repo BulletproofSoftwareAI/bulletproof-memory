@@ -344,8 +344,12 @@ function scanTopLevel(s: string, at: (i: number) => boolean): number {
 }
 
 // A type written in more than one word, which a leading argument name must not be taken from.
-const MULTI_WORD_TYPE =
-  /^(double\s+precision|(character|char|national\s+character)\s+varying(\s*\([^)]*\))?|bit\s+varying(\s*\([^)]*\))?|(timestamp|time)(\s*\(\d+\))?\s+with(out)?\s+time\s+zone|interval\s+\S.*)(\s*\[\s*\d*\s*\])*$/i;
+// Written so no two parts can match the same characters, which backtracked exponentially
+// on input such as "interval ![ ][ ][..." or "bit varying[ ][ ][...": the array suffix is
+// attached to the fixed-word types only (`interval\s+\S.*` already takes any suffix
+// itself), and a bracket holds `\s*(?:\d+\s*)?`, not the ambiguous `\s*\d*\s*`.
+export const MULTI_WORD_TYPE =
+  /^(?:(double\s+precision|(character|char|national\s+character)\s+varying(\s*\([^)]*\))?|bit\s+varying(\s*\([^)]*\))?|(timestamp|time)(\s*\(\d+\))?\s+with(out)?\s+time\s+zone)(\s*\[\s*(?:\d+\s*)?\])*|interval\s+\S.*)$/i;
 
 /**
  * The input arguments of a CREATE FUNCTION argument list (the text between its
