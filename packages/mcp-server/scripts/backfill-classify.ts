@@ -13,6 +13,7 @@
  *   npx tsx scripts/backfill-classify.ts --help                              # Show usage
  */
 
+import { randomBytes } from "crypto";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 
@@ -27,7 +28,7 @@ const BATCH_SIZE = 25;
 const BATCH_DELAY_MS = 2000;
 const SCROLL_LIMIT = 100;
 
-const SESSION_ID = `backfill_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const SESSION_ID = `backfill_${Date.now()}_${randomBytes(3).toString("hex")}`;
 
 // TTL constants (in milliseconds)
 const TTL = {

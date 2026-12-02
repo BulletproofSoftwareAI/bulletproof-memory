@@ -643,7 +643,8 @@ function localDate(d: Date): string {
 }
 
 function oneLine(s: string): string {
-  return s.replace(/[\r\n\t]+/g, " ").replace(/\|/g, "\\|").replace(/`/g, "'");
+  // Backslashes first: a sample's own trailing "\" must not turn the "\|" added next back into a bare "|".
+  return s.replace(/[\r\n\t]+/g, " ").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/`/g, "'");
 }
 
 async function redactedSamples(deps: BackfillDeps, samples: Map<string, string[]>): Promise<Map<string, string[]> | null> {

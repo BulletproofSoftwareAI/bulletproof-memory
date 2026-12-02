@@ -27,6 +27,7 @@ import {
   failureCode,
   initAllowedHosts,
   functionInputArgs,
+  MULTI_WORD_TYPE,
   type PgLike,
   type SchemaFile,
 } from "../src/store-init.js";
@@ -361,6 +362,30 @@ describe("functionInputArgs: the input arguments of a CREATE FUNCTION argument l
   });
   it("an argument list it cannot read is an error, not a guess", () => {
     expect(() => functionInputArgs("a text DEFAULT 'unterminated")).toThrow(StoreInitError);
+  });
+  it.each([
+    ["interval", false],
+    ["interval day to second", true],
+    ["interval day[]", true],
+    ["double precision [3][]", true],
+    ["character varying(10)[]", true],
+    ["timestamp(3) without time zone[ 2 ]", true],
+    ["text", false],
+    ["a integer", false],
+  ])("the multi-word type pattern: %j -> %s", (type, want) => {
+    expect(MULTI_WORD_TYPE.test(type)).toBe(want);
+  });
+  it("the multi-word type pattern does not backtrack exponentially (ReDoS)", () => {
+    // 30 repetitions took minutes with the ambiguous pattern; a linear one answers
+    // 50 000 in well under a second.
+    for (const prefix of ["interval ![", "bit varying[", "double precision ["]) {
+      const adversarial = prefix + " ][".repeat(50_000) + "\n";
+      const t0 = performance.now();
+      expect(MULTI_WORD_TYPE.test(adversarial), prefix).toBe(false);
+      expect(performance.now() - t0, prefix).toBeLessThan(1_000);
+    }
+    const args = Array.from({ length: 2_000 }, (_, i) => `a${i} interval day[]`).join(", ");
+    expect(functionInputArgs(args)).toHaveLength(2_000);
   });
 });
 

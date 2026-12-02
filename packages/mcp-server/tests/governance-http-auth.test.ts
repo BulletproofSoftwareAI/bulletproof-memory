@@ -52,6 +52,10 @@ describe("governance HTTP bridge: x-api-key is required on every route (401)", (
     ["an empty key", { "x-api-key": "" }],
     ["the key with a trailing character", { "x-api-key": `${KEY}x` }],
     ["a key prefix", { "x-api-key": KEY.slice(0, -1) }],
+    ["the key's length, last character changed", { "x-api-key": `${KEY.slice(0, -1)}${KEY.endsWith("0") ? "1" : "0"}` }],
+    ["the key upper-cased", { "x-api-key": KEY.toUpperCase() }],
+    ["the key twice", { "x-api-key": `${KEY}${KEY}` }],
+    ["a much longer key", { "x-api-key": "k".repeat(4096) }],
     ["the key in another header", { authorization: `Bearer ${KEY}` }],
   ];
 

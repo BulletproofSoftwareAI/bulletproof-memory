@@ -87,9 +87,35 @@ export function pgConn(): PgConn {
   };
 }
 
+/**
+ * QDRANT_URL is where QDRANT_API_KEY is sent, so it is checked before any request: an
+ * http(s) base URL with a host and nothing a request path could be appended to by
+ * mistake (no credentials, query or fragment). Anything else is an error naming the
+ * key, never a request to wherever the value happens to point.
+ */
+export function validateQdrantUrl(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error(`migration-env: QDRANT_URL is not a URL`);
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    throw new Error(`migration-env: QDRANT_URL must be http:// or https://, got ${u.protocol}`);
+  }
+  if (u.hostname === "") throw new Error(`migration-env: QDRANT_URL has no host`);
+  if (u.username !== "" || u.password !== "") {
+    throw new Error(`migration-env: QDRANT_URL must not carry credentials (use QDRANT_API_KEY)`);
+  }
+  if (/[?#]/.test(raw)) {
+    throw new Error(`migration-env: QDRANT_URL must not have a query or fragment`);
+  }
+  return raw;
+}
+
 export function qdrantConfig(): { url: string; apiKey: string } {
   return {
-    url: get("QDRANT_URL") ?? "http://localhost:6333",
+    url: validateQdrantUrl(get("QDRANT_URL") ?? "http://localhost:6333"),
     apiKey: require_("QDRANT_API_KEY"),
   };
 }

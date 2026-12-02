@@ -224,6 +224,14 @@ describe("dry run (REQ-POL-011a, 6.4)", () => {
     for (const l of lines) expect(l.length - 2).toBeLessThanOrEqual(120);
   });
 
+  it("C-POL-8 samples: backslashes are escaped before pipes, so a sample cannot unescape a pipe", async () => {
+    h.deps.redactor = async () => "path C:\\tmp\\ | x";
+    const r = await runDryRun(h.deps, h.opts);
+    const lines = readFileSync(r.samples!, "utf8").split("\n").filter((l) => l.startsWith("- ") && !l.startsWith("- Status:") && !l.startsWith("- Written:"));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toBe("- path C:\\\\tmp\\\\ \\| x");
+  });
+
   it("C-POL-8: a missing redactor gives no samples at all", async () => {
     h.deps.redactor = null;
     const r = await runDryRun(h.deps, h.opts);
@@ -1455,7 +1463,12 @@ describe("R13: a redactor run past its time limit drops the sample", () => {
   it("a native binary and a #! script are both still run", async () => {
     expect(isDirectlyExecutable("/bin/cat")).toBe(true);
     await expect(spawnRedactor("/bin/cat")("kept")).resolves.toBe("kept");
-    expect(isDirectlyExecutable(join(tmpdir(), "redactor-does-not-exist"))).toBe(false);
+    const dir = mkdtempSync(join(tmpdir(), "redactor-absent-"));
+    try {
+      expect(isDirectlyExecutable(join(dir, "does-not-exist"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
