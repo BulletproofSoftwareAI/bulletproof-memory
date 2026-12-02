@@ -41,10 +41,6 @@ fi
 echo "==> Preparing workflows for import (published versions)"
 # prepare-import.mjs writes to a new private temp directory and prints its path.
 IMPORT_DIR="$($DOCKER exec "$N8N_CONTAINER" node /workflows/prepare-import.mjs /workflows)"
-case "$IMPORT_DIR" in
-  /*) ;;
-  *) echo "ERROR: prepare-import.mjs did not print an output directory (got: '$IMPORT_DIR')" >&2; exit 1 ;;
-esac
 
 echo "==> Importing workflows (container: $N8N_CONTAINER)"
 $DOCKER exec "$N8N_CONTAINER" n8n import:workflow --separate --input="$IMPORT_DIR" "${PROJ_ARG[@]}" 2>&1 \
