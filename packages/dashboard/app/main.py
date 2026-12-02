@@ -14,6 +14,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import asyncpg
 import httpx
@@ -88,9 +89,14 @@ except secret_files.SecretConfigError as _exc:
     log.error("refusing to start: %s", _exc)
     raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
 if TRUSTED_HEADER is not None:
+    # The line names the setting, not the header: the name is not a secret (SECURITY.md),
+    # but it is half of what signs a loopback peer in, nothing reading the log needs it,
+    # and logs travel further than the file it is read from (CodeQL
+    # py/clear-text-logging-sensitive-data).
     log.info(
-        "Trusted-header sign-in is on: %s from a loopback peer signs in as the dashboard user",
-        TRUSTED_HEADER,
+        "Trusted-header sign-in is on: the header named in %s, from a loopback peer, signs in "
+        "as the dashboard user",
+        trusted_header.SETTING,
     )
 
 # Serving under a path prefix (a front door that shows these pages at, say, /memory/).
@@ -333,6 +339,12 @@ def load_config() -> dict:
         return yaml.safe_load(f)
 
 
+# What qdrant_request sends after qdrant_url: one or more "/"-led segments of
+# unreserved or percent-encoded characters, and at most the one query callers use.
+_QDRANT_QUERIES = frozenset({"wait=true"})
+_QDRANT_TARGET_RE = re.compile(r"(?:/[A-Za-z0-9._~%-]*)+(?:\?wait=true)?")
+
+
 async def qdrant_request(
     method: str, path: str, body: dict | None = None, timeout: float = 10
 ) -> dict:
@@ -356,6 +368,19 @@ async def qdrant_request(
         raise ValueError("qdrant path must not contain control characters")
     if any(seg == ".." for seg in path.split("/")):
         raise ValueError(f"qdrant path must not traverse: {path!r}")
+    # Segments hold names and ids a request can supply (a collection, a memory id).
+    # Each is percent-encoded on its own, so a "#", "@", "\" or "%" inside one stays
+    # part of that segment and cannot start a fragment or an authority, or decode
+    # into a traversal at Qdrant ("%2e%2e" is sent as "%252e%252e"); a "?" splits off
+    # a query, and the only query a caller sends is "wait=true". The allow-list
+    # below then holds by construction (CodeQL py/partial-ssrf).
+    route, sep, query = path.partition("?")
+    if sep and query not in _QDRANT_QUERIES:
+        raise ValueError(f"qdrant query not allowed: {path!r}")
+    target = "/".join(quote(seg, safe="") for seg in route.split("/")) + sep + query
+    if not _QDRANT_TARGET_RE.fullmatch(target):
+        raise ValueError(f"qdrant path not allowed: {path!r}")
+    url = f"{qdrant_url}{target}"
 
     client = http_client
     if client is None:
@@ -363,7 +388,7 @@ async def qdrant_request(
         async with httpx.AsyncClient(timeout=timeout) as c:
             resp = await c.request(
                 method,
-                f"{qdrant_url}{path}",
+                url,
                 headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
                 json=body,
                 follow_redirects=False,  # a request carrying the key never follows one
@@ -371,7 +396,7 @@ async def qdrant_request(
             return _qdrant_answer(resp, method, path)
     resp = await client.request(
         method,
-        f"{qdrant_url}{path}",
+        url,
         headers={"api-key": qdrant_api_key, "Content-Type": "application/json"},
         json=body,
         timeout=timeout,
@@ -1439,7 +1464,8 @@ async def api_search(request: Request):
         allowed_collections = set()
     if not allowed_collections:
         allowed_collections = set(config.get("collections", {}).values()) or {default_col}
-    collection = req_collection if req_collection in allowed_collections else default_col
+    # The name sent on is the allowed one itself, never the request's copy of it.
+    collection = next((name for name in allowed_collections if name == req_collection), default_col)
 
     vector = await embed_text(query)
     if not vector:
@@ -1833,10 +1859,15 @@ async def api_edit_memory(memory_id: str, request: Request):
     body = await request.json()
     collections = config.get("collections", {})
     long_term = collections.get("long_term", "claude_memories")
+    # The id goes into the Qdrant URL: only a point id (as the delete route accepts it)
+    # gets that far, in its canonical form.
+    root = _normalize_id(memory_id)
+    if not _POINT_ID_RE.fullmatch(root):
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
 
     # Fetch current state for audit trail
     try:
-        current = await qdrant_request("GET", f"/collections/{long_term}/points/{memory_id}")
+        current = await qdrant_request("GET", f"/collections/{long_term}/points/{root}")
         old_payload = current.get("result", {}).get("payload", {})
     except Exception:
         return JSONResponse({"error": "Memory not found"}, status_code=404)

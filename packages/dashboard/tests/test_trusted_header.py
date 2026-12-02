@@ -13,6 +13,7 @@ with a system file owned by root.
 """
 import hashlib
 import importlib
+import logging
 import os
 import subprocess
 import sys
@@ -174,6 +175,17 @@ def test_header_opens_the_write_routes_too(monkeypatch, tmp_path):
     for method, path in (("PUT", "/api/memories/abc"), ("DELETE", "/api/memories/abc"), ("POST", "/api/search")):
         assert c.request(method, path).status_code == 401, (method, path)
         assert c.request(method, path, headers=_hdr()).status_code != 401, (method, path)
+
+
+def test_the_start_log_names_the_setting_not_the_header(monkeypatch, tmp_path, caplog):
+    """The line saying the mode is on names the setting the header comes from; the header
+    name itself is half of what signs a loopback peer in and stays out of the log."""
+    caplog.set_level(logging.INFO, logger="memory-dashboard")
+    main = _load_main(monkeypatch, tmp_path)
+    assert main.TRUSTED_HEADER == HEADER
+    lines = [r.getMessage() for r in caplog.records if r.name == "memory-dashboard"]
+    assert any("Trusted-header sign-in is on" in line and "DASHBOARD_TRUSTED_HEADER_FILE" in line for line in lines)
+    assert HEADER.lower() not in caplog.text.lower()
 
 
 # --- mode on, anything else is no header ------------------------------------------------

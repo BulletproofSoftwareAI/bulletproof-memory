@@ -11,12 +11,25 @@
 //     nodes/connections <- activeVersion.* when present, else the top-level copies
 //
 // Usage (run inside the n8n container, where /workflows is the read-only bind mount):
-//   node /workflows/prepare-import.mjs /workflows /tmp/bpm-workflows-import
-import { readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+//   node /workflows/prepare-import.mjs /workflows [output-dir]
+//
+// Without an output directory the files go to a new private directory in the temp dir
+// (mkdtemp: a name nobody can guess or create first, mode 0700). The output directory's
+// path is the only line written to stdout; the summary goes to stderr. Each file is
+// created with mode 0600 and O_EXCL ("wx"), so an entry already at that path (a file, or a
+// link someone planted) fails the run instead of being followed or overwritten.
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [src = "/workflows", dst = "/tmp/bpm-workflows-import"] = process.argv.slice(2);
-mkdirSync(dst, { recursive: true });
+const [src = "/workflows", outArg] = process.argv.slice(2);
+let dst;
+if (outArg) {
+  dst = outArg;
+  mkdirSync(dst, { recursive: true, mode: 0o700 });
+} else {
+  dst = mkdtempSync(join(tmpdir(), "bpm-workflows-import-"));
+}
 
 let count = 0;
 for (const file of readdirSync(src).sort()) {
@@ -34,7 +47,8 @@ for (const file of readdirSync(src).sort()) {
     console.error(`skip ${file}: missing id or name`);
     continue;
   }
-  writeFileSync(join(dst, file), JSON.stringify(out, null, 2));
+  writeFileSync(join(dst, file), JSON.stringify(out, null, 2), { mode: 0o600, flag: "wx" });
   count++;
 }
-console.log(`prepared ${count} workflows in ${dst}`);
+console.error(`prepared ${count} workflows in ${dst}`);
+console.log(dst);
