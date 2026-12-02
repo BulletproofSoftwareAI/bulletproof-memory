@@ -32,6 +32,14 @@ PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says 
 `version` is 6, and the other 144 npm components were re-checked against the lock (version and
 SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
 inventory.
+**Unreleased (2026-12-02) changes the npm runtime tree**: `better-sqlite3` 12.11.1 → 13.2.0
+(declared `^13.2.0`; Dependabot #36). 13.x is a Node-API addon that ships its prebuilt binaries
+inside the package, so `prebuild-install`, `bindings` and their 28 transitive packages leave the
+tree and `node-addon-api` 8.9.2 joins it: 147 → 118 npm components. It requires Node.js 22 or
+newer, so `engines.node` is now `>=22`. The component list and dependency edges come from a Trivy
+0.69.1 run on the updated lock; the two new entries carry the `package-lock.json` `integrity`
+hash, the 116 unchanged npm entries and the Python entries are as before, the file's
+`metadata.properties` says so and its BOM `version` is 7.
 **Release 1.1.28 (2026-11-28) changes no component either**: `package-lock.json`,
 `requirements.txt` and the vendored scripts are as in 1.1.27 (the base images are now pinned
 by digest; the digests are the ones the tags named on 2026-11-28).
@@ -72,7 +80,7 @@ Trivy run; the file's `metadata.properties` says so, its BOM `version` is 3, and
 is unchanged.
 
 A machine-readable CycloneDX 1.6 SBOM covering both packages is committed alongside this
-document at [`mcp-server.cyclonedx.json`](mcp-server.cyclonedx.json) (Trivy 0.69.1; 147 npm
+document at [`mcp-server.cyclonedx.json`](mcp-server.cyclonedx.json) (Trivy 0.69.1; 118 npm
 runtime components and the 8 pinned Python dependencies). Every library component carries a
 publisher integrity hash: npm components the lockfile's `integrity` digest (SHA-512), Python
 components PyPI's published SHA-256 for one named artifact; the source of each hash is
@@ -94,14 +102,14 @@ the [Scan Report](scan/scan-report.md)).
 ## MCP server (Node.js)
 
 `package.json` name `@bulletproofsoftware/memory-mcp@1.1.29`. **5 direct runtime dependencies**,
-resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
+resolving to **118 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
 
 | Package | Range (`package.json`) | Locked | License |
 |---------|---------|--------|---------|
 | `@modelcontextprotocol/sdk` | ^1.32.2 | 1.32.2 | MIT |
-| `better-sqlite3` | ^12.11.1 | 12.11.1 | MIT |
+| `better-sqlite3` | ^13.2.0 | 13.2.0 | MIT |
 | `neo4j-driver` | ^6.3.2 | 6.3.2 | Apache-2.0 |
 | `pg` | ^8.23.1 | 8.23.1 | MIT |
 | `zod` | ^4.6.7 | 4.6.7 | MIT |
@@ -109,23 +117,23 @@ resolving to **147 total runtime components** (transitive included; dev dependen
 `overrides` pins `@hono/node-server` to `^2.1.6` (locked 2.1.6) and `hono` to `^4.13.16`
 (locked 4.13.16), transitive dependencies of the MCP SDK.
 
-`better-sqlite3` builds a native addon (needs a build toolchain at image build time —
-handled in the multi-stage `Dockerfile`). `pg` talks to the Postgres tiers; `neo4j-driver`
+`better-sqlite3` is a native (Node-API) addon; from 13.0 its prebuilt binaries ship inside
+the package (`prebuilds/`) instead of being downloaded by `prebuild-install` (its
+`package.json` sets `gypfile: false`, so `npm ci` does not compile it). The multi-stage
+`Dockerfile` still installs a build toolchain in its build stage. `pg` talks to the Postgres tiers; `neo4j-driver`
 to the optional Memgraph link graph; `zod` validates tool inputs; the MCP SDK provides the
 protocol server.
 
-### License distribution (147 runtime components, transitive)
+### License distribution (118 runtime components, transitive)
 
 | Count | License |
 |-------|---------|
-| 122 | MIT |
-| 12 | ISC |
-| 6 | Apache-2.0 |
+| 100 | MIT |
+| 9 | ISC |
+| 4 | Apache-2.0 |
 | 3 | BSD-3-Clause |
 | 1 | BSD-2-Clause |
 | 1 | 0BSD |
-| 1 | (MIT OR WTFPL) |
-| 1 | (BSD-2-Clause OR MIT OR Apache-2.0) |
 
 **All permissive.** No copyleft (GPL/LGPL/AGPL), no source-available or commercial
 licenses. Compatible with the project's own Apache-2.0 license and with commercial
