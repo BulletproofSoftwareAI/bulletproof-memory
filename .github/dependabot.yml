@@ -22,3 +22,8 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule: { interval: "weekly" }
+    groups:
+      # CodeQL fails a run whose github/codeql-action steps (init, autobuild,
+      # analyze, upload-sarif) are on different versions, so bump them together.
+      codeql-action:
+        patterns: ["github/codeql-action*"]
