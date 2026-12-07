@@ -116,6 +116,14 @@ export async function installHarness(): Promise<Harness> {
     let guardedCold: Pool | null = null;
     if (cfg) {
       coldPool = new Pool({ ...cfg, application_name: "recall-eval" });
+      // An idle client that the server drops (restart, 57P01 admin shutdown) emits "error" on the
+      // pool; with no listener Node aborts the whole run. Fail open: count it as a note, and the
+      // affected queries surface as source errors (ungraded), never as a crash.
+      let idleErrors = 0;
+      coldPool.on("error", (err: Error & { code?: string }) => {
+        idleErrors++;
+        if (idleErrors === 1) notes.push(`COLD tier: idle connection dropped by server (${err.code ?? "no code"})`);
+      });
       guardedCold = evalReadOnlyPool(coldPool, pgStats);
       cold.setPoolForTests(guardedCold);
       notes.push("COLD tier: harness read-only pool (default_transaction_read_only=on)");
