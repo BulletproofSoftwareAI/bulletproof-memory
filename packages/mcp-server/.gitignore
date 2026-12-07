@@ -24,3 +24,9 @@ data/
 # Test / cache
 coverage/
 .vitest/
+
+# Recall test set: real memory data, never committed
+tests/recall-eval/questions.json
+tests/recall-eval/results/
+tests/recall-eval/exclude-memories.json
+tests/recall-eval/exclude-sessions.json
