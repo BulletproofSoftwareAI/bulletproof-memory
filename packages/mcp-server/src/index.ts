@@ -293,6 +293,11 @@ import {
   SupersessionError, applySupersession, linkExisting, planSupersession,
   undoSupersession, type SupersessionDeps,
 } from "./supersession.js";
+import {
+  SessionsSearchShape, SessionsListShape, SessionsReadShape,
+  SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, SESSIONS_READ_DESCRIPTION,
+  handleSessionsSearch, handleSessionsList, handleSessionsRead,
+} from "./past-sessions/service.js";
 // *_FILE credentials: values read from files, never copied into process.env.
 import { SecretConfigError, configValue, loadServerFileSettings } from "./secret-env.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
@@ -3988,6 +3993,37 @@ server.tool(
   // §4.5 (QA-19): exactly one argument. Passing the handler by reference would let the SDK's
   // second argument (RequestHandlerExtra) land in the RecallDeps slot.
   (args) => handleMemoryRecall(args)
+);
+
+// ============================================
+// PAST-SESSION SEARCH
+// Read-only, masked search over session summaries, stored transcripts and JSONL session
+// files. Each source is optional and detected at runtime (a missing table or folder is
+// reported `unavailable`). MCP surface only: deliberately NOT in HTTP_TOOL_ALLOWLIST, so
+// n8n workflows cannot read transcripts. The handlers re-validate with the refined schemas
+// (project or include_all_projects is required on list and search).
+// ============================================
+
+server.tool(
+  "sessions_search",
+  SESSIONS_SEARCH_DESCRIPTION,
+  SessionsSearchShape,
+  // QA-19: exactly one argument; the handler's optional second parameter is a test seam.
+  (args) => handleSessionsSearch(args)
+);
+
+server.tool(
+  "sessions_list",
+  SESSIONS_LIST_DESCRIPTION,
+  SessionsListShape,
+  (args) => handleSessionsList(args)
+);
+
+server.tool(
+  "sessions_read",
+  SESSIONS_READ_DESCRIPTION,
+  SessionsReadShape,
+  (args) => handleSessionsRead(args)
 );
 
 // ============================================

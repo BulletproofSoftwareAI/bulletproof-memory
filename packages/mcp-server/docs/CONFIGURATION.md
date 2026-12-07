@@ -87,6 +87,7 @@ On an empty Qdrant the first start creates several dozen collections before the 
 | `REKOR_ENABLED` | `true` | `false` (also `0`/`off`/`no`): never publish to a transparency log; proofs stay local. Any value other than the true/false forms refuses to start. |
 | `REKOR_URL` | `https://rekor.sigstore.dev` | Transparency log for signed proofs. With keys present and `REKOR_ENABLED` on, the server publishes a Merkle root and the public key here every hour (no memory content). |
 | `CLAUDE_PROJECT` | *(cwd name)* | Active project scope for store/recall. |
+| `SESSIONS_JSONL_DIR` | `$HOME/.claude/projects` | Folder of Claude Code session files (`*.jsonl`) that `sessions_search` / `sessions_list` / `sessions_read` scan, read-only. When it is missing or unreadable the `jsonl` source reports `unavailable` with a reason naming the path it tried; the other sources still answer. In the compose stack the container has no such folder: mount the host folder read-only (for example `- ${HOME}/.claude/projects:/sessions:ro`) and set `SESSIONS_JSONL_DIR=/sessions`, otherwise the source reports `unavailable`. See [MCP-TOOLS.md](MCP-TOOLS.md#past-session-tools). |
 
 ## Polarity backfill CLI and scripts
 

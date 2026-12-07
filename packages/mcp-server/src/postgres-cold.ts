@@ -565,6 +565,41 @@ async function inColdPolarityTransaction<T>(
   }
 }
 
+/**
+ * Past-session search: one read-only transaction on one client. BEGIN READ ONLY;
+ * SET LOCAL statement_timeout = '<timeoutMs>ms'; work; COMMIT. Any error issues ROLLBACK
+ * and rethrows; a client whose ROLLBACK also failed is released as broken. The timeout
+ * literal is built only from a validated positive integer, checked before a client is
+ * taken from the pool.
+ */
+export async function inColdReadOnlyTransaction<T>(
+  timeoutMs: number,
+  work: (q: (sql: string, params: unknown[]) => Promise<{ rows: any[] }>) => Promise<T>
+): Promise<T> {
+  if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new Error("postgres-cold: read-only timeout must be a positive integer of milliseconds");
+  }
+  const timeoutSql = `SET LOCAL statement_timeout = '${timeoutMs}ms'`;
+  const client = await getPool().connect();
+  let broken: Error | undefined;
+  try {
+    await client.query("BEGIN READ ONLY");
+    await client.query(timeoutSql);
+    const out = await work((sql, params) => client.query(sql, params));
+    await client.query("COMMIT");
+    return out;
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      broken = rollbackErr instanceof Error ? rollbackErr : new Error("rollback failed");
+    }
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+}
+
 export interface ColdPolarityScanRow {
   qdrant_id: string;
   content: string | null;

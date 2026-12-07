@@ -7,6 +7,12 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased — past-session search
+
+### Added
+
+- **New tools `sessions_search`, `sessions_list` and `sessions_read`** (MCP only; not on the governance HTTP bridge). Read-only, word-for-word search over past Claude Code sessions from three sources: session summaries (`memory.session_concepts`), stored transcripts (`memory.session_transcripts`) and the raw JSONL session files under `SESSIONS_JSONL_DIR` (default `$HOME/.claude/projects`). Each source is detected at runtime: a missing table reports `unavailable` (`table missing`), and a missing or unreadable folder reports `unavailable` naming the path. Every response carries a `sources` block (`searched`, `unavailable` with a reason, or `truncated` with a count). Every SQL statement runs in `BEGIN READ ONLY` with a 2000 ms statement timeout; archived transcripts are never read; all output, including reasons, is masked (emails, keys, tokens, phone and card numbers become `[EMAIL]`, `[APIKEY]` and so on). Inputs are clamped to hard caps. `search` and `list` need `project` or `include_all_projects: true`. See `packages/mcp-server/docs/MCP-TOOLS.md` and, for the folder in Docker (mount it read-only), `packages/mcp-server/docs/CONFIGURATION.md`.
+
 ## Unreleased
 
 ### Added
