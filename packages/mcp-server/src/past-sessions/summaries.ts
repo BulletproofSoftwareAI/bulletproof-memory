@@ -1,14 +1,14 @@
-// src/past-sessions/summaries.ts — summaries source for past-session search (plan Task 3).
+// src/past-sessions/summaries.ts — summaries source for past-session search.
 //
 // Searches memory.session_concepts, the only source that reaches sessions older than the
 // verbatim window. Read-only: every statement is a SELECT run through
 // inColdReadOnlyTransaction (BEGIN READ ONLY + SET LOCAL statement_timeout), with every
 // value $N-bound. Only the open record per session (valid_until IS NULL) is searched;
-// `rejected` summaries are skipped, `pending_review` ones are searched (spec §8).
+// `rejected` summaries are skipped, `pending_review` ones are searched.
 //
 // Output is masked: the whole flattened scr text is masked BEFORE a snippet is cut from
 // it, so no fragment of a secret can survive at a snippet edge. Project names are masked
-// too (spec G3). Failures never throw: they become `unavailable` with a classified reason
+// too. Failures never throw: they become `unavailable` with a classified reason
 // (never the raw driver message, which goes to stderr only).
 
 import { inColdReadOnlyTransaction } from "../postgres-cold.js";

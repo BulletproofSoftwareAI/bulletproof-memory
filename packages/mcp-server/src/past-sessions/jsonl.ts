@@ -1,4 +1,4 @@
-// src/past-sessions/jsonl.ts — JSONL session-file source for past-session search (plan Task 5).
+// src/past-sessions/jsonl.ts — JSONL session-file source for past-session search.
 //
 // Streams the raw Claude Code session files under SESSIONS_JSONL_DIR (default
 // $HOME/.claude/projects). There is no index: each call walks the tree (at most 3 directory
@@ -16,7 +16,7 @@
 // A file whose header yields no sessionId or no timestamp is skipped, and counted.
 //
 // Turns are `user` and `assistant` records only; api-request-blob (injected hook context
-// with role "user", decision cc7bf797), attachments and every other type are not turns.
+// with role "user"), attachments and every other type are not turns.
 // Each record's text is cut to JSONL_RECORD_MAX_CHARS BEFORE it is matched or masked, and
 // a malformed line (such as the unfinished last line of a file still being written) is
 // skipped. Records at or after deps.processStart are never hits: each Claude session

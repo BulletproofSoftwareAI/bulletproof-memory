@@ -1,4 +1,4 @@
-// Past-session search — read-only transaction helper and caps (plan Task 2).
+// Past-session search — read-only transaction helper and caps.
 //
 // Hermetic: a recording pool is injected through setPoolForTests; no live Postgres.
 // Pins: BEGIN READ ONLY, then SET LOCAL statement_timeout inside the transaction, then

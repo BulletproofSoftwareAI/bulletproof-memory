@@ -1,6 +1,6 @@
-// Past-session search — service and tool schemas (plan Task 6).
+// Past-session search — service and tool schemas.
 //
-// Hermetic: every source is an injected fake, except the Review Focus 3 search case, which
+// Hermetic: every source is an injected fake, except the split-key search case, which
 // runs the real transcripts source over a recording pool (setPoolForTests). No live
 // Postgres, no real session files. Every secret-shaped value is SYNTHETIC (EXAMPLE
 // placeholders, example.com addresses).
@@ -10,9 +10,9 @@
 // clamp; `sources` honesty (a thrown source is `unavailable` with a classified reason, a
 // source left out is `not requested`, `searched` only for a source that was called); read
 // source choice (jsonl, then transcript); the read window and its caps; masking of every
-// turn, idempotent on already-masked text; Review Focus 3 (a key split by a snippet or
-// turn edge leaves no fragment) and 5 (pruned JSONL plus archived transcript gives
-// {found: false, reason}); and the zod scope refine.
+// turn, idempotent on already-masked text; a key split by a snippet or
+// turn edge leaving no fragment; pruned JSONL plus archived transcript giving
+// {found: false, reason}; and the zod scope refine.
 
 import { describe, it, expect, afterEach } from "vitest";
 import type { Pool } from "pg";
@@ -179,7 +179,7 @@ describe("sessionsSearch", () => {
   });
 
   it("reports a source that throws as unavailable with a classified reason, and keeps the others", async () => {
-    const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5438"), { code: "ECONNREFUSED" });
+    const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
     const f = fakes({
       transcript: refused,
       jsonl: { hits: [hit({ session_id: "J", source: "jsonl", turn: 0, score: 3 })], status: SEARCHED },
@@ -218,7 +218,7 @@ describe("sessionsSearch", () => {
     expect(r.hits[0].project).toBe("/home/[EMAIL]");
   });
 
-  it("Review Focus 3: a key split by the snippet edge leaves no fragment (real transcripts source)", async () => {
+  it("a key split by the snippet edge leaves no fragment (real transcripts source)", async () => {
     // The turn starts with the query term, so the snippet window is [0, SNIPPET_CHARS);
     // the key starts 10 characters before that edge, so cutting first would keep a piece.
     const lead = "gharial " + "x".repeat(SNIPPET_CHARS - 10 - "gharial ".length - 1) + " ";
@@ -274,7 +274,7 @@ describe("sessionsRead", () => {
     expect(f.calls).toEqual(["read:transcript"]);
   });
 
-  it("Review Focus 5: pruned JSONL and archived transcript give {found: false, reason} without throwing", async () => {
+  it("pruned JSONL and archived transcript give {found: false, reason} without throwing", async () => {
     const f = fakes({
       readJsonl: { turns: null, reason: "no session file" },
       readTranscript: { turns: null, reason: "archived or absent" },
@@ -356,7 +356,7 @@ describe("sessionsRead", () => {
     expect(fromMasked.turns[0].text).toBe(masked);
   });
 
-  it("Review Focus 3: a key split by the READ_TURN_CHARS edge leaves no fragment", async () => {
+  it("a key split by the READ_TURN_CHARS edge leaves no fragment", async () => {
     const text = "y".repeat(READ_TURN_CHARS - 11) + " " + KEY + " after";
     const f = fakes({ readJsonl: { turns: turnsOf(1, () => text) } });
     const r = await sessionsRead({ session_id: "S" }, f.deps);

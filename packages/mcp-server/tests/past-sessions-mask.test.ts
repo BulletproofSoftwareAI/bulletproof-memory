@@ -1,14 +1,13 @@
-// tests/past-sessions-mask.test.ts — past-session search, spec §3 G3 (masking).
+// tests/past-sessions-mask.test.ts — past-session search (masking).
 //
-// Drives src/past-sessions/mask.ts over the shared fixture corpus
-// tests/fixtures/past-sessions-mask-corpus.json. The same corpus is fed to
-// scripts/lifecycle/redact.py v1.1.0 by tests/lifecycle/test_mask_parity.py, so
-// the TypeScript port and the Python original cannot drift apart silently.
+// Drives src/past-sessions/mask.ts over the fixture corpus
+// tests/fixtures/past-sessions-mask-corpus.json, which pins the expected output
+// of the reference redaction pattern list for these nine categories.
 //
 // Every corpus value is SYNTHETIC (example.com addresses, EXAMPLE/changeme
 // placeholders). Never paste real transcript text into the corpus.
 //
-// Mutation proof (plan Task 1 Step 6): deleting any one pattern from mask.ts
+// Mutation proof: deleting any one pattern from mask.ts
 // must fail this file. Some cases exist only for that purpose — e.g.
 // "sk-ant-AKIA…-bob@example.com" is the only way to observe the sk-ant- pattern,
 // because the generic sk- fallback matches every sk-ant- key on the same span;
@@ -26,8 +25,7 @@ const FIXTURE = join(__dirname, "fixtures", "past-sessions-mask-corpus.json");
 // `masked` is the exact expected maskText output. Comparing whole strings is
 // what catches a pattern that masks only PART of a secret (e.g. a CONNSTR tail
 // shortened so the host survives): re-masking such output finds nothing, and
-// the category set is unchanged. redact.py's output carries salted digests, so
-// the Python parity test compares categories only.
+// the category set is unchanged.
 interface Case { input: string; categories: MaskCategory[]; masked: string }
 const CASES: Case[] = JSON.parse(readFileSync(FIXTURE, "utf8"));
 

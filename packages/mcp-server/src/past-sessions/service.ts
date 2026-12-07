@@ -1,4 +1,4 @@
-// src/past-sessions/service.ts — the past-session search service and tool schemas (plan Task 6).
+// src/past-sessions/service.ts — the past-session search service and tool schemas.
 //
 // src/index.ts only registers sessions_list / sessions_search / sessions_read and calls the
 // handlers here. This module applies the order of sources (summary, transcript, jsonl),
@@ -17,7 +17,7 @@
 // Masking: every string that leaves this module is masked. The sources mask whole texts
 // before cutting snippets; this module masks again (idempotent) and, for reads, masks each
 // whole turn BEFORE cutting it to READ_TURN_CHARS, so no fragment of a secret survives at
-// an edge (Review Focus 3). Read-only throughout: the sources only SELECT and read files.
+// an edge. Read-only throughout: the sources only SELECT and read files.
 
 import { homedir } from "node:os";
 import { z } from "zod";

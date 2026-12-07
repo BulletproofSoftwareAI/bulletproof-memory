@@ -1,4 +1,4 @@
-// Past-session search — JSONL session-file source (plan Task 5).
+// Past-session search — JSONL session-file source.
 //
 // Hermetic: every fixture tree is built in a fresh temp dir from SYNTHETIC records. No real
 // session file is read, copied or printed. Pins: SESSIONS_JSONL_DIR resolution, an
@@ -6,8 +6,8 @@
 // content, text blocks, tool_use.input, tool_result text; no thinking; api-request-blob,
 // attachment and ai-title are not turns), session id from the first record's sessionId
 // (never the filename), subagent files filed under their parent, age from the first
-// record's timestamp (never mtime), the live session excluded by processStart (Review
-// Focus 2), oversized and malformed lines (Review Focus 4), the time and file budgets,
+// record's timestamp (never mtime), the live session excluded by processStart,
+// oversized and malformed lines, the time and file budgets,
 // AND matching, and masked snippets.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -176,7 +176,7 @@ describe("searchJsonl", () => {
     expect(hits.map((h) => h.session_id)).toEqual(["B"]);
   });
 
-  it("never returns records at or after processStart (Review Focus 2)", async () => {
+  it("never returns records at or after processStart", async () => {
     const start = NOW - 60_000;
     // A resumed file: an older turn, then the live session asking its own question.
     await writeJsonl("p/live.jsonl", [
@@ -194,7 +194,7 @@ describe("searchJsonl", () => {
     expect(earlier.hits.map((h) => h.session_id)).toEqual(["LIVE"]);
   });
 
-  it("cuts a 5 MB single-line record to JSONL_RECORD_MAX_CHARS before matching, in under 1 s (Review Focus 4)", async () => {
+  it("cuts a 5 MB single-line record to JSONL_RECORD_MAX_CHARS before matching, in under 1 s", async () => {
     const big = 5 * 1024 * 1024;
     // The term sits just past the cut: it must not match.
     await writeJsonl("p/beyond.jsonl", [user("BEYOND", NOW - DAY, "q".repeat(JSONL_RECORD_MAX_CHARS) + " gharial " + "q".repeat(big))]);
@@ -209,7 +209,7 @@ describe("searchJsonl", () => {
     expect(elapsed).toBeLessThan(1000);
   });
 
-  it("skips a malformed (truncated) last line and keeps earlier hits (Review Focus 4)", async () => {
+  it("skips a malformed (truncated) last line and keeps earlier hits", async () => {
     await writeJsonl("p/partial.jsonl", [
       meta("PART"),
       user("PART", NOW - DAY, "the tapir report is done"),
@@ -299,7 +299,7 @@ describe("searchJsonl", () => {
   });
 
   for (const q of ["", "the", "a & | !", "'"]) {
-    it(`returns zero hits, searched, for the query ${JSON.stringify(q)} (Review Focus 1)`, async () => {
+    it(`returns zero hits, searched, for the query ${JSON.stringify(q)}`, async () => {
       await session("p/a.jsonl", "A", 1, ["the a & | ! ' text"]);
       const { hits, status } = await searchJsonl(q, ALL, 10, deps());
       expect(hits).toEqual([]);

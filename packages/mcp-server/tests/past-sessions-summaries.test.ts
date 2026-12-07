@@ -1,4 +1,4 @@
-// Past-session search — summaries source (plan Task 3).
+// Past-session search — summaries source.
 //
 // Hermetic: a recording pool is injected through setPoolForTests; no live Postgres.
 // Pins: full-text search on session_concepts.scr_tsv via websearch_to_tsquery, ranked by
@@ -48,7 +48,7 @@ afterEach(() => { setPoolForTests(null); });
 describe("searchSummaries", () => {
   it("maps a row to a summary hit with turn null and the date from created_at", async () => {
     const rec = recordingPool(() => ({
-      rows: [{ session_id: "S1", project: "claude-memory-mcp", created_at: CREATED, score: 0.42,
+      rows: [{ session_id: "S1", project: "example-project", created_at: CREATED, score: 0.42,
         scr: { title: "COLD tier decision", notes: ["moved to postgres"] } }],
     }));
     setPoolForTests(rec.pool);
@@ -56,7 +56,7 @@ describe("searchSummaries", () => {
     expect(out.status).toEqual({ status: "searched" });
     expect(out.hits).toHaveLength(1);
     const h = out.hits[0];
-    expect(h).toMatchObject({ session_id: "S1", project: "claude-memory-mcp", date: CREATED.toISOString(),
+    expect(h).toMatchObject({ session_id: "S1", project: "example-project", date: CREATED.toISOString(),
       source: "summary", turn: null, score: 0.42 });
     expect(h.snippet).toContain("COLD tier decision");
   });
@@ -175,7 +175,7 @@ describe("searchSummaries", () => {
   });
 
   it("reports connection refused as unavailable with the classified reason", async () => {
-    const pool = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5438"), { code: "ECONNREFUSED" }); } };
+    const pool = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }); } };
     setPoolForTests(pool as unknown as Pool);
     const out = await searchSummaries("cold", ALL, 10);
     expect(out).toEqual({ hits: [], status: { status: "unavailable", reason: "connection_refused" } });
@@ -207,7 +207,7 @@ describe("searchSummaries", () => {
     expect(w.sql).toContain("review_state <> 'rejected'");
   });
 
-  describe("Review Focus 1: empty, stopword-only and punctuation queries", () => {
+  describe("empty, stopword-only and punctuation queries", () => {
     it.each([[""], ["   "]])("query %j returns zero hits, searched, and runs no SQL", async (q) => {
       const rec = recordingPool();
       setPoolForTests(rec.pool);
@@ -248,9 +248,9 @@ describe("listSummarySessions", () => {
   it("binds the project filter", async () => {
     const rec = recordingPool();
     setPoolForTests(rec.pool);
-    await listSummarySessions({ project: "claude-memory-mcp" }, 10);
+    await listSummarySessions({ project: "example-project" }, 10);
     const w = work(rec)[0];
-    expect(w.sql).toContain(`project = $${w.params!.indexOf("claude-memory-mcp") + 1}`);
+    expect(w.sql).toContain(`project = $${w.params!.indexOf("example-project") + 1}`);
   });
 
   it("lists only the open record per session and skips rejected summaries", async () => {

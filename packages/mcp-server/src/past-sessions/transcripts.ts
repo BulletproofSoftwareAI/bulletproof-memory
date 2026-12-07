@@ -1,4 +1,4 @@
-// src/past-sessions/transcripts.ts — transcripts source for past-session search (plan Task 4).
+// src/past-sessions/transcripts.ts — transcripts source for past-session search.
 //
 // Searches memory.session_transcripts.content_tsv (GIN-indexed). Read-only: every
 // statement is a SELECT run through inColdReadOnlyTransaction (BEGIN READ ONLY + SET LOCAL

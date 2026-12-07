@@ -1,33 +1,29 @@
-// src/past-sessions/mask.ts — output masker for past-session search (spec §3 G3).
+// src/past-sessions/mask.ts — output masker for past-session search.
 //
-// SOURCE: scripts/lifecycle/redact.py v1.1.0 (REDACTION_VERSION "1.1.0").
-// This is a port of that module's patterns, in that module's order, limited to
-// the categories the spec names: EMAIL, PHONE, APIKEY, SECRET, JWT, PEMKEY,
-// CONNSTR, BEARER, CARD. redact.py's ADDRESS and HOMEPATH patterns are not
-// part of the spec's category list and are not ported.
+// The pattern set is kept in sync with the reference redaction pattern list, in
+// its order, limited to nine categories: EMAIL, PHONE, APIKEY, SECRET, JWT,
+// PEMKEY, CONNSTR, BEARER, CARD. Address and home-path patterns are not
+// included.
 //
-// Differences from redact.py, all deliberate:
-//   - Each match becomes a bare `[CATEGORY]` tag. redact.py's salted digest
-//     (`[REDACTED:EMAIL:a3f1]`) exists for co-reference in stored text; masked
-//     text here is never stored, so the digest is dropped.
-//   - Python inline `(?i)` becomes the JS `iu` flags. The `u` is required:
-//     Python folds case over Unicode, so `TOKEN=` spelt with the Kelvin sign
-//     (U+212A) or `paſſword=` with long s (U+017F) is a key name there, and
-//     JS `i` without `u` misses both. Residual gap: Python also folds İ
-//     (U+0130) and ı (U+0131) to `i`; JS `iu` does not, so a key name spelt
-//     with either is still masked by redact.py and missed here.
+// Notes on the patterns:
+//   - Each match becomes a bare `[CATEGORY]` tag. Masked text is never stored,
+//     so no digest for co-reference is added.
+//   - Case-insensitive patterns use the JS `iu` flags. The `u` is required:
+//     with it, `TOKEN=` spelt with the Kelvin sign (U+212A) or `paſſword=` with
+//     long s (U+017F) is still a key name; JS `i` without `u` misses both.
+//     Residual gap: JS `iu` does not fold İ (U+0130) or ı (U+0131) to `i`, so a
+//     key name spelt with either is missed.
 //   - Outside case-insensitive matching, JS `\d`, `\w` and `\b` are
-//     ASCII-only; Python 3 `str` patterns are Unicode-aware. Results differ
-//     only next to non-ASCII letters or digits.
+//     ASCII-only. Results can differ from Unicode-aware engines only next to
+//     non-ASCII letters or digits.
 //
-// The shared corpus tests/fixtures/past-sessions-mask-corpus.json is run
-// through both this file (tests/past-sessions-mask.test.ts) and redact.py
-// (tests/lifecycle/test_mask_parity.py). If either changes, both must agree.
+// The corpus tests/fixtures/past-sessions-mask-corpus.json pins the expected
+// output (tests/past-sessions-mask.test.ts).
 
 export type MaskCategory =
   | "EMAIL" | "PHONE" | "APIKEY" | "SECRET" | "JWT" | "PEMKEY" | "CONNSTR" | "BEARER" | "CARD";
 
-// Ordered longest/most-specific first, exactly as redact.py _PATTERNS. A match
+// Ordered longest/most-specific first, as in the reference list. A match
 // consumes its span, so a connection string is masked whole rather than having
 // its password picked out separately and its host left in clear.
 const PATTERNS: ReadonlyArray<readonly [MaskCategory, RegExp]> = [
@@ -72,25 +68,23 @@ const PATTERNS: ReadonlyArray<readonly [MaskCategory, RegExp]> = [
   ["PHONE", /(?<![\w.])\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?!\d)/g],
 ];
 
-// KEY = VALUE / KEY: VALUE assignments (redact.py _ASSIGNED_SECRET). The key
-// name is kept; only the value is masked. redact.py's `(?!\[REDACTED)` guard
-// is translated to this module's tag form; the value class cannot start with
-// `[` in either version, so the guard is belt-and-braces.
+// KEY = VALUE / KEY: VALUE assignments. The key name is kept; only the value
+// is masked. The `(?!\[[A-Z]+\])` guard skips a value that is already a tag;
+// the value class cannot start with `[`, so the guard is belt-and-braces.
 const ASSIGNED_SECRET =
   /\b([A-Za-z0-9_\-]{0,40}(?:api[_\-]?key|secret|token|password|passwd|pwd|credential|auth[_\-]?key)[A-Za-z0-9_\-]{0,40})(\s*[:=]\s*["']?)(?!\[[A-Z]+\])([A-Za-z0-9+\/=_.\-]{8,})/giu;
 
-// Payment cards: 13-19 digits with optional space/hyphen grouping, Luhn-checked
-// (redact.py _CARD).
+// Payment cards: 13-19 digits with optional space/hyphen grouping, Luhn-checked.
 const CARD = /(?<![\w.])(?:\d[ \-]?){12,18}\d(?![\w.])/g;
 
-// --- proximity entropy pass (redact.py _CANDIDATE_TOKEN et al.) ------------
+// --- proximity entropy pass ------------------------------------------------
 const CANDIDATE_TOKEN = /(?<![\w\/+=-])[A-Za-z0-9+\/=_\-]{24,}(?![\w\/+=-])/g;
 const KEYWORD_NEAR =
   /(api[_\- ]?key|secret|token|password|passwd|credential|bearer|auth|signing|private[_\- ]?key|access[_\- ]?key)/iu;
 const ENTROPY_WINDOW = 48;
-// This module's tags. Stripped from the entropy window for the same reason
-// redact.py strips its placeholders: `[SECRET]`, `[APIKEY]` and `[BEARER]`
-// literally contain keywords and would otherwise trigger the next redaction.
+// This module's tags. Stripped from the entropy window: `[SECRET]`, `[APIKEY]`
+// and `[BEARER]` literally contain keywords and would otherwise trigger the next
+// redaction.
 const PLACEHOLDER = /\[(?:EMAIL|PHONE|APIKEY|SECRET|JWT|PEMKEY|CONNSTR|BEARER|CARD)\]/g;
 // Shapes that are legitimately long, high-entropy and NOT credentials.
 const NOT_A_SECRET =
@@ -121,8 +115,8 @@ function tag(category: MaskCategory): string {
 
 /**
  * Mask secrets and personal data in `text`. Returns the masked copy and the
- * distinct categories that fired, in first-seen order. Pass order matches
- * redact.py v1.1.0: ordered patterns, then KEY=VALUE assignments, then
+ * distinct categories that fired, in first-seen order. Pass order: ordered
+ * patterns, then KEY=VALUE assignments, then
  * Luhn-checked cards, then the keyword-proximity entropy pass.
  */
 export function maskText(text: string): { text: string; categories: MaskCategory[] } {

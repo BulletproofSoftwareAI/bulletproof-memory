@@ -1,4 +1,4 @@
-// Past-session search — transcripts source (plan Task 4).
+// Past-session search — transcripts source.
 //
 // Hermetic: a recording pool is injected through setPoolForTests; no live Postgres.
 // Pins: content_tsv full-text search that skips archived / content-less rows, a project
@@ -231,7 +231,7 @@ describe("searchTranscripts", () => {
   });
 
   it("reports connection refused as unavailable with the classified reason", async () => {
-    const pool = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5438"), { code: "ECONNREFUSED" }); } };
+    const pool = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }); } };
     setPoolForTests(pool as unknown as Pool);
     const out = await searchTranscripts("cold", ALL, 10);
     expect(out).toEqual({ hits: [], status: { status: "unavailable", reason: "connection_refused" } });
@@ -245,7 +245,7 @@ describe("searchTranscripts", () => {
     expect(rec.connects()).toBe(0);
   });
 
-  describe("Review Focus 1: empty, stopword-only and punctuation queries", () => {
+  describe("empty, stopword-only and punctuation queries", () => {
     it.each([[""], ["   "]])("query %j returns zero hits, searched, and runs no SQL", async (q) => {
       const rec = recordingPool();
       setPoolForTests(rec.pool);
