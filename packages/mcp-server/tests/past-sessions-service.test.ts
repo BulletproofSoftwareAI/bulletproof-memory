@@ -609,4 +609,12 @@ describe("every string leaving the tools is masked", () => {
     const r = await sessionsSearch({ query: "q", ...ALL }, f.deps);
     expect(r.hits[0]).toMatchObject({ session_id: id, date: iso });
   });
+
+  it("a UUID whose segments look like a 0-prefixed phone number survives search and list (PHONE must not mangle the pointer)", async () => {
+    const id = "97cd2d18-0931-4046-9893-a76905a75c8a"; // real shape: "0931-4046-9893" reads as a 0-prefixed PHONE
+    const s = await sessionsSearch({ query: "q", ...ALL }, fakes({ jsonl: { hits: [hit({ session_id: id, source: "jsonl", turn: 1, score: 1 })], status: SEARCHED } }).deps);
+    expect(s.hits.map((h) => h.session_id)).toEqual([id]);
+    const l = await sessionsList({ ...ALL }, fakes({ listJsonl: { rows: [{ session_id: id, project: "/p", date: "2026-12-01T00:00:00.000Z", turns: 1 }], status: SEARCHED } }).deps);
+    expect(l.sessions.map((r) => r.session_id)).toEqual([id]);
+  });
 });

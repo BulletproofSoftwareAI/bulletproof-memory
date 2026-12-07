@@ -61,6 +61,10 @@ function defaultDeps(): PastSessionsDeps {
 const NOT_REQUESTED: SourceStatus = { status: "unavailable", reason: "not requested" };
 
 const mask = (s: string): string => maskText(s).text;
+// Session ids are not secrets, and masking a UUID (an all-digit segment can read as PHONE) breaks the
+// pointer sessions_read needs. UUID-shaped ids pass through; anything else is still masked.
+const SESSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const maskId = (s: string): string => (SESSION_UUID_RE.test(s) ? s : mask(s));
 
 /** Mask a status's reason: a source's reason can carry a path (jsonl names its directory). */
 function maskStatus(s: SourceStatus): SourceStatus {
@@ -124,7 +128,7 @@ export async function sessionsSearch(
     if (n >= MAX_HITS_PER_SESSION) continue;
     seen.add(key);
     perSession.set(hit.session_id, n + 1);
-    hits.push({ ...hit, session_id: mask(hit.session_id), project: mask(hit.project), date: mask(hit.date), snippet: mask(hit.snippet) });
+    hits.push({ ...hit, session_id: maskId(hit.session_id), project: mask(hit.project), date: mask(hit.date), snippet: mask(hit.snippet) });
   }
   return { hits, sources };
 }
@@ -153,7 +157,7 @@ export async function sessionsList(
     const r = await runSource(name, { rows: [] as ListRow[] }, runs[name]);
     sources[name] = r.status;
     for (const row of r.rows) {
-      const cur = bySession.get(row.session_id) ?? { session_id: mask(row.session_id), project: "", date: "", turns: null, sources: [] };
+      const cur = bySession.get(row.session_id) ?? { session_id: maskId(row.session_id), project: "", date: "", turns: null, sources: [] };
       cur.project = mask(row.project);
       cur.date = mask(row.date);
       if (typeof row.turns === "number") cur.turns = row.turns;
