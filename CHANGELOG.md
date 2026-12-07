@@ -7,6 +7,16 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.30 — 2026-12-07
+
+### Security
+
+- cross-spawn 7.0.6 → 7.1.1 in the MCP server (CVE-2026-137197 HIGH, CVE-2026-137198 HIGH,
+  CVE-2026-137199 CRITICAL). A maintenance release from v1.1.29; nothing else from main (the
+  memory journal and the Node 22 requirement stay unreleased). The fix is younger than the
+  14-day cooldown; shipped under the owner's 2026-12-07 exception, scoped to this package and
+  version.
+
 ## 1.1.29 — 2026-11-30 Standalone without a build: compose pulls the release images, Claude Code connects in one command
 
 ### Changed

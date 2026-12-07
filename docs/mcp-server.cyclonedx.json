@@ -3,7 +3,7 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 6,
+  "version": 7,
   "metadata": {
     "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
@@ -50,6 +50,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "1.1.29 (2026-11-30): npm neo4j-driver 6.3.0 -> 6.3.2; npm neo4j-driver-bolt-connection 6.3.0 -> 6.3.2; npm neo4j-driver-core 6.3.0 -> 6.3.2; pypi fastapi 0.140.0 -> 0.165.0; pypi python-multipart 0.0.33 -> 0.0.34; pypi pyyaml 6.0.3 -> 6.0.4. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "1.1.30 (2026-12-07): npm cross-spawn 7.0.6 -> 7.1.1. Entry edited from package-lock.json; not a fresh Trivy run."
       }
     ]
   },
@@ -835,10 +839,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/cross-spawn@7.0.6",
+      "bom-ref": "pkg:npm/cross-spawn@7.1.1",
       "type": "library",
       "name": "cross-spawn",
-      "version": "7.0.6",
+      "version": "7.1.1",
       "licenses": [
         {
           "license": {
@@ -846,11 +850,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/cross-spawn@7.0.6",
+      "purl": "pkg:npm/cross-spawn@7.1.1",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "cross-spawn@7.0.6"
+          "value": "cross-spawn@7.1.1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -864,7 +868,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "b95d903963f69d6ceccb668ca7c69189b862f5d9731791e0879487681f4e893184c834e2249cb1d2ecb9d505ddc966ed00736e6b85c9cd429c6b73b3294777bc"
+          "content": "e42d5fe4424f93a319709411996adfbfc4f9568fbd1ff38865338976b4c06659900de31d999c4c403e881c9324be6176e7749a8db0ef27c507272df18e3f6dc8"
         }
       ]
     },
@@ -5374,7 +5378,7 @@
         "pkg:npm/ajv@8.20.0",
         "pkg:npm/content-type@1.0.5",
         "pkg:npm/cors@2.8.6",
-        "pkg:npm/cross-spawn@7.0.6",
+        "pkg:npm/cross-spawn@7.1.1",
         "pkg:npm/eventsource-parser@3.0.8",
         "pkg:npm/eventsource@3.0.7",
         "pkg:npm/express-rate-limit@8.5.2",
@@ -5513,7 +5517,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/cross-spawn@7.0.6",
+      "ref": "pkg:npm/cross-spawn@7.1.1",
       "dependsOn": [
         "pkg:npm/path-key@3.1.1",
         "pkg:npm/shebang-command@2.0.0",
