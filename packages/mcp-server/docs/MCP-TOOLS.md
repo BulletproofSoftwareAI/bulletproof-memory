@@ -643,12 +643,11 @@ Guarantees, enforced in server code (`src/past-sessions/`):
 `{ status: "searched" | "unavailable" | "truncated"; reason?: string; scanned?: number }`.
 `unavailable` carries a reason (`table missing`, a classified connection failure such as
 `connection_refused`, the JSONL path that could not be read, or `not requested`).
-`truncated` means the JSONL time budget (2000 ms) or file cap (400 files) was reached;
-`scanned` is the number of files looked at. Each JSONL file is first pre-filtered on its raw
-text (every term, case-insensitive); only files that pass are parsed line by line, a
-session's subagent files are looked at only when its main file passed, and a file over
-50 MB is skipped and counted in `reason`. A source is never reported `searched` unless it
-was reached.
+`truncated` means the JSONL time budget (2000 ms) or file cap (1000 files) was reached;
+`scanned` is the number of files looked at. Each JSONL file, main or subagent, is first
+pre-filtered on its own raw text (every term, case-insensitive, read in 1 MB chunks, so a
+file of any size is searched); only files that pass are parsed line by line. A source is
+never reported `searched` unless it was reached.
 
 **Caps** (named constants in `src/past-sessions/types.ts`; inputs are clamped, never
 rejected, and can never raise them): search limit 10 by default, 25 max; list limit 20 by

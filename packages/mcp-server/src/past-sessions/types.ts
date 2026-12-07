@@ -14,7 +14,7 @@ export const READ_TURN_CHARS = 2000;
 export const READ_MAX_CHARS = 12000;
 export const PG_TIMEOUT_MS = 2000;
 export const JSONL_BUDGET_MS = 2000;
-export const JSONL_MAX_FILES = 400;
+export const JSONL_MAX_FILES = 1000;
 export const JSONL_RECORD_MAX_CHARS = 20000;
 export const JSONL_DEFAULT_SINCE_DAYS = 14;
 /** A session file larger than this is never read whole by sessions_read (transcript fallback). */

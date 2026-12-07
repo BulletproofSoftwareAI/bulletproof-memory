@@ -9,11 +9,11 @@
 // record's timestamp (never mtime), the live session excluded by processStart,
 // oversized and malformed lines, the time and file budgets,
 // AND matching, masked snippets, the raw-text pre-filter (case-insensitive, across chunk
-// edges, oversized files skipped and counted) and subagent files looked at only when their
-// session's main file passed it.
+// edges, files over READ_FILE_MAX_BYTES still searched) and subagent files pre-filtered on
+// their own, whether or not their session's main file passed it.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm, utimes, truncate } from "node:fs/promises";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm, utimes, truncate, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -166,24 +166,36 @@ describe("searchJsonl", () => {
     expect(sub[0]).toMatchObject({ session_id: "S1", subagent: true, source: "jsonl", turn: null });
   });
 
-  it("does not look at a session's subagent files when its main file fails the pre-filter", async () => {
+  it("finds a term that occurs only in a subagent file, when the main file fails the pre-filter", async () => {
     await session("-work-alpha-repo/S2.jsonl", "S2", 1, ["nothing relevant in the main file"]);
-    await writeJsonl("-work-alpha-repo/S2/subagents/agent-y.jsonl", [user("S2", NOW - DAY + 2000, "only the subagent saw the wombat")]);
+    await writeJsonl("-work-alpha-repo/S2/subagents/agent-a.jsonl", [user("S2", NOW - DAY + 2000, "only the subagent saw the wombat")]);
     const { hits, status } = await searchJsonl("wombat", ALL, 10, deps());
-    expect(hits).toEqual([]);
-    expect(status).toEqual({ status: "searched", scanned: 1 });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ session_id: "S2", subagent: true, source: "jsonl", turn: null });
+    expect(status).toEqual({ status: "searched", scanned: 2 });
   });
 
-  it("skips and counts a file over READ_FILE_MAX_BYTES, without reading it", async () => {
-    const path = await session("p/huge.jsonl", "HUGE", 1, ["the bandicoot report"]);
-    await truncate(path, READ_FILE_MAX_BYTES + 1);
-    await session("p/ok.jsonl", "OK", 1, ["the bandicoot report"]);
-    const started = Date.now();
-    const { hits, status } = await searchJsonl("bandicoot", ALL, 10, deps());
-    expect(hits.map((h) => h.session_id)).toEqual(["OK"]);
-    expect(status.status).toBe("searched");
-    expect(status.reason).toContain(`1 file(s) over ${READ_FILE_MAX_BYTES} bytes not searched`);
-    expect(Date.now() - started).toBeLessThan(1000);
+  it("still searches a file over READ_FILE_MAX_BYTES (threshold overridden to 1 KB)", async () => {
+    vi.resetModules();
+    vi.doMock("../src/past-sessions/types.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../src/past-sessions/types.js")>()),
+      READ_FILE_MAX_BYTES: 1024,
+    }));
+    try {
+      const small = await import("../src/past-sessions/jsonl.js");
+      const filler = Array.from({ length: 40 }, (_, i) => `filler line ${i} with nothing to find`);
+      const path = await session("p/big.jsonl", "BIG", 1, [...filler, "the bandicoot report"]);
+      const { size } = await stat(path);
+      expect(size).toBeGreaterThan(1024);
+      // The override is live: sessions_read refuses the same file as too large.
+      expect(await small.readJsonlTurns("BIG", deps())).toEqual({ turns: null, reason: "file too large" });
+      const { hits, status } = await small.searchJsonl("bandicoot", ALL, 10, deps());
+      expect(hits.map((h) => h.session_id)).toEqual(["BIG"]);
+      expect(status).toEqual({ status: "searched", scanned: 1 });
+    } finally {
+      vi.doUnmock("../src/past-sessions/types.js");
+      vi.resetModules();
+    }
   });
 
   it("skips a file whose first record is older than 14 days, even with a fresh mtime", async () => {
@@ -410,11 +422,7 @@ describe("prefilter", () => {
     expect(await prefilter(path, [re("absentterm")], overlap(["absentterm"]))).toBe("fail");
   });
 
-  it("reports an oversized file as large and a missing file as unreadable", async () => {
-    const path = join(dir, "big.jsonl");
-    await writeFile(path, "quokka\n");
-    await truncate(path, READ_FILE_MAX_BYTES + 1);
-    expect(await prefilter(path, [re("quokka")], 13)).toBe("large");
+  it("reports a missing file as unreadable", async () => {
     expect(await prefilter(join(dir, "missing.jsonl"), [re("quokka")], 13)).toBe("unreadable");
   });
 });

@@ -24,12 +24,12 @@
 // spawns its own server, so this excludes the session asking the question; a record with
 // no timestamp inherits the last one seen in its file.
 //
-// Pre-filter: before a file is line-scanned, its raw text (read whole, at most
-// READ_FILE_MAX_BYTES; a larger file is skipped and counted) must contain every query term
-// case-insensitively, as a plain substring. That is a superset of the line scan's
-// whole-word match on turn text, so it never drops a file the scan would match; only files
-// that pass are parsed line by line. Subagent files are looked at only for a session whose
-// main file passed the pre-filter.
+// Pre-filter: before a file is line-scanned, its raw text (read in PREFILTER_CHUNK_BYTES
+// chunks, so a file of any size is read) must contain every query term case-insensitively,
+// as a plain substring. That is a superset of the line scan's whole-word match on turn
+// text, so it never drops a file the scan would match; only files that pass are parsed line
+// by line. Every candidate file, main or subagent, is pre-filtered on its own: a session's
+// subagent files are looked at whether or not its main file passed.
 //
 // Bounded: the time budget is checked between files and every 500 lines, and at most
 // JSONL_MAX_FILES files are looked at (pre-filtered); hitting either gives status
@@ -292,13 +292,12 @@ function sortNewest(list: Candidate[]): Candidate[] {
   return list.sort((a, b) => b.ts - a.ts);
 }
 
-function finalStatus(scanned: number, skipped: number, cut: string | null, large = 0): SourceStatus {
+function finalStatus(scanned: number, skipped: number, cut: string | null): SourceStatus {
   const notes: string[] = [];
   if (cut) notes.push(cut);
   if (skipped > 0) {
     notes.push(`${skipped} file(s) skipped: unreadable, or no sessionId or timestamp in the first ${HEADER_SCAN_LINES} lines`);
   }
-  if (large > 0) notes.push(`${large} file(s) over ${READ_FILE_MAX_BYTES} bytes not searched`);
   const status: SourceStatus = { status: cut ? "truncated" : "searched", scanned };
   if (notes.length > 0) status.reason = notes.join("; ");
   return status;
@@ -369,15 +368,14 @@ const prefilterBuf = Buffer.alloc(PREFILTER_CHUNK_BYTES);
 /**
  * The raw-text pre-filter: "pass" when the whole file contains every term
  * case-insensitively (plain substring, no word boundaries), "fail" when it does not,
- * "large" when the file is over READ_FILE_MAX_BYTES (never read), "unreadable" on error.
+ * "unreadable" on error.
  * The file is read in chunks; each chunk is tested together with the tail of the text
  * before it (`overlap` UTF-16 units, at least twice the longest term), so a term that
  * straddles a chunk edge is still found.
  */
-export async function prefilter(path: string, rawRes: RegExp[], overlap: number): Promise<"pass" | "fail" | "large" | "unreadable"> {
+export async function prefilter(path: string, rawRes: RegExp[], overlap: number): Promise<"pass" | "fail" | "unreadable"> {
   let fh: FileHandle | undefined;
   try {
-    if ((await stat(path)).size > READ_FILE_MAX_BYTES) return "large";
     fh = await open(path, "r");
     const decoder = new StringDecoder("utf8");
     const pending = new Set(rawRes);
@@ -436,7 +434,6 @@ export async function searchJsonl(
   const found: Array<{ hit: SessionHit; ts: number }> = [];
   let skipped = mainSkipped;
   let scanned = 0;
-  let large = 0;
   let cut: string | null = outOfTime ? budgetNote(clk) : null;
 
   /** Pre-filter, then line-scan one file. "stop" when the search must end (cut is set). */
@@ -445,7 +442,6 @@ export async function searchJsonl(
     if (clk.over()) { cut = budgetNote(clk); return "stop"; }
     scanned += 1;
     const pre = await prefilter(c.path, rawRes, overlap);
-    if (pre === "large") large += 1;
     if (pre === "unreadable") skipped += 1;
     if (pre !== "pass") return "fail";
     const m = await scanFile(c, termRes, termGlobal, scope, deps, clk);
@@ -471,7 +467,6 @@ export async function searchJsonl(
   scan: for (const c of cut ? [] : list) {
     const main = await examine(c);
     if (main === "stop") break;
-    if (main === "fail") continue;
     const subFiles = subagentFilesOf(c, byParentDir);
     if (subFiles.length === 0) continue;
     const subs = await candidates(subFiles, scope, deps, clk);
@@ -486,7 +481,7 @@ export async function searchJsonl(
     .sort((a, b) => b.hit.score - a.hit.score || b.ts - a.ts)
     .slice(0, clamp(limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX))
     .map((f) => f.hit);
-  return { hits, status: finalStatus(scanned, skipped, cut, large) };
+  return { hits, status: finalStatus(scanned, skipped, cut) };
 }
 
 // ---------- read ----------
