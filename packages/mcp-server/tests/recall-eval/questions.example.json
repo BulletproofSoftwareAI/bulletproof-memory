@@ -1,0 +1,58 @@
+{
+  "drafting_started_at": "2026-12-07T10:00:00Z",
+  "questions": [
+    {
+      "id": "RE-001",
+      "group": "decision",
+      "query": "which host did we pick for the EXAMPLE status page",
+      "scope": { "project": "example-project" },
+      "answer": {
+        "summary": "The EXAMPLE status page is served from status.example.com on the h-example host.",
+        "phrases": [["status.example.com"], ["h-example", "status page"]]
+      },
+      "origin": "memory EXAMPLE-0001",
+      "verified_on": "2026-12-07",
+      "approved": true
+    },
+    {
+      "id": "RE-002",
+      "group": "stale",
+      "query": "what port does the EXAMPLE dashboard listen on now",
+      "scope": { "project": "example-project" },
+      "answer": {
+        "summary": "The EXAMPLE dashboard moved from port 8080 to port 9443.",
+        "phrases": [["9443"]],
+        "stale_phrases": ["8080"]
+      },
+      "origin": "memory EXAMPLE-0002 (supersedes EXAMPLE-0003)",
+      "verified_on": "2026-12-07",
+      "approved": true
+    },
+    {
+      "id": "RE-003",
+      "group": "old_chat",
+      "query": "why did we stop using the EXAMPLE nightly export",
+      "scope": { "include_all_projects": true },
+      "answer": {
+        "summary": "The EXAMPLE nightly export was dropped because it duplicated the weekly archive.",
+        "phrases": [["nightly export", "weekly archive"]]
+      },
+      "origin": "session EXAMPLE-SESSION-0001 turn 12",
+      "verified_on": "2026-12-07",
+      "approved": true
+    },
+    {
+      "id": "RE-004",
+      "group": "buried",
+      "query": "what is the retention period for EXAMPLE audit logs",
+      "scope": { "project": "example-project" },
+      "answer": {
+        "summary": "EXAMPLE audit logs are kept for 400 days.",
+        "phrases": [["400 days"]]
+      },
+      "origin": "memory EXAMPLE-0004",
+      "verified_on": "2026-12-07",
+      "approved": true
+    }
+  ]
+}

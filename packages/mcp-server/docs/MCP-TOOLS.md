@@ -599,6 +599,158 @@ graph_time_travel(args: {
 **Returns:** an MCP text result (JSON).
 
 ---
+## Past-Session Tools
+
+Read-only, masked search over past Claude Code sessions. Three sources, always reported in
+this order: **summary** (`memory.session_concepts`), **transcript**
+(`memory.session_transcripts`, verbatim text) and **jsonl** (the raw session files under
+`SESSIONS_JSONL_DIR`, default `$HOME/.claude/projects`, scanned within a time and file
+budget; see [CONFIGURATION.md](CONFIGURATION.md)).
+
+Each source is optional and detected at runtime, on every call. A missing table reports
+`unavailable` with reason `table missing`; an unreadable or absent JSONL folder reports
+`unavailable` with a reason naming the path it tried; an empty table is `searched` and
+returns no hits. The other sources still run. A stock install has no
+`memory.session_concepts` table, so `summary` reports `unavailable` with reason
+`table missing`.
+
+Use them before concluding that something is unknown, when `memory_recall` returns little or
+conflicting results, or when the exact wording or order of events matters.
+
+Guarantees, enforced in server code (`src/past-sessions/`):
+- **Read-only.** Every SQL statement runs inside `BEGIN READ ONLY` with
+  `SET LOCAL statement_timeout` (2000 ms) and `$N`-bound values; files are only opened for
+  reading. No free-form SQL, no LLM calls.
+- **The encrypted archive is never searched or read.** Rows with
+  `lifecycle_state = 'archived'` or `content IS NULL` are skipped (the `lifecycle_state`
+  filter applies when the table has that column, detected once per process).
+- **All output is masked**, including every `reason`. Emails, API keys, secrets, JWTs, PEM
+  keys, connection strings, bearer tokens, phone and card numbers become `[EMAIL]`,
+  `[APIKEY]`, `[SECRET]`, `[JWT]`, `[PEMKEY]`, `[CONNSTR]`, `[BEARER]`, `[PHONE]`, `[CARD]`
+  (`src/past-sessions/mask.ts`). Whole texts are masked before any snippet or window is
+  cut, so no fragment of a secret survives at an edge. Stored text never changes.
+- **The current session is excluded.** JSONL records at or after the server's start are
+  never searched (a stdio server is started by, and lives for, one client session).
+- **MCP only.** These tools are not in `HTTP_TOOL_ALLOWLIST`, so they are not callable on
+  the governance HTTP bridge.
+- **Scoping.** `sessions_search` and `sessions_list` require `project` or
+  `include_all_projects: true`. `project` matches as a prefix of the session's working
+  directory, or exactly on the summary's project name. Most sessions run from the home
+  folder, so most lookups need `include_all_projects: true`.
+
+**The `sources` block.** Every search and list response carries
+`sources: { summary, transcript, jsonl }`, each
+`{ status: "searched" | "unavailable" | "truncated"; reason?: string; scanned?: number }`.
+`unavailable` carries a reason (`table missing`, a classified connection failure such as
+`connection_refused`, the JSONL path that could not be read, or `not requested`).
+`truncated` means the JSONL time budget (2000 ms) or file cap (1000 files) was reached;
+`scanned` is the number of files looked at. Each JSONL file, main or subagent, is first
+pre-filtered on its own raw text (every term, case-insensitive, read in 1 MB chunks, so a
+file of any size is searched); only files that pass are parsed line by line. A source is
+never reported `searched` unless it was reached.
+
+**Caps** (named constants in `src/past-sessions/types.ts`; inputs are clamped, never
+rejected, and can never raise them): search limit 10 by default, 25 max; list limit 20 by
+default, 100 max; snippets 300 characters; reads at most 20 turns, 2000 characters per turn,
+12000 characters in total; JSONL records cut to 20000 characters before matching; JSONL
+files older than 14 days (by first record timestamp) are skipped unless `since` is given;
+`sessions_read` does not read a JSONL file larger than 50 MB (it falls back to the
+transcript).
+
+### sessions_search
+Search all three sources and return merged, ranked hits.
+
+**Signature:**
+```typescript
+sessions_search(args: {
+  query: string;
+  project?: string;               // or include_all_projects: true (one is required)
+  include_all_projects?: boolean;
+  since?: string;                 // ISO 8601 datetime with offset
+  until?: string;                 // ISO 8601 datetime with offset
+  sources?: ("summary" | "transcript" | "jsonl")[];  // default: all three
+  limit?: number;                 // default 10, clamped to 25
+}) => {
+  hits: Array<{
+    session_id: string;
+    project: string;              // masked
+    date: string;                 // ISO 8601
+    source: "summary" | "transcript" | "jsonl";
+    turn: number | null;          // pass with session_id and source to sessions_read (as around_turn)
+    snippet: string;              // masked, at most 300 characters
+    score: number;                // 0..1, normalised within its source
+    subagent?: true;              // hit from a subagent file, filed under the parent session
+  }>;
+  sources: { summary: SourceStatus; transcript: SourceStatus; jsonl: SourceStatus };
+}
+```
+
+**Behavior:**
+- Sources run in order: summary, then transcript, then jsonl.
+- Scores are on different scales per source (`ts_rank` for summaries and transcripts, a raw
+  term-occurrence count for JSONL), so each source's scores are divided by that source's
+  best score in the result set before merging.
+- Hits are deduped on `(session_id, source, turn)`, and at most 2 hits are kept per
+  `session_id`.
+- JSONL matching requires every non-stopword term (AND), case-insensitive, whole words.
+- Empty, stopword-only or punctuation-only queries return no hits and never throw.
+
+### sessions_list
+List recent sessions and which sources hold each.
+
+**Signature:**
+```typescript
+sessions_list(args: {
+  project?: string;               // or include_all_projects: true (one is required)
+  include_all_projects?: boolean;
+  since?: string;
+  until?: string;
+  limit?: number;                 // default 20, clamped to 100
+}) => {
+  sessions: Array<{
+    session_id: string;
+    project: string;              // masked
+    date: string;                 // session start (JSONL, else transcript, else summary date)
+    turns: number | null;         // null when only a summary exists
+    sources: ("summary" | "transcript" | "jsonl")[];
+  }>;
+  sources: { summary: SourceStatus; transcript: SourceStatus; jsonl: SourceStatus };
+}
+```
+
+Newest first. When several sources hold a session, the JSONL file's facts win over the
+transcript row's, which win over the summary's.
+
+### sessions_read
+Read a bounded window of masked turns from one session.
+
+**Signature:**
+```typescript
+sessions_read(args: {
+  session_id: string;
+  source?: "jsonl" | "transcript";  // required with any turn argument; else JSONL file, then transcript
+  around_turn?: number;             // up to 20 turns centred on this turn; wins over the range
+  from_turn?: number;               // inclusive
+  to_turn?: number;                 // inclusive; must be >= from_turn
+}) => {
+  found: boolean;
+  reason?: string;                  // when found is false, one entry per source tried (masked)
+  source?: "jsonl" | "transcript";
+  turns: Array<{ index: number; role: "user" | "assistant"; text: string; timestamp?: string }>;
+  truncated: boolean;               // true when a cap cut turns or text
+}
+```
+
+**Behavior:**
+- With no range, returns the first 20 turns (`truncated: true` if the session is longer).
+- Turn numbers match the `turn` of a `sessions_search` hit from the same source. JSONL files
+  and transcript rows number turns differently, so `source` is required whenever
+  `around_turn`, `from_turn` or `to_turn` is given (pass the hit's `source`).
+- When the JSONL file was pruned (or is over 50 MB) and the transcript row is archived or
+  absent, returns `{ found: false, reason: "jsonl: ...; transcript: archived or absent", turns: [] }`.
+  It never throws.
+
+---
 ## Tool Categories by Use Case
 
 ### For Writing Memories
@@ -609,6 +761,7 @@ graph_time_travel(args: {
 - `memory_recall` — primary read interface; returns Feature 2 trace_id
 - `graph_query` — advanced graph queries
 - `graph_neighbors` — find related memories
+- `sessions_search` / `sessions_list` / `sessions_read` — word-for-word past-session search (masked, read-only)
 
 ### For Analytics & Feedback
 - `memory_trace_feedback` — report which recalled memories were used (Feature 2)

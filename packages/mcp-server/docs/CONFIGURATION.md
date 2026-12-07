@@ -87,6 +87,19 @@ On an empty Qdrant the first start creates several dozen collections before the 
 | `REKOR_ENABLED` | `true` | `false` (also `0`/`off`/`no`): never publish to a transparency log; proofs stay local. Any value other than the true/false forms refuses to start. |
 | `REKOR_URL` | `https://rekor.sigstore.dev` | Transparency log for signed proofs. With keys present and `REKOR_ENABLED` on, the server publishes a Merkle root and the public key here every hour (no memory content). |
 | `CLAUDE_PROJECT` | *(cwd name)* | Active project scope for store/recall. |
+| `SESSIONS_JSONL_DIR` | `$HOME/.claude/projects` | Folder of Claude Code session files (`*.jsonl`) that `sessions_search` / `sessions_list` / `sessions_read` scan, read-only. When it is missing or unreadable the `jsonl` source reports `unavailable` with a reason naming the path it tried; the other sources still answer. In the compose stack the container has no such folder: mount the host folder read-only (for example `- ${HOME}/.claude/projects:/sessions:ro`) and set `SESSIONS_JSONL_DIR=/sessions`, otherwise the source reports `unavailable`. See [MCP-TOOLS.md](MCP-TOOLS.md#past-session-tools). |
+
+## Recall test set
+
+Used by `npm run eval:recall`, `eval:recall:probe`, `eval:recall:gate` and `eval:recall:compare`
+(`tests/recall-eval/`, run on demand against live services, never in `npm test`). It also reads
+the backend variables above. See [`tests/recall-eval/README.md`](../tests/recall-eval/README.md).
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `RECALL_EVAL_QUESTIONS` | `tests/recall-eval/questions.json` | Path of the questions file, absolute or relative to the working directory (`npm run` runs from `packages/mcp-server`). The default file is gitignored; copy the format from `tests/recall-eval/questions.example.json`. |
+| `RECALL_EVAL_JUDGE_MODEL` | *(none)* | Ollama model tag for the judge that grades answers no phrase group matched, called at `OLLAMA_URL`. No default: unset or empty means phrase-only grading, and the run notes say `phrase-only grading (RECALL_EVAL_JUDGE_MODEL unset)`. |
+| `RECALL_EVAL_BACKUP_DIR` | *(none)* | Folder that receives a copy of the questions file (`questions-<date>-<sha8>.json`) whenever its content changes. No default: unset means no backup is taken, and the run notes say so. |
 
 ## Polarity backfill CLI and scripts
 
