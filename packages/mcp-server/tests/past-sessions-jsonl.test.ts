@@ -8,7 +8,9 @@
 // (never the filename), subagent files filed under their parent, age from the first
 // record's timestamp (never mtime), the live session excluded by processStart,
 // oversized and malformed lines, the time and file budgets,
-// AND matching, and masked snippets.
+// AND matching, masked snippets, the raw-text pre-filter (case-insensitive, across chunk
+// edges, oversized files skipped and counted) and subagent files looked at only when their
+// session's main file passed it.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, utimes, truncate } from "node:fs/promises";
@@ -16,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   resolveJsonlDir, recordToTurnText, searchJsonl, readJsonlTurns, listJsonlSessions,
+  prefilter, PREFILTER_CHUNK_BYTES,
   type JsonlDeps,
 } from "../src/past-sessions/jsonl.js";
 import { JSONL_RECORD_MAX_CHARS, JSONL_MAX_FILES, SNIPPET_CHARS, READ_FILE_MAX_BYTES } from "../src/past-sessions/types.js";
@@ -151,13 +154,36 @@ describe("searchJsonl", () => {
   });
 
   it("files a subagent transcript under its parent session with subagent: true", async () => {
+    // The main file's name is not the session id; the subagent folder is named by it.
+    await session("-work-alpha-repo/main-file.jsonl", "S1", 1, ["send a subagent to the wombat cache"]);
     await writeJsonl("-work-alpha-repo/S1/subagents/agent-x.jsonl", [
-      user("S1", NOW - DAY, "subagent looked at the wombat cache"),
-      assistant("S1", NOW - DAY + 1000, [{ type: "text", text: "wombat cache is cold" }]),
+      user("S1", NOW - DAY + 2000, "subagent looked at the wombat cache"),
+      assistant("S1", NOW - DAY + 3000, [{ type: "text", text: "wombat cache is cold" }]),
     ]);
     const { hits } = await searchJsonl("wombat", ALL, 10, deps());
-    expect(hits).toHaveLength(1);
-    expect(hits[0]).toMatchObject({ session_id: "S1", subagent: true, source: "jsonl" });
+    const sub = hits.filter((h) => h.subagent === true);
+    expect(sub).toHaveLength(1);
+    expect(sub[0]).toMatchObject({ session_id: "S1", subagent: true, source: "jsonl", turn: null });
+  });
+
+  it("does not look at a session's subagent files when its main file fails the pre-filter", async () => {
+    await session("-work-alpha-repo/S2.jsonl", "S2", 1, ["nothing relevant in the main file"]);
+    await writeJsonl("-work-alpha-repo/S2/subagents/agent-y.jsonl", [user("S2", NOW - DAY + 2000, "only the subagent saw the wombat")]);
+    const { hits, status } = await searchJsonl("wombat", ALL, 10, deps());
+    expect(hits).toEqual([]);
+    expect(status).toEqual({ status: "searched", scanned: 1 });
+  });
+
+  it("skips and counts a file over READ_FILE_MAX_BYTES, without reading it", async () => {
+    const path = await session("p/huge.jsonl", "HUGE", 1, ["the bandicoot report"]);
+    await truncate(path, READ_FILE_MAX_BYTES + 1);
+    await session("p/ok.jsonl", "OK", 1, ["the bandicoot report"]);
+    const started = Date.now();
+    const { hits, status } = await searchJsonl("bandicoot", ALL, 10, deps());
+    expect(hits.map((h) => h.session_id)).toEqual(["OK"]);
+    expect(status.status).toBe("searched");
+    expect(status.reason).toContain(`1 file(s) over ${READ_FILE_MAX_BYTES} bytes not searched`);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("skips a file whose first record is older than 14 days, even with a fresh mtime", async () => {
@@ -359,5 +385,36 @@ describe("listJsonlSessions", () => {
       { session_id: "B", project: CWD, date: iso(NOW - 3 * DAY), turns: 1 },
     ]);
     expect((await listJsonlSessions(ALL, 1, deps())).rows.map((r) => r.session_id)).toEqual(["A"]);
+  });
+});
+
+describe("prefilter", () => {
+  const re = (t: string) => new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+  const overlap = (terms: string[]) => 2 * Math.max(...terms.map((t) => t.length)) + 1;
+
+  it("passes only when every term occurs, case-insensitively, as a plain substring", async () => {
+    const path = join(dir, "f.jsonl");
+    await writeFile(path, '{"text":"The QUOKKA migration","more":"preWOMBATpost"}\n');
+    expect(await prefilter(path, [re("quokka"), re("wombat")], overlap(["quokka", "wombat"]))).toBe("pass");
+    expect(await prefilter(path, [re("quokka"), re("platypus")], overlap(["quokka", "platypus"]))).toBe("fail");
+  });
+
+  it("finds a term that straddles a chunk edge, including a split multi-byte character", async () => {
+    const term = "caf\u00e9quokka";
+    // The term starts 4 bytes before the edge, so the edge splits the 2-byte \u00c9.
+    const lead = "x".repeat(PREFILTER_CHUNK_BYTES - 4);
+    const path = join(dir, "edge.jsonl");
+    await writeFile(path, lead + "CAF\u00c9QUOKKA" + "y".repeat(100));
+    expect(Buffer.byteLength(lead + "CAF")).toBe(PREFILTER_CHUNK_BYTES - 1);
+    expect(await prefilter(path, [re(term)], overlap([term]))).toBe("pass");
+    expect(await prefilter(path, [re("absentterm")], overlap(["absentterm"]))).toBe("fail");
+  });
+
+  it("reports an oversized file as large and a missing file as unreadable", async () => {
+    const path = join(dir, "big.jsonl");
+    await writeFile(path, "quokka\n");
+    await truncate(path, READ_FILE_MAX_BYTES + 1);
+    expect(await prefilter(path, [re("quokka")], 13)).toBe("large");
+    expect(await prefilter(join(dir, "missing.jsonl"), [re("quokka")], 13)).toBe("unreadable");
   });
 });

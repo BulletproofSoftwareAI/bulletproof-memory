@@ -124,7 +124,7 @@ export async function sessionsSearch(
     if (n >= MAX_HITS_PER_SESSION) continue;
     seen.add(key);
     perSession.set(hit.session_id, n + 1);
-    hits.push({ ...hit, project: mask(hit.project), snippet: mask(hit.snippet) });
+    hits.push({ ...hit, session_id: mask(hit.session_id), project: mask(hit.project), date: mask(hit.date), snippet: mask(hit.snippet) });
   }
   return { hits, sources };
 }
@@ -153,9 +153,9 @@ export async function sessionsList(
     const r = await runSource(name, { rows: [] as ListRow[] }, runs[name]);
     sources[name] = r.status;
     for (const row of r.rows) {
-      const cur = bySession.get(row.session_id) ?? { session_id: row.session_id, project: "", date: "", turns: null, sources: [] };
+      const cur = bySession.get(row.session_id) ?? { session_id: mask(row.session_id), project: "", date: "", turns: null, sources: [] };
       cur.project = mask(row.project);
-      cur.date = row.date;
+      cur.date = mask(row.date);
       if (typeof row.turns === "number") cur.turns = row.turns;
       if (!cur.sources.includes(name)) cur.sources.push(name);
       bySession.set(row.session_id, cur);
@@ -220,7 +220,7 @@ export async function sessionsRead(
       const text = masked.slice(0, cap);
       budget -= text.length;
       const out: Turn = { index: t.index, role: t.role, text };
-      if (t.timestamp !== undefined) out.timestamp = t.timestamp;
+      if (t.timestamp !== undefined) out.timestamp = mask(t.timestamp);
       turns.push(out);
     }
     return { found: true, source: name, turns, truncated };
@@ -265,7 +265,8 @@ export const SessionsListSchema = z.object(SessionsListShape).refine(scoped, { m
 export const SessionsReadShape = {
   session_id: z.string().min(1).describe("Session id from sessions_search or sessions_list"),
   source: z.enum(["jsonl", "transcript"]).optional()
-    .describe("Read only this source (default: the JSONL file, then the stored transcript)"),
+    .describe("Read only this source; required with around_turn, from_turn or to_turn (pass the hit's `source`). " +
+      "Without turn arguments the default is the JSONL file, then the stored transcript"),
   around_turn: z.number().int().min(0).optional()
     .describe(`Return up to ${READ_MAX_TURNS} turns centred on this turn (a hit's \`turn\`); wins over from_turn/to_turn`),
   from_turn: z.number().int().min(0).optional().describe("First turn of a range (inclusive)"),
@@ -274,6 +275,15 @@ export const SessionsReadShape = {
 export const SessionsReadSchema = z.object(SessionsReadShape).refine(
   (a) => a.from_turn === undefined || a.to_turn === undefined || a.from_turn <= a.to_turn,
   { message: "from_turn must be at most to_turn" }
+).refine(
+  // Turn numbers differ between a JSONL file and its transcript row, so a turn is only
+  // meaningful together with the source that numbered it.
+  (a) => a.source !== undefined || (a.around_turn === undefined && a.from_turn === undefined && a.to_turn === undefined),
+  {
+    message: "source is required with around_turn, from_turn or to_turn: jsonl and transcript number turns " +
+      "differently, so pass the hit's source with its turn",
+    path: ["source"],
+  }
 );
 
 // ---------- tool descriptions ----------
@@ -289,7 +299,8 @@ const GUARANTEES =
 export const SESSIONS_SEARCH_DESCRIPTION =
   "Search past Claude Code sessions word for word: session summaries, stored transcripts (about 14 days) and raw " +
   "JSONL session files (default last 14 days). " + WHEN_TO_USE + " Returns ranked hits with session_id, date, " +
-  "source, turn and a masked snippet; pass session_id and turn to sessions_read as around_turn. " + GUARANTEES;
+  "source, turn and a masked snippet; to read around a hit, pass session_id, source and turn to sessions_read " +
+  "(turn as around_turn). " + GUARANTEES;
 
 export const SESSIONS_LIST_DESCRIPTION =
   "List recent past Claude Code sessions with project, start date, turn count and which sources hold each " +

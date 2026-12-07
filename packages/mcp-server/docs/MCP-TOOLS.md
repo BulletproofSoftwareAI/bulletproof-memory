@@ -622,7 +622,8 @@ Guarantees, enforced in server code (`src/past-sessions/`):
   `SET LOCAL statement_timeout` (2000 ms) and `$N`-bound values; files are only opened for
   reading. No free-form SQL, no LLM calls.
 - **The encrypted archive is never searched or read.** Rows with
-  `lifecycle_state = 'archived'` or `content IS NULL` are skipped.
+  `lifecycle_state = 'archived'` or `content IS NULL` are skipped (the `lifecycle_state`
+  filter applies when the table has that column, detected once per process).
 - **All output is masked**, including every `reason`. Emails, API keys, secrets, JWTs, PEM
   keys, connection strings, bearer tokens, phone and card numbers become `[EMAIL]`,
   `[APIKEY]`, `[SECRET]`, `[JWT]`, `[PEMKEY]`, `[CONNSTR]`, `[BEARER]`, `[PHONE]`, `[CARD]`
@@ -643,8 +644,11 @@ Guarantees, enforced in server code (`src/past-sessions/`):
 `unavailable` carries a reason (`table missing`, a classified connection failure such as
 `connection_refused`, the JSONL path that could not be read, or `not requested`).
 `truncated` means the JSONL time budget (2000 ms) or file cap (400 files) was reached;
-`scanned` is the number of files line-scanned. A source is never reported `searched` unless
-it was reached.
+`scanned` is the number of files looked at. Each JSONL file is first pre-filtered on its raw
+text (every term, case-insensitive); only files that pass are parsed line by line, a
+session's subagent files are looked at only when its main file passed, and a file over
+50 MB is skipped and counted in `reason`. A source is never reported `searched` unless it
+was reached.
 
 **Caps** (named constants in `src/past-sessions/types.ts`; inputs are clamped, never
 rejected, and can never raise them): search limit 10 by default, 25 max; list limit 20 by
@@ -673,7 +677,7 @@ sessions_search(args: {
     project: string;              // masked
     date: string;                 // ISO 8601
     source: "summary" | "transcript" | "jsonl";
-    turn: number | null;          // pass to sessions_read as around_turn
+    turn: number | null;          // pass with session_id and source to sessions_read (as around_turn)
     snippet: string;              // masked, at most 300 characters
     score: number;                // 0..1, normalised within its source
     subagent?: true;              // hit from a subagent file, filed under the parent session
@@ -725,7 +729,7 @@ Read a bounded window of masked turns from one session.
 ```typescript
 sessions_read(args: {
   session_id: string;
-  source?: "jsonl" | "transcript";  // default: JSONL file, then stored transcript
+  source?: "jsonl" | "transcript";  // required with any turn argument; else JSONL file, then transcript
   around_turn?: number;             // up to 20 turns centred on this turn; wins over the range
   from_turn?: number;               // inclusive
   to_turn?: number;                 // inclusive; must be >= from_turn
@@ -740,7 +744,9 @@ sessions_read(args: {
 
 **Behavior:**
 - With no range, returns the first 20 turns (`truncated: true` if the session is longer).
-- Turn numbers match the `turn` of a `sessions_search` hit from the same source.
+- Turn numbers match the `turn` of a `sessions_search` hit from the same source. JSONL files
+  and transcript rows number turns differently, so `source` is required whenever
+  `around_turn`, `from_turn` or `to_turn` is given (pass the hit's `source`).
 - When the JSONL file was pruned (or is over 50 MB) and the transcript row is archived or
   absent, returns `{ found: false, reason: "jsonl: ...; transcript: archived or absent", turns: [] }`.
   It never throws.

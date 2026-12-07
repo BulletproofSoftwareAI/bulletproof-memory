@@ -4,12 +4,15 @@
 // statement is a SELECT run through inColdReadOnlyTransaction (BEGIN READ ONLY + SET LOCAL
 // statement_timeout), with every value $N-bound. The encrypted archive is never touched:
 // rows with content IS NULL or lifecycle_state = 'archived' are skipped in every query.
+// lifecycle_state is optional: whether the table has it is read once per process from
+// information_schema (inside the same read-only transaction); without it, only the
+// content IS NOT NULL filter applies.
 //
 // Transcript `project` is the session's working directory, so `project` matches as a
 // prefix. The prefix is a bound value whose LIKE metacharacters (% _ \) are escaped, with
 // an explicit ESCAPE clause.
 //
-// Turns follow capture-session.py build_transcript: "[USER]\n<text>" / "[ASSISTANT]\n<text>"
+// Turns follow the stored transcript format: "[USER]\n<text>" / "[ASSISTANT]\n<text>"
 // blocks joined by blank lines. Each turn is masked BEFORE a snippet is cut from it, and
 // turns returned by readTranscriptTurns are masked too. Failures never throw: they become
 // `unavailable` (or `turns: null`) with a classified reason.
@@ -34,6 +37,37 @@ const SQL_TURN_COUNT = `(SELECT count(*) FROM regexp_matches(content, '^\\[(?:US
 
 /** Rows whose verbatim text is still live (never the archive). */
 const LIVE_ROW = ["content IS NOT NULL", "lifecycle_state <> 'archived'"];
+
+/** LIVE_ROW for a table without lifecycle_state. */
+const LIVE_ROW_NO_LIFECYCLE = ["content IS NOT NULL"];
+
+/** The table's column names, as information_schema reports them. */
+const COLUMNS_SQL =
+  `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2`;
+
+/** Whether session_transcripts has lifecycle_state; undefined until detected once. */
+let hasLifecycleState: boolean | undefined;
+
+/** Forget the detected schema shape (tests only). */
+export function resetSchemaCacheForTests(): void {
+  hasLifecycleState = undefined;
+}
+
+type Query = (sql: string, params: unknown[]) => Promise<{ rows: any[] }>;
+
+/**
+ * The live-row filters for this table, detecting lifecycle_state on first use. When the
+ * table is absent (no columns), nothing is cached: the caller's query then fails as
+ * `table missing`, and a later call detects again.
+ */
+async function liveRowFilters(q: Query): Promise<string[]> {
+  if (hasLifecycleState === undefined) {
+    const rows = (await q(COLUMNS_SQL, ["memory", "session_transcripts"])).rows;
+    if (rows.length === 0) return LIVE_ROW_NO_LIFECYCLE;
+    hasLifecycleState = rows.some((r) => r.column_name === "lifecycle_state");
+  }
+  return hasLifecycleState ? LIVE_ROW : LIVE_ROW_NO_LIFECYCLE;
+}
 
 /** The session's start as stored; created_at when the capture recorded no time. */
 const STARTED_AT = "coalesce(recorded_at, created_at)";
@@ -71,8 +105,8 @@ function likePrefix(value: string): string {
 }
 
 /** WHERE clauses shared by search and list. Appends bound values to `params`. */
-function transcriptFilters(scope: ScopeOpts, params: unknown[]): string[] {
-  const where = [...LIVE_ROW];
+function transcriptFilters(scope: ScopeOpts, params: unknown[], live: string[]): string[] {
+  const where = [...live];
   if (scope.include_all_projects !== true && scope.project) {
     params.push(likePrefix(scope.project));
     where.push(`project LIKE $${params.length} || '%' ESCAPE '\\'`);
@@ -114,19 +148,23 @@ export async function searchTranscripts(
   if (!hasScope(scope)) return { hits: [], status: { ...NO_SCOPE_STATUS } };
   if (query.trim() === "") return { hits: [], status: { status: "searched" } };
 
-  const params: unknown[] = [query];
-  const where = ["content_tsv @@ websearch_to_tsquery('english', $1)", ...transcriptFilters(scope, params)];
-  params.push(clamp(limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX));
-  const sql =
-    `SELECT session_id, project, ${STARTED_AT} AS started_at, content, ` +
-    `ts_rank(content_tsv, websearch_to_tsquery('english', $1)) AS score ` +
-    `FROM memory.session_transcripts ` +
-    `WHERE ${where.join(" AND ")} ` +
-    `ORDER BY score DESC, started_at DESC ` +
-    `LIMIT $${params.length}`;
+  const sql = (live: string[], params: unknown[]): string => {
+    const where = ["content_tsv @@ websearch_to_tsquery('english', $1)", ...transcriptFilters(scope, params, live)];
+    params.push(clamp(limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX));
+    return `SELECT session_id, project, ${STARTED_AT} AS started_at, content, ` +
+      `ts_rank(content_tsv, websearch_to_tsquery('english', $1)) AS score ` +
+      `FROM memory.session_transcripts ` +
+      `WHERE ${where.join(" AND ")} ` +
+      `ORDER BY score DESC, started_at DESC ` +
+      `LIMIT $${params.length}`;
+  };
 
   try {
-    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => (await q(sql, params)).rows);
+    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => {
+      const params: unknown[] = [query];
+      const text = sql(await liveRowFilters(q), params);
+      return (await q(text, params)).rows;
+    });
     const terms = queryTerms(query);
     const termRes = terms.map((t) => termRegex([t])!);
     const hits: SessionHit[] = rows.map((row) => {
@@ -151,12 +189,12 @@ export async function searchTranscripts(
 }
 
 export async function readTranscriptTurns(sessionId: string): Promise<{ turns: Turn[] | null; reason?: string }> {
-  const sql =
+  const sql = (live: string[]): string =>
     `SELECT content FROM memory.session_transcripts ` +
-    `WHERE session_id = $1 AND ${LIVE_ROW.join(" AND ")} ` +
+    `WHERE session_id = $1 AND ${live.join(" AND ")} ` +
     `LIMIT 1`;
   try {
-    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => (await q(sql, [sessionId])).rows);
+    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => (await q(sql(await liveRowFilters(q)), [sessionId])).rows);
     if (rows.length === 0 || typeof rows[0].content !== "string") return { turns: null, reason: "archived or absent" };
     return {
       turns: splitTranscriptTurns(rows[0].content).map((t) => ({ ...t, text: maskText(t.text).text })),
@@ -172,18 +210,22 @@ export async function listTranscriptSessions(
 ): Promise<{ rows: { session_id: string; project: string; date: string; turns: number }[]; status: SourceStatus }> {
   if (!hasScope(scope)) return { rows: [], status: { ...NO_SCOPE_STATUS } };
 
-  const params: unknown[] = [];
-  const where = transcriptFilters(scope, params);
-  params.push(clamp(limit, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX));
-  const sql =
-    `SELECT session_id, project, ${STARTED_AT} AS started_at, ${SQL_TURN_COUNT} AS turns ` +
-    `FROM memory.session_transcripts ` +
-    `WHERE ${where.join(" AND ")} ` +
-    `ORDER BY started_at DESC ` +
-    `LIMIT $${params.length}`;
+  const sql = (live: string[], params: unknown[]): string => {
+    const where = transcriptFilters(scope, params, live);
+    params.push(clamp(limit, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX));
+    return `SELECT session_id, project, ${STARTED_AT} AS started_at, ${SQL_TURN_COUNT} AS turns ` +
+      `FROM memory.session_transcripts ` +
+      `WHERE ${where.join(" AND ")} ` +
+      `ORDER BY started_at DESC ` +
+      `LIMIT $${params.length}`;
+  };
 
   try {
-    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => (await q(sql, params)).rows);
+    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => {
+      const params: unknown[] = [];
+      const text = sql(await liveRowFilters(q), params);
+      return (await q(text, params)).rows;
+    });
     return {
       rows: rows.map((row) => ({
         session_id: String(row.session_id),

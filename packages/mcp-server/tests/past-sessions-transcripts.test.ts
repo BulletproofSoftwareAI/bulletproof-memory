@@ -4,13 +4,15 @@
 // Pins: content_tsv full-text search that skips archived / content-less rows, a project
 // prefix filter whose LIKE metacharacters are escaped in the BOUND value, turn splitting on
 // [USER]/[ASSISTANT] lines, snippets cut from the masked turn, read of an archived or absent
-// row returning {turns: null}, and empty / stopword / punctuation queries never throwing.
+// row returning {turns: null}, empty / stopword / punctuation queries never throwing, and
+// lifecycle_state detection: read once per process from information_schema, inside the
+// read-only transaction, with the archived filter left out when the column is absent.
 
 import { describe, it, expect, afterEach } from "vitest";
 import type { Pool } from "pg";
 import { setPoolForTests } from "../src/postgres-cold.js";
 import {
-  splitTranscriptTurns, searchTranscripts, readTranscriptTurns, listTranscriptSessions,
+  splitTranscriptTurns, searchTranscripts, readTranscriptTurns, listTranscriptSessions, resetSchemaCacheForTests,
 } from "../src/past-sessions/transcripts.js";
 import { SNIPPET_CHARS, SEARCH_LIMIT_MAX, LIST_LIMIT_MAX } from "../src/past-sessions/types.js";
 
@@ -19,14 +21,26 @@ interface Recorder { pool: Pool; calls: Call[]; connects: () => number }
 
 const TX = new Set(["BEGIN READ ONLY", "SET LOCAL statement_timeout = '2000ms'", "COMMIT", "ROLLBACK"]);
 
-/** A pool whose client records every statement; transaction control returns empty rows. */
-function recordingPool(select: (sql: string, params: unknown[] | undefined) => unknown = () => ({ rows: [] })): Recorder {
+/** The full-schema column set (lifecycle_state present). */
+const FULL_COLUMNS = ["session_id", "project", "content", "content_tsv", "lifecycle_state", "recorded_at", "created_at"];
+
+const isSchemaQuery = (sql: string) => sql.includes("information_schema.columns");
+
+/**
+ * A pool whose client records every statement; transaction control returns empty rows and
+ * the information_schema column query returns `columns` (default: the full schema).
+ */
+function recordingPool(
+  select: (sql: string, params: unknown[] | undefined) => unknown = () => ({ rows: [] }),
+  columns: string[] = FULL_COLUMNS
+): Recorder {
   const calls: Call[] = [];
   let connects = 0;
   const client = {
     query: async (sql: string, params?: unknown[]) => {
       calls.push({ sql, params });
       if (TX.has(sql)) return { rows: [] };
+      if (isSchemaQuery(sql)) return { rows: columns.map((column_name) => ({ column_name })) };
       return select(sql, params);
     },
     release: () => {},
@@ -37,16 +51,16 @@ function recordingPool(select: (sql: string, params: unknown[] | undefined) => u
   };
 }
 
-const work = (r: Recorder) => r.calls.filter((c) => !TX.has(c.sql));
+const work = (r: Recorder) => r.calls.filter((c) => !TX.has(c.sql) && !isSchemaQuery(c.sql));
 
 const ALL = { include_all_projects: true } as const;
 const STARTED = new Date("2026-12-01T09:30:00.000Z");
 
-/** build_transcript's shape (capture-session.py): "[ROLE]\n<text>" blocks joined by "\n\n". */
+/** The stored transcript shape: "[ROLE]\n<text>" blocks joined by "\n\n". */
 const transcript = (...blocks: Array<[string, string]>) =>
   blocks.map(([role, text]) => `[${role}]\n${text}`).join("\n\n");
 
-afterEach(() => { setPoolForTests(null); });
+afterEach(() => { setPoolForTests(null); resetSchemaCacheForTests(); });
 
 describe("splitTranscriptTurns", () => {
   it("splits 3 alternating blocks into indexes 0, 1, 2 with the right roles", () => {
@@ -339,5 +353,65 @@ describe("listTranscriptSessions", () => {
     const rec = recordingPool(() => { throw Object.assign(new Error("relation does not exist"), { code: "42P01" }); });
     setPoolForTests(rec.pool);
     expect(await listTranscriptSessions(ALL, 10)).toEqual({ rows: [], status: { status: "unavailable", reason: "table missing" } });
+  });
+});
+
+describe("lifecycle_state detection", () => {
+  const NO_LIFECYCLE = FULL_COLUMNS.filter((c) => c !== "lifecycle_state");
+  const schemaCalls = (r: Recorder) => r.calls.filter((c) => isSchemaQuery(c.sql));
+
+  it("reads the columns once, inside the read-only transaction, with bound names", async () => {
+    const rec = recordingPool();
+    setPoolForTests(rec.pool);
+    await searchTranscripts("cold", ALL, 10);
+    await listTranscriptSessions(ALL, 10);
+    await readTranscriptTurns("S1");
+    const schema = schemaCalls(rec);
+    expect(schema).toHaveLength(1);
+    expect(schema[0].sql).toMatch(/^\s*SELECT\b/i);
+    expect(schema[0].params).toEqual(["memory", "session_transcripts"]);
+    // First call: BEGIN READ ONLY, SET LOCAL, the column query, then the search.
+    expect(rec.calls.slice(0, 3).map((c) => c.sql)).toEqual(["BEGIN READ ONLY", "SET LOCAL statement_timeout = '2000ms'", schema[0].sql]);
+  });
+
+  it("full schema: search, list and read skip archived rows", async () => {
+    const rec = recordingPool();
+    setPoolForTests(rec.pool);
+    await searchTranscripts("cold", ALL, 10);
+    await listTranscriptSessions(ALL, 10);
+    await readTranscriptTurns("S1");
+    const w = work(rec);
+    expect(w).toHaveLength(3);
+    for (const c of w) {
+      expect(c.sql).toContain("content IS NOT NULL");
+      expect(c.sql).toContain("lifecycle_state <> 'archived'");
+    }
+  });
+
+  it("no lifecycle_state column: search, list and read omit that filter and keep content IS NOT NULL", async () => {
+    const rec = recordingPool((sql) => (sql.includes("ts_rank")
+      ? { rows: [{ session_id: "S1", project: "/work/p", started_at: STARTED, content: transcript(["USER", "the cold tier"]), score: 0.5 }] }
+      : { rows: [] }), NO_LIFECYCLE);
+    setPoolForTests(rec.pool);
+    const search = await searchTranscripts("cold", ALL, 10);
+    expect(search.status).toEqual({ status: "searched" });
+    expect(search.hits.map((h) => h.session_id)).toEqual(["S1"]);
+    await listTranscriptSessions(ALL, 10);
+    expect(await readTranscriptTurns("S1")).toEqual({ turns: null, reason: "archived or absent" });
+    const w = work(rec);
+    expect(w).toHaveLength(3);
+    for (const c of w) {
+      expect(c.sql).toContain("content IS NOT NULL");
+      expect(c.sql).not.toContain("lifecycle_state");
+    }
+    expect(schemaCalls(rec)).toHaveLength(1);
+  });
+
+  it("a missing table caches nothing: the query reports table missing, and the next call detects again", async () => {
+    const rec = recordingPool(() => { throw Object.assign(new Error("relation does not exist"), { code: "42P01" }); }, []);
+    setPoolForTests(rec.pool);
+    expect(await searchTranscripts("cold", ALL, 10)).toEqual({ hits: [], status: { status: "unavailable", reason: "table missing" } });
+    await searchTranscripts("cold", ALL, 10);
+    expect(schemaCalls(rec)).toHaveLength(2);
   });
 });

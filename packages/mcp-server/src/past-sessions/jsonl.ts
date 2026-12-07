@@ -2,11 +2,12 @@
 //
 // Streams the raw Claude Code session files under SESSIONS_JSONL_DIR (default
 // $HOME/.claude/projects). There is no index: each call walks the tree (at most 3 directory
-// levels), reads every file's header, then line-scans the qualifying files newest first.
+// levels), reads every main file's header, then pre-filters and line-scans the qualifying
+// files newest first.
 // Read-only: files are only ever opened for reading.
 //
-// Identity and age follow scripts/lifecycle/prune_jsonl.py rules 1-2 and its
-// _HEADER_SCAN_LINES window:
+// Identity and age follow the session-file lifecycle rules, with the same header-scan
+// window:
 //   - the session id is the first record's `sessionId`, never the filename;
 //   - a file's date is the first record (within the first 20 lines) that HAS a
 //     `timestamp`, never the mtime (early records such as last-prompt or permission-mode
@@ -23,14 +24,23 @@
 // spawns its own server, so this excludes the session asking the question; a record with
 // no timestamp inherits the last one seen in its file.
 //
+// Pre-filter: before a file is line-scanned, its raw text (read whole, at most
+// READ_FILE_MAX_BYTES; a larger file is skipped and counted) must contain every query term
+// case-insensitively, as a plain substring. That is a superset of the line scan's
+// whole-word match on turn text, so it never drops a file the scan would match; only files
+// that pass are parsed line by line. Subagent files are looked at only for a session whose
+// main file passed the pre-filter.
+//
 // Bounded: the time budget is checked between files and every 500 lines, and at most
-// JSONL_MAX_FILES files are line-scanned; hitting either gives status `truncated` with
-// `scanned`. Output is masked: the whole turn is masked before a snippet is cut from it.
+// JSONL_MAX_FILES files are looked at (pre-filtered); hitting either gives status
+// `truncated` with `scanned`. Output is masked: the whole turn is masked before a snippet
+// is cut from it.
 
 import { createReadStream } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { open, readdir, stat, type FileHandle } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { maskText } from "./mask.js";
 import {
   queryTerms, termRegex, snippetAround, hasScope, NO_SCOPE_STATUS, STOPWORDS,
@@ -42,7 +52,7 @@ import {
   type ScopeOpts, type SessionHit, type SourceStatus, type Turn,
 } from "./types.js";
 
-/** Leading lines scanned for a file's sessionId, timestamp and cwd (prune_jsonl.py). */
+/** Leading lines scanned for a file's sessionId, timestamp and cwd. */
 const HEADER_SCAN_LINES = 20;
 
 /** Directory levels walked below the root: <project>/<sid>/subagents. */
@@ -282,12 +292,13 @@ function sortNewest(list: Candidate[]): Candidate[] {
   return list.sort((a, b) => b.ts - a.ts);
 }
 
-function finalStatus(scanned: number, skipped: number, cut: string | null): SourceStatus {
+function finalStatus(scanned: number, skipped: number, cut: string | null, large = 0): SourceStatus {
   const notes: string[] = [];
   if (cut) notes.push(cut);
   if (skipped > 0) {
     notes.push(`${skipped} file(s) skipped: unreadable, or no sessionId or timestamp in the first ${HEADER_SCAN_LINES} lines`);
   }
+  if (large > 0) notes.push(`${large} file(s) over ${READ_FILE_MAX_BYTES} bytes not searched`);
   const status: SourceStatus = { status: cut ? "truncated" : "searched", scanned };
   if (notes.length > 0) status.reason = notes.join("; ");
   return status;
@@ -351,6 +362,48 @@ async function scanFile(c: Candidate, termRes: RegExp[], termGlobal: RegExp[], s
   return { occurrences, turn: best.turn, text: best.text, cwd, outOfTime };
 }
 
+/** Bytes read per pre-filter chunk; one buffer is reused for every file. */
+export const PREFILTER_CHUNK_BYTES = 1024 * 1024;
+const prefilterBuf = Buffer.alloc(PREFILTER_CHUNK_BYTES);
+
+/**
+ * The raw-text pre-filter: "pass" when the whole file contains every term
+ * case-insensitively (plain substring, no word boundaries), "fail" when it does not,
+ * "large" when the file is over READ_FILE_MAX_BYTES (never read), "unreadable" on error.
+ * The file is read in chunks; each chunk is tested together with the tail of the text
+ * before it (`overlap` UTF-16 units, at least twice the longest term), so a term that
+ * straddles a chunk edge is still found.
+ */
+export async function prefilter(path: string, rawRes: RegExp[], overlap: number): Promise<"pass" | "fail" | "large" | "unreadable"> {
+  let fh: FileHandle | undefined;
+  try {
+    if ((await stat(path)).size > READ_FILE_MAX_BYTES) return "large";
+    fh = await open(path, "r");
+    const decoder = new StringDecoder("utf8");
+    const pending = new Set(rawRes);
+    let carry = "";
+    for (;;) {
+      const { bytesRead } = await fh.read(prefilterBuf, 0, PREFILTER_CHUNK_BYTES, null);
+      const text = carry + (bytesRead > 0 ? decoder.write(prefilterBuf.subarray(0, bytesRead)) : decoder.end());
+      for (const re of pending) if (re.test(text)) pending.delete(re);
+      if (pending.size === 0) return "pass";
+      if (bytesRead === 0) return "fail";
+      carry = text.slice(-overlap);
+    }
+  } catch {
+    return "unreadable";
+  } finally {
+    await fh?.close().catch(() => undefined);
+  }
+}
+
+/** Subagent files of a main session file: <dir>/<sessionId or file stem>/subagents/*.jsonl. */
+function subagentFilesOf(c: Candidate, byParentDir: Map<string, JsonlFile[]>): JsonlFile[] {
+  const dir = dirname(c.path);
+  const keys = new Set([join(dir, c.sessionId), join(dir, basename(c.path, ".jsonl"))]);
+  return [...keys].flatMap((k) => byParentDir.get(k) ?? []);
+}
+
 export async function searchJsonl(
   query: string,
   scope: ScopeOpts,
@@ -366,17 +419,35 @@ export async function searchJsonl(
   if (terms.length === 0) return { hits: [], status: { status: "searched", scanned: 0 } };
   const termRes = terms.map((t) => termRegex([t])!);
   const termGlobal = termRes.map((re) => new RegExp(re.source, `${re.flags}g`));
+  // Same case folding as termRes (flags "iu"), without the word boundaries.
+  const rawRes = terms.map((t) => new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu"));
+  const overlap = 2 * Math.max(...terms.map((t) => t.length)) + 1;
 
   const clk = clock(deps);
-  const { list, skipped, outOfTime } = await candidates(await walk(deps.dir), scope, deps, clk);
+  const files = await walk(deps.dir);
+  // Subagent files grouped by their <sid> directory: <project>/<sid>/subagents/agent-*.jsonl.
+  const byParentDir = new Map<string, JsonlFile[]>();
+  for (const f of files) {
+    if (!f.subagent) continue;
+    const key = dirname(dirname(f.path));
+    byParentDir.set(key, [...(byParentDir.get(key) ?? []), f]);
+  }
+  const { list, skipped: mainSkipped, outOfTime } = await candidates(files.filter((f) => !f.subagent), scope, deps, clk);
   const found: Array<{ hit: SessionHit; ts: number }> = [];
+  let skipped = mainSkipped;
   let scanned = 0;
+  let large = 0;
   let cut: string | null = outOfTime ? budgetNote(clk) : null;
 
-  for (const c of cut ? [] : list) {
-    if (scanned >= JSONL_MAX_FILES) { cut = FILE_CAP_NOTE; break; }
-    if (clk.over()) { cut = budgetNote(clk); break; }
+  /** Pre-filter, then line-scan one file. "stop" when the search must end (cut is set). */
+  const examine = async (c: Candidate): Promise<"pass" | "fail" | "stop"> => {
+    if (scanned >= JSONL_MAX_FILES) { cut = FILE_CAP_NOTE; return "stop"; }
+    if (clk.over()) { cut = budgetNote(clk); return "stop"; }
     scanned += 1;
+    const pre = await prefilter(c.path, rawRes, overlap);
+    if (pre === "large") large += 1;
+    if (pre === "unreadable") skipped += 1;
+    if (pre !== "pass") return "fail";
     const m = await scanFile(c, termRes, termGlobal, scope, deps, clk);
     if (m && m.turn >= 0) {
       const hit: SessionHit = {
@@ -393,14 +464,29 @@ export async function searchJsonl(
       if (c.subagent) hit.subagent = true;
       found.push({ hit, ts: c.ts });
     }
-    if (m?.outOfTime) { cut = budgetNote(clk); break; }
+    if (m?.outOfTime) { cut = budgetNote(clk); return "stop"; }
+    return "pass";
+  };
+
+  scan: for (const c of cut ? [] : list) {
+    const main = await examine(c);
+    if (main === "stop") break;
+    if (main === "fail") continue;
+    const subFiles = subagentFilesOf(c, byParentDir);
+    if (subFiles.length === 0) continue;
+    const subs = await candidates(subFiles, scope, deps, clk);
+    skipped += subs.skipped;
+    if (subs.outOfTime) { cut = budgetNote(clk); break; }
+    for (const s of subs.list) {
+      if ((await examine(s)) === "stop") break scan;
+    }
   }
 
   const hits = found
     .sort((a, b) => b.hit.score - a.hit.score || b.ts - a.ts)
     .slice(0, clamp(limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX))
     .map((f) => f.hit);
-  return { hits, status: finalStatus(scanned, skipped, cut) };
+  return { hits, status: finalStatus(scanned, skipped, cut, large) };
 }
 
 // ---------- read ----------

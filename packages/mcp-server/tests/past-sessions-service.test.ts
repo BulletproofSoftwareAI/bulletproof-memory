@@ -12,9 +12,15 @@
 // source choice (jsonl, then transcript); the read window and its caps; masking of every
 // turn, idempotent on already-masked text; a key split by a snippet or
 // turn edge leaving no fragment; pruned JSONL plus archived transcript giving
-// {found: false, reason}; and the zod scope refine.
+// {found: false, reason}; the zod scope refine; sessions_read requiring `source` with any
+// turn argument, and a transcript hit's pointer round-tripping through sessions_read when
+// the JSONL file numbers the same session's turns differently; and masking of session ids,
+// dates and turn timestamps.
 
 import { describe, it, expect, afterEach } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Pool } from "pg";
 import { setPoolForTests } from "../src/postgres-cold.js";
 import * as realTranscripts from "../src/past-sessions/transcripts.js";
@@ -96,7 +102,7 @@ function fakes(o: FakeOpts = {}) {
   return { deps, calls, limits };
 }
 
-afterEach(() => { setPoolForTests(null); });
+afterEach(() => { setPoolForTests(null); realTranscripts.resetSchemaCacheForTests(); });
 
 // ---------- sessionsSearch ----------
 
@@ -449,11 +455,24 @@ describe("tool schemas", () => {
     expect(SessionsListSchema.safeParse({ include_all_projects: true, limit: 1000 }).success).toBe(true);
   });
 
+  it("read requires source with around_turn, from_turn or to_turn, and not without them", () => {
+    for (const turnArgs of [{ around_turn: 3 }, { from_turn: 0 }, { to_turn: 4 }, { from_turn: 1, to_turn: 2 }]) {
+      const bad = SessionsReadSchema.safeParse({ session_id: "S", ...turnArgs });
+      expect(bad.success).toBe(false);
+      expect(bad.error!.issues.map((i) => i.message).join(" ")).toContain("source is required with around_turn, from_turn or to_turn");
+      for (const source of ["jsonl", "transcript"] as const) {
+        expect(SessionsReadSchema.safeParse({ session_id: "S", source, ...turnArgs }).success).toBe(true);
+      }
+    }
+    expect(SessionsReadSchema.safeParse({ session_id: "S" }).success).toBe(true);
+    expect(SessionsReadSchema.safeParse({ session_id: "S", source: "transcript" }).success).toBe(true);
+  });
+
   it("read requires a session_id and rejects a reversed range", () => {
     expect(SessionsReadSchema.safeParse({}).success).toBe(false);
     expect(SessionsReadSchema.safeParse({ session_id: "S" }).success).toBe(true);
-    expect(SessionsReadSchema.safeParse({ session_id: "S", from_turn: 5, to_turn: 2 }).success).toBe(false);
-    expect(SessionsReadSchema.safeParse({ session_id: "S", around_turn: -1 }).success).toBe(false);
+    expect(SessionsReadSchema.safeParse({ session_id: "S", source: "jsonl", from_turn: 5, to_turn: 2 }).success).toBe(false);
+    expect(SessionsReadSchema.safeParse({ session_id: "S", source: "jsonl", around_turn: -1 }).success).toBe(false);
   });
 
   it("handlers return isError for an unscoped call and JSON text for a valid one", async () => {
@@ -471,5 +490,123 @@ describe("tool schemas", () => {
 
     const read = await handleSessionsRead({ session_id: "S" }, f.deps);
     expect(JSON.parse(read.content[0].text)).toMatchObject({ found: false });
+  });
+});
+
+// ---------- pointer round-trip (real sources) ----------
+
+describe("a hit's pointer round-trips through sessions_read with its source", () => {
+  const SID = "RT-EXAMPLE-SESSION";
+  const T0 = Date.now() - 2 * 86_400_000;
+  const at = (i: number) => new Date(T0 + i * 1000).toISOString();
+  let root: string | undefined;
+
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+    root = undefined;
+  });
+
+  /** The stored transcript keeps only spoken turns; turn 2 names the term. */
+  const content = [
+    "[USER]\nstart the audit",
+    "[ASSISTANT]\nok, looking now",
+    "[USER]\nwhat did the quokka EXAMPLE report say",
+    "[ASSISTANT]\nthe quokka report is fine",
+  ].join("\n\n");
+
+  /** The JSONL file also holds a tool_use and a tool_result turn, so its turn 2 differs. */
+  async function jsonlTree(): Promise<string> {
+    root = await mkdtemp(join(tmpdir(), "past-sessions-rt-"));
+    const dir = join(root, "projects");
+    await mkdir(join(dir, "p"), { recursive: true });
+    const base = { sessionId: SID, cwd: "/work/p" };
+    const recs = [
+      { ...base, type: "user", timestamp: at(0), message: { role: "user", content: "start the audit" } },
+      { ...base, type: "assistant", timestamp: at(1), message: { role: "assistant", content: [{ type: "tool_use", input: { command: "ls" } }] } },
+      { ...base, type: "user", timestamp: at(2), message: { role: "user", content: [{ type: "tool_result", content: "file listing" }] } },
+      { ...base, type: "assistant", timestamp: at(3), message: { role: "assistant", content: [{ type: "text", text: "ok, looking now" }] } },
+      { ...base, type: "user", timestamp: at(4), message: { role: "user", content: "what did the quokka EXAMPLE report say" } },
+      { ...base, type: "assistant", timestamp: at(5), message: { role: "assistant", content: [{ type: "text", text: "the quokka report is fine" }] } },
+    ];
+    await writeFile(join(dir, "p", `${SID}.jsonl`), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    return dir;
+  }
+
+  function transcriptPool(): Pool {
+    return {
+      connect: async () => ({
+        query: async (sql: string) => {
+          if (sql.includes("information_schema.columns")) return { rows: [{ column_name: "content" }, { column_name: "lifecycle_state" }] };
+          if (sql.includes("ts_rank")) return { rows: [{ session_id: SID, project: "/work/p", started_at: new Date(T0), content, score: 0.4 }] };
+          if (sql.startsWith("SELECT content FROM")) return { rows: [{ content }] };
+          return { rows: [] };
+        },
+        release: () => {},
+      }),
+    } as unknown as Pool;
+  }
+
+  it("a transcript hit read with source transcript returns the turn holding the term", async () => {
+    setPoolForTests(transcriptPool());
+    const deps: PastSessionsDeps = {
+      ...fakes().deps, transcripts: realTranscripts, jsonl: realJsonl,
+      jsonlDeps: { dir: await jsonlTree(), now: Date.now, processStart: Date.now() + 86_400_000 },
+    };
+    const search = JSON.parse((await handleSessionsSearch({ query: "quokka", include_all_projects: true, sources: ["transcript", "jsonl"] }, deps)).content[0].text);
+    const th = search.hits.find((h: SessionHit) => h.source === "transcript");
+    const jh = search.hits.find((h: SessionHit) => h.source === "jsonl");
+    expect(th).toMatchObject({ session_id: SID, turn: 2 });
+    expect(jh).toMatchObject({ session_id: SID, turn: 4 });
+
+    // Without source a turn is ambiguous, so it is rejected.
+    const noSource = await handleSessionsRead({ session_id: th.session_id, around_turn: th.turn }, deps);
+    expect(noSource.isError).toBe(true);
+    expect(noSource.content[0].text).toContain("source is required with around_turn, from_turn or to_turn");
+
+    for (const h of [th, jh]) {
+      const read = JSON.parse((await handleSessionsRead({ session_id: h.session_id, source: h.source, around_turn: h.turn }, deps)).content[0].text);
+      expect(read).toMatchObject({ found: true, source: h.source });
+      expect(read.turns.find((t: Turn) => t.index === h.turn).text).toContain("quokka");
+    }
+
+    // The fixture really numbers differently: JSONL turn 2 is the tool result.
+    const jsonlAt2 = JSON.parse((await handleSessionsRead({ session_id: SID, source: "jsonl", around_turn: 2 }, deps)).content[0].text);
+    expect(jsonlAt2.turns.find((t: Turn) => t.index === 2).text).not.toContain("quokka");
+  });
+});
+
+// ---------- masking of ids, dates and timestamps ----------
+
+describe("every string leaving the tools is masked", () => {
+  const EMAIL = "dave@example.com";
+
+  it("search masks a hit's session_id and date", async () => {
+    const f = fakes({ summary: { hits: [hit({ session_id: `sess ${EMAIL}`, source: "summary", date: `when ${EMAIL}` })], status: SEARCHED } });
+    const r = await sessionsSearch({ query: "q", ...ALL }, f.deps);
+    expect(r.hits[0].session_id).toBe("sess [EMAIL]");
+    expect(r.hits[0].date).toBe("when [EMAIL]");
+    expect(JSON.stringify(r)).not.toContain("example.com");
+  });
+
+  it("list masks a row's session_id and date", async () => {
+    const f = fakes({ listJsonl: { rows: [{ session_id: `sess ${EMAIL}`, project: "/p", date: `when ${EMAIL}`, turns: 1 }], status: SEARCHED } });
+    const r = await sessionsList({ ...ALL }, f.deps);
+    expect(r.sessions[0]).toMatchObject({ session_id: "sess [EMAIL]", date: "when [EMAIL]" });
+    expect(JSON.stringify(r)).not.toContain("example.com");
+  });
+
+  it("read masks each turn's timestamp", async () => {
+    const f = fakes({ readJsonl: { turns: [{ index: 0, role: "user", text: "hi", timestamp: `at ${EMAIL}` }] } });
+    const r = await sessionsRead({ session_id: "S" }, f.deps);
+    expect(r.turns[0].timestamp).toBe("at [EMAIL]");
+    expect(JSON.stringify(r)).not.toContain("example.com");
+  });
+
+  it("a real ISO timestamp and a UUID session id pass through masking unchanged", async () => {
+    const id = "123e4567-e89b-42d3-a456-426614174000";
+    const iso = "2026-12-01T09:30:00.000Z";
+    const f = fakes({ summary: { hits: [hit({ session_id: id, source: "summary", date: iso })], status: SEARCHED } });
+    const r = await sessionsSearch({ query: "q", ...ALL }, f.deps);
+    expect(r.hits[0]).toMatchObject({ session_id: id, date: iso });
   });
 });
