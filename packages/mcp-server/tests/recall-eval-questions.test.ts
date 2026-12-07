@@ -156,6 +156,13 @@ describe("loadQuestions", () => {
   it("rejects text that is not JSON", () => {
     expect(() => loadQuestions("{ not json")).toThrow(/JSON/);
   });
+
+  it("a JSON syntax error never quotes the file: the parser's message carries file content", () => {
+    const msg = errorOf("Zebra-secret");
+    expect(msg).toBe("questions file is not valid JSON");
+    expect(msg).not.toContain("Zebra");
+    expect(errorOf('{ "drafting_started_at": Zebra-secret }')).not.toContain("Zebra");
+  });
 });
 
 describe("approved", () => {

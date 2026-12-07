@@ -177,6 +177,12 @@ function guardClean(r: RunFile): boolean {
   return typeof escapes === "number" && escapes === 0;
 }
 
+/** Proven refusals only: a run whose read-only Postgres pool refused any statement. */
+function pgRefused(r: RunFile): boolean {
+  const refusedCount = (r.pg as RunFile["pg"] | undefined)?.refused;
+  return typeof refusedCount === "number" && refusedCount > 0;
+}
+
 /** Lines for one mode: every group, then total. */
 function modeLines(mode: Mode, off: ModeScore, on: ModeScore): GateLine[] {
   const lines: GateLine[] = GROUPS.map((g) => {
@@ -196,8 +202,14 @@ function modeLines(mode: Mode, off: ModeScore, on: ModeScore): GateLine[] {
  * Stored `scores` are never trusted: every tally is recomputed from
  * `results`. Both modes must be in both runs: recall+sessions alone can
  * never show the total going up, and recall alone hides a drop with sessions.
+ * `opts.fingerprints`, when given, is the pair requireSameFingerprint compares (taken by the
+ * caller around both runs) instead of off.fingerprint and on.fingerprint_after.
  */
-export function applyGate(off: RunFile, on: RunFile, opts: { requireSameFingerprint: boolean }): GateVerdict {
+export function applyGate(
+  off: RunFile,
+  on: RunFile,
+  opts: { requireSameFingerprint: boolean; fingerprints?: { before: Fingerprint; after: Fingerprint } },
+): GateVerdict {
   // 1. Different question id sets.
   if (!sameIdSet(off.question_ids, on.question_ids)) {
     return refused("the two runs have different question id sets");
@@ -232,8 +244,13 @@ export function applyGate(off: RunFile, on: RunFile, opts: { requireSameFingerpr
   // 5. A guard escape means a write may have reached memory, gate or compare.
   if (!guardClean(off) || !guardClean(on)) return voided("guard escape");
 
+  // 5b. A refused Postgres statement means a read path did not run as it would live.
+  if (pgRefused(off) || pgRefused(on)) return voided("postgres refused a statement");
+
   // 6. Memory changed between the fingerprint before `off` and after `on`.
-  if (opts.requireSameFingerprint) {
+  if (opts.requireSameFingerprint && opts.fingerprints !== undefined) {
+    if (!fingerprintsEqual(opts.fingerprints.before, opts.fingerprints.after)) return voided("memory changed during the run");
+  } else if (opts.requireSameFingerprint) {
     if (on.fingerprint_after == null) return voided("no after-run fingerprint");
     if (!fingerprintsEqual(off.fingerprint, on.fingerprint_after)) return voided("memory changed during the run");
   }
@@ -248,6 +265,29 @@ export function applyGate(off: RunFile, on: RunFile, opts: { requireSameFingerpr
     .map((l) => `${l.mode} ${l.group} ${l.group === "total" && l.mode === "recall" ? "not up" : "down"} (${l.off} -> ${l.on})`)
     .join("; ");
   return { verdict: "FAIL", reason, lines, exit: 1 };
+}
+
+/** Pass count per mode and group; malformed results are skipped, never thrown on. */
+function passCounts(r: RunFile): string {
+  const counts = MODES.map((m) => GROUPS.map((g) =>
+    resultsOf(r).filter((x) => x?.mode === m && x.group === g && x.outcome === "pass").length));
+  return JSON.stringify(counts);
+}
+
+/**
+ * The gate over three runs, off, on, off again, with `fingerprints` taken before the first and
+ * after the last. VOID when the two off runs disagree on any group's pass count in either mode
+ * (the measurement is noisier than the change it would judge); otherwise applyGate(off1, on)
+ * with requireSameFingerprint over `fingerprints`.
+ */
+export function applyOffOnOffGate(
+  off1: RunFile,
+  on: RunFile,
+  off2: RunFile,
+  fingerprints: { before: Fingerprint; after: Fingerprint },
+): GateVerdict {
+  if (passCounts(off1) !== passCounts(off2)) return voided("unstable baseline: two identical off runs disagree");
+  return applyGate(off1, on, { requireSameFingerprint: true, fingerprints });
 }
 
 /** Terminal rendering: a verdict line, then one line per GateLine. */

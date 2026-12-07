@@ -87,3 +87,23 @@ export function postDraftingMemoryIds(items: Item[], draftingStartedAt: string):
   }
   return ids;
 }
+
+const DATE_PART = /^\d{4}-\d{2}-\d{2}/;
+
+/**
+ * Session ids (each once, in item order) of session items whose hit `date` is on or after
+ * the date part of `draftingStartedAt`. sessions_search dates are calendar dates or ISO
+ * datetimes, so only the YYYY-MM-DD parts are compared. Items whose date is missing or does
+ * not start with a date are flagged too, as undated memories are.
+ */
+export function postDraftingSessionIds(items: Item[], draftingStartedAt: string): string[] {
+  const cutoff = DATE_PART.exec(draftingStartedAt)?.[0];
+  if (cutoff === undefined) throw new Error(`drafting_started_at is not a datetime: ${draftingStartedAt}`);
+  const ids: string[] = [];
+  for (const item of items) {
+    if (item.kind === "recall" || item.session_id === undefined || ids.includes(item.session_id)) continue;
+    const day = item.date === undefined ? undefined : DATE_PART.exec(item.date)?.[0];
+    if (day === undefined || day >= cutoff) ids.push(item.session_id);
+  }
+  return ids;
+}

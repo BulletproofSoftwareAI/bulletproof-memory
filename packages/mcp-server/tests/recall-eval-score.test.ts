@@ -9,6 +9,7 @@ import {
   scoreMode,
   fingerprintsEqual,
   applyGate,
+  applyOffOnOffGate,
   formatGate,
   type Fingerprint,
   type ModeScore,
@@ -29,6 +30,7 @@ function result(id: string, group: Group, mode: Mode, outcome: Outcome): Questio
     stale_hit: false,
     dropped: { memory: 0, session: 0 },
     post_drafting_memory_ids: [],
+    post_drafting_session_ids: [],
     degraded_retries: 0,
   };
 }
@@ -406,6 +408,22 @@ describe("applyGate", () => {
     expect(applyGate(off(), both, STRICT).reason).toBe("guard escape");
   });
 
+  it("VOID when either run has pg.refused > 0, in gate and compare mode alike", () => {
+    const off = () => withSessions(modeScore(BASE));
+    const on = () => withSessions(modeScore({ ...BASE, stale: 2 }));
+    const refusedPg = (r: RunFile, n: number) => ({ ...r, pg: { reads: 3, refused: n } });
+    const want = { verdict: "VOID", reason: "postgres refused a statement", lines: [], exit: 2 };
+    for (const opts of [STRICT, OPEN]) {
+      expect(applyGate(refusedPg(off(), 1), on(), opts)).toEqual(want);
+      expect(applyGate(off(), refusedPg(on(), 4), opts)).toEqual(want);
+    }
+    // Control: reads with no refusal pass.
+    expect(applyGate(refusedPg(off(), 0), refusedPg(on(), 0), STRICT).verdict).toBe("PASS");
+    // A guard escape is still named first.
+    const escaped = { ...refusedPg(on(), 1), guard: { passed: {}, blocked: {}, escapes: 1 } };
+    expect(applyGate(off(), escaped, STRICT).reason).toBe("guard escape");
+  });
+
   it("gate REFUSED on an ungraded question", () => {
     const off = run({ recall: modeScore(BASE), "recall+sessions": modeScore(BASE) });
     const on = run({
@@ -502,10 +520,63 @@ describe("applyGate", () => {
     expect(applyGate(off, on, STRICT)).toMatchObject({ verdict: "VOID", reason: "memory changed during the run" });
   });
 
+  it("with explicit fingerprints, compares those and ignores the runs' own", () => {
+    const off = withSessions(modeScore(BASE), { fingerprint: fp({ cold_rows: 1 }) });
+    const on = withSessions(modeScore({ ...BASE, stale: 2 }), { fingerprint_after: undefined });
+    // The runs' own fingerprints differ (and on has no after), but the given pair matches.
+    expect(applyGate(off, on, { ...STRICT, fingerprints: { before: fp(), after: fp() } }).verdict).toBe("PASS");
+    // The given pair differs, though the runs' own would match.
+    const same = withSessions(modeScore({ ...BASE, stale: 2 }));
+    expect(applyGate(withSessions(modeScore(BASE)), same, { ...STRICT, fingerprints: { before: fp(), after: fp({ cold_rows: 7 }) } }))
+      .toEqual({ verdict: "VOID", reason: "memory changed during the run", lines: [], exit: 2 });
+    // A read error in the given pair is VOID too.
+    expect(applyGate(off, on, { ...STRICT, fingerprints: { before: fp(), after: fp({ errors: ["qdrant EXAMPLE: HTTP 500"] }) } }).verdict)
+      .toBe("VOID");
+    // Ignored when requireSameFingerprint is false.
+    expect(applyGate(off, on, { ...OPEN, fingerprints: { before: fp(), after: fp({ cold_rows: 7 }) } }).verdict).toBe("PASS");
+  });
+
   it("incomplete wins over a fingerprint change (check order)", () => {
     const off = withSessions(modeScore(BASE, { stale: 1 }));
     const on = withSessions(modeScore(BASE), { fingerprint_after: fp({ cold_rows: 101 }) });
     expect(applyGate(off, on, STRICT).verdict).toBe("REFUSED");
+  });
+});
+
+describe("applyOffOnOffGate", () => {
+  const FPS = { before: fp(), after: fp() };
+  const UNSTABLE = { verdict: "VOID", reason: "unstable baseline: two identical off runs disagree", lines: [], exit: 2 };
+
+  it("two agreeing off runs: the verdict is applyGate(off1, on) over the given fingerprints", () => {
+    const off1 = withSessions(modeScore(BASE));
+    const off2 = withSessions(modeScore(BASE), { fingerprint: fp({ cold_rows: 3 }) });
+    const on = withSessions(modeScore({ ...BASE, stale: 2 }), { fingerprint_after: undefined });
+    expect(applyOffOnOffGate(off1, on, off2, FPS)).toEqual(applyGate(off1, on, { requireSameFingerprint: true, fingerprints: FPS }));
+    expect(applyOffOnOffGate(off1, on, off2, FPS).verdict).toBe("PASS");
+    expect(applyOffOnOffGate(off1, on, off2, { before: fp(), after: fp({ cold_rows: 9 }) }).reason).toBe("memory changed during the run");
+    // FAIL stays FAIL.
+    expect(applyOffOnOffGate(off1, withSessions(modeScore(BASE)), off2, FPS).verdict).toBe("FAIL");
+  });
+
+  it("VOID when the off runs differ in any group pass count, in either mode", () => {
+    const off1 = withSessions(modeScore(BASE));
+    const on = withSessions(modeScore({ ...BASE, stale: 2 }));
+    // recall mode: one group differs.
+    expect(applyOffOnOffGate(off1, on, withSessions(modeScore({ ...BASE, buried: 2 })), FPS)).toEqual(UNSTABLE);
+    // recall+sessions mode only.
+    const sessionsDiffer = run({ recall: modeScore(BASE), "recall+sessions": modeScore({ ...BASE, old_chat: 0 }) });
+    expect(applyOffOnOffGate(off1, on, sessionsDiffer, FPS)).toEqual(UNSTABLE);
+    // Same totals but moved between groups is still a disagreement.
+    const moved = withSessions(modeScore({ ...BASE, decision: 2, stale: 0 }));
+    expect(applyOffOnOffGate(off1, on, moved, FPS)).toEqual(UNSTABLE);
+  });
+
+  it("the unstable-baseline check never throws on a malformed off run", () => {
+    const off1 = withSessions(modeScore(BASE));
+    const on = withSessions(modeScore({ ...BASE, stale: 2 }));
+    const broken = { ...withSessions(modeScore(BASE)), results: [null, { id: "RE-001", group: "nope", mode: "recall", outcome: "pass" }] } as unknown as RunFile;
+    expect(() => applyOffOnOffGate(off1, on, broken, FPS)).not.toThrow();
+    expect(applyOffOnOffGate(off1, on, broken, FPS)).toEqual(UNSTABLE);
   });
 });
 

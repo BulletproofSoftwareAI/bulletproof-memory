@@ -35,6 +35,8 @@ export interface Item {
   memory_id?: string;
   session_id?: string;
   created_at?: string;
+  /** Session items: the sessions_search hit's `date`, as the tool returned it. */
+  date?: string;
   tags?: string[];
   /** Read items: char offset in `text` where the hit turn's line begins; the judge cut centres on it. */
   focus?: number;
@@ -53,6 +55,8 @@ export interface QuestionResult {
   reason?: string;
   dropped: { memory: number; session: number };
   post_drafting_memory_ids: string[];
+  /** Session ids of graded session hits dated on or after the date part of drafting_started_at. */
+  post_drafting_session_ids: string[];
   degraded_retries: number;
   session_sources?: Record<string, string>;
   failed_items?: Item[];

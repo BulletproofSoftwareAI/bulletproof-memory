@@ -5,7 +5,7 @@
 // (EXAMPLE ids). Never paste real memory or transcript text into this file.
 
 import { describe, it, expect } from "vitest";
-import { loadExclusions, filterItems, postDraftingMemoryIds } from "./recall-eval/lib/exclude.js";
+import { loadExclusions, filterItems, postDraftingMemoryIds, postDraftingSessionIds } from "./recall-eval/lib/exclude.js";
 import type { Item } from "./recall-eval/lib/types.js";
 
 function recall(n: number, rank: number, memory_id: string, extra: Partial<Item> = {}): Item {
@@ -119,6 +119,34 @@ describe("postDraftingMemoryIds", () => {
       "EXAMPLE-garbled",
       "EXAMPLE-blank",
     ]);
+  });
+});
+
+describe("postDraftingSessionIds", () => {
+  const dated = (n: number, kind: "snippet" | "read", id: string, date?: string): Item =>
+    (date === undefined ? session(n, kind, n, id) : { ...session(n, kind, n, id), date });
+
+  it("returns session ids whose hit date is on or after the date part of drafting_started_at, once each", () => {
+    const items = [
+      recall(1, 1, "EXAMPLE-m1", { created_at: "2026-12-09T00:00:00Z" }),
+      dated(2, "snippet", "EXAMPLE-s-before", "2026-12-06"),
+      dated(3, "snippet", "EXAMPLE-s-same-day", "2026-12-07"),
+      dated(4, "snippet", "EXAMPLE-s-iso", "2026-12-08T01:00:00.000Z"),
+      dated(5, "read", "EXAMPLE-s-same-day", "2026-12-07"),
+      dated(6, "snippet", "EXAMPLE-s-iso-before", "2026-12-06T23:59:59.999Z"),
+    ];
+    // Date part of the drafting timestamp as written (2026-12-07), not its UTC instant.
+    expect(postDraftingSessionIds(items, "2026-12-07T01:00:00+02:00")).toEqual(["EXAMPLE-s-same-day", "EXAMPLE-s-iso"]);
+  });
+
+  it("flags session items whose date is missing or unusable, like undated memories", () => {
+    const items = [
+      dated(1, "snippet", "EXAMPLE-s-old", "2026-01-01"),
+      dated(2, "snippet", "EXAMPLE-s-undated"),
+      dated(3, "snippet", "EXAMPLE-s-masked", "[MASKED]"),
+      { n: 4, kind: "snippet", rank: 4, text: "EXAMPLE no session id", date: "2026-12-31" } as Item,
+    ];
+    expect(postDraftingSessionIds(items, "2026-12-07T10:00:00Z")).toEqual(["EXAMPLE-s-undated", "EXAMPLE-s-masked"]);
   });
 });
 

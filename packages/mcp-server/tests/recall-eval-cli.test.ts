@@ -17,10 +17,12 @@ import {
   recallExclude,
   evaluateQuestion,
   renderRun,
+  runGate,
   type CliOptions,
+  type GateDeps,
 } from "./recall-eval/run.js";
-import type { Item, Question, QuestionResult } from "./recall-eval/lib/types.js";
-import type { RunFile } from "./recall-eval/lib/score.js";
+import type { Item, Mode, Question, QuestionResult } from "./recall-eval/lib/types.js";
+import type { Fingerprint, RunFile } from "./recall-eval/lib/score.js";
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -144,16 +146,49 @@ describe("parseArgs", () => {
     expect(parseError(["probe", "a", "b"])).toMatch(/one query/);
   });
 
-  it("gate requires both --off and --on", () => {
-    expect(parseError(["gate", "--on", "true"])).toMatch(/--off/);
-    expect(parseError(["gate", "--off", "true"])).toMatch(/--on/);
+  it("gate takes optional --off and --on commands", () => {
     const o = opts(["gate", "--off", "echo off", "--on", "echo on", "--label", "stage-x"]);
-    expect(o).toMatchObject({ cmd: "gate", off: "echo off", on: "echo on", label: "stage-x", mode: "both" });
+    expect(o).toMatchObject({ cmd: "gate", off: "echo off", on: "echo on", label: "stage-x", mode: "both", offEnv: {}, onEnv: {} });
+    expect(opts(["gate", "--on", "echo on"])).toMatchObject({ on: "echo on", offEnv: {}, onEnv: {} });
+    expect(opts(["gate", "--on", "echo on"]).off).toBeUndefined();
+    expect(parseError(["gate", "--on", "  "])).toMatch(/--on/);
+  });
+
+  it("gate takes repeatable --off-env and --on-env K=V assignments", () => {
+    const o = opts(["gate", "--on-env", "EXAMPLE_STAGE=on", "--on-env", "EXAMPLE_LEVEL=2", "--off-env", "EXAMPLE_STAGE=", "--label", "stage-x"]);
+    expect(o.onEnv).toEqual({ EXAMPLE_STAGE: "on", EXAMPLE_LEVEL: "2" });
+    expect(o.offEnv).toEqual({ EXAMPLE_STAGE: "" });
+    // The value may itself hold '='.
+    expect(opts(["gate", "--on-env", "EXAMPLE_ARGS=a=b"]).onEnv).toEqual({ EXAMPLE_ARGS: "a=b" });
+    expect(parseError(["gate", "--on-env", "NOEQUALS"])).toMatch(/--on-env/);
+    expect(parseError(["gate", "--on-env", "=x"])).toMatch(/--on-env/);
+    expect(parseError(["gate", "--off-env", "1BAD=x"])).toMatch(/--off-env/);
+    expect(parseError(["gate", "--on-env", "EXAMPLE_STAGE=a", "--on-env", "EXAMPLE_STAGE=b"])).toMatch(/EXAMPLE_STAGE/);
+    expect(parseError(["gate", "--on-env"])).toMatch(/--on-env/);
+    expect(parseError(["run", "--on-env", "EXAMPLE_STAGE=on"])).toMatch(/--on-env/);
+  });
+
+  it("gate needs at least one switch: an env assignment or a command", () => {
+    expect(parseError(["gate"])).toMatch(/switch/);
+    expect(parseError(["gate", "--label", "x"])).toMatch(/switch/);
+    expect(opts(["gate", "--off-env", "EXAMPLE_STAGE=off"]).cmd).toBe("gate");
+  });
+
+  it("a gate label leaves room for the arm suffix", () => {
+    expect(opts(["gate", "--on", "x", "--label", "a".repeat(59)]).label).toHaveLength(59);
+    expect(parseError(["gate", "--on", "x", "--label", "a".repeat(60)])).toMatch(/--label/);
   });
 
   it("gate always runs the full set in both modes", () => {
     expect(parseError(["gate", "--off", "a", "--on", "b", "--mode", "recall"])).toMatch(/--mode/);
     expect(parseError(["gate", "--off", "a", "--on", "b", "--only", "RE-001"])).toMatch(/--only/);
+  });
+
+  it("run accepts the hidden --emit path; no other command does", () => {
+    expect(opts(["run", "--label", "x-off1", "--emit", "/tmp/example-arm.json"]).emit).toBe("/tmp/example-arm.json");
+    expect(opts(["run"]).emit).toBeUndefined();
+    expect(parseError(["gate", "--on", "x", "--emit", "/tmp/e.json"])).toMatch(/--emit/);
+    expect(parseError(["run", "--emit", " "])).toMatch(/--emit/);
   });
 
   it("compare requires two files", () => {
@@ -164,6 +199,7 @@ describe("parseArgs", () => {
   });
 
   it("flags that belong to another command are errors", () => {
+    expect(parseError(["run", "--off-env", "EXAMPLE_STAGE=off"])).toMatch(/--off-env/);
     expect(parseError(["run", "--off", "x"])).toMatch(/--off/);
     expect(parseError(["compare", "a.json", "b.json", "--label", "x"])).toMatch(/--label/);
     expect(parseError(["run", "stray"])).toMatch(/stray/);
@@ -358,6 +394,53 @@ describe("evaluateQuestion", () => {
     expect("ranking_note" in c).toBe(false);
   });
 
+  it("recall+sessions is ungraded with reason sessions degraded when a source is error or unavailable", async () => {
+    const answering = recallReturning([mem("EXAMPLE-A", "port 9443")]);
+    const searchWith = (sources: Record<string, unknown>) => async () =>
+      tool({ hits: [{ session_id: "EXAMPLE-SESSION-Y", snippet: "x", turn: 1, source: "jsonl", date: "2026-12-01" }], sources });
+    const reader = async (a: Record<string, unknown>) => tool({ found: true, turns: [{ index: a.around_turn, role: "user", text: "w" }] });
+    const cases: Array<[string, Parameters<typeof evaluateQuestion>[2]["sessionsSearch"], Parameters<typeof evaluateQuestion>[2]["sessionsRead"]]> = [
+      ["unavailable source", searchWith({ summary: { status: "searched" }, transcript: { status: "unavailable", reason: "timeout" } }), reader],
+      ["unavailable without reason", searchWith({ jsonl: { status: "unavailable" } }), reader],
+      ["malformed source (error)", searchWith({ summary: "garbled" }), reader],
+      ["search errored", async () => { throw new Error("EXAMPLE"); }, reader],
+      ["read errored", searchWith({ summary: { status: "searched" } }), async () => ({ content: [{ type: "text", text: "Error: EXAMPLE" }], isError: true })],
+    ];
+    for (const [name, search, read] of cases) {
+      const [rec, both] = await evaluateQuestion(question(), ["recall", "recall+sessions"],
+        { recall: answering.fn, sessionsSearch: search, sessionsRead: read }, ctx());
+      expect(rec.outcome, name).toBe("pass");
+      expect(both, name).toMatchObject({ outcome: "ungraded", grader: null, answering_item: null, reason: "sessions degraded" });
+      expect(both.failed_items, name).toBeUndefined();
+      expect(both.session_sources, name).toBeDefined();
+    }
+    // truncated and searched are fine: graded.
+    const ok = searchWith({ summary: { status: "searched" }, jsonl: { status: "truncated", scanned: 9 } });
+    const [, graded] = await evaluateQuestion(question(), ["recall", "recall+sessions"],
+      { recall: answering.fn, sessionsSearch: ok, sessionsRead: reader }, ctx());
+    expect(graded).toMatchObject({ outcome: "pass", grader: "phrase" });
+  });
+
+  it("records post_drafting_session_ids: sessions whose hit date is on or after the drafting date", async () => {
+    const r = recallReturning([mem("EXAMPLE-A", "nothing EXAMPLE")]);
+    const hits = [
+      { session_id: "EXAMPLE-SESSION-OLD", snippet: "a", turn: 1, source: "jsonl", date: "2026-05-31" },
+      { session_id: "EXAMPLE-SESSION-DAY", snippet: "b", turn: 2, source: "jsonl", date: "2026-06-01" },
+      { session_id: "EXAMPLE-SESSION-NEW", snippet: "c", turn: null, source: "summary", date: "2026-06-02T08:00:00.000Z" },
+    ];
+    const s = { search: async () => tool({ hits, sources: { jsonl: { status: "searched" } } }),
+      read: async (a: Record<string, unknown>) => tool({ found: true, turns: [{ index: a.around_turn, role: "user", text: "w" }] }) };
+    const [rec, both] = await evaluateQuestion(question(), ["recall", "recall+sessions"],
+      { recall: r.fn, sessionsSearch: s.search, sessionsRead: s.read }, ctx());
+    expect(rec.post_drafting_session_ids).toEqual([]);
+    expect(both.post_drafting_session_ids).toEqual(["EXAMPLE-SESSION-DAY", "EXAMPLE-SESSION-NEW"]);
+    // Recall that stayed degraded never searches sessions: no session ids.
+    const degraded = recallReturning([], [{ component: "hot", status: "unavailable" }]);
+    const out = await evaluateQuestion(question(), ["recall+sessions"],
+      { recall: degraded.fn, sessionsSearch: s.search, sessionsRead: s.read }, ctx());
+    expect(out[0].post_drafting_session_ids).toEqual([]);
+  });
+
   it("records judge_cut when the judge saw cut items, and a judge error is ungraded", async () => {
     const long = "x".repeat(3000);
     const r = recallReturning([mem("EXAMPLE-A", long)]);
@@ -379,18 +462,19 @@ describe("renderRun", () => {
     const failed: QuestionResult = {
       id: "RE-101", group: "stale", mode: "recall", outcome: "fail", grader: "judge", answering_item: null,
       stale_hit: false, reason: "JUDGE-REASON-EXAMPLE-zz", dropped: { memory: 1, session: 0 },
-      post_drafting_memory_ids: ["EXAMPLE-NEW"], degraded_retries: 0,
+      post_drafting_memory_ids: ["EXAMPLE-NEW"], post_drafting_session_ids: [], degraded_retries: 0,
       failed_items: [{ n: 1, kind: "recall", rank: 1, text: "ITEM-TEXT-EXAMPLE-zz", memory_id: "EXAMPLE-A" }],
     };
     const passed: QuestionResult = {
       id: "RE-102", group: "decision", mode: "recall+sessions", outcome: "pass", grader: "phrase", answering_item: 2,
-      stale_hit: false, dropped: { memory: 0, session: 0 }, post_drafting_memory_ids: [], degraded_retries: 0,
+      stale_hit: false, dropped: { memory: 0, session: 0 }, post_drafting_memory_ids: [],
+      post_drafting_session_ids: ["EXAMPLE-SESSION-NEW"], degraded_retries: 0,
       session_sources: { jsonl: "unavailable: EXAMPLE-SOURCE-REASON-zz" },
     };
     const ungraded: QuestionResult = {
       id: "RE-103", group: "buried", mode: "recall", outcome: "ungraded", grader: null, answering_item: null,
       stale_hit: false, reason: "recall degraded", dropped: { memory: 0, session: 0 }, post_drafting_memory_ids: [],
-      degraded_retries: 2,
+      post_drafting_session_ids: [], degraded_retries: 2,
     };
     const run = {
       at: "2026-12-07T00:00:00Z", label: "example", git_commit: "0000000", mode: "both",
@@ -406,8 +490,143 @@ describe("renderRun", () => {
     expect(text).toContain("rerank: on (gate EXAMPLE)");
     expect(text).toContain("updatePayload");
     expect(text).toMatch(/escapes 0/);
+    expect(text).toContain("post-drafting session hits: RE-102 recall+sessions (EXAMPLE-SESSION-NEW)");
     expect(text).not.toContain("ITEM-TEXT-EXAMPLE-zz");
     expect(text).not.toContain("JUDGE-REASON-EXAMPLE-zz");
     expect(text).not.toContain("EXAMPLE-SOURCE-REASON-zz");
+  });
+});
+
+// ── gate orchestration (off, on, off in child processes) ────────────────────
+
+describe("runGate", () => {
+  const IDS = ["RE-D", "RE-S", "RE-O", "RE-B"];
+  const GROUP_OF: Record<string, QuestionResult["group"]> = { "RE-D": "decision", "RE-S": "stale", "RE-O": "old_chat", "RE-B": "buried" };
+  const FP: Fingerprint = { collections: { example_hot: 1 }, cold_rows: 2, cold_latest_created_at: null, errors: [] };
+
+  /** A both-mode RunFile; `passes[mode]` lists the ids that pass, the rest fail. */
+  function armRun(label: string, passes: Record<Mode, string[]>): RunFile {
+    const results: QuestionResult[] = (["recall", "recall+sessions"] as Mode[]).flatMap((mode) => IDS.map((id) => ({
+      id, group: GROUP_OF[id], mode, outcome: passes[mode].includes(id) ? "pass" as const : "fail" as const,
+      grader: "phrase" as const, answering_item: null, stale_hit: false, dropped: { memory: 0, session: 0 },
+      post_drafting_memory_ids: [], post_drafting_session_ids: [], degraded_retries: 0,
+    })));
+    return {
+      at: "2026-12-07T00:00:00Z", label, git_commit: "0000000", mode: "both", question_ids: [...IDS],
+      fingerprint: FP, scores: {}, results, recorder_counts: {}, guard: { passed: {}, blocked: {}, escapes: 0 },
+      pg: { reads: 0, refused: 0 }, notes: [],
+    };
+  }
+
+  const OFF = { recall: ["RE-D"], "recall+sessions": ["RE-D", "RE-O"] };
+  const ON = { recall: ["RE-D", "RE-S"], "recall+sessions": ["RE-D", "RE-O"] };
+
+  /** Fake deps: every call is logged in order; arm results come from `arms`. */
+  function fakeDeps(
+    arms: Partial<Record<string, { exitCode: number; run?: RunFile }>>,
+    over: Partial<GateDeps> = {},
+    fingerprints: Fingerprint[] = [FP, FP],
+  ) {
+    const log: string[] = [];
+    const envs: Record<string, NodeJS.ProcessEnv> = {};
+    const argvs: Record<string, string[]> = {};
+    let fpCalls = 0;
+    const deps: GateDeps = {
+      env: { EXAMPLE_BASE: "base", EXAMPLE_STAGE: "inherited" },
+      fingerprint: async () => { log.push("fingerprint"); return fingerprints[fpCalls++]; },
+      runSwitch: (which, cmd) => { log.push(`switch ${which} ${cmd}`); return 0; },
+      runArm: async (args, env) => {
+        const label = args[args.indexOf("--label") + 1];
+        const arm = label.slice(label.lastIndexOf("-") + 1);
+        log.push(`arm ${arm}`);
+        envs[arm] = env;
+        argvs[arm] = args;
+        return arms[arm] ?? { exitCode: 0, run: armRun(label, arm === "on" ? ON : OFF) };
+      },
+      ...over,
+    };
+    return { deps, log, envs, argvs };
+  }
+
+  const gateOpts = (argv: string[]) => opts(["gate", "--label", "stage-x", ...argv]);
+
+  it("runs off1, on, off2 in that order, each switch command before its arm, fingerprints around all three", async () => {
+    const f = fakeDeps({});
+    const g = await runGate(gateOpts(["--off", "echo off", "--on", "echo on"]), f.deps);
+    expect(f.log).toEqual([
+      "fingerprint",
+      "switch --off echo off", "arm off1",
+      "switch --on echo on", "arm on",
+      "switch --off echo off", "arm off2",
+      "fingerprint",
+    ]);
+    expect(f.argvs.off1).toEqual(["run", "--label", "stage-x-off1"]);
+    expect(f.argvs.on).toEqual(["run", "--label", "stage-x-on"]);
+    expect(f.argvs.off2).toEqual(["run", "--label", "stage-x-off2"]);
+    expect(g.verdict?.verdict).toBe("PASS");
+    expect(g.exit).toBe(0);
+    expect(Object.keys(g.runs)).toEqual(["off1", "on", "off2"]);
+    expect(g.fingerprint_before).toEqual(FP);
+    expect(g.fingerprint_after).toEqual(FP);
+  });
+
+  it("without switch commands, no switch runs", async () => {
+    const f = fakeDeps({});
+    await runGate(gateOpts(["--on-env", "EXAMPLE_STAGE=on"]), f.deps);
+    expect(f.log).toEqual(["fingerprint", "arm off1", "arm on", "arm off2", "fingerprint"]);
+  });
+
+  it("merges the parent env with each arm's own assignments", async () => {
+    const f = fakeDeps({});
+    await runGate(gateOpts(["--off-env", "EXAMPLE_STAGE=off", "--on-env", "EXAMPLE_STAGE=on", "--on-env", "EXAMPLE_EXTRA=1"]), f.deps);
+    expect(f.envs.off1).toEqual({ EXAMPLE_BASE: "base", EXAMPLE_STAGE: "off" });
+    expect(f.envs.on).toEqual({ EXAMPLE_BASE: "base", EXAMPLE_STAGE: "on", EXAMPLE_EXTRA: "1" });
+    expect(f.envs.off2).toEqual({ EXAMPLE_BASE: "base", EXAMPLE_STAGE: "off" });
+    // The parent's env object is never mutated.
+    expect(f.deps.env).toEqual({ EXAMPLE_BASE: "base", EXAMPLE_STAGE: "inherited" });
+  });
+
+  it("VOID with exit 2 when the two off runs disagree", async () => {
+    const f = fakeDeps({ off2: { exitCode: 0, run: armRun("stage-x-off2", { ...OFF, recall: ["RE-D", "RE-B"] }) } });
+    const g = await runGate(gateOpts(["--on-env", "EXAMPLE_STAGE=on"]), f.deps);
+    expect(g.verdict).toEqual({ verdict: "VOID", reason: "unstable baseline: two identical off runs disagree", lines: [], exit: 2 });
+    expect(g.exit).toBe(2);
+    expect(Object.keys(g.runs)).toEqual(["off1", "on", "off2"]);
+  });
+
+  it("compares the parent's fingerprints, not the children's: VOID when memory changed across the gate", async () => {
+    const changed = { ...FP, cold_rows: 3 };
+    const f = fakeDeps({}, {}, [FP, changed]);
+    const g = await runGate(gateOpts(["--on-env", "EXAMPLE_STAGE=on"]), f.deps);
+    expect(g.verdict).toEqual({ verdict: "VOID", reason: "memory changed during the run", lines: [], exit: 2 });
+    expect(g.exit).toBe(2);
+  });
+
+  it("a child exit of 3 (guard escape) stops the gate with exit 3", async () => {
+    const f = fakeDeps({ on: { exitCode: 3, run: armRun("stage-x-on", ON) } });
+    const g = await runGate(gateOpts(["--off", "echo off", "--on", "echo on"]), f.deps);
+    expect(g.exit).toBe(3);
+    expect(g.stopped).toMatch(/guard escape/);
+    expect(f.log).toEqual(["fingerprint", "switch --off echo off", "arm off1", "switch --on echo on", "arm on"]);
+    expect(Object.keys(g.runs)).toEqual(["off1", "on"]);
+    expect(g.verdict).toBeUndefined();
+  });
+
+  it("a child that fails or emits no run stops the gate with exit 2", async () => {
+    for (const bad of [{ exitCode: 2 }, { exitCode: 0 }, { exitCode: 1, run: armRun("stage-x-off1", OFF) }]) {
+      const f = fakeDeps({ off1: bad });
+      const g = await runGate(gateOpts(["--on-env", "EXAMPLE_STAGE=on"]), f.deps);
+      expect(g.exit).toBe(2);
+      expect(g.stopped).toMatch(/off1/);
+      expect(f.log).toEqual(["fingerprint", "arm off1"]);
+    }
+  });
+
+  it("a switch command that exits non-zero stops the gate with exit 2 before its arm runs", async () => {
+    const f = fakeDeps({}, { runSwitch: (which, cmd) => { f.log.push(`switch ${which} ${cmd}`); return which === "--on" ? 7 : 0; } });
+    const g = await runGate(gateOpts(["--off", "echo off", "--on", "false"]), f.deps);
+    expect(g.exit).toBe(2);
+    expect(g.stopped).toMatch(/--on/);
+    expect(f.log).toEqual(["fingerprint", "switch --off echo off", "arm off1", "switch --on false"]);
   });
 });

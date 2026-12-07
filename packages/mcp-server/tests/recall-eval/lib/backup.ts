@@ -2,7 +2,7 @@
 // (see tests/recall-eval/README.md).
 //
 // questions.json is gitignored, so this copy is its only history. Each copy is
-// `questions-<YYYY-MM-DD>-<sha256 first 8>.json`. A copy is written when the content hash
+// `questions-<YYYY-MM-DD>-<sha256 first 8>.json`, dated by the LOCAL calendar date. A copy is written when the content hash
 // differs from the NEWEST backup (newest by the date in the file name, then by mtime), so
 // going back to an older content writes again. When today's file for this hash already
 // exists with the same bytes, that content is already kept and nothing is written. Files
@@ -13,6 +13,12 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "n
 import { join } from "node:path";
 
 const BACKUP_NAME = /^questions-(\d{4}-\d{2}-\d{2})-([0-9a-f]{8})\.json$/;
+
+/** YYYY-MM-DD of `d` in the machine's local time zone (file names: backups and results). */
+export function localDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
 /** The sha8 of the newest backup in `dir`, or null when there is none. */
 function newestSha8(dir: string): string | null {
@@ -43,7 +49,7 @@ export function backupQuestions(
     const sha8 = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
     mkdirSync(backupDir, { recursive: true, mode: 0o700 });
     if (newestSha8(backupDir) === sha8) return { written: null, warning: null };
-    const target = join(backupDir, `questions-${now.toISOString().slice(0, 10)}-${sha8}.json`);
+    const target = join(backupDir, `questions-${localDate(now)}-${sha8}.json`);
     let existing: Buffer | null = null;
     try {
       existing = readFileSync(target);

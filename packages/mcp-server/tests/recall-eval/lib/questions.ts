@@ -157,8 +157,9 @@ export function loadQuestions(text: string): QuestionFile {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
-  } catch (err) {
-    throw new Error(`file: not valid JSON (${(err as Error).message})`);
+  } catch {
+    // Never the parser's message: it quotes file content (answers).
+    throw new Error("questions file is not valid JSON");
   }
   if (!isObject(parsed)) {
     throw new Error("file: must be an object { drafting_started_at, questions }");

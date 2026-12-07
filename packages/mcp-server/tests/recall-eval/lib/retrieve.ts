@@ -24,11 +24,11 @@ export const SESSIONS_FETCH_LIMIT = 25;
 
 /**
  * Rerank `detail`s (src/index.ts:3445-3468, :3831-3841) reported with status "unconfigured":
- * the reranker was up but did not rank every candidate this time. scorer_busy and gate_unknown
- * are transient: they are retried, and if they persist the question is ungraded.
- * partial_budget and budget_exhausted are the host's capacity (the steady state on a CPU host,
- * src/index.ts:3452-3460), so they are NOT
- * retried: the question is graded and the detail is recorded as its ranking_note.
+ * the reranker was up but did not rank every candidate this time. All four are collected, but
+ * only scorer_busy and gate_unknown are transient: they are retried, and if they persist the
+ * question is ungraded. partial_budget and budget_exhausted are the host's capacity (the
+ * steady state on a CPU host, src/index.ts:3452-3460), so they are NOT retried: the question
+ * is graded and the detail is recorded as its ranking_note.
  */
 const RERANK_RETRY_DETAILS: ReadonlySet<string> = new Set(["scorer_busy", "gate_unknown", "partial_budget", "budget_exhausted"]);
 const RERANK_UNGRADED_DETAILS: ReadonlySet<string> = new Set(["scorer_busy", "gate_unknown"]);
@@ -96,12 +96,12 @@ const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
  * memory_recall with limit 5 (what a session gets) and the question's scope (the full payload
  * is always returned). Items `exclude` matches are dropped (counted in `dropped`) and the survivors
  * renumbered; an excluded item is NOT refilled, because over-fetching changes the ranking.
- * A response with an "unavailable" degraded entry, a rerank entry whose detail is in
- * RERANK_RETRY_DETAILS, an error result, an unparseable body or a throw is retried up to
- * `retries` times, `delayMs` apart. The last try decides: `degraded` (the question is
- * ungraded) when it is still unavailable or its rerank detail is scorer_busy or gate_unknown;
- * otherwise a remaining partial_budget or budget_exhausted becomes `ranking_note` and the
- * question is graded. `dropped` reports the last try.
+ * Only three states are retried: unavailable (an "unavailable" degraded entry, an error
+ * result, an unparseable body or a throw), and a rerank entry whose detail is scorer_busy or
+ * gate_unknown. They are retried up to `retries` times, `delayMs` apart. The last try decides:
+ * `degraded` (the question is ungraded) when one of them remains; otherwise a partial_budget
+ * or budget_exhausted detail (never retried) becomes `ranking_note` and the question is
+ * graded. `dropped` reports the last try.
  */
 export async function retrieveRecall(
   q: Question,
@@ -152,6 +152,7 @@ function sourceStatus(v: unknown): string {
  * of those 5 that have one (with the hit's source). Snippet items come first, then one item
  * per read window, its turns joined as "[role] text" lines in turn order, with `focus` at the
  * start of the hit turn's line when the window holds that turn.
+ * Each item keeps its hit's `date` when that is a string.
  * `sources` holds the status of each search source; a failed search (first or refetch) is
  * `search: "error"` with no items, and a read that failed or found nothing is `read:<k>` with
  * no item.
@@ -193,6 +194,7 @@ export async function retrieveSessions(
   const items: Item[] = hits.map((h, i) => {
     const item: Item = { n: i + 1, kind: "snippet", rank: i + 1, text: typeof h.snippet === "string" ? h.snippet : "" };
     if (typeof h.session_id === "string") item.session_id = h.session_id;
+    if (typeof h.date === "string") item.date = h.date;
     return item;
   });
 
@@ -219,11 +221,21 @@ export async function retrieveSessions(
       .map(({ t }) => `[${typeof t.role === "string" ? t.role : "?"}] ${typeof t.text === "string" ? t.text : ""}`);
     readRank++;
     const item: Item = { n: items.length + 1, kind: "read", rank: readRank, text: lines.join("\n"), session_id: h.session_id as string };
+    if (typeof h.date === "string") item.date = h.date;
     const hitLine = ordered.findIndex(({ t }) => t.index === h.turn);
     if (hitLine >= 0) item.focus = lines.slice(0, hitLine).reduce((sum, l) => sum + l.length + 1, 0);
     items.push(item);
   }
   return { items, sources, droppedSessions, refetched };
+}
+
+/**
+ * True when any `sources` status from retrieveSessions is "error" (a failed search or read, or
+ * a malformed source entry) or starts with "unavailable". "truncated", "searched" and
+ * "not found" are not degraded.
+ */
+export function sessionsDegraded(sources: Record<string, string>): boolean {
+  return Object.values(sources).some((v) => v === "error" || v.startsWith("error:") || v.startsWith("unavailable"));
 }
 
 /** Recall items first, then session items, with `n` renumbered over the whole list. */

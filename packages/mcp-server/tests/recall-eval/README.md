@@ -40,9 +40,9 @@ Two optional lists, also gitignored, keep the test from finding itself. Each is 
 - `exclude-memories.json` lists memory ids dropped before grading. Any memory tagged `recall-eval` is also dropped.
 - `exclude-sessions.json` lists session ids whose hits are dropped. It covers every session that drafted or reviewed questions.
 
-The report flags each graded memory hit created at or after `drafting_started_at`. Add any such hit that holds an answer to `exclude-memories.json`.
+The report flags each graded memory hit created at or after `drafting_started_at`, and each graded session hit dated on or after its date part (`post_drafting_session_ids`). Add any such memory that holds an answer to `exclude-memories.json`, and any such session to `exclude-sessions.json`.
 
-**Backup.** Because `questions.json` is gitignored, you can keep its history outside the repository: set `RECALL_EVAL_BACKUP_DIR` and each `run` and `gate` copies the questions file there as `questions-<YYYY-MM-DD>-<sha8>.json`, but only when its content differs from the newest copy. There is no default: when the variable is unset, no backup is taken and the run notes say so. A failed copy prints a warning and the run continues.
+**Backup.** Because `questions.json` is gitignored, you can keep its history outside the repository: set `RECALL_EVAL_BACKUP_DIR` and each `run` and `gate` copies the questions file there as `questions-<YYYY-MM-DD>-<sha8>.json` (local date), but only when its content differs from the newest copy. There is no default: when the variable is unset, no backup is taken and the run notes say so. A failed copy prints a warning and the run continues.
 
 ## Commands
 
@@ -50,9 +50,9 @@ Run the CLI with the same environment the MCP server gets (`QDRANT_URL`, `QDRANT
 
 | Command | What it does | Exit |
 |---|---|---|
-| `run [--label <name>] [--mode recall\|recall+sessions\|both] [--only <id>]` | Scores every approved question (default label `adhoc`, mode `both`). Writes `results/<YYYY-MM-DD>-<label>.json`. An existing file is never overwritten: a `-2`, `-3` suffix is added. Prints per-group tallies, failing and ungraded ids, and the counts. | 0, or 3 on a guard escape |
+| `run [--label <name>] [--mode recall\|recall+sessions\|both] [--only <id>]` | Scores every approved question (default label `adhoc`, mode `both`). Writes `results/<YYYY-MM-DD>-<label>.json` (local date). An existing file is never overwritten: a `-2`, `-3` suffix is added. Prints per-group tallies, failing and ungraded ids, and the counts. | 0, or 3 on a guard escape |
 | `probe "<query>" [--limit <1-50>] [--project <name> \| --all-projects]` | One write-free `memory_recall` (default limit 20). Prints rank, tier, memory id, score, `created_at`, and `[excluded]` where the exclusion rules would drop the hit. No grading and no results file. | 0, 1 if recall errored, 3 on a guard escape |
-| `gate --off "<cmd>" --on "<cmd>" [--label <name>]` | Fresh A/B run: fingerprint, `--off`, full run, `--on`, full run, fingerprint. Writes `results/<date>-gate-<label>.json`. | 0 PASS, 1 FAIL, 2 VOID / REFUSED / a switch command failed, 3 guard escape |
+| `gate [--label <name>] [--off-env K=V …] [--on-env K=V …] [--off "<cmd>"] [--on "<cmd>"]` | Fresh A/B run as off, on, off: fingerprint, then three full runs, each in its own child process, then fingerprint. Writes all three runs and the verdict to `results/<date>-gate-<label>.json`. Needs at least one switch; the label is at most 59 characters. | 0 PASS, 1 FAIL, 2 VOID / REFUSED / a switch command or run failed, 3 guard escape |
 | `compare <a.json> <b.json>` | Applies the gate rule to two saved runs, for inspection only. Prints `NOT A GATE: memory differed` first when the fingerprints differ. | 0, 1, 2 |
 
 A usage error always exits 2.
@@ -61,12 +61,12 @@ A usage error always exits 2.
 - Mode `recall` passes only when the total pass count goes up **and** no group's count drops.
 - Mode `recall+sessions` passes only when no group's count drops.
 
-The gate goes **VOID** when the corpus fingerprint (point count per Qdrant collection, plus `memory.memories_cold` rows and latest `created_at`) differs between before the off run and after the on run. It is **REFUSED** when either run has an ungraded question, when either run lacks one of the two modes, or when the two runs have different question ids. Trend runs (`run --label trend`) never gate.
+The gate goes **VOID** when the two off runs disagree on any group's pass count in either mode (`unstable baseline`), when either compared run had a guard escape or a refused Postgres statement (`pg.refused > 0`), or when the corpus fingerprint (point count per Qdrant collection, plus `memory.memories_cold` rows and latest `created_at`) differs between before the first off run and after the second. It is **REFUSED** when either run has an ungraded question, when either run lacks one of the two modes, or when the two runs have different question ids. Trend runs (`run --label trend`) never gate.
 
-The gate imports `src` once and uses that one process for both runs. Its `--off`/`--on` commands run in `/bin/sh` and cannot change this process's environment. The stage switch must therefore act on a running process, for example through a file the stage reads per call.
+Each arm (`off1`, `on`, `off2`) is a fresh `run --label <label>-<arm>` child process with this process's environment plus that arm's assignments: `--off-env` for both off arms, `--on-env` for the on arm. `src` loads in the child, so a stage switched by an environment variable it reads at load works, for example `gate --label stage-x --on-env STAGE_X_ENABLED=true --off-env STAGE_X_ENABLED=false`. `--off` and `--on` are optional `/bin/sh` commands for a switch outside the process; each runs just before its arm (`--off` before both off arms). The gate process itself only takes the two fingerprints.
 
 **Outcomes:**
-- **ungraded** has several causes: recall still degraded after 2 retries 5 s apart (an `unavailable` entry, or rerank `scorer_busy` / `gate_unknown`); or the judge unreachable or giving an unusable reply. A rerank `partial_budget` / `budget_exhausted` is the host's capacity, not a transient fault: it is not retried, the question is graded normally and the detail is recorded as `ranking_note`. A judge fail stands even when the judge saw some item cut (`judge_cut` records which).
+- **ungraded** has several causes: recall still degraded after 2 retries 5 s apart (an `unavailable` entry, or rerank `scorer_busy` / `gate_unknown`); in mode `recall+sessions`, a session source that is `error` or `unavailable`, or a failed search or read (reason `sessions degraded`; `truncated` is fine); or the judge unreachable or giving an unusable reply. A rerank `partial_budget` / `budget_exhausted` is the host's capacity, not a transient fault: it is not retried, the question is graded normally and the detail is recorded as `ranking_note`. A judge fail stands even when the judge saw some item cut (`judge_cut` records which).
 - **fail** with reason `phrase-only` means no phrase group matched and no judge is configured.
 
 **Judge:** there is no default judge model. Set `RECALL_EVAL_JUDGE_MODEL` to an Ollama model tag to use the judge at `$OLLAMA_URL`. When it is unset (or empty), grading is phrase-only and the run notes say `phrase-only grading (RECALL_EVAL_JUDGE_MODEL unset)`. The judge sends `think: false` (thinking models otherwise return an empty reply) and `num_ctx` 8192. `RECALL_EVAL_QUESTIONS` overrides the questions path (default `tests/recall-eval/questions.json`).
@@ -84,7 +84,7 @@ The gate imports `src` once and uses that one process for both runs. Its `--off`
 Each results file records the proof:
 - `recorder_counts` shows the writes were attempted and diverted, not lost.
 - `guard.escapes` must be 0; any escape voids the run with exit 3.
-- `pg.refused` should be 0, because the read paths need nothing it refuses.
+- `pg.refused` should be 0, because the read paths need nothing it refuses. A gate over a run with a refusal is VOID.
 - `session_sources` records each `sessions_search` source status.
 
 To check it directly, read some returned memories' `access_count` and `last_accessed_at`, plus `memories_hot` `points_count`, before and after a run. Use a read-only Qdrant `POST /collections/{c}/points` with `ids`. The values must be identical.

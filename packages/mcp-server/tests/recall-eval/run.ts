@@ -3,7 +3,7 @@
 //
 //   npx tsx tests/recall-eval/run.ts run [--label <name>] [--mode recall|recall+sessions|both] [--only <id>]
 //   npx tsx tests/recall-eval/run.ts probe "<query>" [--limit <n>] [--project <name> | --all-projects]
-//   npx tsx tests/recall-eval/run.ts gate --off "<cmd>" --on "<cmd>" [--label <name>]
+//   npx tsx tests/recall-eval/run.ts gate [--label <name>] [--off-env K=V ...] [--on-env K=V ...] [--off "<cmd>"] [--on "<cmd>"]
 //   npx tsx tests/recall-eval/run.ts compare <a.json> <b.json>
 //
 // Exit codes: 0 PASS or ok, 1 FAIL, 2 VOID / REFUSED / usage error, 3 guard escape.
@@ -14,19 +14,23 @@
 // failed_items, judge reasons or source reasons. Content goes only to the gitignored
 // tests/recall-eval/results/*.json.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { backupQuestions } from "./lib/backup.js";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { backupQuestions, localDate } from "./lib/backup.js";
 import { installHarness, type Harness } from "./lib/env.js";
-import { filterItems, loadExclusions, postDraftingMemoryIds, type Exclusions } from "./lib/exclude.js";
+import { filterItems, loadExclusions, postDraftingMemoryIds, postDraftingSessionIds, type Exclusions } from "./lib/exclude.js";
 import { gatherFingerprint } from "./lib/fingerprint.js";
 import { gradeQuestion } from "./lib/grade.js";
 import { makeOllamaJudge, type Judge } from "./lib/judge.js";
 import { approved, loadQuestions } from "./lib/questions.js";
-import { combine, retrieveRecall, retrieveSessions } from "./lib/retrieve.js";
-import { applyGate, fingerprintsEqual, formatGate, scoreMode, type Fingerprint, type ModeScore, type RunFile } from "./lib/score.js";
+import { combine, retrieveRecall, retrieveSessions, sessionsDegraded } from "./lib/retrieve.js";
+import {
+  applyGate, applyOffOnOffGate, fingerprintsEqual, formatGate, scoreMode,
+  type Fingerprint, type GateVerdict, type ModeScore, type RunFile,
+} from "./lib/score.js";
 import { GROUPS, type Item, type Mode, type Question, type QuestionResult } from "./lib/types.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -44,7 +48,7 @@ const USAGE = [
   "usage: npx tsx tests/recall-eval/run.ts <command>",
   "  run [--label <name>] [--mode recall|recall+sessions|both] [--only <id>]",
   "  probe \"<query>\" [--limit <1-50>] [--project <name> | --all-projects]",
-  "  gate --off \"<cmd>\" --on \"<cmd>\" [--label <name>]",
+  "  gate [--label <name>] [--off-env K=V ...] [--on-env K=V ...] [--off \"<cmd>\"] [--on \"<cmd>\"]",
   "  compare <a.json> <b.json>",
   "exit: 0 PASS/ok, 1 FAIL, 2 VOID/REFUSED/usage, 3 guard escape",
 ].join("\n");
@@ -62,20 +66,43 @@ export interface CliOptions {
   probeScope?: { project: string } | { include_all_projects: true };
   off?: string;
   on?: string;
+  /** gate only: env assignments for the off arms and the on arm (`--off-env`, `--on-env`). */
+  offEnv?: Record<string, string>;
+  onEnv?: Record<string, string>;
+  /** run only, hidden: write the RunFile to this path instead of results/ (a gate arm). */
+  emit?: string;
   files?: [string, string];
   questions: string;
 }
 
 const COMMANDS = ["run", "probe", "gate", "compare"] as const;
-const VALUE_FLAGS = new Set(["--label", "--mode", "--only", "--limit", "--project", "--off", "--on"]);
+const VALUE_FLAGS = new Set(["--label", "--mode", "--only", "--limit", "--project", "--off", "--on", "--emit"]);
 const BOOL_FLAGS = new Set(["--all-projects"]);
+// Value flags that may repeat; each value is collected.
+const REPEAT_FLAGS = new Set(["--off-env", "--on-env"]);
 const FLAGS_BY_CMD: Record<CliOptions["cmd"], ReadonlySet<string>> = {
-  run: new Set(["--label", "--mode", "--only"]),
+  run: new Set(["--label", "--mode", "--only", "--emit"]),
   probe: new Set(["--limit", "--project", "--all-projects"]),
-  gate: new Set(["--off", "--on", "--label"]),
+  gate: new Set(["--off", "--on", "--off-env", "--on-env", "--label"]),
   compare: new Set(),
 };
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// The longest arm suffix ("-off1", "-off2") must still fit a 64-character label.
+const GATE_LABEL_MAX = 64 - "-off1".length;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** `K=V` assignments into an env map; the value may be empty or hold '='. */
+function parseEnvAssignments(flag: string, values: string[]): { env: Record<string, string> } | { error: string } {
+  const out: Record<string, string> = {};
+  for (const v of values) {
+    const eq = v.indexOf("=");
+    const name = eq < 0 ? "" : v.slice(0, eq);
+    if (!ENV_NAME.test(name)) return { error: `${flag} needs NAME=value with a valid variable name` };
+    if (Object.hasOwn(out, name)) return { error: `${flag} sets ${name} twice` };
+    out[name] = v.slice(eq + 1);
+  }
+  return { env: out };
+}
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliOptions | { error: string } {
   const [cmd, ...rest] = argv;
@@ -84,12 +111,18 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   const c = cmd as CliOptions["cmd"];
 
   const flags = new Map<string, string | true>();
+  const repeated = new Map<string, string[]>();
   const positional: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith("--")) { positional.push(a); continue; }
-    if (!VALUE_FLAGS.has(a) && !BOOL_FLAGS.has(a)) return { error: `unknown option ${a}` };
+    if (!VALUE_FLAGS.has(a) && !BOOL_FLAGS.has(a) && !REPEAT_FLAGS.has(a)) return { error: `unknown option ${a}` };
     if (!FLAGS_BY_CMD[c].has(a)) return { error: `${a} is not a ${c} option` };
+    if (REPEAT_FLAGS.has(a)) {
+      if (i + 1 >= rest.length) return { error: `${a} needs a value` };
+      repeated.set(a, [...(repeated.get(a) ?? []), rest[++i]]);
+      continue;
+    }
     if (flags.has(a)) return { error: `${a} given twice` };
     if (BOOL_FLAGS.has(a)) { flags.set(a, true); continue; }
     if (i + 1 >= rest.length) return { error: `${a} needs a value` };
@@ -123,6 +156,11 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     if (only.trim().length === 0) return { error: "--only needs a question id" };
     o.only = only;
   }
+  const emit = str("--emit");
+  if (emit !== undefined) {
+    if (emit.trim().length === 0) return { error: "--emit needs a path" };
+    o.emit = emit;
+  }
 
   if (c === "run" || c === "gate") {
     if (positional.length > 0) return { error: `unexpected argument ${positional[0]}` };
@@ -147,12 +185,22 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     }
   }
   if (c === "gate") {
+    if (o.label.length > GATE_LABEL_MAX) return { error: `--label must be at most ${GATE_LABEL_MAX} characters for gate (arm suffixes)` };
     const off = str("--off");
     const on = str("--on");
-    if (off === undefined || off.trim().length === 0) return { error: "gate needs --off \"<cmd>\"" };
-    if (on === undefined || on.trim().length === 0) return { error: "gate needs --on \"<cmd>\"" };
+    if (off !== undefined && off.trim().length === 0) return { error: "--off needs a command" };
+    if (on !== undefined && on.trim().length === 0) return { error: "--on needs a command" };
+    const offEnv = parseEnvAssignments("--off-env", repeated.get("--off-env") ?? []);
+    if ("error" in offEnv) return offEnv;
+    const onEnv = parseEnvAssignments("--on-env", repeated.get("--on-env") ?? []);
+    if ("error" in onEnv) return onEnv;
+    if (off === undefined && on === undefined && !repeated.has("--off-env") && !repeated.has("--on-env")) {
+      return { error: "gate needs a switch: --on-env, --off-env, --on or --off" };
+    }
     o.off = off;
     o.on = on;
+    o.offEnv = offEnv.env;
+    o.onEnv = onEnv.env;
   }
   if (c === "compare") {
     if (positional.length !== 2) return { error: "compare needs two result files" };
@@ -192,7 +240,9 @@ export interface EvalContext {
  * One question in each selected mode. Recall is asked once and its items are reused by
  * both modes; sessions are searched only for recall+sessions. Recall that stayed degraded
  * makes the question ungraded in every mode; a rerank capacity detail that remained after the
- * retries is kept as `ranking_note`. `failed_items` is kept on fails only.
+ * retries is kept as `ranking_note`. In recall+sessions, a session source that is "error" or
+ * "unavailable" (or a failed search or read) makes the question ungraded ("sessions degraded");
+ * "truncated" is graded. `failed_items` is kept on fails only.
  */
 export async function evaluateQuestion(
   q: Question,
@@ -208,24 +258,35 @@ export async function evaluateQuestion(
       out.push({
         id: q.id, group: q.group, mode, outcome: "ungraded", grader: null, answering_item: null, stale_hit: false,
         reason: "recall degraded", dropped: { memory: rec.dropped, session: 0 },
-        post_drafting_memory_ids: postDrafting, degraded_retries: rec.retries,
+        post_drafting_memory_ids: postDrafting, post_drafting_session_ids: [], degraded_retries: rec.retries,
       });
       continue;
     }
     let items = rec.items;
     let sessionDropped = 0;
     let sources: Record<string, string> | undefined;
+    let postDraftingSessions: string[] = [];
     if (mode === "recall+sessions") {
       const s = await retrieveSessions(q, h.sessionsSearch, h.sessionsRead, ctx.ex.sessionIds);
       items = combine(rec.items, s.items);
       sessionDropped = s.droppedSessions;
       sources = s.sources;
+      postDraftingSessions = postDraftingSessionIds(s.items, ctx.draftingStartedAt);
+      if (sessionsDegraded(s.sources)) {
+        out.push({
+          id: q.id, group: q.group, mode, outcome: "ungraded", grader: null, answering_item: null, stale_hit: false,
+          reason: "sessions degraded", dropped: { memory: rec.dropped, session: sessionDropped },
+          post_drafting_memory_ids: postDrafting, post_drafting_session_ids: postDraftingSessions,
+          degraded_retries: rec.retries, session_sources: sources,
+        });
+        continue;
+      }
     }
     const g = await gradeQuestion(q, items, ctx.judge);
     const r: QuestionResult = {
       id: q.id, group: q.group, mode, outcome: g.outcome, grader: g.grader, answering_item: g.answering_item,
       stale_hit: g.stale_hit, dropped: { memory: rec.dropped, session: sessionDropped },
-      post_drafting_memory_ids: postDrafting, degraded_retries: rec.retries,
+      post_drafting_memory_ids: postDrafting, post_drafting_session_ids: postDraftingSessions, degraded_retries: rec.retries,
     };
     if (g.reason !== undefined) r.reason = g.reason;
     if (sources !== undefined) r.session_sources = sources;
@@ -266,6 +327,8 @@ export function renderRun(run: RunFile, path: string | null): string[] {
     run.results.map((r) => { const v = pick(r); return v === null ? null : `${r.id} ${r.mode} ${v}`; }).filter((x): x is string => x !== null);
   const postDrafting = perQ((r) => (r.post_drafting_memory_ids.length > 0 ? `(${r.post_drafting_memory_ids.join(", ")})` : null));
   if (postDrafting.length > 0) out.push(`  post-drafting memory hits: ${postDrafting.join("; ")}`);
+  const postDraftingSessions = perQ((r) => (r.post_drafting_session_ids.length > 0 ? `(${r.post_drafting_session_ids.join(", ")})` : null));
+  if (postDraftingSessions.length > 0) out.push(`  post-drafting session hits: ${postDraftingSessions.join("; ")}`);
   const dropped = perQ((r) => (r.dropped.memory + r.dropped.session > 0 ? `memory ${r.dropped.memory} session ${r.dropped.session}` : null));
   if (dropped.length > 0) out.push(`  dropped hits: ${dropped.join("; ")}`);
   const retried = perQ((r) => (r.degraded_retries > 0 ? `${r.degraded_retries}` : null));
@@ -314,7 +377,8 @@ function gitCommit(): string {
   }
 }
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+// Local calendar date, the same as the backup names (lib/backup.ts localDate).
+const today = (): string => localDate(new Date());
 
 /** Writes JSON (mode 0600) without ever overwriting: `<base>.json`, then `<base>-2.json`, … */
 function writeResults(base: string, data: unknown): string {
@@ -478,7 +542,10 @@ async function cmdRun(o: CliOptions): Promise<number> {
       label: o.label, mode: o.mode, fingerprint: fp, judge,
       notes: [...p.notes, ...harnessNotes(h, cleared), judgeNote(judge)],
     });
-    const path = writeResults(`${today()}-${o.label}`, run);
+    // A gate arm (--emit) hands its run to the gate, which saves all three in one file.
+    let path: string | null = null;
+    if (o.emit !== undefined) writeFileSync(o.emit, `${JSON.stringify(run, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    else path = writeResults(`${today()}-${o.label}`, run);
     say(renderRun(run, path));
     return run.guard.escapes > 0 ? 3 : 0;
   } finally {
@@ -541,35 +608,119 @@ function runSwitch(which: "--off" | "--on", cmd: string): number {
   return code;
 }
 
+export type GateArm = "off1" | "on" | "off2";
+
+/** One gate arm: a child `run` process. `run` is the RunFile it emitted, when it emitted one. */
+export type RunArm = (args: string[], env: NodeJS.ProcessEnv) => Promise<{ exitCode: number; run?: RunFile }>;
+
+export interface GateDeps {
+  runArm: RunArm;
+  /** Runs an --off/--on shell command; its exit code. */
+  runSwitch: (which: "--off" | "--on", cmd: string) => number;
+  /** The corpus fingerprint, taken by the gate process itself. */
+  fingerprint: () => Promise<Fingerprint>;
+  /** The env every arm starts from; each arm's assignments are merged over a copy. */
+  env: NodeJS.ProcessEnv;
+}
+
+export interface GateOutcome {
+  exit: number;
+  fingerprint_before: Fingerprint;
+  fingerprint_after?: Fingerprint;
+  runs: Partial<Record<GateArm, RunFile>>;
+  /** Set when all three arms completed. */
+  verdict?: GateVerdict;
+  /** Why the gate stopped before a verdict (ids and exit codes only). */
+  stopped?: string;
+}
+
+/**
+ * The gate: fingerprint, then off1, on and off2, each a fresh `run` child (`--label
+ * <label>-<arm>`) whose env is `deps.env` merged with that arm's assignments, so a stage
+ * switched by an env variable is read when src loads. An arm's --off/--on command runs just
+ * before it. Then the fingerprint again, and applyOffOnOffGate. A switch command that fails,
+ * or a child that fails or emits no run, stops the gate with exit 2; a child exit of 3 (guard
+ * escape) stops it with exit 3.
+ */
+export async function runGate(o: CliOptions, deps: GateDeps): Promise<GateOutcome> {
+  const arms: Array<{ arm: GateArm; which: "--off" | "--on"; cmd?: string; env: Record<string, string> }> = [
+    { arm: "off1", which: "--off", cmd: o.off, env: o.offEnv ?? {} },
+    { arm: "on", which: "--on", cmd: o.on, env: o.onEnv ?? {} },
+    { arm: "off2", which: "--off", cmd: o.off, env: o.offEnv ?? {} },
+  ];
+  const before = await deps.fingerprint();
+  const runs: GateOutcome["runs"] = {};
+  const stop = (exit: number, stopped: string): GateOutcome => ({ exit, fingerprint_before: before, runs, stopped });
+  for (const a of arms) {
+    if (a.cmd !== undefined) {
+      const code = deps.runSwitch(a.which, a.cmd);
+      if (code !== 0) return stop(2, `the ${a.which} command before ${a.arm} exited ${code}`);
+    }
+    const r = await deps.runArm(["run", "--label", `${o.label}-${a.arm}`], { ...deps.env, ...a.env });
+    if (r.run !== undefined) runs[a.arm] = r.run;
+    if (r.exitCode === 3) return stop(3, `guard escape in the ${a.arm} run`);
+    if (r.exitCode !== 0 || r.run === undefined) {
+      return stop(2, `the ${a.arm} run failed (exit ${r.exitCode}${r.run === undefined ? ", no run emitted" : ""})`);
+    }
+  }
+  const after = await deps.fingerprint();
+  const verdict = applyOffOnOffGate(runs.off1!, runs.on!, runs.off2!, { before, after });
+  return { exit: verdict.exit, fingerprint_before: before, fingerprint_after: after, runs, verdict };
+}
+
+const RUN_TS = fileURLToPath(import.meta.url);
+
+/**
+ * The live RunArm: `process.execPath --import <tsx loader> run.ts <args> --emit <tmp>`, stdio
+ * inherited. The emitted RunFile is read back and its temp dir (inside the gitignored results
+ * folder, never /tmp: it holds memory text) removed.
+ */
+const spawnArm: RunArm = (args, env) => {
+  mkdirSync(RESULTS_DIR, { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(RESULTS_DIR, ".arm-"));
+  const emit = join(dir, "run.json");
+  const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+  return new Promise((resolve) => {
+    const finish = (exitCode: number) => {
+      let run: RunFile | undefined;
+      try {
+        run = JSON.parse(readFileSync(emit, "utf8")) as RunFile;
+      } catch {
+        run = undefined;
+      }
+      rmSync(dir, { recursive: true, force: true });
+      resolve({ exitCode, run });
+    };
+    const child = spawn(process.execPath, ["--import", tsx, RUN_TS, ...args, "--emit", emit], { env, stdio: "inherit" });
+    child.on("error", () => finish(2));
+    child.on("exit", (code) => finish(code ?? 2));
+  });
+};
+
 async function cmdGate(o: CliOptions): Promise<number> {
+  // Validated here so a bad file fails before any switch or child; each arm loads it again.
   const p = prepare(o);
   if (typeof p === "number") return p;
-  const cleared = clearStageFlags();
+  clearStageFlags();
+  // This process only fingerprints; the arms import src in their own processes.
   const h = await installHarness();
   try {
-    const judge = judgeFromEnv(process.env, undefined, h.network, h.bases.ollama);
-    const notes = [
-      ...p.notes, ...harnessNotes(h, cleared), judgeNote(judge),
-      "gate: one in-process harness for both runs; src is imported once, so the switch must act on a running process",
-    ];
-    const before = await fingerprint(h);
-    if (runSwitch("--off", o.off!) !== 0) return 2;
-    const off = await executeRun(h, p, { label: `${o.label}-off`, mode: "both", fingerprint: before, judge, notes });
-    if (runSwitch("--on", o.on!) !== 0) return 2;
-    const onStart = await fingerprint(h);
-    const on = await executeRun(h, p, { label: `${o.label}-on`, mode: "both", fingerprint: onStart, judge, notes });
-    on.fingerprint_after = await fingerprint(h);
-    const verdict = applyGate(off, on, { requireSameFingerprint: true });
-    const path = writeResults(`${today()}-gate-${o.label}`, { at: off.at, label: o.label, off, on, verdict });
-    say(renderRun(off, null));
-    say(renderRun(on, null));
-    say(`gate ${o.label} -> ${path}`);
-    say(formatGate(verdict));
-    if (off.guard.escapes + on.guard.escapes > 0) {
-      say("GUARD ESCAPE: the gate is void (exit 3)");
+    const at = new Date().toISOString();
+    const g = await runGate(o, { runArm: spawnArm, runSwitch, fingerprint: () => fingerprint(h), env: process.env });
+    if (Object.keys(g.runs).length > 0) {
+      const path = writeResults(`${today()}-gate-${o.label}`, {
+        at, label: o.label, fingerprint_before: g.fingerprint_before, fingerprint_after: g.fingerprint_after,
+        ...g.runs, verdict: g.verdict ?? null, stopped: g.stopped ?? null,
+      });
+      say(`gate ${o.label} -> ${path}`);
+    }
+    if (g.verdict !== undefined) say(formatGate(g.verdict));
+    if (g.stopped !== undefined) say(`gate stopped: ${g.stopped} (exit ${g.exit})`);
+    if (h.guardStats().escapes > 0) {
+      say("GUARD ESCAPE in the gate process: the gate is void (exit 3)");
       return 3;
     }
-    return verdict.exit;
+    return g.exit;
   } finally {
     await h.close();
   }

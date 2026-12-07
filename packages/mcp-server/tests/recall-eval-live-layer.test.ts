@@ -15,7 +15,7 @@ import type { Pool } from "pg";
 import { isEvalReadOnlySql, evalReadOnlyPool } from "./recall-eval/lib/env.js";
 import { buildRecallItems, retrieveRecall, retrieveSessions, combine } from "./recall-eval/lib/retrieve.js";
 import { gatherFingerprint, RECALL_COLLECTIONS } from "./recall-eval/lib/fingerprint.js";
-import { backupQuestions } from "./recall-eval/lib/backup.js";
+import { backupQuestions, localDate } from "./recall-eval/lib/backup.js";
 import type { Item, Question } from "./recall-eval/lib/types.js";
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -416,16 +416,37 @@ describe("retrieveSessions", () => {
       { session_id: SID_B, source: "jsonl", around_turn: 7 },
       { session_id: SID_C, source: "transcript", around_turn: 0 },
     ]);
+    const date = "2026-12-01";
     expect(r.items).toEqual([
-      { n: 1, kind: "snippet", rank: 1, text: "summary snippet EXAMPLE", session_id: SID_A },
-      { n: 2, kind: "snippet", rank: 2, text: "jsonl snippet EXAMPLE", session_id: SID_B },
-      { n: 3, kind: "snippet", rank: 3, text: "transcript snippet EXAMPLE", session_id: SID_C },
-      { n: 4, kind: "snippet", rank: 4, text: "third turn hit", session_id: SID_A },
+      { n: 1, kind: "snippet", rank: 1, text: "summary snippet EXAMPLE", session_id: SID_A, date },
+      { n: 2, kind: "snippet", rank: 2, text: "jsonl snippet EXAMPLE", session_id: SID_B, date },
+      { n: 3, kind: "snippet", rank: 3, text: "transcript snippet EXAMPLE", session_id: SID_C, date },
+      { n: 4, kind: "snippet", rank: 4, text: "third turn hit", session_id: SID_A, date },
       // focus: the offset where the hit turn's line begins ("[user] what port\n" is 17 chars).
-      { n: 5, kind: "read", rank: 1, text: "[user] what port\n[assistant] port 8080", session_id: SID_B, focus: 17 },
-      { n: 6, kind: "read", rank: 2, text: "[assistant] changeme", session_id: SID_C, focus: 0 },
+      { n: 5, kind: "read", rank: 1, text: "[user] what port\n[assistant] port 8080", session_id: SID_B, date, focus: 17 },
+      { n: 6, kind: "read", rank: 2, text: "[assistant] changeme", session_id: SID_C, date, focus: 0 },
     ]);
     expect(r.droppedSessions).toBe(0);
+  });
+
+  it("keeps each hit's date on its snippet and read items; a hit without a string date gives none", async () => {
+    const r = await retrieveSessions(
+      question(),
+      async () => tool({
+        hits: [hit(SID_A, "jsonl", 1, "a"), { ...hit(SID_B, "jsonl", 2, "b"), date: 20261201 }, { ...hit(SID_C, "summary", null, "c"), date: undefined }],
+        sources: SEARCHED,
+      }),
+      async (a) => tool(readBody([{ index: a.around_turn as number, role: "user", text: "w" }])),
+      new Set(),
+    );
+    expect(r.items.map((i) => [i.kind, i.session_id, i.date])).toEqual([
+      ["snippet", SID_A, "2026-12-01"],
+      ["snippet", SID_B, undefined],
+      ["snippet", SID_C, undefined],
+      ["read", SID_A, "2026-12-01"],
+      ["read", SID_B, undefined],
+    ]);
+    expect(r.items.filter((i) => i.session_id !== SID_A).every((i) => !("date" in i))).toBe(true);
   });
 
   it("orders read-window turns by turn index", async () => {
@@ -707,8 +728,47 @@ describe("gatherFingerprint", () => {
 
 // ── backup.ts ───────────────────────────────────────────────────────────────
 
+describe("localDate", () => {
+  /** Runs `fn` with the process time zone set to `tz`, then restores it. */
+  function inZone<T>(tz: string, fn: () => T): T {
+    const prev = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      return fn();
+    } finally {
+      if (prev === undefined) delete process.env.TZ;
+      else process.env.TZ = prev;
+    }
+  }
+
+  it("is the LOCAL calendar date as YYYY-MM-DD, zero-padded", () => {
+    expect(localDate(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+    expect(localDate(new Date(2026, 11, 7, 0, 0))).toBe("2026-12-07");
+  });
+
+  it("differs from the UTC date where the zone puts the instant on another day", () => {
+    // 12:00Z is already the next day at UTC+14, and 03:00Z is still the day before at UTC-8.
+    expect(inZone("Pacific/Kiritimati", () => localDate(new Date("2026-12-07T12:00:00Z")))).toBe("2026-12-08");
+    expect(inZone("America/Los_Angeles", () => localDate(new Date("2026-12-08T03:00:00Z")))).toBe("2026-12-07");
+  });
+
+  it("names the backup by the local date", () => {
+    const root = mkdtempSync(join(tmpdir(), "recall-eval-backup-tz-"));
+    try {
+      const q = join(root, "questions.json");
+      writeFileSync(q, "EXAMPLE tz");
+      const sha8 = createHash("sha256").update("EXAMPLE tz").digest("hex").slice(0, 8);
+      const r = inZone("Pacific/Kiritimati", () => backupQuestions(q, join(root, "b"), new Date("2026-12-07T12:00:00Z")));
+      expect(r.written).toBe(join(root, "b", `questions-2026-12-08-${sha8}.json`));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("backupQuestions", () => {
-  const NOW = new Date("2026-12-07T10:00:00.000Z");
+  // Local-time constructors: backup names use the local date, so these hold in any zone.
+  const NOW = new Date(2026, 11, 7, 10);
 
   function sandbox() {
     const root = mkdtempSync(join(tmpdir(), "recall-eval-backup-"));
@@ -728,7 +788,7 @@ describe("backupQuestions", () => {
       expect(first.written).toBe(join(s.dir, `questions-2026-12-07-${sha8}.json`));
       expect(readFileSync(first.written!, "utf8")).toBe(v1);
 
-      const again = backupQuestions(s.q, s.dir, new Date("2026-12-09T10:00:00.000Z"));
+      const again = backupQuestions(s.q, s.dir, new Date(2026, 11, 9, 10));
       expect(again).toEqual({ written: null, warning: null });
       expect(readdirSync(s.dir)).toHaveLength(1);
 
@@ -748,11 +808,11 @@ describe("backupQuestions", () => {
       const B = JSON.stringify({ drafting_started_at: "2026-12-07T00:00:00Z", questions: [], v: "B" });
       const sha = (v: string) => createHash("sha256").update(v).digest("hex").slice(0, 8);
       writeFileSync(s.q, A);
-      expect(backupQuestions(s.q, s.dir, new Date("2026-12-07T10:00:00.000Z")).written).not.toBeNull();
+      expect(backupQuestions(s.q, s.dir, new Date(2026, 11, 7, 10)).written).not.toBeNull();
       writeFileSync(s.q, B);
-      expect(backupQuestions(s.q, s.dir, new Date("2026-12-08T10:00:00.000Z")).written).not.toBeNull();
+      expect(backupQuestions(s.q, s.dir, new Date(2026, 11, 8, 10)).written).not.toBeNull();
       writeFileSync(s.q, A);
-      const back = backupQuestions(s.q, s.dir, new Date("2026-12-09T10:00:00.000Z"));
+      const back = backupQuestions(s.q, s.dir, new Date(2026, 11, 9, 10));
       expect(back).toEqual({ written: join(s.dir, `questions-2026-12-09-${sha(A)}.json`), warning: null });
       expect(readdirSync(s.dir).sort()).toEqual([
         `questions-2026-12-07-${sha(A)}.json`,
@@ -760,7 +820,7 @@ describe("backupQuestions", () => {
         `questions-2026-12-09-${sha(A)}.json`,
       ]);
       // A is now the newest: no further write.
-      expect(backupQuestions(s.q, s.dir, new Date("2026-12-10T10:00:00.000Z"))).toEqual({ written: null, warning: null });
+      expect(backupQuestions(s.q, s.dir, new Date(2026, 11, 10, 10))).toEqual({ written: null, warning: null });
     } finally {
       s.done();
     }
@@ -794,7 +854,7 @@ describe("backupQuestions", () => {
       writeFileSync(join(s.dir, `old-questions-9999-12-31-${sha(B)}.json`), B);
       writeFileSync(join(s.dir, `questions-9999-12-31-${sha(B)}.json.bak`), B);
       writeFileSync(join(s.dir, "questions-9999-12-31-zzzzzzzz.json"), B);
-      expect(backupQuestions(s.q, s.dir, new Date("2026-12-08T10:00:00.000Z"))).toEqual({ written: null, warning: null });
+      expect(backupQuestions(s.q, s.dir, new Date(2026, 11, 8, 10))).toEqual({ written: null, warning: null });
     } finally {
       s.done();
     }
