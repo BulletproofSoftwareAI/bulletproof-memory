@@ -12,6 +12,7 @@
  */
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
+import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
 import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isSimilarityLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
@@ -2458,9 +2459,16 @@ export function createGatewayRequest(config: {
   apiKey: string;
   defaultTimeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * Signed caller identity for an AAB-governed gateway (src/aab-principal.ts).
+   * null/undefined: off. A signer: every POST carries X-AAB-Principal.
+   * `{error}`: configured but unusable, so every request fails closed.
+   */
+  aab?: AabSignerState;
 }): AdvancedMemoryDeps["gatewayRequest"] {
   const baseUrl = config.baseUrl.replace(/\/+$/, "");
   const defaultTimeoutMs = config.defaultTimeoutMs ?? 15_000;
+  const aab = config.aab ?? null;
   // The key is a held credential from here on: no backend's answer may carry it.
   holdCredential(config.apiKey);
 
@@ -2477,6 +2485,18 @@ export function createGatewayRequest(config: {
       };
     }
 
+    if (aab !== null && !isAabSigner(aab)) {
+      return { status: 0, ok: false, body: null, bodyText: null, transportError: aab.error };
+    }
+
+    const headers: Record<string, string> = {
+      "X-API-Key": config.apiKey,
+      "Content-Type": "application/json",
+    };
+    if (aab !== null && method === "POST") {
+      headers[AAB_PRINCIPAL_HEADER] = aab.principalHeader();
+    }
+
     const doFetch = config.fetchImpl ?? fetch;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs ?? defaultTimeoutMs);
@@ -2484,10 +2504,7 @@ export function createGatewayRequest(config: {
     try {
       const response = await doFetch(`${baseUrl}${path}`, {
         method,
-        headers: {
-          "X-API-Key": config.apiKey,
-          "Content-Type": "application/json",
-        },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
         redirect: "error", // a request carrying the key never follows a redirect
