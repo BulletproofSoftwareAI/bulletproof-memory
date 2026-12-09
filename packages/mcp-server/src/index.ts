@@ -227,6 +227,7 @@ import {
   type ModelCoverage,
   type JurisdictionTag,
 } from "./advanced-memory.js";
+import { isAabSigner, loadAabSignerFromEnv } from "./aab-principal.js";
 
 // W3-Completion + W4: Frontier Capabilities (REQ-EVO-039/040/051/053/056/057)
 import {
@@ -1101,7 +1102,18 @@ export function isEmbeddingAnswer(v: unknown): boolean {
 // REQ-A2AJ-015/017: the A2A gateway transport, wired into AdvancedMemoryDeps.
 // It accepts a PATH and never a URL, so no input can redirect it to another
 // host; see createGatewayRequest for the refusal rules.
+// AAB (bulletproof-authz-broker): with AAB_AGENT_KEY_FILE set, every gateway
+// POST carries a signed X-AAB-Principal; a broken config fails A2A calls closed.
+const aabSigner = loadAabSignerFromEnv(process.env);
+if (aabSigner !== null) {
+  console.error(
+    isAabSigner(aabSigner)
+      ? `A2A gateway calls signed as AAB class ${aabSigner.agentClass} (${aabSigner.did})`
+      : `A2A gateway calls disabled: ${aabSigner.error}`
+  );
+}
 const gatewayRequest = createGatewayRequest({
+  aab: aabSigner,
   baseUrl: A2A_GATEWAY_URL,
   apiKey: A2A_GATEWAY_CREDENTIAL,
 });
