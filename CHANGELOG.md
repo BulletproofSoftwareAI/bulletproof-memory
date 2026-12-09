@@ -7,6 +7,24 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.31 — 2026-12-09
+
+### Added
+
+- Optional signed caller identity for the A2A bridge, for an a2a-gateway (1.2.17 or later) that
+  has bulletproof-authz-broker (AAB) turned on. With `AAB_AGENT_KEY_FILE` and
+  `AAB_AGENT_CLASS` set, every gateway `POST` carries `X-AAB-Principal`: a `did:key` (Ed25519)
+  and a short-lived EdDSA proof of possession, reproduced byte for byte from the broker's own
+  test vector. A configured but unusable key fails every gateway call closed without dialing.
+  Off by default (#83). Settings in `packages/mcp-server/docs/CONFIGURATION.md`.
+
+### Security
+
+- The signing key's 0600 check and the read go through one file descriptor (CodeQL
+  `js/file-system-race`).
+- A maintenance release from v1.1.30: nothing else from main, and no dependency changes, so the
+  14-day cooldown is not involved.
+
 ## 1.1.30 — 2026-12-07
 
 ### Security

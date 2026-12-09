@@ -39,6 +39,9 @@ place (version, purl, and the publisher hash from `package-lock.json` `integrity
 by a fresh Trivy run; the file's `metadata.properties` says so, its BOM `version` is 7, and the
 other 146 npm components were re-checked against the lock (version and SHA-512). The licence is
 unchanged.
+**Release 1.1.31 (2026-12-09) changes no component**: `package-lock.json`, `requirements.txt`
+and the vendored scripts are as in 1.1.30 (AAB signing uses `node:crypto` only). This document
+and the CycloneDX file describe 1.1.31.
 **Release 1.1.28 (2026-11-28) changes no component either**: `package-lock.json`,
 `requirements.txt` and the vendored scripts are as in 1.1.27 (the base images are now pinned
 by digest; the digests are the ones the tags named on 2026-11-28).
@@ -100,7 +103,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.30`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@1.1.31`. **5 direct runtime dependencies**,
 resolving to **147 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
