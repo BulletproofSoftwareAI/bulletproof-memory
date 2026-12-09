@@ -1,0 +1,14 @@
+{
+  "_comment": "Test vector produced by bulletproof-authz-broker aab.crypto (jws_sign_eddsa, did:key) from a PUBLIC test seed bytes 1..32. Not a secret.",
+  "seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "did": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+  "claims": {
+    "iss": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+    "sub": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+    "aud": "aab",
+    "iat": 1765300000,
+    "exp": 1765300120,
+    "agent_instance": "nhi_memory_test_1"
+  },
+  "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV9tZW1vcnlfdGVzdF8xIiwiYXVkIjoiYWFiIiwiZXhwIjoxNzY1MzAwMTIwLCJpYXQiOjE3NjUzMDAwMDAsImlzcyI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3Iiwic3ViIjoiZGlkOmtleTp6Nk1rbmVNa1pxd3FSaVU1bUp6U0cza0R3enQ5UDhDNTlONE5HVGZCTGZTR0U3YzcifQ.f9SSycyIwSXaecvrX24ZdzxVynXCMD92CWlB_ik-KdC8L7v_shgvzFNxXFALbYGRX8BDEaIFy8z-ja-vf_bLDA"
+}
