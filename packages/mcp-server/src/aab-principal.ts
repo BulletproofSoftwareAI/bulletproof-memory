@@ -22,7 +22,7 @@
  */
 
 import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 
 export const AAB_PRINCIPAL_HEADER = "X-AAB-Principal";
 
@@ -145,11 +145,19 @@ export function loadAabSignerFromEnv(env: NodeJS.ProcessEnv = process.env): AabS
   const keyFile = (env.AAB_AGENT_KEY_FILE ?? "").trim();
   if (!keyFile) return null;
   try {
-    const st = statSync(keyFile);
-    if ((st.mode & 0o077) !== 0) {
-      return { error: `AAB_AGENT_KEY_FILE ${keyFile} is readable by group/others; chmod 600 it` };
+    // Check the mode and read the key through one descriptor, so the file that
+    // passed the permission check is the file that is read (no stat/read race).
+    const fd = openSync(keyFile, "r");
+    let pem: Buffer;
+    try {
+      if ((fstatSync(fd).mode & 0o077) !== 0) {
+        return { error: `AAB_AGENT_KEY_FILE ${keyFile} is readable by group/others; chmod 600 it` };
+      }
+      pem = readFileSync(fd);
+    } finally {
+      closeSync(fd);
     }
-    const key = createPrivateKey(readFileSync(keyFile));
+    const key = createPrivateKey(pem);
     const agentClass = (env.AAB_AGENT_CLASS ?? "").trim();
     if (!agentClass) return { error: "AAB_AGENT_KEY_FILE is set but AAB_AGENT_CLASS is not" };
     const agentInstance = (env.AAB_AGENT_INSTANCE ?? "").trim() || `${agentClass.replace(/[^A-Za-z0-9_.:-]/g, "-")}-${process.pid}`;
