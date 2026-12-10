@@ -23,6 +23,7 @@ One clone, one command, and it runs.
 | [`init/`](init/) | Qdrant/Postgres initialization scripts |
 | [`integrations/claude-code/`](integrations/claude-code/) | Optional Claude Code hooks (prompt-time recall and project-memory loading; no capture hooks ship yet) |
 | `docker-compose.yml`, `install.sh` | The turnkey stack |
+| `docker-compose.sessions.yml` | Opt-in overlay: mounts Claude Code's session folder read-only for `sessions_search` / `sessions_list` / `sessions_read` |
 
 ## Quickstart
 
