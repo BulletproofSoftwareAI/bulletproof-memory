@@ -576,6 +576,7 @@ function showEditForm(m) {
             });
             var result = await resp.json();
             if (resp.ok) {
+                if (result.quarantined) alert(result.note);
                 closeModal();
                 loadMemories(currentPage);
             } else {

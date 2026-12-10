@@ -333,9 +333,12 @@ describe("compaction Prepare Summary Storage and Store Summary (vm)", () => {
 
   async function chain(nodes: N8nNode[] | undefined, payloads: unknown[]) {
     const created = await createSummary(payloads, codeOf(nodeIn(nodes, "Create Summary")));
+    // ASI06 P1: Prepare stores the text "Screen Summary" (the MCP server's write
+    // screen) returned; here it returns the summary unchanged with no verdict.
+    const screened = { payload: { content: (created as Json).summary }, guard: null, max_chars: 20000 };
     const prepared = (await runCode(codeOf(nodeIn(nodes, "Prepare Summary Storage")), {
       input: { embedding: EMBEDDING },
-      nodes: { "Create Summary": created },
+      nodes: { "Create Summary": created, "Screen Summary": screened },
     })) as Json;
     const bodyParam = nodeIn(nodes, "Store Summary").parameters.jsonBody;
     if (typeof bodyParam !== "string") throw new Error("Store Summary has no jsonBody");

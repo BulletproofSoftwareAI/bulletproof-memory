@@ -57,6 +57,8 @@ DASHBOARD_FILE_SETTINGS: tuple[FileSetting, ...] = (
     FileSetting("QDRANT_API_KEY", True),
     FileSetting("MEMPG_PASSWORD", True),
     FileSetting("DECISIONS_PG_PASSWORD", True),
+    # The MCP server's governance bridge key: the memory edit route's write screen.
+    FileSetting("GOVERNANCE_API_KEY", True),
     FileSetting("DASHBOARD_USER", False),
     FileSetting("MEMPG_USER", False),
     FileSetting("MEMPG_DB", False),

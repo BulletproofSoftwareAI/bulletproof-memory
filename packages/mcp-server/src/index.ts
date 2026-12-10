@@ -1744,6 +1744,9 @@ const server = new McpServer({
 // self-assessment-report, organize-clusters, contradiction-check).
 const HTTP_TOOL_ALLOWLIST = new Set([
   "memory_recall",
+  // ASI06 P1: the n8n gateway webhook stores through here, so its writes get the
+  // provenance cap, the write screen, the size cap and the rate limit.
+  "memory_store",
   "semantic_diff",
   "memory_verify",
   "red_team",
@@ -11421,6 +11424,26 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
     if (req.method === "GET" && req.url === "/governance/health") {
       res.writeHead(200);
       res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine }));
+      return;
+    }
+
+    // ASI06 P1: the write screen for writers that are not this process (the
+    // dashboard edit route, n8n workflows that keep their own payload shape).
+    // Same applyWriteGuard as storePoint, so there is one rule set. Answers the
+    // payload to store, the guard record and the memory_store content cap.
+    if (req.method === "POST" && req.url === "/guard/screen") {
+      readBoundedRequestBody(req, res, async (body) => {
+        let params: any;
+        try { params = body ? JSON.parse(body) : {}; } catch { params = null; }
+        if (!params || typeof params.collection !== "string" || !params.payload || typeof params.payload !== "object" || Array.isArray(params.payload)) {
+          res.writeHead(400);
+          res.end(JSON.stringify({ error: "Expected {collection: string, payload: object}" }));
+          return;
+        }
+        const screened = applyWriteGuard(params.collection, params.payload);
+        res.writeHead(200);
+        res.end(JSON.stringify({ payload: screened.payload, guard: screened.guard, max_chars: MAX_MEMORY_CHARS }));
+      });
       return;
     }
 

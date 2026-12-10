@@ -172,6 +172,10 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is empty - run bash init/ensure-session-secret.sh or set 32+ random characters in .env}
       N8N_HEALTH_URL: http://n8n:5678/healthz
       MEMGRAPH_HOST: memgraph
+      # The memory edit route sends new content through the MCP server's write screen
+      # (POST /guard/screen) and refuses the edit when it cannot. Same key as mcp-server.
+      GOVERNANCE_URL: http://mcp-server:5681
+      GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${DASHBOARD_PORT:-8092}:8092"
     depends_on:

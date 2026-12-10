@@ -96,11 +96,22 @@ class _Answer(BaseHTTPRequestHandler):
 
     def _answer(self):
         type(self).hits += 1
-        got = self.headers.get("api-key") or SECRET
+        got = self.headers.get("api-key") or self.headers.get("x-api-key") or SECRET
         n = int(self.headers.get("content-length") or 0)
         if n:
             self.rfile.read(n)
         path = self.path.split("?", 1)[0]
+        if path == "/guard/screen" and type(self).kind == "payload":
+            text = type(self).payload_of(got)
+            body = json.dumps({"payload": {"content": text, "tags": ["demo"]}, "max_chars": 20000, "guard": {
+                "version": 1, "mode": "enforce", "outcome": "allow", "rules": [], "redacted": [],
+                "screened_at": "2026-01-01T00:00:00Z"}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         listing = path.endswith("/points/search") or path.endswith("/points") or (
             "/points/" in path and not path.rsplit("/", 1)[-1].isalpha())
         if type(self).kind == "payload":
@@ -335,6 +346,7 @@ def app_env(monkeypatch, answer_http, answer_pg):
         "QDRANT_URL": answer_http,
         "QDRANT_API_KEY": SECRET,
         "OLLAMA_URL": answer_http,
+        "GOVERNANCE_URL": answer_http, "GOVERNANCE_API_KEY": SECRET,
         "DECISIONS_PG_HOST": "127.0.0.1", "DECISIONS_PG_PORT": str(port),
         "DECISIONS_PG_USER": "memory", "DECISIONS_PG_DB": "memory", "DECISIONS_PG_PASSWORD": SECRET,
         "MEMPG_HOST": "127.0.0.1", "MEMPG_PORT": str(port),
