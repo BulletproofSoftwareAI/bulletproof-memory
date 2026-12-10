@@ -1,8 +1,10 @@
 /**
  * Bolt round trip through neo4j-driver against a live Memgraph.
  *
- * neo4j-driver is imported by two files only: scripts/self-test.ts and
- * scripts/migrations/stage-12/lib/memgraph-driver.ts. The runtime graph_* tools
+ * Outside the tests, neo4j-driver is imported by three files only: scripts/self-test.ts,
+ * scripts/migrations/stage-12/lib/memgraph-driver.ts and the operator command
+ * src/memgraph-link-import.ts (its own live test is
+ * tests/memory-migration/memgraph-link-import/). The runtime graph_* tools
  * (src/graph-tools.ts) shell out to `docker exec … mgconsole` and never load the
  * driver, so this suite goes through the migration wrapper's cypher(): connect,
  * write two nodes and a relationship, read them back, delete them.

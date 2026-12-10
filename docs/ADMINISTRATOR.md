@@ -149,6 +149,12 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   pinned the same way; each release moves their pins, so `git pull` then `docker compose pull`
   fetches the new release.
 
+- **Moving off Memgraph** (it is optional, and the graph is not backed up above): first copy
+  its edges into the Qdrant `memory_links` collection with
+  `bulletproof-memory-memgraph-import --dry-run`, then `apply --mapping <file>`, then
+  `verify` (exit 0 only when every convertible edge is in `memory_links`). Usage, the id and
+  payload rules, the mapping and report files and the exit codes:
+  [Memgraph link importer](../packages/mcp-server/docs/CONFIGURATION.md#memgraph-link-importer-moving-off-memgraph).
 - The `init/*` scripts are idempotent — safe to re-run.
 - Re-run `workflows/import-workflows.sh` if a release adds/changes workflows.
 - **Back up first** (above) before any major version bump of Qdrant or Postgres.
@@ -322,6 +328,7 @@ process holds is refused whole, with the class `credential in answer`
 | `constitutional-monitor.ts:514`, `dx-tooling.ts:2039`, `polarity.ts:309, 672` | Ollama, no cred | parse error | caught silently or to a fixed outcome; unchanged |
 | `postgres-cold.ts:48`, `postgres-mirror.ts:73`, `recall-trace.ts:60` | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
 | `store-init.ts:185, 617` | Qdrant and PostgreSQL, cred | bodies, driver messages | status, SQLSTATE or errno only; unchanged |
+| `memgraph-link-import.ts` (`httpLinkStore`, `ollamaEmbedder`, `boltGraphSource`) | Qdrant, Memgraph (Bolt), cred; Ollama, no cred | bodies, driver messages | HTTP status, Bolt error code or errno only (added with the tool) |
 | `polarity-backfill-cli.ts:370`, `polarity-tunnel.ts:346` | Qdrant, cred | parse error | `null` on failure, shapes checked by the callers; unchanged |
 | `lib/mgconsole-parser.ts:68, 150` | Memgraph, no cred (docker exec) | stdout of a failed query | fixed phrase (150 changed) |
 | `main.py:383` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |

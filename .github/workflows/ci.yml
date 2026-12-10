@@ -134,6 +134,11 @@ jobs:
     # docker-compose.yml runs memgraph/memgraph:latest, which was that digest on 2026-11-13.
     # Covers the driver only: the graph_* tools (src/graph-tools.ts) use
     # `docker exec … mgconsole`, not Bolt, and are not exercised here.
+    # The same job runs the Memgraph -> memory_links importer's live round trip
+    # (tests/memory-migration/memgraph-link-import/: dry-run, apply, the edge-set check, a
+    # negative control, a re-apply) against a throwaway Qdrant: qdrant/qdrant v1.20.0,
+    # pinned by the digest docker-compose.yml pins, with no API key. Its embeddings come
+    # from an in-process stand-in for Ollama's /api/embeddings, so no model is pulled.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults: { run: { working-directory: packages/mcp-server } }
@@ -141,8 +146,12 @@ jobs:
       memgraph:
         image: memgraph/memgraph@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e # 3.14.0
         ports: ['7687:7687']
+      qdrant:
+        image: qdrant/qdrant@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2 # v1.20.0
+        ports: ['6333:6333']
     env:
       MEMGRAPH_URI: bolt://127.0.0.1:7687
+      BPM_IMPORT_IT_QDRANT_URL: http://127.0.0.1:6333
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
@@ -159,11 +168,22 @@ jobs:
           done
           echo "Memgraph did not open 7687 within 60s" >&2
           exit 1
-      - run: npx vitest run tests/memory-migration/stage-12/memgraph-bolt.integration.test.ts --reporter=default --reporter=json --outputFile.json=graph-integration.json
+      - name: Wait for Qdrant on 127.0.0.1:6333
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:6333/readyz >/dev/null 2>&1; then echo "qdrant ready"; exit 0; fi
+            sleep 1
+          done
+          echo "Qdrant did not answer /readyz within 60s" >&2
+          exit 1
+      - run: npx vitest run tests/memory-migration/stage-12/memgraph-bolt.integration.test.ts tests/memory-migration/memgraph-link-import --reporter=default --reporter=json --outputFile.json=graph-integration.json
       - name: Graph tests executed (a skip is not a pass)
         run: |
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync("graph-integration.json", "utf8"));
             console.log("graph tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
             if (!(r.numPassedTests > 0) || r.numPassedTests !== r.numTotalTests) process.exit(1);
+            for (const want of ["memgraph-bolt.integration.test.ts", "memgraph-link-import.integration.test.ts"]) {
+              if (!r.testResults.some((f) => f.name.endsWith(want))) { console.log("not run: " + want); process.exit(1); }
+            }
           '

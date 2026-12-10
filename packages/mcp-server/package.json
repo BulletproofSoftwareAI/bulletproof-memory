@@ -6,7 +6,8 @@
   "main": "dist/index.js",
   "bin": {
     "bulletproof-memory": "./dist/index.js",
-    "bulletproof-memory-init": "./dist/store-init.js"
+    "bulletproof-memory-init": "./dist/store-init.js",
+    "bulletproof-memory-memgraph-import": "./dist/memgraph-link-import.js"
   },
   "files": [
     "dist",

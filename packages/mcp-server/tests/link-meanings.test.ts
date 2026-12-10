@@ -102,6 +102,72 @@ describe("R11-1: only similarity links are skipped", () => {
     expect(present(OLD)).toBe(true);
   });
 
+  it("a derived_from link bulletproof-memory-memgraph-import copied from Memgraph is not followed", async () => {
+    const { buildPayload } = await import("../src/memgraph-link-import.js");
+    q.col("claude_memories").set(P, { content: "origin" });
+    q.col("claude_memories").set(C, { content: "derived, per a Memgraph edge" });
+    // exactly what the importer writes for (C)-[:DERIVED_FROM]->(P), stage-12 never copied the markers
+    q.col("memory_links").set(cid(5), buildPayload({ type: "DERIVED_FROM", props: { strength: 1 } }, C, P, "2026-12-10T00:00:00.000Z"));
+    const res = await cascade(P);
+    expect(res.flagged_descendants).toEqual([]);
+    expect(present(C)).toBe(true);
+    // control: the same link written natively (no import markers) is followed
+    q.col("claude_memories").set(P, { content: "origin" });
+    q.col("memory_links").set(cid(5), { source_id: C, target_id: P, edge_type: "derived_from", relationship: "derived_from", strength: 1 });
+    expect((await cascade(P)).flagged_descendants).toEqual([C]);
+    expect(present(C)).toBe(false);
+  });
+
+  it("cascading_delete reports each imported derivation link it did not follow; a native link is followed and not reported", async () => {
+    const { buildPayload } = await import("../src/memgraph-link-import.js");
+    const D = "aaaaaaaa-2222-4ccc-8ddd-00000000d001"; // natively derived from P
+    const X = "aaaaaaaa-2222-4ccc-8ddd-00000000d002";
+    q.col("claude_memories").set(P, { content: "origin" });
+    q.col("claude_memories").set(C, { content: "derived, per a Memgraph edge" });
+    q.col("claude_memories").set(D, { content: "derived, per a native link" });
+    q.col("claude_memories").set(X, { content: "unrelated" });
+    // imported (C)-[:DERIVED_FROM]->(P): out of the root, not followed, reported
+    q.col("memory_links").set(cid(5), buildPayload({ type: "DERIVED_FROM", props: {} }, C, P, "2026-12-10T00:00:00.000Z"));
+    // imported (D)-[:INFORMED]->(X) carrying only inferred_from: out of a descendant, not followed, reported
+    q.col("memory_links").set(cid(6), { source_id: D, target_id: X, edge_type: "informed", inferred_from: "memgraph-import" });
+    // native (D)-[:derived_from]->(P): followed, not reported
+    q.col("memory_links").set(cid(7), { source_id: D, target_id: P, edge_type: "derived_from", relationship: "derived_from" });
+    // imported links the cascade would never reach, or not of a derivation type: not reported
+    q.col("memory_links").set(cid(8), buildPayload({ type: "DERIVED_FROM", props: {} }, X, C, "2026-12-10T00:00:00.000Z"));
+    q.col("memory_links").set(cid(9), buildPayload({ type: "RELATED", props: {} }, P, X, "2026-12-10T00:00:00.000Z"));
+    // the tool response is this result spread into JSON (index.ts data_sovereignty)
+    const r = JSON.parse(JSON.stringify(await cascade(P)));
+    expect(r.still_present).toEqual([]);
+    expect(r.errors).toEqual([]);
+    expect(r.flagged_descendants).toEqual([D]);
+    expect(r.imported_links_not_followed).toEqual([
+      { link_id: cid(5), source_id: C, target_id: P, relationship: "derived_from" },
+      { link_id: cid(6), source_id: D, target_id: X, relationship: "informed" },
+    ]);
+    expect(r.imported_links_not_followed_count).toBe(2);
+    expect(present(D)).toBe(false);
+    expect(present(C)).toBe(true);
+    expect(present(X)).toBe(true);
+  });
+
+  it("imported_links_not_followed is capped at 100 with the full count, and empty when no imported link is involved", async () => {
+    const { buildPayload } = await import("../src/memgraph-link-import.js");
+    q.col("claude_memories").set(P, { content: "origin" });
+    for (let i = 1; i <= 101; i++) {
+      q.col("memory_links").set(cid(100 + i), buildPayload({ type: "CAUSED_BY", props: {} }, cid(1000 + i), P, "2026-12-10T00:00:00.000Z"));
+    }
+    const res = await cascade(P);
+    expect(res.imported_links_not_followed).toHaveLength(100);
+    expect(res.imported_links_not_followed_count).toBe(101);
+    // control: a cascade with only native links reports none
+    q.col("claude_memories").set(NEW, { content: "new" });
+    q.col("memory_links").clear();
+    q.col("memory_links").set(cid(1), { source_id: OLD, target_id: NEW, edge_type: "derived_from" });
+    const plain = await cascade(NEW);
+    expect(plain.imported_links_not_followed).toEqual([]);
+    expect(plain.imported_links_not_followed_count).toBe(0);
+  });
+
   it("a consolidation derived_from link is followed: the fact's copies and zone records go with the episode", async () => {
     const EP = "aaaaaaaa-2222-4ccc-8ddd-00000000e001";
     const FACT = "aaaaaaaa-2222-4ccc-8ddd-00000000f001";
