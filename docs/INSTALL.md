@@ -53,8 +53,9 @@ cd bulletproof-memory
 3. **`docker compose up -d`** — pulls and starts Qdrant, Postgres, Ollama, n8n,
    the MCP server, and the dashboard (the last two are this repo's release images, pinned by
    digest in `docker-compose.yml`). On a fresh data volume Postgres runs
-   `packages/mcp-server/db/init/*.sql`, creating the `audit`, `memory` and `operational`
-   schemas (cold tier, episodes, transcripts, audit, recall traces).
+   `packages/mcp-server/db/init/*.sql`, creating the `audit`, `memory`, `operational` and
+   `telemetry` schemas (cold tier, episodes, transcripts and their lifecycle, session
+   concepts, audit, recall traces, session telemetry).
 4. **Health wait** — polls until Qdrant and Postgres report healthy (up to ~5 minutes).
 5. **Initialization** — runs `init/run-init.sh` to create the Qdrant collections and
    indexes (including the `session_transcripts` collection) and the Ed25519 keypair for

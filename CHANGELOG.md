@@ -36,6 +36,11 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
   Credentials are masked in recalled `content` and in `rag_search` documents.
 - The `store` audit event records `source`, `provenance_status`, any `requested_provenance_status`, and the screen's decision.
 - `scripts/amg-lifecycle-smoke.sh` plants memories through one MCP process and recalls them from a fresh one, against a throwaway Qdrant.
+- **Migration stages 14 to 20 in `db/init`.** `008_memory_lifecycle.sql` (the 14 `memory.session_transcripts` lifecycle columns, their CHECKs and indexes, the stage-18 state guard and its trigger, `memory.session_concepts` with the stage-17 rider's provenance CHECK) and `009_telemetry_schema.sql` (the `telemetry` schema, tables, indexes and views). A fresh install from `bulletproof-memory-init postgres`, `apply-schema.sh` or the compose volume now gets the schema the one-off stage scripts produced; an install that ran all of them by hand gets the same schema with no row changed (one that ran only some gets the missed stages' one-off backfills; see `docs/ADMINISTRATOR.md`). `db/apply-schema.sh` now applies each file in a single transaction.
+  - Generated from the stage modules' exported SQL by `scripts/migrations/lifecycle-init/compose.ts` (`npm run db:compose-init`); `tests/lifecycle-init-files.test.ts` fails if a file drifts.
+  - The stages' data guards run as SQL and raise SQLSTATE `BP141`…`BP201` (`docs/ADMINISTRATOR.md`). Stage-14's `processed` backfill runs only on the apply that adds the column.
+  - Not applied: stage-14's drop of `memory.episodes.full_transcript`. Nothing reads the column, and an initialiser does not drop data.
+  - `--check` now also verifies views, columns added by `ALTER TABLE … ADD COLUMN IF NOT EXISTS`, and triggers (on their table, enabled, executing the named function). A plain `CREATE TRIGGER` is accepted only after a `DROP TRIGGER IF EXISTS` of the same trigger.
 
 ### Fixed
 

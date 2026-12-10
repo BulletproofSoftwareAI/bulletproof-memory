@@ -379,14 +379,23 @@ bulletproof-memory-init [all|postgres|qdrant] [--check]
   advisory lock, as `CLAUDE_MEMORY_PG_USER`. Every file is idempotent.
 - **`--check`** changes nothing (it issues catalog `SELECT`s only) and exits 0 only when
   everything a run would create exists as the right kind of object. For Postgres these
-  are the extensions, schemas, tables, indexes and function the SQL files declare:
+  are the extensions, schemas, tables, views, added columns, triggers, indexes and
+  functions the SQL files declare. It checks that each exists as the right kind, not its
+  definition: a CHECK constraint, a function's body and an index's predicate are not
+  compared, so an install that ran an older version of a stage can pass `--check`. Apply
+  (which re-creates them) to bring such an install level:
   - a table must be a table (`pg_class.relkind` `r` or `p`); a view, sequence or index
     of that name is reported missing;
   - an index must be an index (`i` or `I`) on the table its `CREATE INDEX` names;
-  - the function must be a function (`prokind` `f`) with the declared input argument
+  - a function must be a function (`prokind` `f`) with the declared input argument
     types (`to_regprocedure`) and names (`pg_get_function_identity_arguments`). It is
     reported with its signature, e.g. `missing function
-    audit.prune_recall_traces(retain_days integer)`.
+    audit.prune_recall_traces(retain_days integer)`;
+  - a view must be a view (`v`);
+  - a column added by `ALTER TABLE … ADD COLUMN IF NOT EXISTS` must be a live column of
+    that table, e.g. `missing column memory.session_transcripts.remediation_rounds`;
+  - a trigger must exist on the table its `CREATE TRIGGER` names, not be disabled, and
+    execute the function the file names.
 
   An object of the right name but the wrong kind is not replaced by an apply either:
   `IF NOT EXISTS` skips the name, so the run ends `incomplete after apply` (exit 3) until
@@ -439,6 +448,49 @@ DDL and says so.
 
 To keep the password out of the server log, set it with psql's `\password memory` or
 from a file, not inline.
+
+**Lifecycle and telemetry schema (migration stages 14 to 20).** `db/init/008_memory_lifecycle.sql`
+and `009_telemetry_schema.sql` carry what the one-off scripts in
+`packages/mcp-server/scripts/migrations/stage-14` … `stage-20` create. They are generated
+from those scripts' SQL (`npm run db:compose-init`; a test fails if they drift), so a fresh
+install and an upgraded one end with the same schema. On an install that ran all of the
+stages by hand, they change no row. On one that ran only some, or none, the stages it
+missed run their own one-off backfills, as the scripts would have: for example stage 14
+sets a missing `expires_at` to `recorded_at` + 14 days, which can make old transcripts
+eligible for purge at once. Each run drops and re-adds the stages' CHECK constraints (each
+re-checks the whole table) and rebuilds the state-guard trigger, so it needs the role that
+owns `memory.session_transcripts` and holds an exclusive lock on it for as long as those
+checks take: brief on a small table, longer on a large one. `bulletproof-memory-init` and
+`db/apply-schema.sh` apply each file in a single transaction.
+
+They differ from running the stage scripts by hand in three ways:
+
+- The guards the scripts ran before their SQL run as SQL. A guard that finds data the
+  stage must not overwrite stops the file. Nothing in that file is changed (each file is
+  one transaction), and the initialiser prints
+  only the SQLSTATE:
+
+  | SQLSTATE | Stage | Meaning; what to do |
+  |----------|-------|---------------------|
+  | `BP141` | 14 | A `memory.session_transcripts` row has a NULL `session_id`. Give it one or delete it. |
+  | `BP151` | 15 | A row has `archived_at` without `archive_ref`, or the reverse. Reconcile it by hand. |
+  | `BP152` | 15 | `memory.session_concepts` exists without a column the stage declares. Reconcile it by hand. |
+  | `BP171` | 17 | A verified concept's `verification` is NULL, JSON null, `{}` or not an object. Re-verify it or clear `verified_at`. |
+  | `BP181` | 18 | A promoted concept is not `approved`. Decide which is right and correct it by hand. |
+  | `BP191` | 19 | `remediation_rounds` exists but is not `integer NOT NULL DEFAULT 0`. Reconcile it by hand. |
+  | `BP201` | 20 | The `telemetry` schema holds a relation or column the stage does not declare, or a declared column with another type or nullability. Reconcile it by hand. |
+
+  psql (`apply-schema.sh`) prints the full message.
+- Stage 14's one-off backfill of `processed` from the payload snapshot runs only on the
+  apply that adds the column. A later run would re-mark rows the lifecycle job had
+  unmarked, and `processed` is what the purge gate reads.
+- Stage 14's drop of `memory.episodes.full_transcript` is not applied. Nothing reads the
+  column, and an initialiser does not drop data. An install that dropped it by hand keeps
+  it dropped.
+
+The stage-17 rider's stronger provenance CHECK (`migrate-verification-not-empty.ts`) is
+applied too. The stage-18 state guard is declared as `db/init` has it, without the
+script's comparison against its rollback dump.
 
 ### Launching the server without secrets in the environment
 

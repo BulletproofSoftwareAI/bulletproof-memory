@@ -20,8 +20,11 @@
 // --check   Changes nothing (catalog SELECTs only); exits 0 only when everything the run
 //           would create exists as what it should be: a table is a table (relkind r/p),
 //           an index an index (i/I) on the table its file names, a function a function
-//           (prokind f) with the declared input argument types and names. Qdrant: each
-//           collection's vector size and distance, each payload index's type.
+//           (prokind f) with the declared input argument types and names, a view a view
+//           (relkind v), a column added by ALTER TABLE ... ADD COLUMN IF NOT EXISTS a live
+//           column of that table, a trigger an enabled trigger of that name on its table
+//           executing the function its file names. Qdrant: each collection's vector size
+//           and distance, each payload index's type.
 //
 // Exit status: 0 done (or, with --check, everything present); 1 --check found something
 // missing; 2 usage or configuration error; 3 a store refused, failed or is unreachable.
@@ -279,7 +282,7 @@ export async function initQdrant(q: QdrantTransport, mode: Mode): Promise<StepRe
 // Postgres
 // ---------------------------------------------------------------------------
 export interface SchemaFile { name: string; sql: string }
-export type SchemaKind = "extension" | "schema" | "table" | "index" | "function";
+export type SchemaKind = "extension" | "schema" | "table" | "index" | "function" | "view" | "column" | "trigger";
 export interface FunctionArg {
   /** The argument's name, lower-case; "" when unnamed. */
   name: string;
@@ -290,10 +293,12 @@ export interface SchemaObject {
   kind: SchemaKind;
   name: string;
   file: string;
-  /** index: the table it is on, schema-qualified. */
+  /** index, column, trigger: the table it is on (or of), schema-qualified. */
   table?: string;
   /** function: its input arguments (IN, INOUT, VARIADIC; OUT ones are not part of the signature). */
   args?: FunctionArg[];
+  /** trigger: the function it executes, schema-qualified. */
+  executes?: string;
 }
 
 const SCHEMA_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "db", "init");
@@ -313,7 +318,22 @@ const OBJECT_PATTERNS: Array<[SchemaKind, RegExp]> = [
   ["table", new RegExp(`\\bCREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${ID}\\.${ID}`, "gi")],
   ["index", new RegExp(`\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+IF\\s+NOT\\s+EXISTS\\s+${ID}\\s+ON\\s+${ID}\\.${ID}`, "gi")],
   ["function", new RegExp(`\\bCREATE\\s+OR\\s+REPLACE\\s+FUNCTION\\s+${ID}\\.${ID}\\s*\\(`, "gi")],
+  ["view", new RegExp(`\\bCREATE\\s+OR\\s+REPLACE\\s+VIEW\\s+${ID}\\.${ID}\\b`, "gi")],
+  // name, table schema, table, function schema, function; [^;] keeps it inside one statement.
+  // A plain CREATE TRIGGER (no OR REPLACE before PostgreSQL 14) is accepted only after a
+  // DROP TRIGGER IF EXISTS of the same trigger in the same file: see expectedSchemaObjects.
+  [
+    "trigger",
+    new RegExp(
+      `\\bCREATE\\s+(OR\\s+REPLACE\\s+)?TRIGGER\\s+${ID}\\s+(?:BEFORE|AFTER|INSTEAD\\s+OF)\\s[^;]*?\\bON\\s+${ID}\\.${ID}\\s[^;]*?\\bEXECUTE\\s+(?:FUNCTION|PROCEDURE)\\s+${ID}\\.${ID}\\s*\\(`,
+      "gi",
+    ),
+  ],
 ];
+
+// ALTER TABLE schema.table ...; the statement runs to its first top-level ";".
+const ALTER_TABLE = new RegExp(`\\bALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${ID}\\.${ID}\\b`, "gi");
+const ADD_COLUMN = new RegExp(`\\bADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\s+${ID}`, "gi");
 
 const UNREADABLE_ARGS = "a CREATE FUNCTION argument list --check cannot read";
 
@@ -398,40 +418,77 @@ const regprocedureText = (o: SchemaObject) => `${o.name}(${(o.args ?? []).map((a
 
 /** How a missing object is reported: `table audit.x`, `function audit.f(days integer)`. */
 export function schemaObjectLabel(o: SchemaObject): string {
+  if (o.kind === "trigger") return `trigger ${o.name.slice((o.table ?? "").length + 1)} on ${o.table} executing ${o.executes}()`;
   if (o.kind !== "function") return `${o.kind} ${o.name}`;
   return `function ${o.name}(${(o.args ?? []).map((a) => (a.name ? `${a.name} ${a.type}` : a.type)).join(", ")})`;
 }
+
+const objectKey = (o: SchemaObject) => (o.kind === "function" ? `function:${regprocedureText(o)}` : `${o.kind}:${o.name}`);
 
 /**
  * The objects --check looks for, read from the files themselves so a new migration is
  * checked without editing this list. Every CREATE statement must be one of the shapes
  * above with a schema-qualified name; anything else is refused, so a new kind cannot go
- * unchecked silently (tests/store-init.test.ts counts them). An index carries its table
- * and a function its input arguments: --check verifies both, not the name alone.
+ * unchecked silently (tests/store-init.test.ts counts them). An index carries its table,
+ * a function its input arguments, a trigger its table and function: --check verifies
+ * them, not the name alone. A column added by ALTER TABLE ... ADD COLUMN IF NOT EXISTS is
+ * an object too; an ADD COLUMN without IF NOT EXISTS (not re-runnable) is refused.
  */
 export function expectedSchemaObjects(files: SchemaFile[]): SchemaObject[] {
   const out: SchemaObject[] = [];
   const seen = new Set<string>();
+  const add = (obj: SchemaObject) => {
+    const key = objectKey(obj);
+    if (!seen.has(key)) { seen.add(key); out.push(obj); }
+  };
   for (const f of files) {
     const sql = f.sql.replace(/--[^\n]*/g, "");
     let matched = 0;
     for (const [kind, re] of OBJECT_PATTERNS) {
       for (const m of sql.matchAll(re)) {
+        if (kind === "trigger") {
+          // [or replace], name, table schema, table, function schema, function
+          const [orReplace, tg, ts, tt, fs, fn] = m.slice(1).map((s) => s?.toLowerCase());
+          const dropped = new RegExp(`\\bDROP\\s+TRIGGER\\s+IF\\s+EXISTS\\s+${tg}\\s+ON\\s+${ts}\\.${tt}\\s*;`, "i");
+          if (!orReplace && !dropped.test(sql.slice(0, m.index))) {
+            throw new StoreInitError(
+              `${f.name}: CREATE TRIGGER ${tg} is not preceded by DROP TRIGGER IF EXISTS ${tg} ON ${ts}.${tt}; a second apply would fail`,
+            );
+          }
+          matched++;
+          add({ kind, name: `${ts}.${tt}.${tg}`, file: f.name, table: `${ts}.${tt}`, executes: `${fs}.${fn}` });
+          continue;
+        }
         matched++;
         const g = m.slice(1).map((s) => s.toLowerCase());
         // index: name, then the table's schema (an index lives in its table's schema)
-        const name = kind === "index" ? `${g[1]}.${g[0]}` : kind === "table" || kind === "function" ? `${g[0]}.${g[1]}` : g[0];
+        const name = kind === "index" ? `${g[1]}.${g[0]}` : kind === "table" || kind === "function" || kind === "view" ? `${g[0]}.${g[1]}` : g[0];
         const obj: SchemaObject = { kind, name, file: f.name };
         if (kind === "index") obj.table = `${g[1]}.${g[2]}`;
         if (kind === "function") obj.args = functionInputArgs(parenthesised(sql, m.index! + m[0].length - 1));
-        const key = kind === "function" ? `function:${regprocedureText(obj)}` : `${kind}:${name}`;
-        if (!seen.has(key)) { seen.add(key); out.push(obj); }
+        add(obj);
       }
     }
     const creates = (sql.match(/\bCREATE\s/gi) ?? []).length;
     if (matched !== creates) {
       throw new StoreInitError(
         `${f.name}: ${creates - matched} CREATE statement(s) are not IF NOT EXISTS / OR REPLACE with a schema-qualified name; --check cannot verify them`,
+      );
+    }
+    let columns = 0;
+    for (const m of sql.matchAll(ALTER_TABLE)) {
+      const table = `${m[1].toLowerCase()}.${m[2].toLowerCase()}`;
+      const start = m.index! + m[0].length;
+      const body = sql.slice(start, scanTopLevel(sql.slice(start), (i) => sql[start + i] === ";") + start);
+      for (const c of body.matchAll(ADD_COLUMN)) {
+        columns++;
+        add({ kind: "column", name: `${table}.${c[1].toLowerCase()}`, file: f.name, table });
+      }
+    }
+    const adds = (sql.match(/\bADD\s+COLUMN\s/gi) ?? []).length;
+    if (columns !== adds) {
+      throw new StoreInitError(
+        `${f.name}: ${adds - columns} ADD COLUMN clause(s) are not IF NOT EXISTS in an ALTER TABLE with a schema-qualified name; --check cannot verify them`,
       );
     }
   }
@@ -489,8 +546,34 @@ async function missingObjects(client: PgLike, objs: SchemaObject[]): Promise<str
     const o = fns.find((f) => regprocedureText(f) === r.sig);
     if (o && r.prokind === "f" && identityNamesMatch(r.args, o.args ?? [])) present.add(`function:${r.sig}`);
   }
-  const key = (o: SchemaObject) => (o.kind === "function" ? `function:${regprocedureText(o)}` : `${o.kind}:${o.name}`);
-  return objs.filter((o) => !present.has(key(o))).map(schemaObjectLabel);
+  // A view is a view: a table or materialized view of that name is not.
+  const vw = await client.query(
+    "SELECT n.nspname || '.' || c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      "WHERE c.relkind = 'v' AND n.nspname || '.' || c.relname = ANY($1::text[])",
+    [names("view")],
+  );
+  for (const r of vw.rows) present.add(`view:${r.name}`);
+  // A column is a live (not dropped) user column of the table, ordinary or partitioned.
+  const col = await client.query(
+    "SELECT n.nspname || '.' || c.relname || '.' || a.attname AS name FROM pg_attribute a " +
+      "JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      "WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p') " +
+      "AND n.nspname || '.' || c.relname || '.' || a.attname = ANY($1::text[])",
+    [names("column")],
+  );
+  for (const r of col.rows) present.add(`column:${r.name}`);
+  // A trigger is a user trigger of that name on its table, not disabled, executing the
+  // function its file names (a trigger name is unique per table, not per schema).
+  const tg = await client.query(
+    "SELECT n.nspname || '.' || c.relname || '.' || t.tgname AS name, fn.nspname || '.' || p.proname AS executes " +
+      "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      "JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace fn ON fn.oid = p.pronamespace " +
+      "WHERE NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND n.nspname || '.' || c.relname || '.' || t.tgname = ANY($1::text[])",
+    [names("trigger")],
+  );
+  const executes = new Map(of("trigger").map((o) => [o.name, o.executes]));
+  for (const r of tg.rows) if (executes.get(r.name) === r.executes) present.add(`trigger:${r.name}`);
+  return objs.filter((o) => !present.has(objectKey(o))).map(schemaObjectLabel);
 }
 
 export async function initPostgres(client: PgLike, files: SchemaFile[], mode: Mode): Promise<StepReport> {
