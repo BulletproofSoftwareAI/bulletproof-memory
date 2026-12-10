@@ -568,7 +568,7 @@ async function missingObjects(client: PgLike, objs: SchemaObject[]): Promise<str
     "SELECT n.nspname || '.' || c.relname || '.' || t.tgname AS name, fn.nspname || '.' || p.proname AS executes " +
       "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace " +
       "JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace fn ON fn.oid = p.pronamespace " +
-      "WHERE NOT t.tgisinternal AND t.tgenabled <> 'D' AND n.nspname || '.' || c.relname || '.' || t.tgname = ANY($1::text[])",
+      "WHERE NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND n.nspname || '.' || c.relname || '.' || t.tgname = ANY($1::text[])",
     [names("trigger")],
   );
   const executes = new Map(of("trigger").map((o) => [o.name, o.executes]));

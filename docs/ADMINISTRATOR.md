@@ -379,7 +379,11 @@ bulletproof-memory-init [all|postgres|qdrant] [--check]
   advisory lock, as `CLAUDE_MEMORY_PG_USER`. Every file is idempotent.
 - **`--check`** changes nothing (it issues catalog `SELECT`s only) and exits 0 only when
   everything a run would create exists as the right kind of object. For Postgres these
-  are the extensions, schemas, tables, indexes and function the SQL files declare:
+  are the extensions, schemas, tables, views, added columns, triggers, indexes and
+  functions the SQL files declare. It checks that each exists as the right kind, not its
+  definition: a CHECK constraint, a function's body and an index's predicate are not
+  compared, so an install that ran an older version of a stage can pass `--check`. Apply
+  (which re-creates them) to bring such an install level:
   - a table must be a table (`pg_class.relkind` `r` or `p`); a view, sequence or index
     of that name is reported missing;
   - an index must be an index (`i` or `I`) on the table its `CREATE INDEX` names;
@@ -449,14 +453,21 @@ from a file, not inline.
 and `009_telemetry_schema.sql` carry what the one-off scripts in
 `packages/mcp-server/scripts/migrations/stage-14` … `stage-20` create. They are generated
 from those scripts' SQL (`npm run db:compose-init`; a test fails if they drift), so a fresh
-install and an upgraded one end with the same schema. On an install that ran some or all
-of the stages by hand, they change no row. Each run re-adds the stages' CHECK constraints,
-so it needs the role that owns `memory.session_transcripts` and takes a brief lock on it.
+install and an upgraded one end with the same schema. On an install that ran all of the
+stages by hand, they change no row. On one that ran only some, or none, the stages it
+missed run their own one-off backfills, as the scripts would have: for example stage 14
+sets a missing `expires_at` to `recorded_at` + 14 days, which can make old transcripts
+eligible for purge at once. Each run drops and re-adds the stages' CHECK constraints (each
+re-checks the whole table) and rebuilds the state-guard trigger, so it needs the role that
+owns `memory.session_transcripts` and holds an exclusive lock on it for as long as those
+checks take: brief on a small table, longer on a large one. `bulletproof-memory-init` and
+`db/apply-schema.sh` apply each file in a single transaction.
 
 They differ from running the stage scripts by hand in three ways:
 
 - The guards the scripts ran before their SQL run as SQL. A guard that finds data the
-  stage must not overwrite stops the file. Nothing is changed, and the initialiser prints
+  stage must not overwrite stops the file. Nothing in that file is changed (each file is
+  one transaction), and the initialiser prints
   only the SQLSTATE:
 
   | SQLSTATE | Stage | Meaning; what to do |
@@ -467,7 +478,7 @@ They differ from running the stage scripts by hand in three ways:
   | `BP171` | 17 | A verified concept's `verification` is NULL, JSON null, `{}` or not an object. Re-verify it or clear `verified_at`. |
   | `BP181` | 18 | A promoted concept is not `approved`. Decide which is right and correct it by hand. |
   | `BP191` | 19 | `remediation_rounds` exists but is not `integer NOT NULL DEFAULT 0`. Reconcile it by hand. |
-  | `BP201` | 20 | The `telemetry` schema holds a relation or column the stage does not declare. Reconcile it by hand. |
+  | `BP201` | 20 | The `telemetry` schema holds a relation or column the stage does not declare, or a declared column with another type or nullability. Reconcile it by hand. |
 
   psql (`apply-schema.sh`) prints the full message.
 - Stage 14's one-off backfill of `processed` from the payload snapshot runs only on the

@@ -29,7 +29,7 @@ if [ "${1:-}" = "--compose" ]; then
   for f in "${FILES[@]}"; do
     echo "==> $(basename "$f")"
     $DOCKER compose exec -T postgres \
-      psql -v ON_ERROR_STOP=1 -q -U "${MEMPG_USER:-memory}" -d "${MEMPG_DB:-memory}" < "$f"
+      psql -v ON_ERROR_STOP=1 -1 -q -U "${MEMPG_USER:-memory}" -d "${MEMPG_DB:-memory}" < "$f"
   done
 else
   command -v psql >/dev/null 2>&1 || { echo "psql not found; use --compose or install the Postgres client" >&2; exit 1; }
@@ -40,7 +40,7 @@ else
   if [ -n "${CLAUDE_MEMORY_PG_PASSWORD:-}" ]; then export PGPASSWORD="$CLAUDE_MEMORY_PG_PASSWORD"; fi
   for f in "${FILES[@]}"; do
     echo "==> $(basename "$f")"
-    psql -v ON_ERROR_STOP=1 -q -f "$f"
+    psql -v ON_ERROR_STOP=1 -1 -q -f "$f"
   done
 fi
 echo "==> schema applied (${#FILES[@]} files)"
