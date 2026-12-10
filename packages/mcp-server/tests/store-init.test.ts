@@ -80,7 +80,12 @@ describe("the Postgres plan is read from db/init", () => {
     for (const f of files) {
       const stripped = f.sql.replace(/--[^\n]*/g, "");
       const creates = (stripped.match(/\bCREATE\s/gi) ?? []).length;
-      expect(expectedSchemaObjects([f]).length, f.name).toBe(creates);
+      // An index dropped and created again in the same file (008: stage-18's promotable
+      // index rider) is one object; ADD COLUMN IF NOT EXISTS objects are not CREATEs.
+      const idx = [...stripped.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi)].map((m) => m[1].toLowerCase());
+      const redeclared = idx.length - new Set(idx).size;
+      const objs = expectedSchemaObjects([f]).filter((o) => o.kind !== "column");
+      expect(objs.length + redeclared, f.name).toBe(creates);
     }
   });
 
@@ -88,16 +93,64 @@ describe("the Postgres plan is read from db/init", () => {
     const objs = expectedSchemaObjects(files);
     const by = (k: string) => objs.filter((o) => o.kind === k).map((o) => o.name);
     expect(by("extension").sort()).toEqual(["btree_gin", "pg_trgm", "pgcrypto", "vector"]);
-    expect(by("schema").sort()).toEqual(["audit", "memory", "operational"]);
+    expect(by("schema").sort()).toEqual(["audit", "memory", "operational", "telemetry"]);
     expect(by("table").length).toBeGreaterThanOrEqual(19);
     expect(by("table")).toContain("audit.recall_trace");
     expect(by("index")).toContain("memory.memories_cold_content_trgm_gin");
     expect(by("index")).toContain("operational.audit_log_payload_gin");
-    expect(by("function")).toEqual(["audit.prune_recall_traces"]);
+    expect(by("function")).toEqual(["audit.prune_recall_traces", "memory.session_transcripts_state_guard"]);
+    expect(by("trigger")).toEqual(["memory.session_transcripts.session_transcripts_state_guard_trg"]);
+    expect(by("view")).toContain("telemetry.tool_weekly");
+    expect(by("column")).toContain("memory.session_transcripts.remediation_rounds");
   });
 
   it("an unqualified table name is refused (its schema would depend on search_path)", () => {
     expect(() => expectedSchemaObjects([{ name: "999_x.sql", sql: "CREATE TABLE IF NOT EXISTS t (a int);" }])).toThrow(StoreInitError);
+  });
+
+  it("a view: CREATE OR REPLACE VIEW with a qualified name; a plain or unqualified one is refused", () => {
+    const objs = expectedSchemaObjects([{ name: "999_x.sql", sql: "CREATE OR REPLACE VIEW s.v AS SELECT 1;" }]);
+    expect(objs).toEqual([{ kind: "view", name: "s.v", file: "999_x.sql" }]);
+    for (const sql of ["CREATE VIEW s.v AS SELECT 1;", "CREATE OR REPLACE VIEW v AS SELECT 1;"]) {
+      expect(() => expectedSchemaObjects([{ name: "999_x.sql", sql }]), sql).toThrow(StoreInitError);
+    }
+  });
+
+  it("a column: every ADD COLUMN IF NOT EXISTS of an ALTER TABLE, on its table; one without IF NOT EXISTS is refused", () => {
+    const sql = `ALTER TABLE s.t
+      ADD COLUMN IF NOT EXISTS a int,   -- a comment; with a semicolon
+      ADD COLUMN IF NOT EXISTS b text NOT NULL DEFAULT 'x;y',
+      ADD CONSTRAINT c CHECK (a IN (1, 2));
+    ALTER TABLE IF EXISTS ONLY s.u ADD COLUMN IF NOT EXISTS c jsonb;
+    ALTER TABLE s.t ALTER COLUMN a SET NOT NULL;`;
+    expect(expectedSchemaObjects([{ name: "999_x.sql", sql }])).toEqual([
+      { kind: "column", name: "s.t.a", file: "999_x.sql", table: "s.t" },
+      { kind: "column", name: "s.t.b", file: "999_x.sql", table: "s.t" },
+      { kind: "column", name: "s.u.c", file: "999_x.sql", table: "s.u" },
+    ]);
+    for (const bad of ["ALTER TABLE s.t ADD COLUMN a int;", "ALTER TABLE t ADD COLUMN IF NOT EXISTS a int;"]) {
+      expect(() => expectedSchemaObjects([{ name: "999_x.sql", sql: bad }]), bad).toThrow(/ADD COLUMN/);
+    }
+  });
+
+  it("a trigger: on its table, executing its function; a plain CREATE TRIGGER only after DROP TRIGGER IF EXISTS of the same one", () => {
+    const fn = "CREATE OR REPLACE FUNCTION s.f() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;\n";
+    const ok = [
+      "DROP TRIGGER IF EXISTS g ON s.t;\nCREATE TRIGGER g\n  BEFORE UPDATE ON s.t\n  FOR EACH ROW EXECUTE FUNCTION s.f();",
+      "CREATE OR REPLACE TRIGGER g AFTER INSERT OR UPDATE OF a ON s.t FOR EACH ROW EXECUTE PROCEDURE s.f();",
+    ];
+    for (const t of ok) {
+      const objs = expectedSchemaObjects([{ name: "999_x.sql", sql: fn + t }]);
+      expect(objs.find((o) => o.kind === "trigger"), t).toEqual({ kind: "trigger", name: "s.t.g", file: "999_x.sql", table: "s.t", executes: "s.f" });
+    }
+    const refused = [
+      "CREATE TRIGGER g BEFORE UPDATE ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();", // no DROP first
+      "DROP TRIGGER IF EXISTS g ON s.other;\nCREATE TRIGGER g BEFORE UPDATE ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();", // another table's
+      "CREATE TRIGGER g BEFORE UPDATE ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();\nDROP TRIGGER IF EXISTS g ON s.t;", // DROP after
+      "CREATE OR REPLACE TRIGGER g BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION s.f();", // unqualified table
+      "CREATE OR REPLACE TRIGGER g BEFORE UPDATE ON s.t FOR EACH ROW EXECUTE FUNCTION f();", // unqualified function
+    ];
+    for (const t of refused) expect(() => expectedSchemaObjects([{ name: "999_x.sql", sql: fn + t }]), t).toThrow(StoreInitError);
   });
 });
 
@@ -109,6 +162,7 @@ describe("the Postgres plan is read from db/init", () => {
 // table; functions carry a prokind and their input arguments. A committed file creates
 // what its own SQL says (parsed here, independently of src/store-init.ts).
 interface FakeRel { relkind: string; table?: string }
+interface FakeTrigger { executes: string; enabled: string }
 interface FakeFn { name: string; prokind: string; args: { name: string; type: string }[] }
 function fakeArgs(list: string): { name: string; type: string }[] {
   return list.split(",").map((a) => a.trim()).filter((a) => a !== "").map((a) => {
@@ -121,6 +175,8 @@ class FakePg implements PgLike {
   present = new Set<string>(); // extension:<name>, schema:<name>
   rels = new Map<string, FakeRel>();
   fns: FakeFn[] = [];
+  columns = new Set<string>(); // schema.table.column, added by ALTER TABLE ... ADD COLUMN IF NOT EXISTS
+  triggers = new Map<string, FakeTrigger>(); // schema.table.trigger
   failOn: string | null = null;
   superuser = false;
   private pendingFile: SchemaFile | null = null;
@@ -136,6 +192,15 @@ class FakePg implements PgLike {
     for (const m of s.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+(\w+)\.(\w+)/gi)) {
       const name = `${m[2]}.${m[1]}`.toLowerCase();
       if (!this.rels.has(name)) this.rels.set(name, { relkind: "i", table: `${m[2]}.${m[3]}`.toLowerCase() });
+    }
+    for (const m of s.matchAll(/CREATE\s+OR\s+REPLACE\s+VIEW\s+(\w+\.\w+)/gi)) {
+      if (!this.rels.has(m[1].toLowerCase())) this.rels.set(m[1].toLowerCase(), { relkind: "v" });
+    }
+    for (const st of s.split(";")) {
+      const t = /ALTER\s+TABLE\s+(\w+\.\w+)/i.exec(st);
+      if (t) for (const c of st.matchAll(/ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi)) this.columns.add(`${t[1]}.${c[1]}`.toLowerCase());
+      const g = /CREATE\s+TRIGGER\s+(\w+)[^;]*?\sON\s+(\w+\.\w+)[^;]*?EXECUTE\s+FUNCTION\s+(\w+\.\w+)/i.exec(st);
+      if (g) this.triggers.set(`${g[2]}.${g[1]}`.toLowerCase(), { executes: g[3].toLowerCase(), enabled: "O" });
     }
     for (const m of s.matchAll(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+(\w+\.\w+)\s*\(([^)]*)\)/gi)) {
       const fn = { name: m[1].toLowerCase(), prokind: "f", args: fakeArgs(m[2]) };
@@ -155,6 +220,15 @@ class FakePg implements PgLike {
     if (/FROM pg_index/.test(text) && /relkind IN \('i', 'I'\)/.test(text)) {
       return {
         rows: arr.filter((n) => ["i", "I"].includes(this.rels.get(n)?.relkind ?? "")).map((name) => ({ name, table_name: this.rels.get(name)!.table })),
+      };
+    }
+    if (/FROM pg_class c JOIN pg_namespace n/.test(text) && /relkind = 'v'/.test(text)) {
+      return { rows: arr.filter((n) => this.rels.get(n)?.relkind === "v").map((name) => ({ name })) };
+    }
+    if (/FROM pg_attribute a/.test(text)) return { rows: arr.filter((n) => this.columns.has(n)).map((name) => ({ name })) };
+    if (/FROM pg_trigger t/.test(text)) {
+      return {
+        rows: arr.filter((n) => this.triggers.has(n) && this.triggers.get(n)!.enabled !== "D").map((name) => ({ name, executes: this.triggers.get(name)!.executes })),
       };
     }
     if (/to_regprocedure/.test(text)) {
@@ -200,7 +274,8 @@ describe("initPostgres", () => {
     const pg = new FakePg(files);
     const r = await initPostgres(pg, files, "apply");
     expect(r.ok).toBe(true);
-    const seq = pg.queries.filter((q) => !/FROM pg_|to_regclass/.test(q));
+    // Everything but the catalog SELECTs (a file's own SQL may mention pg_class or to_regclass).
+    const seq = pg.queries.filter((q) => !/^SELECT (?!pg_advisory)/.test(q));
     expect(seq[0]).toMatch(/^SELECT pg_advisory_lock/);
     expect(seq[seq.length - 1]).toMatch(/^SELECT pg_advisory_unlock/);
     const fileOrder = seq.filter((q) => files.some((f) => f.sql === q)).map((q) => files.find((f) => f.sql === q)!.name);
@@ -335,6 +410,38 @@ describe("--check: kind, table and signature, not the name alone", () => {
     const pg = await complete();
     pg.fns = pg.fns.map((f) => (f.name === FN ? { ...f, prokind: "p" } : f));
     expect((await check(pg)).missing).toEqual([`function ${FN}(retain_days integer)`]);
+  });
+
+  const TRIGGER = "memory.session_transcripts.session_transcripts_state_guard_trg";
+  const TRIGGER_LABEL = "trigger session_transcripts_state_guard_trg on memory.session_transcripts executing memory.session_transcripts_state_guard()";
+  const COLUMN = "memory.session_transcripts.remediation_rounds";
+  const VIEW = "telemetry.tool_weekly";
+
+  it("the plan knows a trigger's table and function, and a column's table", () => {
+    const objs = expectedSchemaObjects(files);
+    expect(objs.find((o) => o.kind === "trigger")).toMatchObject({ name: TRIGGER, table: "memory.session_transcripts", executes: "memory.session_transcripts_state_guard" });
+    expect(objs.find((o) => o.kind === "column" && o.name === COLUMN)?.table).toBe("memory.session_transcripts");
+  });
+
+  it("a column that is absent: missing", async () => {
+    const pg = await complete();
+    pg.columns.delete(COLUMN);
+    expect((await check(pg)).missing).toEqual([`column ${COLUMN}`]);
+  });
+
+  it("a trigger that is absent, disabled, or executing another function: missing", async () => {
+    for (const t of [null, { executes: "memory.session_transcripts_state_guard", enabled: "D" }, { executes: "memory.other_fn", enabled: "O" }]) {
+      const pg = await complete();
+      if (t === null) pg.triggers.delete(TRIGGER);
+      else pg.triggers.set(TRIGGER, t);
+      expect((await check(pg)).missing, JSON.stringify(t)).toEqual([TRIGGER_LABEL]);
+    }
+  });
+
+  it("a table carrying an expected view's name: the view is missing", async () => {
+    const pg = await complete();
+    pg.rels.set(VIEW, { relkind: "r" });
+    expect((await check(pg)).missing).toEqual([`view ${VIEW}`]);
   });
 
   it("apply then reports the missing object as still missing, not ok", async () => {

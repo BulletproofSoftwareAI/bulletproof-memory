@@ -66,6 +66,7 @@
     "migrate:stage-20": "tsx scripts/migrations/stage-20/run-all.ts",
     "migrate:stage-20:dry": "tsx scripts/migrations/stage-20/run-all.ts --dry-run",
     "parity:stage-20": "tsx scripts/migrations/stage-20/parity-check.ts",
+    "db:compose-init": "tsx scripts/migrations/lifecycle-init/compose.ts --write",
     "test:stage-9b": "vitest run tests/memory-migration/stage-9b",
     "test:stage-11": "vitest run tests/memory-migration/stage-11",
     "migrate:stage-11": "tsx scripts/migrations/stage-11/run-all.ts",

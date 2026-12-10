@@ -83,7 +83,8 @@ You supply your own Qdrant, Ollama, and Postgres — see `.env.example` and
 `localhost:6333` and Ollama on `localhost:11434` (with `nomic-embed-text` pulled) are the
 minimum for basic store/recall.
 
-**Postgres schema.** The cold tier, episodes, transcripts, audit and recall-trace tables
+**Postgres schema.** The cold tier, episodes, transcripts (with their lifecycle columns
+and state guard), session concepts, audit, recall-trace and session-telemetry tables
 are created by the SQL in [`db/init/`](db/init/) (Postgres 16 with the `pgvector`
 extension). The compose stack applies it automatically on first start; against your own
 Postgres run `bash db/apply-schema.sh` (idempotent).
