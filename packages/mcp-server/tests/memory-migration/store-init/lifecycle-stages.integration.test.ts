@@ -6,7 +6,7 @@
 //   fresh     a fresh install: the source's 30 session_transcripts columns, session_concepts,
 //             the state guard and its trigger, the constraints, the telemetry schema; a
 //             second apply changes no schema and no row; --check exits 0.
-//   partial   NEGATIVE CONTROL: only 000-006 applied, so the column set is the 16 base
+//   partial   NEGATIVE CONTROL: only 000-007 applied, so the column set is the 16 base
 //             columns and --check exits 1 naming what is missing. A guard refuses a NULL
 //             session_id (SQLSTATE BP141) and changes nothing; once resolved, the upgrade
 //             runs the stages' first-apply backfills.
@@ -239,12 +239,12 @@ describe.skipIf(!enabled)("db/init lifecycle stages 14-20 through bulletproof-me
     }
   });
 
-  it("NEGATIVE CONTROL: only 000-006 applied, the column set is not the stages' and --check exits 1", async () => {
+  it("NEGATIVE CONTROL: only 000-007 applied, the column set is not the stages' and --check exits 1", async () => {
     const c = await asRole(PARTIAL);
     try {
-      const upTo006 = readSchemaFiles().filter((f) => f.name < "007");
-      expect(upTo006.map((f) => f.name).at(-1)).toBe("006_memory_journal.sql");
-      expect((await initPostgres(c, upTo006, "apply")).ok).toBe(true);
+      const upTo007 = readSchemaFiles().filter((f) => f.name < "008");
+      expect(upTo007.map((f) => f.name).at(-1)).toBe("007_memory_beliefs.sql");
+      expect((await initPostgres(c, upTo007, "apply")).ok).toBe(true);
       const cols = await columnsOf(c, "session_transcripts");
       expect(cols).toEqual(BASE_COLUMNS);
       expect([...cols].sort()).not.toEqual([...TRANSCRIPT_COLUMNS].sort());
@@ -301,7 +301,7 @@ describe.skipIf(!enabled)("db/init lifecycle stages 14-20 through bulletproof-me
     const pool = new Pool({ host, port, user: ROLE, password: pass, database: EXISTING, max: 2 });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      expect((await initPostgres(c, readSchemaFiles().filter((f) => f.name < "007"), "apply")).ok).toBe(true);
+      expect((await initPostgres(c, readSchemaFiles().filter((f) => f.name < "008"), "apply")).ok).toBe(true);
       const sids = Array.from({ length: 6 }, (_, i) => `lc-existing-${i}-${randomUUID()}`);
       for (const s of sids) await insertTranscript(c, s, { processed: s === sids[5] }, null);
 
