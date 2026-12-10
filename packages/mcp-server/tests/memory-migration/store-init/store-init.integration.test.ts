@@ -113,6 +113,55 @@ describe.skipIf(!enabled)("bulletproof-memory-init, live Postgres", () => {
     expect(await runCli(["postgres", "--check"], env2, io)).toBe(0);
   });
 
+  // db/init/007_memory_beliefs.sql: an existing install's beliefs copy row for row, and a
+  // whole-table row hash tells a complete copy from an incomplete one.
+  it("memory.beliefs: five columns, confidence bounded, a copy keeps the row hash and a lost row changes it", async () => {
+    const as = async (database: string) => {
+      const c = new Client({ host, port: Number(port), user: ROLE, password: pass, database });
+      await c.connect();
+      return c;
+    };
+    // row(...)::text keeps every field's position (NULL included) and full precision.
+    const ROW_HASH = `SELECT count(*)::int AS n, md5(coalesce(string_agg(
+        row(id, content, confidence, provenance, freshness_ts)::text, E'\\n' ORDER BY id), '')) AS h
+      FROM memory.beliefs`;
+    const src = await as(DB);
+    const dst = await as(DB2);
+    try {
+      const cols = await src.query(`SELECT column_name, data_type, is_nullable FROM information_schema.columns
+        WHERE table_schema = 'memory' AND table_name = 'beliefs' ORDER BY ordinal_position`);
+      expect(cols.rows.map((r) => `${r.column_name} ${r.data_type} ${r.is_nullable}`)).toEqual([
+        "id text NO", "content text YES", "confidence numeric NO", "provenance jsonb NO", "freshness_ts timestamp with time zone NO",
+      ]);
+      await expect(src.query("INSERT INTO memory.beliefs (id, confidence) VALUES ('out-of-range', 1.5)")).rejects.toThrow(/check/i);
+
+      await src.query(`INSERT INTO memory.beliefs (id, content, confidence, provenance, freshness_ts) VALUES
+        ('b1', 'the build cache is warm', 0.9, '{"derived_from": ["m1", "m2"]}', '2026-06-21T17:00:00Z'),
+        ('b2', NULL, 0, '{}', '2026-06-21T17:00:01Z'),
+        ('b3', 'axiom', 1, '{"derived_from": []}', '2026-06-21T17:00:02Z')`);
+      // A now()-stamped row carries microseconds, and a top-level jsonb array: the copy must keep both.
+      await src.query(`INSERT INTO memory.beliefs (id, content, confidence, provenance) VALUES ('b4', 'fresh', 0.123456789, '["m3"]')`);
+      // Copy as text, so no value passes through a lossy client type (Date keeps only milliseconds).
+      const rows = await src.query(`SELECT id, content, confidence::text AS confidence, provenance::text AS provenance,
+        freshness_ts::text AS freshness_ts FROM memory.beliefs ORDER BY id`);
+      for (const r of rows.rows) {
+        await dst.query(`INSERT INTO memory.beliefs (id, content, confidence, provenance, freshness_ts)
+          VALUES ($1, $2, $3::numeric, $4::jsonb, $5::timestamptz)`, [r.id, r.content, r.confidence, r.provenance, r.freshness_ts]);
+      }
+      const a = (await src.query(ROW_HASH)).rows[0];
+      const b = (await dst.query(ROW_HASH)).rows[0];
+      expect(a.n).toBe(4);
+      expect(b).toEqual(a);
+
+      // Negative control: one row lost in the copy, and the hash no longer matches.
+      await dst.query("DELETE FROM memory.beliefs WHERE id = 'b2'");
+      expect((await dst.query(ROW_HASH)).rows[0].h).not.toBe(a.h);
+    } finally {
+      await src.end();
+      await dst.end();
+    }
+  });
+
   // Final-review finding 3: an object of the right name but the wrong kind, or a function
   // with another argument signature, is missing; --check changes nothing.
   it("--check: a table under an index's name, or the function with another signature, exits 1 and changes nothing", async () => {
