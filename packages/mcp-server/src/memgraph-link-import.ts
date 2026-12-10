@@ -16,10 +16,17 @@
 //            supersession, consolidation, causal links)
 //   payload  r's own properties (qdrant_id aside), then source_id, target_id, relationship
 //            and edge_type (TYPE in lower case: RELATED -> related), strength (r.strength,
-//            else 1.0), created_at (r.created_at, else the import time), imported_from
-//            "memgraph", memgraph_relationship_type (TYPE as stored) and imported_at
+//            else 1.0), created_at (r.created_at, else the import time), inferred_from
+//            (r.inferred_from, else "memgraph-import"), imported_from "memgraph",
+//            memgraph_relationship_type (TYPE as stored) and imported_at
 // where source_id / target_id are the endpoints' memory ids: the node property
-// --id-property (default node_id, the property the graph_* tools and stage-12 write).
+// --id-property (default node_id, the property the graph_* tools and stage-12 write), in
+// the form the server stores link ends (normalizePointId: a UUID in lower-case hyphenated
+// form; other ids as they are, an integer without leading zeros).
+//
+// Erasure: Memgraph never held the markers (inferred_from, auto_generated, evidence) that
+// tell a similarity link from a derivation, so cascading_delete never follows an imported
+// link (erasure.ts isImportedLink keys on imported_from / inferred_from).
 //
 // An edge already in memory_links (same source_id, target_id and relationship or
 // edge_type, ids compared in canonical form) is never written again, so a re-run writes
@@ -30,10 +37,13 @@
 // Exit status: 0 done (dry-run finished; apply wrote everything and the edge-set check
 // passed; verify found every edge); 1 the edge-set check found Memgraph edges missing
 // from memory_links (each named on stdout); 2 usage or configuration error (nothing was
-// written to a store); 3 Memgraph, Qdrant or the embedder failed or is unreachable (safe
-// to retry: a re-run skips what was written).
+// written to a store; the mapping and report files are opened before anything is
+// written); 3 Memgraph, Qdrant, the embedder or the mapping file failed (safe to retry: a
+// re-run skips what was written; the mapping file holds a line for every point written).
 //
-// Settings: MEMGRAPH_URI (default bolt://localhost:7687), MEMGRAPH_USER[_FILE],
+// Settings: MEMGRAPH_URI (default bolt://localhost:7687; bolt://, bolt+s:// or bolt+ssc://
+// only: a neo4j:// routing URI would send the credentials to hosts from the server's
+// routing table, which MEMGRAPH_PASSWORD_ALLOWED_HOSTS never checked), MEMGRAPH_USER[_FILE],
 // MEMGRAPH_PASSWORD[_FILE], MEMGRAPH_PASSWORD_ALLOWED_HOSTS; QDRANT_URL (default
 // http://localhost:6333), QDRANT_API_KEY[_FILE], QDRANT_API_KEY_ALLOWED_HOSTS; OLLAMA_URL
 // (default http://localhost:11434), EMBED_MODEL (alias OLLAMA_EMBEDDING_MODEL, default
@@ -45,7 +55,7 @@ import { closeSync, constants as fsc, openSync, realpathSync, writeSync } from "
 import { pathToFileURL } from "node:url";
 import neo4j, { type Driver } from "neo4j-driver";
 import { CREDENTIAL_HOST_RULES, LOOPBACK_HOSTS, allowedHosts, credentialDestinationRefusal, normaliseHost } from "./credential-hosts.js";
-import { normalizePointId } from "./erasure.js";
+import { ERASURE_COLLECTIONS, IMPORTED_LINK_MARKER, normalizePointId } from "./erasure.js";
 import { MEMORY_COLLECTIONS } from "./memory-journal.js";
 import { SERVER_FILE_SETTINGS, SecretConfigError, resolveServerSettings, type FileSetting } from "./secret-env.js";
 
@@ -84,6 +94,16 @@ export function mapRelationship(type: string): string {
   return type.trim().toLowerCase();
 }
 
+/**
+ * A memory id as the server stores it at a link end (erasure.ts canonicalIdValue): a UUID
+ * in any spelling Qdrant accepts becomes lower-case hyphenated, an integer loses leading
+ * zeros, any other id is left as it is. linkNeighbours matches link ends exactly against
+ * this form.
+ */
+export function canonicalMemoryId(id: string): string {
+  return normalizePointId(id);
+}
+
 /** The identity of a link: source, relationship, target, ids in canonical form. */
 export function edgeKey(sourceId: string, relationship: string, targetId: string): string {
   return `${normalizePointId(sourceId)}\u0000${relationship}\u0000${normalizePointId(targetId)}`;
@@ -107,7 +127,10 @@ export function linkEmbeddingText(sourceId: string, relationship: string, target
   return `${sourceId} ${relationship} ${targetId}`;
 }
 
-/** Payload fields the importer sets; an edge property of the same name is replaced. */
+/**
+ * Payload fields the importer sets; an edge property of the same name is replaced.
+ * inferred_from is not among them: the edge's own value is kept when it has one.
+ */
 const OWN_FIELDS = new Set([
   "source_id", "target_id", "relationship", "edge_type", "strength", "created_at",
   "imported_from", "memgraph_relationship_type", "imported_at",
@@ -130,6 +153,8 @@ export function buildPayload(
   const createdAt = edge.props.created_at;
   return {
     ...carried,
+    // Not an authoritative derivation: cascading_delete never follows it (erasure.ts isImportedLink).
+    inferred_from: carried.inferred_from ?? IMPORTED_LINK_MARKER.inferred_from,
     source_id: sourceId,
     target_id: targetId,
     relationship,
@@ -176,6 +201,8 @@ export interface GraphSource {
   edges(): AsyncIterable<GraphEdge>;
   /** Every node (within the label filter) without a usable memory id. */
   nodesWithoutMemoryId(): AsyncIterable<GraphNodeInfo>;
+  /** With a label filter: how many edges it leaves out (an endpoint without the label). */
+  edgesOutsideLabel?(): Promise<number>;
 }
 
 export interface ExistingLink {
@@ -273,6 +300,8 @@ export interface ImportReport {
     conflicts: number;
     nodes_without_memory_id: number;
     memory_ids_without_memory: number;
+    /** Edges --node-label left out (an endpoint without the label): not read, imported or checked. */
+    edges_excluded_by_label: number;
     missing: number;
   };
   dangling_edges: DanglingEdge[];
@@ -290,6 +319,11 @@ export interface ImportOptions {
   memoryCheck: boolean;
   batch: number;
   now?: () => string;
+  /**
+   * Called after each batch is written to Qdrant, with that batch's mapping entries
+   * (action "written"), so a run that fails later still records what it wrote.
+   */
+  onWritten?: (entries: MappingEntry[]) => void;
 }
 
 export interface ImportResult {
@@ -354,24 +388,26 @@ export async function plan(graph: GraphSource, store: LinkStore, opts: ImportOpt
   for await (const e of graph.edges()) {
     edges += 1;
     const relationship = mapRelationship(e.type);
-    if (e.sourceMemoryId === null || e.targetMemoryId === null) {
+    const sId = e.sourceMemoryId === null ? null : canonicalMemoryId(e.sourceMemoryId);
+    const tId = e.targetMemoryId === null ? null : canonicalMemoryId(e.targetMemoryId);
+    if (sId === null || tId === null) {
       const reasons: string[] = [];
-      if (e.sourceMemoryId === null) reasons.push(`source ${e.sourceIdProblem ?? `has no ${opts.idProperty}`}`);
-      if (e.targetMemoryId === null) reasons.push(`target ${e.targetIdProblem ?? `has no ${opts.idProperty}`}`);
+      if (sId === null) reasons.push(`source ${e.sourceIdProblem ?? `has no ${opts.idProperty}`}`);
+      if (tId === null) reasons.push(`target ${e.targetIdProblem ?? `has no ${opts.idProperty}`}`);
       const reason = reasons.join("; ");
       dangling.push({
         memgraph_edge_id: e.edgeId, memgraph_type: e.type, source_node: e.sourceNode, target_node: e.targetNode,
-        source_id: e.sourceMemoryId, target_id: e.targetMemoryId, reason,
+        source_id: sId, target_id: tId, reason,
       });
       mapping.push({
-        memgraph_edge_id: e.edgeId, memgraph_type: e.type, source_id: e.sourceMemoryId, relationship,
-        target_id: e.targetMemoryId, point_id: null, id_source: null, action: "dangling", reason,
+        memgraph_edge_id: e.edgeId, memgraph_type: e.type, source_id: sId, relationship,
+        target_id: tId, point_id: null, id_source: null, action: "dangling", reason,
       });
       continue;
     }
     convertible += 1;
-    const s = e.sourceMemoryId;
-    const t = e.targetMemoryId;
+    const s = sId;
+    const t = tId;
     for (const m of [s, t]) {
       const n = normalizePointId(m);
       const ref = memoryRefs.get(n);
@@ -418,6 +454,7 @@ export async function plan(graph: GraphSource, store: LinkStore, opts: ImportOpt
 
   const nodesWithout: GraphNodeInfo[] = [];
   for await (const n of graph.nodesWithoutMemoryId()) nodesWithout.push(n);
+  const excludedByLabel = opts.nodeLabel !== null && graph.edgesOutsideLabel ? await graph.edgesOutsideLabel() : 0;
 
   let withoutMemory: ImportReport["memory_ids_without_memory"] = [];
   if (opts.memoryCheck && memoryRefs.size > 0) {
@@ -448,6 +485,7 @@ export async function plan(graph: GraphSource, store: LinkStore, opts: ImportOpt
       conflicts: conflicts.length,
       nodes_without_memory_id: nodesWithout.length,
       memory_ids_without_memory: withoutMemory.length,
+      edges_excluded_by_label: excludedByLabel,
       missing: 0,
     },
     dangling_edges: dangling,
@@ -492,6 +530,7 @@ export async function runImport(graph: GraphSource, store: LinkStore, embed: Emb
       await store.upsert(batch.map((b) => b.point));
       for (const b of batch) b.entry.action = "written";
       report.counts.written += batch.length;
+      opts.onWritten?.(batch.map((b) => b.entry));
       batch.length = 0;
     };
     for (const w of toWrite) {
@@ -499,9 +538,10 @@ export async function runImport(graph: GraphSource, store: LinkStore, embed: Emb
       const t = w.entry.target_id!;
       const vector = await embed(linkEmbeddingText(s, w.entry.relationship, t));
       if (vector.length !== info.vectorSize) {
-        throw new ImportConfigError(
-          `the embedding has ${vector.length} dimensions but ${opts.linksCollection} holds ${info.vectorSize}-dimension vectors; check EMBED_MODEL`,
-        );
+        const msg = `the embedding has ${vector.length} dimensions but ${opts.linksCollection} holds ${info.vectorSize}-dimension vectors; check EMBED_MODEL`;
+        // Exit 2 promises nothing was written; once a batch is in, it is a backend failure.
+        if (report.counts.written > 0) throw new ImportBackendError(`${msg} (${report.counts.written} points were written before it)`);
+        throw new ImportConfigError(msg);
       }
       batch.push({ point: { id: w.entry.point_id!, vector, payload: buildPayload(w.edge, s, t, startedAt) }, entry: w.entry });
       if (batch.length >= opts.batch) await flush();
@@ -571,10 +611,10 @@ export function boltGraphSource(driver: Driver, opts: { idProperty: string; node
   const P = `\`${opts.idProperty}\``;
   const pageSize = opts.pageSize ?? 1000;
 
-  async function page(query: string, after: string): Promise<Array<{ get(k: string): unknown }>> {
+  async function run(query: string, params: Record<string, unknown>): Promise<Array<{ get(k: string): unknown }>> {
     const session = driver.session({ defaultAccessMode: neo4j.session.READ });
     try {
-      const r = await session.run(query, { after: neo4j.int(after), limit: neo4j.int(pageSize) });
+      const r = await session.run(query, params);
       return r.records;
     } catch (err) {
       throw new ImportBackendError(`Memgraph query failed (${boltFailure(err)})`);
@@ -582,8 +622,16 @@ export function boltGraphSource(driver: Driver, opts: { idProperty: string; node
       await session.close().catch(() => {});
     }
   }
+  const page = (query: string, after: string) => run(query, { after: neo4j.int(after), limit: neo4j.int(pageSize) });
 
   return {
+    async edgesOutsideLabel() {
+      if (opts.nodeLabel === null) return 0;
+      const L1 = `\`${opts.nodeLabel}\``;
+      const rows = await run(`MATCH (a)-[r]->(b) WHERE NOT (a:${L1} AND b:${L1}) RETURN count(r) AS n`, {});
+      const n = rows[0]?.get("n");
+      return neo4j.isInt(n) ? n.toNumber() : typeof n === "number" ? n : 0;
+    },
     async *edges() {
       let after = "-1";
       for (;;) {
@@ -645,6 +693,48 @@ export function boltGraphSource(driver: Driver, opts: { idProperty: string; node
 
 const QDRANT_POINT_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
 
+const UINT64_MAX = 18446744073709551615n;
+
+/**
+ * JSON text with every integer outside Number's safe range (beyond 2^53) turned into a
+ * string of its digits, so JSON.parse keeps a large integer point id (or a scroll offset)
+ * exact instead of rounding it. Strings, fractions and exponents are left alone.
+ */
+export function quoteUnsafeIntegers(text: string): string {
+  const NUM = /-?\d+(\.\d+)?([eE][+-]?\d+)?/y;
+  let out = "";
+  let last = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      NUM.lastIndex = i;
+      const m = NUM.exec(text);
+      if (m === null) { i += 1; continue; }
+      const tok = m[0];
+      if (m[1] === undefined && m[2] === undefined && !tok.startsWith("-") && !Number.isSafeInteger(Number(tok))) {
+        out += `${text.slice(last, i)}"${tok}"`;
+        last = i + tok.length;
+      }
+      i += tok.length;
+      continue;
+    }
+    i += 1;
+  }
+  return out + text.slice(last);
+}
+
+/** A point id as a JSON token: an unsigned integer as its exact digits, a UUID as a string. */
+function idToken(id: string): string {
+  return /^\d+$/.test(id) ? id : JSON.stringify(id);
+}
+
 function failureCode(err: unknown): string {
   const cause = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
   if (typeof cause === "string" && /^E[A-Z0-9_]{1,30}$/.test(cause)) return cause;
@@ -662,21 +752,23 @@ export function httpLinkStore(cfg: {
   const timeoutMs = cfg.timeoutMs ?? 60_000;
   const links = encodeURIComponent(cfg.linksCollection);
 
-  async function call(method: "GET" | "POST" | "PUT", path: string, what: string, body?: unknown): Promise<{ status: number; body: any }> {
+  // `body` is JSON text: the callers build it so an integer id above 2^53 is sent exactly.
+  async function call(method: "GET" | "POST" | "PUT", path: string, what: string, body?: string): Promise<{ status: number; body: any }> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (cfg.apiKey) headers["api-key"] = cfg.apiKey;
     let res: Response;
     try {
       res = await fetch(`${base}${path}`, {
-        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs), redirect: "error",
+        method, headers, body, signal: AbortSignal.timeout(timeoutMs), redirect: "error",
       });
     } catch (err) {
       throw new ImportBackendError(`Qdrant is unreachable (${failureCode(err)}) during ${what}`);
     }
-    const text = await res.text();
+    let text = "";
+    try { text = await res.text(); } catch { text = ""; }
     let parsed: any = null;
-    try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+    // Large integer ids arrive as strings of their digits (quoteUnsafeIntegers), never rounded.
+    try { parsed = text ? JSON.parse(quoteUnsafeIntegers(text)) : null; } catch { parsed = null; }
     return { status: res.status, body: parsed };
   }
   // A backend's own text is never shown: a hostile server can echo the key there.
@@ -693,10 +785,8 @@ export function httpLinkStore(cfg: {
     async *scrollLinks() {
       let offset: unknown = null;
       for (;;) {
-        const body: Record<string, unknown> = {
-          limit: 1000, with_vector: false, with_payload: ["source_id", "target_id", "relationship", "edge_type"],
-        };
-        if (offset !== null) body.offset = offset;
+        const fields = JSON.stringify({ limit: 1000, with_vector: false, with_payload: ["source_id", "target_id", "relationship", "edge_type"] });
+        const body = offset === null ? fields : `${fields.slice(0, -1)},"offset":${idToken(String(offset))}}`;
         const r = await call("POST", `/collections/${links}/points/scroll`, `scroll ${cfg.linksCollection}`, body);
         if (r.status === 404) return; // no collection: no links
         if (r.status !== 200) throw refused(`scroll ${cfg.linksCollection}`, r.status);
@@ -709,18 +799,20 @@ export function httpLinkStore(cfg: {
       }
     },
     async upsert(points) {
-      const r = await call("PUT", `/collections/${links}/points?wait=true`, `write ${points.length} points to ${cfg.linksCollection}`, { points });
+      const r = await call("PUT", `/collections/${links}/points?wait=true`, `write ${points.length} points to ${cfg.linksCollection}`, JSON.stringify({ points }));
       if (r.status !== 200) throw refused(`write points to ${cfg.linksCollection}`, r.status);
     },
     async existingMemoryIds(ids) {
-      // Only a UUID or an unsigned integer can be a point id; anything else is never found.
-      const wanted = [...new Set(ids.map(normalizePointId).filter((i) => QDRANT_POINT_ID.test(i)))];
+      // Only a UUID or an unsigned 64-bit integer can be a point id; anything else is never
+      // found. Integers stay digit strings and are sent as exact JSON numbers (idToken).
+      const wanted = [...new Set(ids.map(normalizePointId).filter((i) => QDRANT_POINT_ID.test(i) && (!/^\d+$/.test(i) || BigInt(i) <= UINT64_MAX)))];
       const found = new Set<string>();
       for (const c of cfg.memoryCollections) {
         const pending = wanted.filter((i) => !found.has(i));
         for (let i = 0; i < pending.length; i += 256) {
-          const chunk = pending.slice(i, i + 256).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
-          const r = await call("POST", `/collections/${encodeURIComponent(c)}/points`, `read ${c}`, { ids: chunk, with_payload: false, with_vector: false });
+          const chunk = pending.slice(i, i + 256);
+          const body = `{"ids":[${chunk.map(idToken).join(",")}],"with_payload":false,"with_vector":false}`;
+          const r = await call("POST", `/collections/${encodeURIComponent(c)}/points`, `read ${c}`, body);
           if (r.status === 404) break; // collection absent
           if (r.status !== 200) throw refused(`read ${c}`, r.status);
           for (const p of r.body?.result ?? []) found.add(normalizePointId(p?.id));
@@ -764,11 +856,13 @@ export function ollamaEmbedder(url: string, model: string, timeoutMs = 60_000): 
 // Where credentials may go
 // ---------------------------------------------------------------------------
 
-const BOLT_SCHEMES = new Set(["bolt:", "bolt+s:", "bolt+ssc:", "neo4j:", "neo4j+s:", "neo4j+ssc:"]);
+// Direct connections only. A neo4j:// (routing) URI makes the driver connect to the hosts in
+// the server's routing table, which the allowed-hosts check on MEMGRAPH_URI never saw.
+const BOLT_SCHEMES = new Set(["bolt:", "bolt+s:", "bolt+ssc:"]);
 const MEMGRAPH_DEFAULT_HOSTS: readonly string[] = Object.freeze([...LOOPBACK_HOSTS, "memgraph"]);
 const QDRANT_RULE = CREDENTIAL_HOST_RULES["QDRANT_API_KEY"]!;
 
-/** The host of a Bolt URI, or null when it is not one (wrong scheme, user info, no host). */
+/** The host of a direct Bolt URI, or null when it is not one (wrong or routing scheme, user info, no host). */
 export function boltHost(uri: string): string | null {
   let u: URL;
   try { u = new URL(uri); } catch { return null; }
@@ -789,7 +883,8 @@ export function importDestinationRefusal(env: Record<string, string | undefined>
   const uri = env.MEMGRAPH_URI || "bolt://localhost:7687";
   const host = boltHost(uri);
   if (host === null) {
-    return "MEMGRAPH_URI must be a bolt://, bolt+s://, bolt+ssc://, neo4j://, neo4j+s:// or neo4j+ssc:// URI with a host and no user name or password";
+    return "MEMGRAPH_URI must be a bolt://, bolt+s:// or bolt+ssc:// URI with a host and no user name or password " +
+      "(neo4j:// routing URIs are refused: the driver would follow the server's routing table to hosts never checked)";
   }
   const fromFile = (env.MEMGRAPH_PASSWORD_FILE ?? "") !== "";
   const fromEnv = (env.MEMGRAPH_PASSWORD ?? "") !== "";
@@ -832,6 +927,20 @@ export interface CliArgs {
 }
 
 const COLLECTION_RE = /^[A-Za-z0-9_.-]{1,255}$/;
+
+/**
+ * The server's own collections apart from memory_links (index.ts COLLECTIONS, the memory
+ * collections and every collection erasure reaches): --links-collection may name none of
+ * them, so a typo cannot write link points into memories. tests/memgraph-link-import.test.ts
+ * checks this list against index.ts.
+ */
+export const SERVER_DATA_COLLECTIONS: readonly string[] = Object.freeze([
+  "claude_memories", "short_term_memory", "working_memory", "memories_hot", "memories_warm", "memories_cold",
+  "episodes", "learnings", "benchmarks", "procedures", "trajectories", "obsidian_docs", "audit_log",
+]);
+const RESERVED_COLLECTIONS: ReadonlySet<string> = new Set([
+  ...SERVER_DATA_COLLECTIONS, ...MEMORY_COLLECTIONS, ...Object.values(ERASURE_COLLECTIONS),
+]);
 
 /** Parses argv. Throws ImportConfigError, never echoing an argument (one may be a credential typed by mistake). */
 export function parseArgs(argv: string[]): CliArgs | "help" {
@@ -891,14 +1000,40 @@ export function parseArgs(argv: string[]): CliArgs | "help" {
   }
   if (!modeSeen) throw new ImportConfigError(`give one of --dry-run, apply, verify. ${USAGE}`);
   if (out.mode === "apply" && out.mapping === null) throw new ImportConfigError("apply needs --mapping FILE (one JSON line per Memgraph edge)");
+  if (out.report !== null && out.report === out.mapping) throw new ImportConfigError("--report and --mapping must be different files");
+  if (RESERVED_COLLECTIONS.has(out.linksCollection) || out.memoryCollections.includes(out.linksCollection)) {
+    throw new ImportConfigError("--links-collection names a memory or server data collection; links are written only to a links collection");
+  }
   return out;
 }
 
-/** Writes a file the run produced: created 0600, never through a symbolic link at the last component. */
-function writeOutput(path: string, text: string): void {
-  const fd = openSync(path, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_TRUNC | fsc.O_NOFOLLOW, 0o600);
-  try { writeSync(fd, text); } finally { closeSync(fd); }
+/**
+ * A file the run produces, opened (and truncated) before anything is written to a store.
+ * A new file is created with mode 0600; an existing file is truncated and keeps its mode
+ * and owner. O_NOFOLLOW refuses a symbolic link as the last path component (ELOOP); a
+ * symbolic link in a parent directory is followed.
+ */
+class OutputFile {
+  private fd: number | null;
+  constructor(path: string) {
+    this.fd = openSync(path, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_TRUNC | fsc.O_NOFOLLOW, 0o600);
+  }
+  write(text: string): void {
+    if (this.fd === null || text === "") return;
+    const buf = Buffer.from(text, "utf8");
+    for (let off = 0; off < buf.length;) off += writeSync(this.fd, buf, off);
+  }
+  close(): void {
+    if (this.fd === null) return;
+    try { closeSync(this.fd); } catch { /* already reported by a failed write, if any */ }
+    this.fd = null;
+  }
 }
+
+const fsCode = (err: unknown) => {
+  const c = (err as { code?: unknown } | null)?.code;
+  return typeof c === "string" && /^E[A-Z0-9_]{1,30}$/.test(c) ? c : "error";
+};
 
 function setting(env: Env, fromFile: Map<string, string>, name: string): string | undefined {
   return fromFile.has(name) ? fromFile.get(name) : env[name];
@@ -965,13 +1100,50 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
     throw err;
   }
 
+  // The mapping and report files are opened (and truncated) before anything is written to a
+  // store: a bad path is exit 2 with nothing written, and apply can record each batch as it lands.
+  const reportPath = args.report ?? (args.mapping !== null ? `${args.mapping}.report.json` : null);
+  let mappingFile: OutputFile | null = null;
+  let reportFile: OutputFile | null = null;
+  try {
+    if (args.mapping !== null) mappingFile = new OutputFile(args.mapping);
+    if (reportPath !== null) reportFile = new OutputFile(reportPath);
+  } catch (err) {
+    mappingFile?.close();
+    io.err(`${NAME}: cannot open the mapping or report file (${fsCode(err)}); nothing was written`);
+    return EXIT_CONFIG;
+  }
+  const closeFiles = () => { mappingFile?.close(); reportFile?.close(); };
+  const emitted = new Set<MappingEntry>();
+  const writeMapping = (entries: MappingEntry[]) => {
+    if (mappingFile === null) return;
+    try {
+      mappingFile.write(entries.map((m) => `${JSON.stringify(m)}\n`).join(""));
+    } catch (err) {
+      throw new ImportBackendError(`cannot write the mapping file (${fsCode(err)})`);
+    }
+    for (const m of entries) emitted.add(m);
+  };
+  const startedAt = (deps.now ?? (() => new Date().toISOString()))();
+  const fail = (code: number, message: string): number => {
+    io.err(`${NAME}: ${message}`);
+    if (emitted.size > 0) io.err(`${NAME}: ${emitted.size} point(s) were written before the failure; each has a line in the mapping file`);
+    try {
+      reportFile?.write(JSON.stringify({
+        tool: NAME, mode: args.mode, started_at: startedAt, failed: true, exit_status: code, error: message,
+        written: emitted.size, links_collection: args.linksCollection,
+      }, null, 2) + "\n");
+    } catch { /* the failure is already reported */ }
+    closeFiles();
+    return code;
+  };
+
   let conn: Connection;
   try {
     conn = (deps.connect ?? defaultConnect)(args, { env, fromFile });
   } catch (err) {
-    if (err instanceof ImportConfigError) { io.err(`${NAME}: ${err.message}`); return EXIT_CONFIG; }
-    io.err(`${NAME}: cannot set up the Memgraph driver (${boltFailure(err)})`);
-    return EXIT_CONFIG;
+    if (err instanceof ImportConfigError) return fail(EXIT_CONFIG, err.message);
+    return fail(EXIT_CONFIG, `cannot set up the Memgraph driver (${boltFailure(err)})`);
   }
 
   let result: ImportResult;
@@ -979,25 +1151,27 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
     result = await runImport(conn.graph, conn.store, conn.embed, {
       mode: args.mode, linksCollection: args.linksCollection, idProperty: args.idProperty,
       nodeLabel: args.nodeLabel, memoryCheck: args.memoryCheck, batch: args.batch, now: deps.now,
+      onWritten: writeMapping,
     });
   } catch (err) {
-    if (err instanceof ImportConfigError) { io.err(`${NAME}: ${err.message}`); return EXIT_CONFIG; }
-    if (err instanceof ImportBackendError) { io.err(`${NAME}: ${err.message}`); return EXIT_BACKEND; }
-    io.err(`${NAME}: Memgraph failed (${boltFailure(err)})`);
-    return EXIT_BACKEND;
+    if (err instanceof ImportConfigError) return fail(EXIT_CONFIG, err.message);
+    if (err instanceof ImportBackendError) return fail(EXIT_BACKEND, err.message);
+    return fail(EXIT_BACKEND, `Memgraph failed (${boltFailure(err)})`);
   } finally {
     await conn.close().catch(() => {});
   }
 
   const { report, mapping } = result;
   try {
-    if (args.mapping !== null) writeOutput(args.mapping, mapping.map((m) => JSON.stringify(m)).join("\n") + (mapping.length ? "\n" : ""));
-    const reportPath = args.report ?? (args.mapping !== null ? `${args.mapping}.report.json` : null);
-    if (reportPath !== null) writeOutput(reportPath, JSON.stringify(report, null, 2) + "\n");
+    // Lines for written points are already in the file (in write order); the rest follow.
+    writeMapping(mapping.filter((m) => !emitted.has(m)));
+    reportFile?.write(JSON.stringify(report, null, 2) + "\n");
   } catch (err) {
-    io.err(`${NAME}: cannot write the mapping or report file (${(err as { code?: string }).code ?? "error"})`);
-    return EXIT_CONFIG;
+    closeFiles();
+    io.err(`${NAME}: cannot write the mapping or report file (${err instanceof ImportBackendError ? err.message : fsCode(err)})`);
+    return EXIT_BACKEND;
   }
+  closeFiles();
 
   const c = report.counts;
   io.out(
@@ -1006,6 +1180,12 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
     `dangling=${c.dangling} conflicts=${c.conflicts} nodes_without_memory_id=${c.nodes_without_memory_id} ` +
     `memory_ids_without_memory=${args.memoryCheck ? c.memory_ids_without_memory : "unchecked"}`,
   );
+  if (c.edges_excluded_by_label > 0) {
+    io.err(
+      `${NAME}: warning: --node-label ${args.nodeLabel} left out ${c.edges_excluded_by_label} Memgraph edge(s) with an endpoint ` +
+      `without that label; they were not read, imported or checked`,
+    );
+  }
   if (args.mode === "dry-run") {
     const would = mapping.filter((m) => m.action === "would_write");
     for (const m of would.slice(0, SHOW)) io.out(`would write ${m.point_id} ${arrow(m)} (${m.id_source})`);

@@ -3,8 +3,9 @@
  * and the embedder are fakes. The live round trip is
  * tests/memory-migration/memgraph-link-import/memgraph-link-import.integration.test.ts.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import neo4j from 'neo4j-driver';
@@ -12,10 +13,11 @@ import {
   MEMGRAPH_LINK_NAMESPACE, EXIT_BACKEND, EXIT_CONFIG, EXIT_MISSING, EXIT_OK,
   ImportBackendError, ImportConfigError, boltGraphSource, buildPayload, derivePointId, edgeKey,
   importDestinationRefusal, linkEmbeddingText, mapRelationship, parseArgs, plainValue, runCli, runImport,
-  uuid5, uuid5Id,
+  uuid5, uuid5Id, canonicalMemoryId, httpLinkStore, quoteUnsafeIntegers, SERVER_DATA_COLLECTIONS,
   type Embedder, type ExistingLink, type GraphEdge, type GraphNodeInfo, type GraphSource, type ImportOptions,
   type LinkPoint, type LinkStore,
 } from '../src/memgraph-link-import.js';
+import { DERIVATION_EDGE_TYPES, isImportedLink, isNonDerivationLink, linkFlow } from '../src/erasure.js';
 
 // ── fakes ───────────────────────────────────────────────────────────────────
 
@@ -275,12 +277,13 @@ describe('runImport', () => {
 // ── Bolt source paging, with a fake driver ───────────────────────────────────
 
 describe('boltGraphSource', () => {
-  function fakeDriver(edges: Array<Record<string, unknown>>, nodes: Array<Record<string, unknown>>) {
+  function fakeDriver(edges: Array<Record<string, unknown>>, nodes: Array<Record<string, unknown>>, outside = 0) {
     const queries: Array<{ q: string; after: number }> = [];
     return {
       queries,
       session: () => ({
         async run(q: string, p: { after: ReturnType<typeof neo4j.int>; limit: ReturnType<typeof neo4j.int> }) {
+          if (q.includes('count(r)')) { queries.push({ q, after: NaN }); return { records: [{ get: () => neo4j.int(outside) }] }; }
           const after = p.after.toNumber();
           const limit = p.limit.toNumber();
           queries.push({ q, after });
@@ -437,5 +440,307 @@ describe('runCli', () => {
     const c2 = capture();
     expect(await runCli(['verify'], { MEMGRAPH_URI: 'http://x' }, c2.io, { connect: () => { connected = true; throw new Error('no'); } })).toBe(EXIT_CONFIG);
     expect(connected).toBe(false);
+  });
+});
+
+// ── review follow-ups ───────────────────────────────────────────────────────
+
+describe('imported links and the erasure cascade', () => {
+  const derivedFromEdge = () => buildPayload({ type: 'DERIVED_FROM', props: {} }, B, A, NOW);
+
+  it('every imported link carries the import marker; an edge\'s own inferred_from is kept', () => {
+    expect(derivedFromEdge()).toMatchObject({ inferred_from: 'memgraph-import', imported_from: 'memgraph', edge_type: 'derived_from' });
+    expect(buildPayload({ type: 'INFORMED', props: { inferred_from: 'similarity', auto_generated: true, evidence: 'ab12' } }, A, B, NOW))
+      .toMatchObject({ inferred_from: 'similarity', auto_generated: true, evidence: 'ab12', imported_from: 'memgraph' });
+  });
+
+  it('the cascade predicate never follows an imported derived_from link, but still follows a native one', () => {
+    const imported = derivedFromEdge();
+    expect(isImportedLink(imported)).toBe(true);
+    expect(isNonDerivationLink(imported)).toBe(true);
+    // either marker alone is enough (an admin who strips one still gets the safe answer)
+    expect(isNonDerivationLink({ ...imported, inferred_from: undefined })).toBe(true);
+    expect(isNonDerivationLink({ ...imported, imported_from: undefined })).toBe(true);
+    // a consolidation derived_from link (auto_generated, no evidence, no marker) is followed
+    expect(isNonDerivationLink({ source_id: B, target_id: A, edge_type: 'derived_from', auto_generated: true })).toBe(false);
+    // and the predicate sees the type cascading_delete would otherwise follow
+    expect(linkFlow(imported)).toEqual({ from: A, to: B, type: 'derived_from' });
+    expect(DERIVATION_EDGE_TYPES.has(linkFlow(imported)!.type)).toBe(true);
+  });
+});
+
+describe('memory ids are stored the way the server stores link ends', () => {
+  it('canonicalMemoryId: a UUID in any accepted spelling becomes lower-case hyphenated; other ids stay', () => {
+    expect(canonicalMemoryId(A.toUpperCase())).toBe(A);
+    expect(canonicalMemoryId(`{${B}}`)).toBe(B);
+    expect(canonicalMemoryId(C.replace(/-/g, ''))).toBe(C);
+    expect(canonicalMemoryId('mem-Alpha_1')).toBe('mem-Alpha_1');
+  });
+
+  it('apply writes canonical source_id/target_id and derives the uuid5 from them', async () => {
+    const store = new FakeStore();
+    store.memories = new Set([A, B]);
+    const r = await runImport(fakeGraph([edge('1', 'RELATED', A.toUpperCase(), `{${B}}`), edge('2', 'RELATED', 'Named-Node', A)]), store, fakeEmbedder(), opts('apply'));
+    expect(r.exitCode).toBe(EXIT_OK);
+    expect(store.points.get(uuid5Id(A, 'related', B))!.payload).toMatchObject({ source_id: A, target_id: B });
+    expect(store.points.get(uuid5Id('Named-Node', 'related', A))!.payload).toMatchObject({ source_id: 'Named-Node', target_id: A });
+    expect(r.mapping[0]).toMatchObject({ source_id: A, target_id: B });
+  });
+});
+
+describe('MEMGRAPH_URI routing schemes', () => {
+  it('refuses neo4j://, neo4j+s:// and neo4j+ssc:// (with or without credentials); accepts the direct Bolt schemes', () => {
+    for (const scheme of ['neo4j', 'neo4j+s', 'neo4j+ssc']) {
+      expect(importDestinationRefusal({ MEMGRAPH_URI: `${scheme}://127.0.0.1:7687` })).toMatch(/routing URIs are refused/);
+      expect(importDestinationRefusal({ MEMGRAPH_URI: `${scheme}://memgraph:7687`, MEMGRAPH_PASSWORD_FILE: '/x' })).toMatch(/MEMGRAPH_URI must be/);
+    }
+    for (const scheme of ['bolt', 'bolt+s', 'bolt+ssc']) expect(importDestinationRefusal({ MEMGRAPH_URI: `${scheme}://memgraph:7687`, MEMGRAPH_PASSWORD_FILE: '/x' })).toBeNull();
+  });
+
+  it('runCli refuses a routing URI before connecting', async () => {
+    let connected = false;
+    const err: string[] = [];
+    const code = await runCli(['verify'], { MEMGRAPH_URI: 'neo4j://127.0.0.1:7687' }, { out: () => {}, err: (s) => err.push(s) }, { connect: () => { connected = true; throw new Error('no'); } });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(connected).toBe(false);
+  });
+});
+
+describe('--links-collection', () => {
+  it('refuses a memory or server data collection, and one listed in --memory-collections', () => {
+    for (const c of ['claude_memories', 'memories_hot', 'memories_warm', 'memories_cold', 'short_term_memory', 'working_memory', 'episodes', 'learnings', 'procedures', 'trajectories', 'heuristics', 'audit_log']) {
+      expect(() => parseArgs(['verify', '--links-collection', c]), c).toThrow(/memory or server data collection/);
+    }
+    expect(() => parseArgs(['verify', '--links-collection', 'my_mems', '--memory-collections', 'my_mems'])).toThrow(ImportConfigError);
+    expect(parseArgs(['verify', '--links-collection', 'links_copy'])).toMatchObject({ linksCollection: 'links_copy' });
+  });
+
+  it('the reserved list covers every collection index.ts names apart from memory_links', () => {
+    const src = readFileSync(fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'utf8');
+    const block = /const COLLECTIONS = \{([\s\S]*?)\n\};/.exec(src)![1]!;
+    const names = [...block.matchAll(/:\s*"([A-Za-z0-9_.-]+)"/g)].map((m) => m[1]!).filter((n) => n !== 'memory_links');
+    expect(names.length).toBeGreaterThan(5);
+    for (const n of names) expect(SERVER_DATA_COLLECTIONS, n).toContain(n);
+  });
+
+  it('--report and --mapping must differ', () => {
+    expect(() => parseArgs(['apply', '--mapping', 'm', '--report', 'm'])).toThrow(/different files/);
+  });
+});
+
+describe('--node-label warning', () => {
+  it('boltGraphSource counts the edges a label leaves out (no query without a label)', async () => {
+    const withLabel = boltGraphSource((function () {
+      const queries: string[] = [];
+      return { queries, session: () => ({ async run(q: string) { queries.push(q); return { records: [{ get: () => neo4j.int(7) }] }; }, async close() {} }) };
+    })() as never, { idProperty: 'node_id', nodeLabel: 'Memory' });
+    expect(await withLabel.edgesOutsideLabel!()).toBe(7);
+    const without = boltGraphSource({ session: () => { throw new Error('must not query'); } } as never, { idProperty: 'node_id', nodeLabel: null });
+    expect(await without.edgesOutsideLabel!()).toBe(0);
+  });
+
+  it('runCli warns with the count of excluded edges, and records it in the report', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mg-import-label-'));
+    try {
+      const graph: GraphSource = { ...fakeGraph([edge('1', 'RELATED', A, B)]), edgesOutsideLabel: async () => 3 };
+      const out: string[] = [];
+      const err: string[] = [];
+      const mapping = join(dir, 'm.jsonl');
+      const code = await runCli(['--dry-run', '--node-label', 'Memory', '--mapping', mapping], {}, { out: (s) => out.push(s), err: (s) => err.push(s) }, {
+        connect: () => ({ graph, store: new FakeStore(), embed: null, close: async () => {} }),
+      });
+      expect(code).toBe(EXIT_OK);
+      expect(err).toContain('bulletproof-memory-memgraph-import: warning: --node-label Memory left out 3 Memgraph edge(s) with an endpoint without that label; they were not read, imported or checked');
+      expect(JSON.parse(readFileSync(`${mapping}.report.json`, 'utf8')).counts.edges_excluded_by_label).toBe(3);
+
+      const err2: string[] = [];
+      await runCli(['--dry-run'], {}, { out: () => {}, err: (s) => err2.push(s) }, {
+        connect: () => ({ graph, store: new FakeStore(), embed: null, close: async () => {} }),
+      });
+      expect(err2.join('\n')).not.toContain('warning');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('mapping and report files', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'mg-import-files-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  it('a bad --mapping or --report path is exit 2 before anything is written (or even connected)', async () => {
+    for (const args of [
+      ['apply', '--mapping', join(dir, 'no-such-dir', 'm.jsonl')],
+      ['apply', '--mapping', join(dir, 'ok.jsonl'), '--report', join(dir, 'no-such-dir', 'r.json')],
+    ]) {
+      const store = new FakeStore();
+      store.memories = new Set([A, B]);
+      let connected = false;
+      const err: string[] = [];
+      const code = await runCli(args, {}, { out: () => {}, err: (s) => err.push(s) }, {
+        connect: () => { connected = true; return { graph: fakeGraph([edge('1', 'RELATED', A, B)]), store, embed: fakeEmbedder(), close: async () => {} }; },
+      });
+      expect(code).toBe(EXIT_CONFIG);
+      expect(connected).toBe(false);
+      expect(store.upserts).toBe(0);
+      expect(err.join('\n')).toMatch(/cannot open the mapping or report file \(ENOENT\); nothing was written/);
+    }
+  });
+
+  it('refuses a symbolic link as the last path component', async () => {
+    const target = join(dir, 'target');
+    writeFileSync(target, 'keep');
+    symlinkSync(target, join(dir, 'link.jsonl'));
+    const code = await runCli(['--dry-run', '--mapping', join(dir, 'link.jsonl')], {}, { out: () => {}, err: () => {} }, {
+      connect: () => ({ graph: fakeGraph([]), store: new FakeStore(), embed: null, close: async () => {} }),
+    });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(readFileSync(target, 'utf8')).toBe('keep');
+  });
+
+  it('a failure mid-apply (exit 3) leaves a mapping line for every point written, and a failure report', async () => {
+    const store = new FakeStore();
+    store.memories = new Set([A, B, C]);
+    const realUpsert = store.upsert.bind(store);
+    store.upsert = async (points) => {
+      if (store.upserts >= 1) { store.upserts += 1; throw new ImportBackendError('Qdrant answered HTTP 503 to write points to memory_links'); }
+      return realUpsert(points);
+    };
+    const graph = fakeGraph([edge('1', 'R', A, B), edge('2', 'R', B, A), edge('3', 'R', A, C), edge('4', 'R', C, A), edge('5', 'R', A, null)]);
+    const mapping = join(dir, 'm.jsonl');
+    const err: string[] = [];
+    const code = await runCli(['apply', '--mapping', mapping, '--batch', '2'], {}, { out: () => {}, err: (s) => err.push(s) }, {
+      connect: () => ({ graph, store, embed: fakeEmbedder(), close: async () => {} }), now: () => NOW,
+    });
+    expect(code).toBe(EXIT_BACKEND);
+    expect(store.points.size).toBe(2);
+    const lines = readFileSync(mapping, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines.map((l) => [l.memgraph_edge_id, l.action, l.point_id])).toEqual([
+      ['1', 'written', uuid5Id(A, 'r', B)],
+      ['2', 'written', uuid5Id(B, 'r', A)],
+    ]);
+    expect([...store.points.keys()].sort()).toEqual(lines.map((l) => l.point_id).sort());
+    const report = JSON.parse(readFileSync(`${mapping}.report.json`, 'utf8'));
+    expect(report).toMatchObject({ failed: true, exit_status: EXIT_BACKEND, written: 2, error: 'Qdrant answered HTTP 503 to write points to memory_links' });
+    expect(err.join('\n')).toContain('2 point(s) were written before the failure');
+  });
+
+  it('a successful apply writes the written lines first, then every other edge', async () => {
+    const store = new FakeStore();
+    store.memories = new Set([A, B]);
+    store.points.set(Q1, { vector: [0, 0, 0, 0], payload: { source_id: A, target_id: B, relationship: 'present' } });
+    const graph = fakeGraph([edge('1', 'PRESENT', A, B), edge('2', 'R', A, null), edge('3', 'R', A, B)]);
+    const mapping = join(dir, 'm.jsonl');
+    expect(await runCli(['apply', '--mapping', mapping], {}, { out: () => {}, err: () => {} }, {
+      connect: () => ({ graph, store, embed: fakeEmbedder(), close: async () => {} }),
+    })).toBe(EXIT_OK);
+    const lines = readFileSync(mapping, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines.map((l) => [l.memgraph_edge_id, l.action])).toEqual([['3', 'written'], ['1', 'present'], ['2', 'dangling']]);
+  });
+
+  it('an existing file is truncated and keeps its mode; a new one is 0600', async () => {
+    const mapping = join(dir, 'm.jsonl');
+    writeFileSync(mapping, 'x'.repeat(10_000));
+    chmodSync(mapping, 0o640);
+    await runCli(['--dry-run', '--mapping', mapping], {}, { out: () => {}, err: () => {} }, {
+      connect: () => ({ graph: fakeGraph([edge('1', 'R', A, B)]), store: new FakeStore(), embed: null, close: async () => {} }),
+    });
+    expect(readFileSync(mapping, 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(statSync(mapping).mode & 0o777).toBe(0o640);
+    expect(statSync(`${mapping}.report.json`).mode & 0o777).toBe(0o600);
+  });
+});
+
+// ── Qdrant over HTTP, with a fake fetch ─────────────────────────────────────
+
+describe('httpLinkStore', () => {
+  const URL0 = 'http://qdrant.test:6333';
+  const KEY = 'qk-1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a';
+  type Call = { url: string; method: string; body: string; headers: Record<string, string> };
+  let calls: Call[];
+
+  function stubFetch(answer: (c: Call, n: number) => { status: number; text: string }) {
+    calls = [];
+    vi.stubGlobal('fetch', async (url: string, init: { method: string; body?: string; headers: Record<string, string> }) => {
+      const c: Call = { url, method: init.method, body: init.body ?? '', headers: init.headers };
+      calls.push(c);
+      const a = answer(c, calls.length);
+      return new Response(a.text, { status: a.status });
+    });
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const store = (memoryCollections: string[] = ['claude_memories']) =>
+    httpLinkStore({ url: `${URL0}/`, apiKey: KEY, linksCollection: 'memory_links', memoryCollections });
+
+  async function all<T>(it: AsyncIterable<T>): Promise<T[]> { const out: T[] = []; for await (const x of it) out.push(x); return out; }
+
+  it('scrolls every page by next_page_offset, keeping integer ids and offsets beyond 2^53 exact', async () => {
+    stubFetch((c, n) => {
+      if (n === 1) return { status: 200, text: `{"result":{"points":[{"id":"${Q1}","payload":{"source_id":"${A}","target_id":"${B}","relationship":"related"}}],"next_page_offset":9007199254740993},"status":"ok"}` };
+      if (n === 2) return { status: 200, text: `{"result":{"points":[{"id":9007199254740993,"payload":{"source_id":18446744073709551615,"target_id":"${A}","edge_type":"informed"}}],"next_page_offset":"${C}"}}` };
+      return { status: 200, text: '{"result":{"points":[],"next_page_offset":null}}' };
+    });
+    const got = await all(store().scrollLinks());
+    expect(got).toEqual([
+      { pointId: Q1, sourceId: A, targetId: B, relationship: 'related', edgeType: undefined },
+      { pointId: '9007199254740993', sourceId: '18446744073709551615', targetId: A, relationship: undefined, edgeType: 'informed' },
+    ]);
+    expect(calls.map((c) => [c.method, c.url])).toEqual([
+      ['POST', `${URL0}/collections/memory_links/points/scroll`],
+      ['POST', `${URL0}/collections/memory_links/points/scroll`],
+      ['POST', `${URL0}/collections/memory_links/points/scroll`],
+    ]);
+    expect(calls[0]!.body).not.toContain('offset');
+    expect(calls[1]!.body).toContain('"offset":9007199254740993}');
+    expect(calls[2]!.body).toContain(`"offset":"${C}"}`);
+    expect(JSON.parse(calls[1]!.body)).toMatchObject({ limit: 1000, with_vector: false });
+    expect(calls[0]!.headers['api-key']).toBe(KEY);
+  });
+
+  it('a missing links collection (404) is no links, and collectionInfo says it does not exist', async () => {
+    stubFetch(() => ({ status: 404, text: '{"status":{"error":"Not found: Collection `memory_links` doesn\'t exist!"}}' }));
+    expect(await all(store().scrollLinks())).toEqual([]);
+    expect(await store().collectionInfo()).toEqual({ exists: false, vectorSize: null });
+  });
+
+  it('existingMemoryIds reads in chunks of 256, skips an absent collection (404), and sends large integer ids exactly', async () => {
+    const uuids = Array.from({ length: 600 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    const big = '18446744073709551615'; // u64::MAX
+    const tooBig = '18446744073709551616';
+    stubFetch((c) => {
+      if (c.url.includes('/collections/absent/')) return { status: 404, text: '{}' };
+      // finds the first id of each chunk and the big integer
+      const ids = (JSON.parse(quoteUnsafeIntegers(c.body)) as { ids: string[] }).ids.map(String);
+      const hits = [ids[0]!, ...ids.filter((x) => x === big)];
+      return { status: 200, text: `{"result":[${hits.map((h) => (/^\d+$/.test(h) ? `{"id":${h}}` : `{"id":"${h}"}`)).join(',')}]}` };
+    });
+    const found = await store(['absent', 'claude_memories']).existingMemoryIds([...uuids.map((u) => u.toUpperCase()), big, tooBig, 'not-an-id']);
+    const toMems = calls.filter((c) => c.url.endsWith('/collections/claude_memories/points'));
+    expect(calls.filter((c) => c.url.includes('/absent/'))).toHaveLength(1); // the 404 ends that collection at once
+    expect(toMems.map((c) => (JSON.parse(quoteUnsafeIntegers(c.body)) as { ids: unknown[] }).ids.length)).toEqual([256, 256, 89]);
+    expect(toMems[2]!.body).toContain(`,${big}]`); // a bare JSON number with every digit
+    expect(calls.some((c) => c.body.includes(tooBig))).toBe(false); // above u64: never a point id
+    expect(found).toEqual(new Set([uuids[0], uuids[256], uuids[512], big]));
+  });
+
+  it('never echoes an error body or a fetch error message, only the status or an errno', async () => {
+    const hostile = `api-key ${KEY} rejected: internal details`;
+    stubFetch(() => ({ status: 500, text: JSON.stringify({ status: { error: hostile } }) }));
+    const msgs: string[] = [];
+    for (const f of [() => store().collectionInfo(), () => all(store().scrollLinks()), () => store().upsert([{ id: Q1, vector: [1], payload: {} }]), () => store().existingMemoryIds([A])]) {
+      try { await f(); expect.unreachable(); } catch (e) { expect(e).toBeInstanceOf(ImportBackendError); msgs.push((e as Error).message); }
+    }
+    expect(msgs.every((m) => /HTTP 500/.test(m))).toBe(true);
+    for (const m of msgs) { expect(m).not.toContain(KEY); expect(m).not.toContain('internal details'); }
+
+    vi.stubGlobal('fetch', async () => { throw Object.assign(new TypeError(`fetch failed ${KEY}`), { cause: { code: 'ECONNREFUSED', message: KEY } }); });
+    try { await store().collectionInfo(); expect.unreachable(); } catch (e) {
+      expect((e as Error).message).toBe('Qdrant is unreachable (ECONNREFUSED) during GET collection memory_links');
+    }
+  });
+
+  it('quoteUnsafeIntegers leaves strings, safe numbers, negatives, fractions and exponents alone', () => {
+    const text = '{"a":"x 9007199254740993 \\" 9007199254740993","b":9007199254740993,"c":-9007199254740993,"d":1.5,"e":9007199254740993e2,"f":42}';
+    expect(JSON.parse(quoteUnsafeIntegers(text))).toEqual({ a: 'x 9007199254740993 " 9007199254740993', b: '9007199254740993', c: -9007199254740992, d: 1.5, e: 9007199254740993e2, f: 42 });
   });
 });

@@ -13,7 +13,7 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
-import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isSimilarityLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
 // ---------------------------------------------------------------------------
@@ -1187,7 +1187,9 @@ export class DataSovereignty {
     // from relationship on links memory_organize wrote before 1.1.11 (linkFlow,
     // erasure.ts). A link memory_store inferred from a similarity score is never
     // followed, whatever its type (isSimilarityLink): a similar memory is not a
-    // derived one. The derived_from links consolidation writes are followed.
+    // derived one. Nor is a link bulletproof-memory-memgraph-import copied from
+    // Memgraph (isImportedLink): Memgraph never held the markers that tell the
+    // two apart. The derived_from links consolidation writes are followed.
     const rootKey = normalizePointId(memoryId);
     if (!/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/.test(rootKey)) {
       throw new Error(`${JSON.stringify(memoryId)} is not a valid point id (a UUID in any spelling Qdrant accepts, or an unsigned integer)`);
@@ -1196,7 +1198,7 @@ export class DataSovereignty {
     const derivedFrom = new Map<string, string[]>(); // origin -> the memories derived from it
     for (const link of links) {
       const lp = link.payload || {};
-      if (isSimilarityLink(lp)) continue;
+      if (isNonDerivationLink(lp)) continue;
       const flow = linkFlow(lp);
       if (!flow || !DERIVATION_EDGE_TYPES.has(flow.type)) continue;
       (derivedFrom.get(flow.from) ?? derivedFrom.set(flow.from, []).get(flow.from)!).push(flow.to);

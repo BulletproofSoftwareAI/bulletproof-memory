@@ -281,6 +281,30 @@ export function isSimilarityLink(payload: Record<string, unknown> | undefined): 
   return payload.auto_generated === true && payload.evidence !== undefined && payload.evidence !== null;
 }
 
+/** The marker bulletproof-memory-memgraph-import puts on every link it copies from a Memgraph edge. */
+export const IMPORTED_LINK_MARKER = { inferred_from: "memgraph-import" } as const;
+
+/**
+ * A link bulletproof-memory-memgraph-import copied from a Memgraph edge: marked
+ * `inferred_from: "memgraph-import"`, or carrying the `imported_from: "memgraph"`
+ * the importer always sets (it keeps an edge's own inferred_from). Memgraph
+ * never held the markers (inferred_from, auto_generated, evidence) that tell a
+ * similarity link from a derivation, so such a link is not an authoritative
+ * derivation.
+ */
+export function isImportedLink(payload: Record<string, unknown> | undefined): boolean {
+  if (!payload) return false;
+  return payload.inferred_from === IMPORTED_LINK_MARKER.inferred_from || payload.imported_from === "memgraph";
+}
+
+/**
+ * A link cascading_delete never follows, whatever its type: a similarity link
+ * (isSimilarityLink) or a link copied from Memgraph (isImportedLink).
+ */
+export function isNonDerivationLink(payload: Record<string, unknown> | undefined): boolean {
+  return isSimilarityLink(payload) || isImportedLink(payload);
+}
+
 /**
  * The lineage fields for a copy of the point with `payload` and id `sourceId`,
  * made under a new id: original_id is the point copied, original_ids every id

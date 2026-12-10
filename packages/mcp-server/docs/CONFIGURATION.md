@@ -66,11 +66,21 @@ write), becomes one `memory_links` point:
 | point id | `r.qdrant_id` when it is a UUID (the id stage-12 copied from `memory_links`); otherwise `uuid5(aa6712de-6bd3-5d6d-8c73-0d9d4f251586, "<source_id>\|<relationship>\|<target_id>")`. The namespace is itself `uuid5(NAMESPACE_URL, "https://github.com/BulletproofSoftwareAI/bulletproof-memory/memgraph-link-import")` and never changes, so a re-run derives the same ids. A point id already held by a *different* link is never overwritten: the uuid5 is tried next, and if that is taken too the edge is reported as a conflict and not written. |
 | vector | the embedding (`OLLAMA_URL`, `EMBED_MODEL`) of `"<source_id> <relationship> <target_id>"`, the text the server embeds for every link it writes. Its size must match the collection (768 for `nomic-embed-text`). |
 | `relationship`, `edge_type` | `TYPE` in lower case: `RELATED` → `related`, `DERIVED_FROM` → `derived_from`. |
-| `source_id`, `target_id` | the endpoints' memory ids, as stored on the nodes. |
+| `source_id`, `target_id` | the endpoints' memory ids in the form the server stores link ends (`normalizePointId`): a UUID in any spelling Qdrant accepts becomes lower-case hyphenated, an integer id loses leading zeros, any other id is kept as it is on the node. The server matches link ends exactly against this form. |
 | `strength` | `r.strength` when it is a number, else `1.0`. |
 | `created_at` | `r.created_at` when set, else the import time. |
+| `inferred_from` | `r.inferred_from` when the edge has one, else `"memgraph-import"`. |
 | `imported_from`, `memgraph_relationship_type`, `imported_at` | `"memgraph"`, `TYPE` as stored, the import time. |
-| everything else | `r`'s other properties (`source_preview`, `target_preview`, `inferred_from`, …), copied as they are; `qdrant_id` is not copied (it is the point id). |
+| everything else | `r`'s other properties (`source_preview`, `target_preview`, `auto_generated`, `evidence`, …), copied as they are; `qdrant_id` is not copied (it is the point id). |
+
+**Erasure never follows an imported link.** stage-12 never copied `inferred_from`,
+`auto_generated` or `evidence` to Memgraph, the markers `cascading_delete` uses to tell a
+link `memory_store` inferred from similarity from a real derivation. So an imported
+`derived_from`, `caused_by` or `informed` link could be either, and `cascading_delete` does
+not follow any link marked `imported_from: "memgraph"` or `inferred_from: "memgraph-import"`
+(`isImportedLink` in `src/erasure.ts`): erasing a memory never erases more because of an
+imported edge. A link you know to be a derivation counts again once both markers are
+removed from its payload.
 
 **Never duplicated.** An edge whose `(source_id, relationship, target_id)` is already in
 `memory_links` (under `relationship` or `edge_type`, compared in lower case, ids in
@@ -89,9 +99,16 @@ per Memgraph edge, `{memgraph_edge_id, memgraph_type, source_id, relationship, t
 point_id, id_source, action, reason?}`, where `id_source` is `qdrant_id`, `uuid5` or
 `existing` and `action` is `written` (`would_write` in a dry run), `present` (already in
 `memory_links`; `point_id` is the existing point), `duplicate`, `dangling` or `conflict`.
-**Report file** (`--report FILE`, default `<mapping>.report.json`): the counts and the lists
-above, plus the edges the check found missing. Both are created with mode 0600 and never
-written through a symbolic link.
+In `apply` the line of each written point is appended as soon as its batch is in Qdrant, and
+the other edges' lines follow at the end, so a run that fails part-way (exit 3) still lists
+every point it wrote.
+**Report file** (`--report FILE`, default `<mapping>.report.json`; must differ from the
+mapping file): the counts and the lists above, plus the edges the check found missing; after
+a failure, `{"failed": true, "exit_status", "error", "written"}` instead. Both files are
+opened before anything is written to a store, so a path that cannot be opened is exit 2
+with nothing written. A new file is created with mode 0600; an existing file is truncated
+and keeps its mode and owner. A symbolic link as the last path component is refused
+(`O_NOFOLLOW`); symbolic links in the parent directories are followed.
 
 **The edge-set check** (`verify`, and the end of every `apply`): every convertible Memgraph
 `(source_id, relationship, target_id)` must be in `memory_links`. Each missing edge is
@@ -100,18 +117,22 @@ Dangling edges are reported but do not fail the check.
 
 **Exit status:** 0 done (dry run finished; `apply` wrote everything and the check passed;
 `verify` found every edge); 1 the check found edges missing from `memory_links`; 2 usage or
-configuration error (a bad flag, a refused destination, a `*_FILE` error, `memory_links`
-missing or of another vector size): nothing was written; 3 Memgraph, Qdrant or the embedder
-failed or is unreachable: safe to retry, a re-run skips what was written.
+configuration error (a bad flag, a refused destination, a `*_FILE` error, a mapping or report
+file that cannot be opened, `memory_links` missing or of another vector size): nothing was
+written; 3 Memgraph, Qdrant, the embedder or the mapping file failed: safe to retry, a re-run
+skips what was written, and the mapping file has a line for every point already written.
 
 **Options:** `--node-label LABEL` reads only nodes with that label and edges between them;
-`--links-collection NAME` (default `memory_links`); `--memory-collections A,B,…` (default the
+the edges it leaves out (an endpoint without the label) are counted, printed as a warning
+on stderr and recorded as `edges_excluded_by_label` in the report.
+`--links-collection NAME` (default `memory_links`; a memory or other server data collection,
+or one named in `--memory-collections`, is refused); `--memory-collections A,B,…` (default the
 five memory collections) for the memory-id check, `--no-memory-check` to skip it; `--batch N`
 points per write (default 64).
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `MEMGRAPH_URI` | `bolt://localhost:7687` | `bolt://`, `bolt+s://`, `bolt+ssc://`, `neo4j://`, `neo4j+s://` or `neo4j+ssc://`, with no user name or password in it. |
+| `MEMGRAPH_URI` | `bolt://localhost:7687` | `bolt://`, `bolt+s://` or `bolt+ssc://` (a direct connection), with no user name or password in it. `neo4j://`, `neo4j+s://` and `neo4j+ssc://` are refused: with a routing scheme the driver connects to the hosts in the server's routing table, which the allowed-hosts check on `MEMGRAPH_URI` never saw. |
 | `MEMGRAPH_USER[_FILE]`, `MEMGRAPH_PASSWORD[_FILE]` | *(empty)* | Bolt basic auth. A password from `MEMGRAPH_PASSWORD_FILE` is sent only to loopback or `memgraph` unless `MEMGRAPH_PASSWORD_ALLOWED_HOSTS` lists the host (the server's rule for `QDRANT_API_KEY`, below). |
 | `QDRANT_URL`, `QDRANT_API_KEY[_FILE]`, `QDRANT_API_KEY_ALLOWED_HOSTS` | as for the server | |
 | `OLLAMA_URL`, `EMBED_MODEL` (`OLLAMA_EMBEDDING_MODEL`) | as for the server | `apply` only. |

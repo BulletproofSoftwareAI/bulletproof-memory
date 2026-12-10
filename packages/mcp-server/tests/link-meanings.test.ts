@@ -102,6 +102,22 @@ describe("R11-1: only similarity links are skipped", () => {
     expect(present(OLD)).toBe(true);
   });
 
+  it("a derived_from link bulletproof-memory-memgraph-import copied from Memgraph is not followed", async () => {
+    const { buildPayload } = await import("../src/memgraph-link-import.js");
+    q.col("claude_memories").set(P, { content: "origin" });
+    q.col("claude_memories").set(C, { content: "derived, per a Memgraph edge" });
+    // exactly what the importer writes for (C)-[:DERIVED_FROM]->(P), stage-12 never copied the markers
+    q.col("memory_links").set(cid(5), buildPayload({ type: "DERIVED_FROM", props: { strength: 1 } }, C, P, "2026-12-10T00:00:00.000Z"));
+    const res = await cascade(P);
+    expect(res.flagged_descendants).toEqual([]);
+    expect(present(C)).toBe(true);
+    // control: the same link written natively (no import markers) is followed
+    q.col("claude_memories").set(P, { content: "origin" });
+    q.col("memory_links").set(cid(5), { source_id: C, target_id: P, edge_type: "derived_from", relationship: "derived_from", strength: 1 });
+    expect((await cascade(P)).flagged_descendants).toEqual([C]);
+    expect(present(C)).toBe(false);
+  });
+
   it("a consolidation derived_from link is followed: the fact's copies and zone records go with the episode", async () => {
     const EP = "aaaaaaaa-2222-4ccc-8ddd-00000000e001";
     const FACT = "aaaaaaaa-2222-4ccc-8ddd-00000000f001";

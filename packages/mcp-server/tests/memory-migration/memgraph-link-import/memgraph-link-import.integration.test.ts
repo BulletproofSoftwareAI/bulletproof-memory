@@ -29,6 +29,7 @@ const LIVE = Boolean(process.env.MEMGRAPH_URI && QDRANT_URL);
 
 const RUN = randomUUID().replace(/-/g, '');
 const LABEL = `ImportIt_${RUN}`;
+const OTHER = `ImportItOther_${RUN}`; // a node outside --node-label
 const LINKS = `it_links_${RUN}`;
 const MEMS = `it_mem_${RUN}`;
 const DIM = 768;
@@ -127,14 +128,15 @@ describe.skipIf(!LIVE)('bulletproof-memory-memgraph-import: Memgraph edges -> me
        CREATE (n2)-[:DERIVED_FROM]->(n3)
        CREATE (n3)-[:SUPERSEDES {strength: 1}]->(n1)
        CREATE (n1)-[:MENTIONS]->(x)
-       CREATE (n4)-[:RELATED]->(n1)`,
+       CREATE (n4)-[:RELATED]->(n1)
+       CREATE (n1)-[:RELATED]->(:${OTHER} {node_id: $m2})`,
       { m1: M1, m2: M2, m3: M3, m4: M4, q1: Q1 },
     );
   }, 60_000);
 
   afterAll(async () => {
     try {
-      if (process.env.MEMGRAPH_URI) await cypher(`MATCH (n:${LABEL}) DETACH DELETE n`);
+      if (process.env.MEMGRAPH_URI) for (const l of [LABEL, OTHER]) await cypher(`MATCH (n:${l}) DETACH DELETE n`);
     } finally {
       await closeMigrationDriver();
       if (QDRANT_URL) for (const c of [LINKS, MEMS]) await q('DELETE', `/collections/${c}`).catch(() => {});
@@ -150,6 +152,10 @@ describe.skipIf(!LIVE)('bulletproof-memory-memgraph-import: Memgraph edges -> me
     expect(r.out[0]).toMatch(/memgraph_edges=5 convertible=4 present=1 to_write=3 written=0 duplicates=0 dangling=1 conflicts=0 nodes_without_memory_id=1 memory_ids_without_memory=1/);
     expect(await count(LINKS)).toBe(1);
     expect(mappingLines(mapping).map((m) => m.action).sort()).toEqual(['dangling', 'present', 'would_write', 'would_write', 'would_write']);
+    // the edge to the node outside the label is left out, counted and warned about
+    const excluded = JSON.parse(readFileSync(`${mapping}.report.json`, 'utf8')).counts.edges_excluded_by_label;
+    expect(excluded).toBeGreaterThanOrEqual(1);
+    expect(r.err.join('\n')).toContain(`warning: --node-label ${LABEL} left out ${excluded} Memgraph edge(s)`);
   }, 60_000);
 
   it('verify fails before apply, naming the three missing edges', async () => {
@@ -177,7 +183,7 @@ describe.skipIf(!LIVE)('bulletproof-memory-memgraph-import: Memgraph edges -> me
     expect(byId.get(Q1).payload).toMatchObject({
       source_id: M1, target_id: M2, relationship: 'related', edge_type: 'related', strength: 0.8,
       created_at: '2025-06-01T00:00:00Z', source_preview: 'first', target_preview: 'second',
-      imported_from: 'memgraph', memgraph_relationship_type: 'RELATED',
+      imported_from: 'memgraph', memgraph_relationship_type: 'RELATED', inferred_from: 'memgraph-import',
     });
     expect(byId.get(Q1).vector).toHaveLength(DIM);
     expect(byId.get(uuid5Id(M2, 'derived_from', M3)).payload).toMatchObject({ source_id: M2, target_id: M3, relationship: 'derived_from', strength: 1 });
