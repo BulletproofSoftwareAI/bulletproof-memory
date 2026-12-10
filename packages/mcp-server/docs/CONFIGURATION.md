@@ -23,7 +23,7 @@ call a local [Ollama](https://ollama.com).
 | `CLAUDE_MEMORY_PG_HOST` | `127.0.0.1` | Postgres host (cold tier, episodes, transcripts, audit). |
 | `CLAUDE_MEMORY_PG_PORT` | `5432` | Postgres port. |
 | `CLAUDE_MEMORY_PG_USER` / `_DB` / `_PASSWORD` | *(none)* | All three are needed for the Postgres tiers; when absent those tiers report `unconfigured` and recall degrades to the vector tiers. |
-| `MEMGRAPH_CONTAINER` | `memgraph` | Container name the `graph_*` tools reach through `docker exec … mgconsole`. This needs the Docker CLI and socket, so the graph tools work only when the server runs on a host with Docker access; inside the compose `mcp-server` container (no Docker CLI, and the compose container is named `<project>-memgraph-1`) they fail. The server does not use `MEMGRAPH_URL`. |
+| `MEMGRAPH_CONTAINER` | `memgraph` | Container name the `graph_*` tools reach through `docker exec … mgconsole`. This needs the Docker CLI and socket, so the graph tools work only when the server runs on a host with Docker access; inside the compose `mcp-server` container (no Docker CLI, and the compose container is named `<project>-memgraph-1`) they fail. The server does not use `MEMGRAPH_URL`. The [Memgraph link importer](#memgraph-link-importer-moving-off-memgraph) uses `MEMGRAPH_URI` (Bolt) instead. |
 
 The Postgres schema lives in [`../db/init/`](../db/init/). The compose stack applies it on
 first start; against your own server run `bash db/apply-schema.sh` (idempotent; needs the
@@ -37,6 +37,88 @@ See [Initialising the stores without bash](../../../docs/ADMINISTRATOR.md#initia
 newline removed; setting both is an error). No component of that path may be a symbolic
 link: on macOS give `/private/tmp/...`, not `/tmp/...`. `BPM_REQUIRED_VARS` lists names that must be
 set and not a placeholder. Rules: [Credentials from files](../../../docs/ADMINISTRATOR.md#credentials-from-files-_file).
+
+## Memgraph link importer (moving off Memgraph)
+
+`bulletproof-memory-memgraph-import` (`dist/memgraph-link-import.js` in the npm package and
+the image) copies every Memgraph relationship that is not yet in the Qdrant `memory_links`
+collection into it, so an install that stops running Memgraph loses no graph edge. It is
+the reverse of `scripts/migrations/stage-12` (`memory_links` → Memgraph). It ships compiled
+in `dist/` so it runs from the published package or image with Node alone: `scripts/` is
+not in the package and `tsx` is a development dependency.
+
+```bash
+bulletproof-memory-memgraph-import --dry-run                            # read-only: counts, what would be written
+bulletproof-memory-memgraph-import apply --mapping links-import.jsonl   # write the missing links, then check
+bulletproof-memory-memgraph-import verify                               # the edge-set check alone
+```
+
+In the server image the file is `/app/dist/memgraph-link-import.js` (run it with `node`,
+and give `--mapping` a path on a mounted volume so the file outlives the container). Create
+`memory_links` first if it does not exist: `bulletproof-memory-init qdrant`.
+
+**What an edge becomes.** `(a)-[r:TYPE]->(b)`, where `a` and `b` carry a memory id in the
+node property `--id-property` (default `node_id`, which the `graph_*` tools and stage-12
+write), becomes one `memory_links` point:
+
+| Part | Value |
+|------|-------|
+| point id | `r.qdrant_id` when it is a UUID (the id stage-12 copied from `memory_links`); otherwise `uuid5(aa6712de-6bd3-5d6d-8c73-0d9d4f251586, "<source_id>\|<relationship>\|<target_id>")`. The namespace is itself `uuid5(NAMESPACE_URL, "https://github.com/BulletproofSoftwareAI/bulletproof-memory/memgraph-link-import")` and never changes, so a re-run derives the same ids. A point id already held by a *different* link is never overwritten: the uuid5 is tried next, and if that is taken too the edge is reported as a conflict and not written. |
+| vector | the embedding (`OLLAMA_URL`, `EMBED_MODEL`) of `"<source_id> <relationship> <target_id>"`, the text the server embeds for every link it writes. Its size must match the collection (768 for `nomic-embed-text`). |
+| `relationship`, `edge_type` | `TYPE` in lower case: `RELATED` → `related`, `DERIVED_FROM` → `derived_from`. |
+| `source_id`, `target_id` | the endpoints' memory ids, as stored on the nodes. |
+| `strength` | `r.strength` when it is a number, else `1.0`. |
+| `created_at` | `r.created_at` when set, else the import time. |
+| `imported_from`, `memgraph_relationship_type`, `imported_at` | `"memgraph"`, `TYPE` as stored, the import time. |
+| everything else | `r`'s other properties (`source_preview`, `target_preview`, `inferred_from`, …), copied as they are; `qdrant_id` is not copied (it is the point id). |
+
+**Never duplicated.** An edge whose `(source_id, relationship, target_id)` is already in
+`memory_links` (under `relationship` or `edge_type`, compared in lower case, ids in
+canonical form) is skipped, whatever its point id. A re-run writes nothing, and two
+Memgraph edges that are the same link become one point.
+
+**Nothing silently dropped.** An edge with an endpoint that has no memory id (no
+`--id-property`, or not a non-empty string) is *dangling*: it cannot be a link, so it is not
+written; it is printed, recorded in the mapping file (`"action": "dangling"` and the reason)
+and listed in the report. The report also lists every node without a memory id (its
+Memgraph id, labels and property names, never values) and every memory id that matches no
+point in the memory collections (those edges are still converted).
+
+**Mapping file** (`--mapping FILE`, required for `apply`, optional otherwise): one JSON line
+per Memgraph edge, `{memgraph_edge_id, memgraph_type, source_id, relationship, target_id,
+point_id, id_source, action, reason?}`, where `id_source` is `qdrant_id`, `uuid5` or
+`existing` and `action` is `written` (`would_write` in a dry run), `present` (already in
+`memory_links`; `point_id` is the existing point), `duplicate`, `dangling` or `conflict`.
+**Report file** (`--report FILE`, default `<mapping>.report.json`): the counts and the lists
+above, plus the edges the check found missing. Both are created with mode 0600 and never
+written through a symbolic link.
+
+**The edge-set check** (`verify`, and the end of every `apply`): every convertible Memgraph
+`(source_id, relationship, target_id)` must be in `memory_links`. Each missing edge is
+printed as `missing <source_id> -[<relationship>]-> <target_id> (memgraph edge <id>)`.
+Dangling edges are reported but do not fail the check.
+
+**Exit status:** 0 done (dry run finished; `apply` wrote everything and the check passed;
+`verify` found every edge); 1 the check found edges missing from `memory_links`; 2 usage or
+configuration error (a bad flag, a refused destination, a `*_FILE` error, `memory_links`
+missing or of another vector size): nothing was written; 3 Memgraph, Qdrant or the embedder
+failed or is unreachable: safe to retry, a re-run skips what was written.
+
+**Options:** `--node-label LABEL` reads only nodes with that label and edges between them;
+`--links-collection NAME` (default `memory_links`); `--memory-collections A,B,…` (default the
+five memory collections) for the memory-id check, `--no-memory-check` to skip it; `--batch N`
+points per write (default 64).
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `MEMGRAPH_URI` | `bolt://localhost:7687` | `bolt://`, `bolt+s://`, `bolt+ssc://`, `neo4j://`, `neo4j+s://` or `neo4j+ssc://`, with no user name or password in it. |
+| `MEMGRAPH_USER[_FILE]`, `MEMGRAPH_PASSWORD[_FILE]` | *(empty)* | Bolt basic auth. A password from `MEMGRAPH_PASSWORD_FILE` is sent only to loopback or `memgraph` unless `MEMGRAPH_PASSWORD_ALLOWED_HOSTS` lists the host (the server's rule for `QDRANT_API_KEY`, below). |
+| `QDRANT_URL`, `QDRANT_API_KEY[_FILE]`, `QDRANT_API_KEY_ALLOWED_HOSTS` | as for the server | |
+| `OLLAMA_URL`, `EMBED_MODEL` (`OLLAMA_EMBEDDING_MODEL`) | as for the server | `apply` only. |
+
+No credential is taken in argv or printed, and a backend's own error text is never shown:
+only an HTTP status, a Bolt error code (`Neo.ClientError.Security.Unauthorized`,
+`ServiceUnavailable`) or an errno.
 
 ## Models (Ollama tags)
 
