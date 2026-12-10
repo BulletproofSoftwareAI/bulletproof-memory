@@ -1,78 +1,49 @@
 #!/bin/bash
-# SessionStart hook: Auto-recall relevant memories from Qdrant.
-# Works on both macOS and Linux hosts. Detects host automatically.
-# Queries Qdrant directly via API for reliability (no n8n dependency).
+# SessionStart hook: load memories scoped to the current project.
+#
+# Memories come from the server's memory_recall through the governance HTTP
+# bridge (POST /tools/call), never straight from Qdrant, so the server's
+# controls apply: superseded and quarantined memories are dropped, credentials
+# are masked, and every memory is labelled use "instruction" | "evidence".
+# render-recall.py wraps the result in a per-call nonce fence marked as
+# untrusted data (OWASP Agent Memory Guard / ASI06 P0, control C4).
+# If the bridge is not reachable, one line says so and nothing is injected.
+
+HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+RENDER="$HOOK_DIR/render-recall.py"
 
 SESSION_DATA=$(cat /dev/stdin 2>/dev/null)
 CWD=$(echo "$SESSION_DATA" | jq -r '.cwd // empty' 2>/dev/null)
+[ -n "$CWD" ] || exit 0
 
-if [ -z "$CWD" ]; then
-  exit 0
-fi
-
-# Env file holding QDRANT_API_KEY etc.: $BPM_ENV_FILE if set, else the .env that
-# install.sh writes at the root of this checkout, else ~/.bulletproof-memory/.env.
+# Env file: $BPM_ENV_FILE if set, else the .env install.sh writes at the root of
+# this checkout, else ~/.bulletproof-memory/.env.
 if [ -n "${BPM_ENV_FILE:-}" ]; then
   ENV_FILE="$BPM_ENV_FILE"
 else
-  ENV_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd)/.env"
+  ENV_FILE="$(cd "$HOOK_DIR/../../.." 2>/dev/null && pwd)/.env"
   [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.bulletproof-memory/.env"
 fi
-OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
+env_value() { [ -f "$ENV_FILE" ] && grep -m1 "^$1=" "$ENV_FILE" | cut -d'=' -f2-; }
 
-# Load Qdrant API key from .env
-QDRANT_API_KEY=""
-if [ -f "$ENV_FILE" ]; then
-  QDRANT_API_KEY=$(grep '^QDRANT_API_KEY=' "$ENV_FILE" | cut -d'=' -f2)
-fi
-
-if [ -z "$QDRANT_API_KEY" ]; then
+GOVERNANCE_API_KEY="${GOVERNANCE_API_KEY:-$(env_value GOVERNANCE_API_KEY)}"
+GOV_PORT="${GOVERNANCE_HTTP_PORT:-$(env_value GOVERNANCE_HTTP_PORT)}"
+BPM_GOVERNANCE_URL="${BPM_GOVERNANCE_URL:-http://127.0.0.1:${GOV_PORT:-5681}}"
+if [ -z "$GOVERNANCE_API_KEY" ]; then
+  echo "(Memory recall unavailable: GOVERNANCE_API_KEY is not set in $ENV_FILE. No memories were loaded.)"
   exit 0
 fi
 
-QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
+PROJECT_NAME="${CLAUDE_PROJECT:-$(basename "$CWD")}"
+REQUEST=$(jq -cn --arg p "$PROJECT_NAME" \
+  '{tool:"memory_recall", args:{query:("project " + $p + " context preferences workflow decisions corrections"), project:$p, limit:10, include_short_term:true}}' 2>/dev/null)
+[ -n "$REQUEST" ] || exit 0
 
-# Extract project name from CWD for the query
-PROJECT_NAME=$(basename "$CWD")
-
-# Project scoping: the filter memory_recall applies (current project + "global").
-# CLAUDE_PROJECT overrides the directory name, as it does in the MCP server.
-PROJECT_FILTER=$(jq -cn --arg p "${CLAUDE_PROJECT:-$PROJECT_NAME}" \
-  '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
-
-if [ -z "$PROJECT_FILTER" ]; then
-  exit 0
-fi
-
-# Generate embedding via Ollama for semantic search
-EMBED_TEXT="project $PROJECT_NAME context preferences workflow decisions corrections"
-EMBEDDING=$(curl -s -m 15 "$OLLAMA_URL/api/embeddings" \
-  -d "{\"model\":\"nomic-embed-text\",\"prompt\":\"$EMBED_TEXT\"}" 2>/dev/null \
-  | jq -r '.embedding // empty' 2>/dev/null)
-
-if [ -z "$EMBEDDING" ] || [ "$EMBEDDING" = "null" ]; then
-  exit 0
-fi
-
-# Search claude_memories collection directly via Qdrant API
-RESPONSE=$(curl -s -m 10 -X POST "$QDRANT_URL/collections/claude_memories/points/search" \
-  -H "api-key: $QDRANT_API_KEY" \
+# The key is passed as a header file, never on the command line (ps would show it).
+RESPONSE=$(curl -s -m 10 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
-  -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":10,\"score_threshold\":0.4,\"with_payload\":true}" 2>/dev/null)
+  -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
+  --data-binary "$REQUEST" 2>/dev/null)
 
-if [ -z "$RESPONSE" ]; then
-  exit 0
-fi
-
-# Extract memory contents
-MEMORIES=$(echo "$RESPONSE" | jq -r '.result[]? | "- [\(.payload.type // "unknown")] \(.payload.content // "")"' 2>/dev/null)
-
-if [ -z "$MEMORIES" ]; then
-  exit 0
-fi
-
-echo "=== QDRANT MEMORY RECALL (auto-loaded for $PROJECT_NAME) ==="
-echo ""
-echo "$MEMORIES"
-echo ""
-echo "=== END AUTO-RECALL ==="
+printf '%s' "$RESPONSE" | python3 -I "$RENDER" "Project memories auto-loaded for $PROJECT_NAME" 2>/dev/null
+exit 0

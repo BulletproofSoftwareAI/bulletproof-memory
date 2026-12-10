@@ -1,13 +1,14 @@
 // integrations/claude-code/hooks: load-project-memory.sh and prompt-memory-recall.sh.
 //
-// Both hooks query Qdrant directly. They once sent no filter, so a memory stored under
-// any project was injected into every session. They now send the filter memory_recall
-// applies: payload.project is the current project or "global".
+// Both hooks recall memories through the governance bridge (POST /tools/call
+// memory_recall, ASI06 P0 control C4) and must scope it to the current project; the
+// prompt hook's episode and trajectory one-liners still search Qdrant and must send the
+// filter memory_recall applies: payload.project is the current project or "global".
 //
-// Runs the real scripts against a fake Ollama + Qdrant on 127.0.0.1:<ephemeral>. The
-// fake applies a `should` filter the way Qdrant does (a point matches when at least
-// one clause matches; a point with no payload.project matches none) and returns every
-// point when no filter is sent.
+// Runs the real scripts against a fake Ollama + Qdrant + bridge on 127.0.0.1:<ephemeral>.
+// The fake applies a `should` filter the way Qdrant does (a point matches when at least
+// one clause matches; a point with no payload.project matches none), and answers
+// memory_recall with the current project's and global memories, as the server does.
 
 import { describe, it, expect, afterEach } from "vitest";
 import { createServer, type Server } from "node:http";
@@ -58,6 +59,13 @@ async function fakeStack(mine: string, other: string) {
     req.on("end", () => {
       const send = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
       if (req.url === "/api/embeddings") return send(200, { embedding: [0.1, 0.2, 0.3] });
+      if (req.url === "/tools/call" && req.method === "POST") {
+        const call = JSON.parse(raw);
+        searches.push({ collection: call.tool, body: call.args, key: String(req.headers["x-api-key"] ?? "") });
+        const memories = points.claude_memories.filter((p) => matches(p, scopeOf(call.args.project)))
+          .map((payload, i) => ({ id: String(i), use: "evidence", payload }));
+        return send(200, { content: [{ type: "text", text: JSON.stringify({ success: true, memories }) }] });
+      }
       const m = (req.url ?? "").match(/^\/collections\/([^/]+)\/points\/search$/);
       if (!m || req.method !== "POST") return send(404, {});
       let body: any;
@@ -76,14 +84,14 @@ function runHook(script: string, url: string, input: unknown, extraEnv: Record<s
   const dir = mkdtempSync(join(tmpdir(), "bpm-hook-"));
   temps.push(dir);
   const key = randomBytes(16).toString("hex");
-  writeFileSync(join(dir, "env"), `QDRANT_API_KEY=${key}\n`);
+  writeFileSync(join(dir, "env"), `GOVERNANCE_API_KEY=${key}\nQDRANT_API_KEY=${key}\n`);
   // The hooks read /dev/stdin, which Linux cannot open when stdin is the socket pair
   // node gives a child, so the payload is redirected from a file.
   writeFileSync(join(dir, "input.json"), JSON.stringify(input));
   return new Promise<{ code: number; stdout: string; stderr: string; key: string }>((resolve) => {
     execFile("bash", ["-c", 'exec bash "$1" < "$2"', "bash", join(HOOKS, script), join(dir, "input.json")], {
       cwd: dir,
-      env: { PATH: process.env.PATH, HOME: dir, BPM_ENV_FILE: join(dir, "env"), OLLAMA_URL: url, QDRANT_URL: url, ...extraEnv },
+      env: { PATH: process.env.PATH, HOME: dir, BPM_ENV_FILE: join(dir, "env"), OLLAMA_URL: url, QDRANT_URL: url, BPM_GOVERNANCE_URL: url, ...extraEnv },
     }, (err, stdout, stderr) => resolve({ code: err ? ((err as any).code ?? 1) : 0, stdout, stderr, key }));
   });
 }
@@ -103,9 +111,9 @@ describe("load-project-memory.sh project scope", () => {
     const { url, searches } = await fakeStack(mine, other);
     const r = await runHook("load-project-memory.sh", url, { cwd: `/srv/work/${mine}` });
     expect(r.code, r.stderr).toBe(0);
-    expect(searches.map((s) => s.collection)).toEqual(["claude_memories"]);
+    expect(searches.map((s) => s.collection)).toEqual(["memory_recall"]);
     expect(searches[0].key).toBe(r.key);
-    expect(searches[0].body.filter).toEqual(scopeOf(mine));
+    expect(searches[0].body.project).toBe(mine);
     expect(r.stdout).toContain("MINE-MEMORY");
     expect(r.stdout).toContain("GLOBAL-MEMORY");
     expect(r.stdout).not.toContain("OTHER-MEMORY");
@@ -117,7 +125,7 @@ describe("load-project-memory.sh project scope", () => {
     const { url, searches } = await fakeStack(mine, other);
     const r = await runHook("load-project-memory.sh", url, { cwd: `/srv/work/${other}` }, { CLAUDE_PROJECT: mine });
     expect(r.code, r.stderr).toBe(0);
-    expect(searches[0].body.filter).toEqual(scopeOf(mine));
+    expect(searches[0].body.project).toBe(mine);
     expect(r.stdout).toContain("MINE-MEMORY");
     expect(r.stdout).not.toContain("OTHER-MEMORY");
   });
@@ -129,7 +137,7 @@ describe("load-project-memory.sh project scope", () => {
     const r = await runHook("load-project-memory.sh", url, { cwd: `/srv/work/${mine}` });
     expect(r.code, r.stderr).toBe(0);
     expect(searches).toHaveLength(1);
-    expect(searches[0].body.filter).toEqual(scopeOf(mine));
+    expect(searches[0].body.project).toBe(mine);
     expect(r.stdout).toContain("MINE-MEMORY");
     expect(r.stdout).not.toContain("OTHER-MEMORY");
   });
@@ -141,8 +149,11 @@ describe("prompt-memory-recall.sh project scope", () => {
     const { url, searches } = await fakeStack(mine, other);
     const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${mine}`, message: { content: "how is the stack deployed" } });
     expect(r.code, r.stderr).toBe(0);
-    expect(searches.map((s) => s.collection).sort()).toEqual(["claude_memories", "episodes", "trajectories"]);
-    for (const s of searches) expect(s.body.filter, s.collection).toEqual(scopeOf(mine));
+    expect(searches.map((s) => s.collection).sort()).toEqual(["episodes", "memory_recall", "trajectories"]);
+    for (const s of searches) {
+      if (s.collection === "memory_recall") expect(s.body.project).toBe(mine);
+      else expect(s.body.filter, s.collection).toEqual(scopeOf(mine));
+    }
     const context: string = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
     expect(context).toContain("MINE-MEMORY");
     expect(context).toContain("GLOBAL-MEMORY");
@@ -186,7 +197,7 @@ describe("hooks: default env file", () => {
     return new Promise<{ code: number; stderr: string }>((resolve) => {
       execFile("bash", ["-c", 'exec bash "$1" < "$2"', "bash", hook, join(root, "input.json")], {
         cwd: root,
-        env: { PATH: process.env.PATH, HOME: home, OLLAMA_URL: url, QDRANT_URL: url },
+        env: { PATH: process.env.PATH, HOME: home, OLLAMA_URL: url, QDRANT_URL: url, BPM_GOVERNANCE_URL: url },
       }, (err, _stdout, stderr) => resolve({ code: err ? ((err as any).code ?? 1) : 0, stderr }));
     });
   }
@@ -195,9 +206,9 @@ describe("hooks: default env file", () => {
     const { url, searches } = await fakeStack("p", "q");
     const { root, home, hook } = layout("load-project-memory.sh");
     const key = randomBytes(16).toString("hex");
-    writeFileSync(join(root, ".env"), `QDRANT_API_KEY=${key}\n`);
+    writeFileSync(join(root, ".env"), `GOVERNANCE_API_KEY=${key}\n`);
     mkdirSync(join(home, ".bulletproof-memory"));
-    writeFileSync(join(home, ".bulletproof-memory", ".env"), "QDRANT_API_KEY=not-this-one\n");
+    writeFileSync(join(home, ".bulletproof-memory", ".env"), "GOVERNANCE_API_KEY=not-this-one\n");
     const r = await run(hook, root, home, url);
     expect(r.code, r.stderr).toBe(0);
     expect(searches.map((s) => s.key)).toEqual([key]);
@@ -208,7 +219,7 @@ describe("hooks: default env file", () => {
     const { root, home, hook } = layout("load-project-memory.sh");
     const key = randomBytes(16).toString("hex");
     mkdirSync(join(home, ".bulletproof-memory"));
-    writeFileSync(join(home, ".bulletproof-memory", ".env"), `QDRANT_API_KEY=${key}\n`);
+    writeFileSync(join(home, ".bulletproof-memory", ".env"), `GOVERNANCE_API_KEY=${key}\n`);
     const r = await run(hook, root, home, url);
     expect(r.code, r.stderr).toBe(0);
     expect(searches.map((s) => s.key)).toEqual([key]);

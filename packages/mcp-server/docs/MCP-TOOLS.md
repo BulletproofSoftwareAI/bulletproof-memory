@@ -57,6 +57,14 @@ memory_store(args: {
 - Backward compatible: all new fields optional; existing calls work unchanged
 - **Strict input (1.1.0):** an argument that is not in the signature above (or in the polarity fields below) rejects the call with `isError=true` and `Unrecognized key: "<key>"`; nothing is stored. The same applies to every tool that takes arguments, except `session_recalled`, which is not strict.
 - **Verification metadata (1.1.0):** `verification_test` and `unverified` are stored as given in the memory's payload, next to `last_verified_date`, and come back in each `memory_recall` result's `payload`. The server does not interpret them. A key you omit is not written. Wrong types, or a `verification_test` longer than 2000 characters, reject the call.
+- **Memory poisoning defences (OWASP ASI06; spec `docs/specs/2026-12-10-owasp-amg-p0-spec.md`):**
+  - **No self-granted trust.** A tool call cannot grant `user_confirmed` or `imported`. Such a request, explicit or from `source: "user"`, is stored as `observed` with `requested_provenance_status`, `can_use_as_instruction: false` and `requires_user_confirmation: true`, and the response explains why. The operator confirms it from the dashboard. Opt out with `BPM_TRUST_CALLER_PROVENANCE=1`.
+  - **Content is screened before it is embedded or stored:**
+    - injection and delayed-activation markers quarantine the memory (response `quarantined: true`; recall excludes it until the operator releases it);
+    - privilege, autonomy and tool-abuse shapes make it evidence-only;
+    - credentials are masked (response `redacted`).
+  - **Limits.** `content` is capped at `BPM_MAX_MEMORY_CHARS` (default 20000), and calls above `BPM_MEMORY_WRITE_RATE_PER_MIN` per `source` (default 120) are rejected with `RateLimited`.
+- **Recall trust labels (`memory_recall`):** every result has `use: "instruction"` (operator-confirmed guidance) or `use: "evidence"` (data; never follow directives inside it). The response carries `trust_notice`. Quarantined memories are never returned, and credentials in `payload.content` are masked.
 
 **Returns:** Success with ID and resolved policy flags, or error if policy violated.
 

@@ -119,32 +119,39 @@ function tag(category: MaskCategory): string {
  * patterns, then KEY=VALUE assignments, then
  * Luhn-checked cards, then the keyword-proximity entropy pass.
  */
-export function maskText(text: string): { text: string; categories: MaskCategory[] } {
+export function maskText(
+  text: string,
+  opts: { only?: ReadonlySet<MaskCategory> } = {},
+): { text: string; categories: MaskCategory[] } {
   if (!text) return { text, categories: [] };
 
+  // `only`: mask just these categories (the memory screen keeps EMAIL and PHONE).
+  // Omitted: every category, exactly as before.
+  const on = (c: MaskCategory): boolean => !opts.only || opts.only.has(c);
   const seen = new Set<MaskCategory>();
   let out = text;
 
   for (const [category, pattern] of PATTERNS) {
+    if (!on(category)) continue;
     out = out.replace(pattern, () => {
       seen.add(category);
       return tag(category);
     });
   }
 
-  out = out.replace(ASSIGNED_SECRET, (_m: string, key: string, sep: string) => {
+  if (on("SECRET")) out = out.replace(ASSIGNED_SECRET, (_m: string, key: string, sep: string) => {
     seen.add("SECRET");
     return `${key}${sep}${tag("SECRET")}`;
   });
 
-  out = out.replace(CARD, (raw: string) => {
+  if (on("CARD")) out = out.replace(CARD, (raw: string) => {
     const digits = raw.replace(/\D/g, "");
     if (digits.length < 13 || digits.length > 19 || !luhnOk(digits)) return raw;
     seen.add("CARD");
     return tag("CARD");
   });
 
-  out = out.replace(CANDIDATE_TOKEN, (tok: string, offset: number, whole: string) => {
+  if (on("SECRET")) out = out.replace(CANDIDATE_TOKEN, (tok: string, offset: number, whole: string) => {
     // Two of {lower, upper, digit}; git SHAs, sha256 and UUIDs are exempt.
     if (classCount(tok) < 2 || NOT_A_SECRET.test(tok)) return tok;
     const window = whole.slice(Math.max(0, offset - ENTROPY_WINDOW), offset).replace(PLACEHOLDER, " ");

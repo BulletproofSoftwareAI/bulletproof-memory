@@ -291,7 +291,9 @@ describe("memory_store polarity (default timeout)", () => {
 
       const store = audit("store");
       expect(Object.keys(store).sort()).toEqual(
-        ["classifier", "collection", "content_preview", "memory_id", "project", "sensitivity", "tags"].sort());
+        ["classifier", "collection", "content_preview", "memory_id", "project", "sensitivity", "tags",
+          // ASI06 P0: the writer's claim and the write screen's decision.
+          "source", "provenance_status", "guard_outcome", "guard_rules", "guard_redacted"].sort());
       expect(String(store.content_preview).length).toBeLessThanOrEqual(80);
       expect(JSON.stringify(classify)).not.toContain("Never force-push");
 

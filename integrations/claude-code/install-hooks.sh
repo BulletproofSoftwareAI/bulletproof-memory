@@ -15,6 +15,6 @@ Add this to the "hooks" section of ~/.claude/settings.json:
       "command": "bash $HOOK_DIR/load-project-memory.sh" }] }
   ]
 
-The hooks read QDRANT_API_KEY from $REPO_ENV (the .env install.sh
+The hooks read GOVERNANCE_API_KEY from $REPO_ENV (the .env install.sh
 writes). To use another file, set BPM_ENV_FILE to its path.
 JSON
