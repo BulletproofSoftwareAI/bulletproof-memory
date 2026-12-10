@@ -385,7 +385,9 @@ def test_the_only_routes_that_write_are_the_ones_read_only_refuses(monkeypatch):
             if method not in ("GET", "HEAD"):
                 non_get.add((method, route.path))
     assert non_get == {("POST", "/login"), ("POST", "/api/search"),
-                       ("PUT", "/api/memories/{memory_id}"), ("DELETE", "/api/memories/{memory_id}")}
+                       ("PUT", "/api/memories/{memory_id}"), ("DELETE", "/api/memories/{memory_id}"),
+                       # ASI06 P0: operator trust actions; each refuses read-only mode itself.
+                       ("POST", "/api/memories/{memory_id}/confirm"), ("POST", "/api/memories/{memory_id}/release")}
     assert {m for m, _ in non_get} - {"POST"} <= main._READ_ONLY_REFUSED_METHODS
 
 

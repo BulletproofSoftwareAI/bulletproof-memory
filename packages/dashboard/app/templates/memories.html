@@ -411,6 +411,50 @@ function showDetail(m) {
         btnRow.appendChild(editBtn);
     }
 
+    /* Trust state (OWASP ASI06): only the operator releases a quarantined memory
+       or confirms one as guidance agents may follow. */
+    var trust = document.createElement('div');
+    trust.style.cssText = 'margin-top:12px;font-size:13px;color:var(--text-muted)';
+    var trustText = 'Provenance: ' + (m.provenance_status || 'unknown') +
+        (m.requested_provenance_status ? ' (requested ' + m.requested_provenance_status + ', awaiting your confirmation)' : '') +
+        ' · ' + (m.can_use_as_instruction ? 'agents may follow it as guidance' : 'evidence only');
+    if (m.quarantine_status === 'quarantined') {
+        trustText = 'Quarantined by the write screen (' + ((m.guard_rules || []).join(', ') || 'rule not recorded') +
+            '). Recall does not return it until you release it. ' + trustText;
+    }
+    trust.textContent = trustText;
+    modal.appendChild(trust);  /* btnRow is appended after this, below it */
+
+    function trustAction(path, label, btn) {
+        btn.disabled = true;
+        btn.textContent = label + '...';
+        fetch(BASE + '/api/memories/' + encodeURIComponent(m.id) + '/' + path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        })
+            .then(function(r) { return r.json().then(function(b) { return { ok: r.ok, body: b }; }); })
+            .then(function(res) {
+                if (res.ok) { closeModal(); loadMemories(currentPage); }
+                else { alert('Error: ' + (res.body.error || 'Unknown error')); btn.disabled = false; btn.textContent = label; }
+            })
+            .catch(function() { alert('Network error'); btn.disabled = false; btn.textContent = label; });
+    }
+
+    if (!READ_ONLY && m.quarantine_status === 'quarantined') {
+        var releaseBtn = document.createElement('button');
+        releaseBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        releaseBtn.textContent = 'Release';
+        releaseBtn.title = 'Make it recallable again, as evidence only. It grants no trust.';
+        releaseBtn.addEventListener('click', function() { trustAction('release', 'Release', releaseBtn); });
+        btnRow.appendChild(releaseBtn);
+    } else if (!READ_ONLY && !m.can_use_as_instruction) {
+        var confirmBtn = document.createElement('button');
+        confirmBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        confirmBtn.textContent = 'Confirm as guidance';
+        confirmBtn.title = 'You confirm this exact text: agents may follow it as an instruction. Editing the text later voids this.';
+        confirmBtn.addEventListener('click', function() { trustAction('confirm', 'Confirm as guidance', confirmBtn); });
+        btnRow.appendChild(confirmBtn);
+    }
+
     var auditBtn = document.createElement('button');
     auditBtn.className = 'btn btn-ghost';
     auditBtn.style.cssText = 'padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px;border:1px solid var(--border);background:transparent;color:var(--text)';

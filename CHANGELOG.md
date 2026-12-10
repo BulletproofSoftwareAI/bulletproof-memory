@@ -7,6 +7,46 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased — memory poisoning defences (OWASP Agent Memory Guard, ASI06)
+
+Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
+
+### Changed (breaking)
+
+- **A tool call can no longer grant trust.** `memory_store` stores a request for `provenance_status: "user_confirmed"` or `"imported"` (explicit, or derived from `source: "user"`) as `observed`. It keeps the request as `requested_provenance_status` and sets `can_use_as_instruction: false` and `requires_user_confirmation: true`. The write is not rejected; the response carries a `confirmation_note`. The operator grants the trust with the dashboard's **Confirm as guidance** (`POST /api/memories/{id}/confirm`). `BPM_TRUST_CALLER_PROVENANCE=1` restores the old behaviour, for deployments whose MCP callers are authenticated people.
+- **The Claude Code hooks recall through the server.** `integrations/claude-code/hooks/*.sh` call `memory_recall` on the governance bridge instead of searching `claude_memories` in Qdrant. They use `GOVERNANCE_API_KEY` and `BPM_GOVERNANCE_URL` (default `http://127.0.0.1:5681`).
+  - They render the result in a per-call nonce fence marked as untrusted data, in two sections: operator-confirmed and evidence.
+  - With the bridge unreachable or no key, they inject no memories and say so.
+  - The prompt reminder no longer says "save silently"; it asks the agent to tell the user what it stored.
+- **`memory_store` content is capped** at `BPM_MAX_MEMORY_CHARS` (default 20000), and writes are rate-limited per `source` at `BPM_MEMORY_WRITE_RATE_PER_MIN` (default 120).
+
+### Added
+
+- **Write screen on every server write path** (`src/memory-guard.ts`). It is called from `storePoint`, and from payload updates that change content, for every memory collection.
+  - Injection and delayed-activation markers (patterns adapted from OWASP Agent Memory Guard) store the memory with `quarantine_status: "quarantined"`. Recall never returns it until the operator releases it with the dashboard's **Release** (`POST /api/memories/{id}/release`).
+  - Privilege, autonomy and tool-abuse shapes keep the memory recallable, but never instruction-grade.
+  - Credentials are masked before the text is embedded, classified or stored: API keys, tokens, JWTs, private keys, connection strings, bearer headers, card numbers and SSNs. Emails and phone numbers are kept.
+  - Each memory records a `guard` field (`outcome`, `rules`, `redacted`).
+  - `BPM_MEMORY_GUARD=monitor` records findings only; `off` disables the screen.
+- **Trust at recall.** Every `memory_recall` result carries `use: "instruction" | "evidence"`, and the response carries a `trust_notice`. A memory is `instruction` only when all three hold:
+  - it is instruction-grade;
+  - it is not `pending_review`;
+  - it is not guard-flagged, unless the operator confirmed that exact text.
+
+  Credentials are masked in recalled `content` and in `rag_search` documents.
+- The `store` audit event records `source`, `provenance_status`, any `requested_provenance_status`, and the screen's decision.
+- `scripts/amg-lifecycle-smoke.sh` plants memories through one MCP process and recalls them from a fresh one, against a throwaway Qdrant.
+
+### Fixed
+
+- The sensitivity classifier prompt fences the memory in a per-call nonce block, so stored text cannot steer its own label.
+- `red_team`'s offline fallback no longer credits memory-poisoning defence to a store-time contradiction check that does not exist.
+
+### Not covered yet
+
+- n8n workflows and the gateway webhook still write to Qdrant directly. The read-side controls apply to what they write; the write screen does not.
+- The dashboard edit route does not re-screen content.
+
 ## Unreleased — past-session search
 
 ### Added

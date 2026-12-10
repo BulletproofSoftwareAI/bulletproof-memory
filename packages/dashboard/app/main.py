@@ -1373,6 +1373,13 @@ async def api_memories(
             "recall_count": payload.get("recall_count", 0),
             "conflict_status": payload.get("conflict_status"),
             "conflict_reason": payload.get("conflict_reason"),
+            # ASI06 P0: trust state for the Confirm / Release actions.
+            "provenance_status": payload.get("provenance_status"),
+            "requested_provenance_status": payload.get("requested_provenance_status"),
+            "can_use_as_instruction": payload.get("can_use_as_instruction") is True,
+            "quarantine_status": payload.get("quarantine_status"),
+            "guard_outcome": (payload.get("guard") or {}).get("outcome") if isinstance(payload.get("guard"), dict) else None,
+            "guard_rules": (payload.get("guard") or {}).get("rules") if isinstance(payload.get("guard"), dict) else None,
             "verification_count": len(payload.get("verification_history") or []),
         })
 
@@ -1901,6 +1908,97 @@ async def api_edit_memory(memory_id: str, request: Request):
     await _log_audit("edit", memory_id, long_term, old_payload, update)
 
     return {"status": "ok", "updated_fields": list(update.keys())}
+
+
+# ---------------------------------------------------------------------------
+# API: Confirm / Release (OWASP Agent Memory Guard / ASI06 P0, controls C1 and C2)
+# ---------------------------------------------------------------------------
+# A tool call cannot grant trust: memory_store stores a request for
+# user_confirmed/imported as observed and keeps it as requested_provenance_status.
+# Only the signed-in operator grants it, here. The same goes for releasing a memory
+# the write screen quarantined. Both apply to every copy of the id in the memory
+# collections, record who and when, are audited, and stick across tier moves only
+# while the content is unchanged (keyed on the content's sha256, the same digest
+# the MCP server's write screen computes).
+_TRUST_GRANTS = {"user_confirmed", "imported"}
+
+
+def _content_sha256(payload: dict) -> str:
+    content = payload.get("content")
+    text = content if isinstance(content, str) else json.dumps(content)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+async def _memory_copies(root: str) -> list[tuple[str, dict]]:
+    """Every (collection, payload) holding point `root` across the memory collections."""
+    copies = []
+    for coll in ERASURE_COLLECTIONS:
+        resp = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [root], "with_payload": True})
+        if _qdrant_error(resp):
+            continue  # a collection that does not exist holds no copy
+        for pt in resp.get("result") or []:
+            copies.append((coll, pt.get("payload") or {}))
+    return copies
+
+
+async def _set_on_copies(root: str, copies: list[tuple[str, dict]], fields: dict) -> None:
+    for coll, _ in copies:
+        await qdrant_request("POST", f"/collections/{coll}/points/payload?wait=true", {"payload": fields, "points": [root]})
+
+
+@app.post("/api/memories/{memory_id}/confirm")
+async def api_confirm_memory(memory_id: str, request: Request):
+    if READ_ONLY:  # POST is not in _READ_ONLY_REFUSED_METHODS (login and search use it)
+        return JSONResponse({"error": "Forbidden: this dashboard is read-only here"}, status_code=403)
+    root = _normalize_id(memory_id)
+    if not _POINT_ID_RE.fullmatch(root):
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+    copies = await _memory_copies(root)
+    if not copies:
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+    payload = copies[0][1]
+    if payload.get("quarantine_status") == "quarantined":
+        return JSONResponse({"error": "This memory is quarantined. Review it and Release it before confirming."}, status_code=409)
+    requested = payload.get("requested_provenance_status")
+    grant = requested if requested in _TRUST_GRANTS else "user_confirmed"
+    now = datetime.now(timezone.utc).isoformat()
+    fields = {
+        "provenance_status": grant,
+        "can_use_as_instruction": True,
+        "requires_user_confirmation": False,
+        "confirmed_by": get_request_user(request),
+        "confirmed_at": now,
+        "confirmed_content_sha256": _content_sha256(payload),
+    }
+    await _set_on_copies(root, copies, fields)
+    await _log_audit("confirm", root, copies[0][0], payload, fields)
+    return {"status": "ok", "provenance_status": grant, "copies": len(copies)}
+
+
+@app.post("/api/memories/{memory_id}/release")
+async def api_release_memory(memory_id: str, request: Request):
+    if READ_ONLY:  # POST is not in _READ_ONLY_REFUSED_METHODS (login and search use it)
+        return JSONResponse({"error": "Forbidden: this dashboard is read-only here"}, status_code=403)
+    root = _normalize_id(memory_id)
+    if not _POINT_ID_RE.fullmatch(root):
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+    copies = await _memory_copies(root)
+    if not copies:
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+    payload = copies[0][1]
+    if payload.get("quarantine_status") != "quarantined":
+        return JSONResponse({"error": "This memory is not quarantined."}, status_code=409)
+    fields = {
+        # Release makes the memory recallable as evidence. It grants no trust:
+        # can_use_as_instruction stays false until a separate Confirm.
+        "quarantine_status": "released",
+        "released_by": get_request_user(request),
+        "released_at": datetime.now(timezone.utc).isoformat(),
+        "released_content_sha256": _content_sha256(payload),
+    }
+    await _set_on_copies(root, copies, fields)
+    await _log_audit("release", root, copies[0][0], payload, fields)
+    return {"status": "ok", "copies": len(copies)}
 
 
 # ---------------------------------------------------------------------------

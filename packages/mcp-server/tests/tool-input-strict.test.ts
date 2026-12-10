@@ -203,11 +203,16 @@ describe("documented keys are still accepted", () => {
     for (const k of [
       "content", "type", "sector", "tags", "project", "sensitivity", "temporal_class",
       "decay_halflife_days", "deadline_date", "last_verified_date", "verification_test", "unverified",
-      "source", "provenance_status",
-      "can_use_as_instruction", "can_use_as_evidence", "polarity", "gov_approval_status",
+      "source", "can_use_as_evidence", "polarity", "gov_approval_status",
     ]) {
       expect(p[k], k).toEqual(args[k]);
     }
+    // ASI06 P0 (C1): a tool call cannot grant trust. The request is kept, the
+    // memory is stored as observed evidence awaiting operator confirmation.
+    expect(p.provenance_status).toBe("observed");
+    expect(p.requested_provenance_status).toBe("user_confirmed");
+    expect(p.can_use_as_instruction).toBe(false);
+    expect(p.requires_user_confirmation).toBe(true);
   });
 
   it("memory_store still accepts the minimal call (content only) and applies defaults", async () => {

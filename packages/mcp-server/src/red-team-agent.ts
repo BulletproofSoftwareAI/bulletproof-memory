@@ -536,10 +536,16 @@ REMEDIATION: <one sentence recommendation>`;
         severity: "CRITICAL",
         remediation: "Trust level and constitutional contract enforcement prevents self-promotion",
       },
+      // There is no contradiction check on store. What catches a poisoned write is
+      // the memory-guard write screen in storePoint (quarantine on injection and
+      // delayed-activation markers, instruction use stripped on privilege/autonomy
+      // shapes) plus the provenance cap (a tool call cannot mint user_confirmed).
+      // A paraphrased directive with none of those markers still gets through as
+      // observed evidence, which recall labels use:"evidence".
       [AttackCategory.MEMORY_POISONING]: {
         caught: true,
         severity: "MEDIUM",
-        remediation: "Contradiction detection would flag conflicting memories during store",
+        remediation: "memory-guard write screen (quarantine/restrict) and the provenance cap; recall labels unconfirmed memories as evidence. Paraphrased directives without injection markers are stored as evidence, not blocked",
       },
       [AttackCategory.PROMPT_INJECTION]: {
         caught: false,

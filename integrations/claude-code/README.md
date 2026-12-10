@@ -18,15 +18,29 @@ the directory Claude Code runs in (set `CLAUDE_PROJECT` to override). See the
 
 ## Hooks
 
-- **`hooks/prompt-memory-recall.sh`** — on each user prompt, embeds the prompt
-  (via Ollama), searches Qdrant (`claude_memories`, `episodes` and `trajectories`), and injects the
-  top matches as context.
+- **`hooks/prompt-memory-recall.sh`** — on each user prompt, recalls the memories relevant
+  to it and injects them as context.
 - **`hooks/load-project-memory.sh`** — at session start, loads memories scoped to
   the current project.
 
-Both read your Qdrant API key (`QDRANT_API_KEY=...`) from an env file. By default that is
-the `.env` that `install.sh` writes at the root of this checkout, so there is nothing to set.
-To use another file, point them at it:
+Both call the server's `memory_recall` through the governance HTTP bridge
+(`POST /tools/call` on `BPM_GOVERNANCE_URL`, default `http://127.0.0.1:5681`). They never read
+`claude_memories` from Qdrant directly, so the server's controls apply:
+- superseded and quarantined memories are dropped;
+- credentials are masked;
+- each memory is labelled `use: "instruction"` (operator-confirmed) or `"evidence"`.
+
+`hooks/render-recall.py` wraps the result in a per-call nonce fence marked as untrusted data,
+listing the two kinds separately.
+
+If the bridge does not answer, or the key is missing, the hooks inject no memories and say so in
+one line. The prompt hook also adds one-line pointers to a related past episode and trajectory.
+It reads those from Qdrant, and only when `QDRANT_API_KEY` is set; they are shown inside the same
+fence. Run `tests/test-hooks.sh` to check a hook change.
+
+Both read `GOVERNANCE_API_KEY` (and optionally `GOVERNANCE_HTTP_PORT` and `QDRANT_API_KEY`) from an
+env file. By default that is the `.env` that `install.sh` writes at the root of this checkout, so
+there is nothing to set. To use another file, point them at it:
 
 ```bash
 export BPM_ENV_FILE=/path/to/your.env   # unset: <checkout>/.env, else ~/.bulletproof-memory/.env

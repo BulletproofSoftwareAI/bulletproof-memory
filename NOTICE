@@ -4,3 +4,10 @@ Copyright 2026 bulletproofsoftware-ai
 This product includes software developed by bulletproofsoftware-ai.
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file for the full text.
+
+This product includes detection patterns and benchmark test strings adapted from
+OWASP Agent Memory Guard (https://github.com/OWASP/www-project-agent-memory-guard),
+licensed under the Apache License, Version 2.0: the injection, memory-persistence,
+privilege-escalation, excessive-autonomy and tool-abuse detectors
+(packages/mcp-server/src/memory-guard.ts) and the attack and benign corpus in
+packages/mcp-server/tests/memory-guard.test.ts.
