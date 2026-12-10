@@ -17,8 +17,8 @@ function columns(text: string): string[] {
 }
 
 describe(`db/init/${FILE}`, () => {
-  it("creates memory.beliefs with exactly the five columns existing belief writers use", () => {
-    // Order and types matter: a row-for-row copy from an existing install relies on them.
+  it("creates memory.beliefs with exactly the five documented columns", () => {
+    // Order and types matter: a row-for-row copy between installs relies on them.
     expect(columns(sql)).toEqual([
       "id text PRIMARY KEY",
       "content text",
@@ -36,6 +36,8 @@ describe(`db/init/${FILE}`, () => {
   it("is picked up by the initialiser after the journal file", () => {
     const names = readSchemaFiles().map((f) => f.name);
     expect(names).toContain(FILE);
-    expect(names.indexOf(FILE)).toBeGreaterThan(names.indexOf("006_memory_journal.sql"));
+    const journal = names.indexOf("006_memory_journal.sql");
+    expect(journal).toBeGreaterThan(-1);
+    expect(names.indexOf(FILE)).toBeGreaterThan(journal);
   });
 });

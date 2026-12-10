@@ -120,7 +120,7 @@ jobs:
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync("store-init.json", "utf8"));
             console.log("store-init tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
-            if (r.numFailedTests !== 0 || r.numPassedTests < 5) process.exit(1);
+            if (r.numFailedTests !== 0 || r.numPassedTests < 7) process.exit(1);
           '
 
   graph-integration:

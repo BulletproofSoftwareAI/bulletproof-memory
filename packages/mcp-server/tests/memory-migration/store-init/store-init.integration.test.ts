@@ -121,8 +121,9 @@ describe.skipIf(!enabled)("bulletproof-memory-init, live Postgres", () => {
       await c.connect();
       return c;
     };
+    // row(...)::text keeps every field's position (NULL included) and full precision.
     const ROW_HASH = `SELECT count(*)::int AS n, md5(coalesce(string_agg(
-        concat_ws('|', id, content, confidence::text, provenance::text, freshness_ts::text), E'\\n' ORDER BY id), '')) AS h
+        row(id, content, confidence, provenance, freshness_ts)::text, E'\\n' ORDER BY id), '')) AS h
       FROM memory.beliefs`;
     const src = await as(DB);
     const dst = await as(DB2);
@@ -138,14 +139,18 @@ describe.skipIf(!enabled)("bulletproof-memory-init, live Postgres", () => {
         ('b1', 'the build cache is warm', 0.9, '{"derived_from": ["m1", "m2"]}', '2026-06-21T17:00:00Z'),
         ('b2', NULL, 0, '{}', '2026-06-21T17:00:01Z'),
         ('b3', 'axiom', 1, '{"derived_from": []}', '2026-06-21T17:00:02Z')`);
-      const rows = await src.query("SELECT id, content, confidence::text AS confidence, provenance, freshness_ts FROM memory.beliefs ORDER BY id");
+      // A now()-stamped row carries microseconds, and a top-level jsonb array: the copy must keep both.
+      await src.query(`INSERT INTO memory.beliefs (id, content, confidence, provenance) VALUES ('b4', 'fresh', 0.123456789, '["m3"]')`);
+      // Copy as text, so no value passes through a lossy client type (Date keeps only milliseconds).
+      const rows = await src.query(`SELECT id, content, confidence::text AS confidence, provenance::text AS provenance,
+        freshness_ts::text AS freshness_ts FROM memory.beliefs ORDER BY id`);
       for (const r of rows.rows) {
-        await dst.query("INSERT INTO memory.beliefs (id, content, confidence, provenance, freshness_ts) VALUES ($1, $2, $3::numeric, $4, $5)",
-          [r.id, r.content, r.confidence, r.provenance, r.freshness_ts]);
+        await dst.query(`INSERT INTO memory.beliefs (id, content, confidence, provenance, freshness_ts)
+          VALUES ($1, $2, $3::numeric, $4::jsonb, $5::timestamptz)`, [r.id, r.content, r.confidence, r.provenance, r.freshness_ts]);
       }
       const a = (await src.query(ROW_HASH)).rows[0];
       const b = (await dst.query(ROW_HASH)).rows[0];
-      expect(a.n).toBe(3);
+      expect(a.n).toBe(4);
       expect(b).toEqual(a);
 
       // Negative control: one row lost in the copy, and the hash no longer matches.
