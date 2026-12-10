@@ -75,6 +75,7 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
 - **Supersession.** `memory_store` takes `supersedes` (up to 10 ids). The old memories are retired, not deleted: `status: "superseded"`, `superseded_by` and `superseded_at` are set on every copy, and the new memory carries `supersedes` and a `previously` preview. An unknown id rejects the store. Trust rule: only a `user_confirmed` or `imported` memory can retire an instruction-grade one; from any other memory the link is kept as `supersession_pending`.
 - **Recall.** `memory_recall` no longer returns superseded memories unless `include_superseded: true`.
 - **New tool `memory_supersede`** (`link`, `undo`, `history`, `candidates`). `candidates` lists the keyword-guessed `supersedes` edges whose target is still active, for review.
+- **Beliefs table.** `db/init/007_memory_beliefs.sql` creates `memory.beliefs` (`id` text primary key, `content`, `confidence` numeric bounded 0 to 1, `provenance` jsonb, `freshness_ts`), the table external belief writers use, so an existing install's rows copy across unchanged. The server does not read or write it. On an existing volume, `bulletproof-memory-init postgres` or `db/apply-schema.sh` adds it (idempotent).
 
 ### Changed
 
