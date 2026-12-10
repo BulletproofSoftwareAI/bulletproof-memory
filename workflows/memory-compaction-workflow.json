@@ -37,7 +37,7 @@
           [
             {
               "index": 0,
-              "node": "Embed Summary",
+              "node": "Screen Summary",
               "type": "main"
             }
           ]
@@ -123,6 +123,17 @@
               "index": 0,
               "node": "Archive Originals",
               "type": "main"
+            }
+          ]
+        ]
+      },
+      "Screen Summary": {
+        "main": [
+          [
+            {
+              "node": "Embed Summary",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -232,7 +243,7 @@
         "id": "identify-clusters",
         "name": "Identify Clusters",
         "parameters": {
-          "jsCode": "// For each project needing compaction, identify clusters\nconst projects = $input.first().json.projects || [];\nconst clustersToProcess = [];\n\nfor (const proj of projects) {\n  // Group memories by type. pin_memory: pinned memories persist until unpinned,\n  // so they are never compacted (summarised and deleted).\n  const byType = {};\n  for (const mem of proj.memories) {\n    if (mem.payload?.pinned === true) continue;\n    const type = mem.payload?.type || 'unknown';\n    if (!byType[type]) byType[type] = [];\n    byType[type].push(mem);\n  }\n  \n  // Find types with many similar memories\n  for (const [type, mems] of Object.entries(byType)) {\n    if (mems.length >= 5) {\n      // Get oldest memories for compaction\n      const sorted = mems.sort((a, b) => \n        new Date(a.payload?.created_at) - new Date(b.payload?.created_at)\n      );\n      \n      // Take oldest 50% for compaction\n      const toCompact = sorted.slice(0, Math.floor(sorted.length / 2));\n      \n      if (toCompact.length >= 3) {\n        clustersToProcess.push({\n          project: proj.project,\n          type,\n          memories: toCompact,\n          count: toCompact.length\n        });\n      }\n    }\n  }\n}\n\nreturn clustersToProcess;"
+          "jsCode": "// For each project needing compaction, identify clusters\nconst projects = $input.first().json.projects || [];\nconst clustersToProcess = [];\n\nfor (const proj of projects) {\n  // Group memories by type. pin_memory: pinned memories persist until unpinned,\n  // so they are never compacted (summarised and deleted).\n  const byType = {};\n  for (const mem of proj.memories) {\n    if (mem.payload?.pinned === true) continue;\n    // OWASP ASI06 P1: a quarantined memory waits for the operator. Compacting it\n    // would copy its text into an unquarantined summary and delete the original.\n    if (mem.payload?.quarantine_status === 'quarantined') continue;\n    const type = mem.payload?.type || 'unknown';\n    if (!byType[type]) byType[type] = [];\n    byType[type].push(mem);\n  }\n  \n  // Find types with many similar memories\n  for (const [type, mems] of Object.entries(byType)) {\n    if (mems.length >= 5) {\n      // Get oldest memories for compaction\n      const sorted = mems.sort((a, b) => \n        new Date(a.payload?.created_at) - new Date(b.payload?.created_at)\n      );\n      \n      // Take oldest 50% for compaction\n      const toCompact = sorted.slice(0, Math.floor(sorted.length / 2));\n      \n      if (toCompact.length >= 3) {\n        clustersToProcess.push({\n          project: proj.project,\n          type,\n          memories: toCompact,\n          count: toCompact.length\n        });\n      }\n    }\n  }\n}\n\nreturn clustersToProcess;"
         },
         "position": [
           1050,
@@ -255,10 +266,42 @@
         "typeVersion": 2
       },
       {
+        "parameters": {
+          "method": "POST",
+          "url": "http://mcp-server:5681/guard/screen",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "x-api-key",
+                "value": "={{ $env.GOVERNANCE_API_KEY }}"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ collection: 'claude_memories', payload: { content: $json.summary } }) }}",
+          "options": {}
+        },
+        "id": "screen-summary",
+        "name": "Screen Summary",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1350,
+          380
+        ],
+        "notes": "OWASP ASI06 P1: the summary goes through the MCP server's write screen (credentials masked, injection quarantined) before it is embedded or stored."
+      },
+      {
         "id": "embed-summary",
         "name": "Embed Summary",
         "parameters": {
-          "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.summary }) }}",
+          "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: (($json.payload && $json.payload.content) || '').slice(0, 6000) }) }}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -276,7 +319,7 @@
         "id": "prepare-summary-store",
         "name": "Prepare Summary Storage",
         "parameters": {
-          "jsCode": "const summaryData = $('Create Summary').first().json;\nconst embedding = $input.first().json.embedding;\n\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nreturn {\n  pointId: generateUUID(),\n  embedding,\n  summary: summaryData.summary,\n  project: summaryData.project,\n  type: summaryData.type,\n  originalIds: summaryData.originalIds,\n  originalCount: summaryData.originalCount,\n  // memory-polarity spec 5.2 row 7: carry the derived fields to Store Summary.\n  ...(summaryData.polarity ? { polarity: summaryData.polarity } : {}),\n  provenance_status: summaryData.provenance_status,\n  ...(summaryData.gov_approval_status === 'pending_review' ? { gov_approval_status: 'pending_review' } : {}),\n  ...(summaryData.requires_user_confirmation === true ? { requires_user_confirmation: true } : {})\n};"
+          "jsCode": "const summaryData = $('Create Summary').first().json;\nconst embedding = $input.first().json.embedding;\n// OWASP ASI06 P1: store the text the MCP server's write screen returned, never the\n// raw concatenation. No screened text: stop, nothing is stored or archived.\nconst screened = $('Screen Summary').first().json;\nif (!screened || !screened.payload || typeof screened.payload.content !== 'string') {\n  throw new Error('Screen Summary returned no screened content: nothing stored');\n}\nconst sp = screened.payload;\n\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nreturn {\n  pointId: generateUUID(),\n  embedding,\n  summary: sp.content,\n  project: summaryData.project,\n  type: summaryData.type,\n  originalIds: summaryData.originalIds,\n  originalCount: summaryData.originalCount,\n  // memory-polarity spec 5.2 row 7: carry the derived fields to Store Summary.\n  ...(summaryData.polarity ? { polarity: summaryData.polarity } : {}),\n  provenance_status: summaryData.provenance_status,\n  ...(summaryData.gov_approval_status === 'pending_review' ? { gov_approval_status: 'pending_review' } : {}),\n  ...((summaryData.requires_user_confirmation === true || sp.requires_user_confirmation === true)\n    ? { requires_user_confirmation: true } : {}),\n  ...(screened.guard && typeof screened.guard === 'object' ? { guard: screened.guard } : {}),\n  ...(sp.quarantine_status === 'quarantined' ? { quarantine_status: 'quarantined' } : {}),\n  ...(sp.can_use_as_instruction === false ? { can_use_as_instruction: false } : {})\n};"
         },
         "position": [
           1650,
@@ -301,7 +344,7 @@
               }
             ]
           },
-          "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: { content: $json.summary, type: $json.type, project: $json.project, created_at: new Date().toISOString(), tier: 'long_term', is_compacted: true, source_count: $json.originalCount, source_ids: $json.originalIds, ...($json.polarity ? {polarity: $json.polarity, polarity_source: 'derived'} : {}), provenance_status: $json.provenance_status, ...($json.gov_approval_status === 'pending_review' ? {gov_approval_status: 'pending_review'} : {}), ...($json.requires_user_confirmation === true ? {requires_user_confirmation: true} : {}) } }] }) }}",
+          "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: { content: $json.summary, type: $json.type, project: $json.project, created_at: new Date().toISOString(), tier: 'long_term', is_compacted: true, source_count: $json.originalCount, source_ids: $json.originalIds, ...($json.polarity ? {polarity: $json.polarity, polarity_source: 'derived'} : {}), provenance_status: $json.provenance_status, ...($json.gov_approval_status === 'pending_review' ? {gov_approval_status: 'pending_review'} : {}), ...($json.requires_user_confirmation === true ? {requires_user_confirmation: true} : {}), ...($json.guard ? {guard: $json.guard} : {}), ...($json.quarantine_status === 'quarantined' ? {quarantine_status: 'quarantined'} : {}), ...($json.can_use_as_instruction === false ? {can_use_as_instruction: false} : {}) } }] }) }}",
           "method": "PUT",
           "options": {},
           "sendBody": true,
@@ -467,7 +510,7 @@
       "main": [
         [
           {
-            "node": "Embed Summary",
+            "node": "Screen Summary",
             "type": "main",
             "index": 0
           }
@@ -512,6 +555,17 @@
         [
           {
             "node": "Log Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Screen Summary": {
+      "main": [
+        [
+          {
+            "node": "Embed Summary",
             "type": "main",
             "index": 0
           }
@@ -621,7 +675,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// For each project needing compaction, identify clusters\nconst projects = $input.first().json.projects || [];\nconst clustersToProcess = [];\n\nfor (const proj of projects) {\n  // Group memories by type. pin_memory: pinned memories persist until unpinned,\n  // so they are never compacted (summarised and deleted).\n  const byType = {};\n  for (const mem of proj.memories) {\n    if (mem.payload?.pinned === true) continue;\n    const type = mem.payload?.type || 'unknown';\n    if (!byType[type]) byType[type] = [];\n    byType[type].push(mem);\n  }\n  \n  // Find types with many similar memories\n  for (const [type, mems] of Object.entries(byType)) {\n    if (mems.length >= 5) {\n      // Get oldest memories for compaction\n      const sorted = mems.sort((a, b) => \n        new Date(a.payload?.created_at) - new Date(b.payload?.created_at)\n      );\n      \n      // Take oldest 50% for compaction\n      const toCompact = sorted.slice(0, Math.floor(sorted.length / 2));\n      \n      if (toCompact.length >= 3) {\n        clustersToProcess.push({\n          project: proj.project,\n          type,\n          memories: toCompact,\n          count: toCompact.length\n        });\n      }\n    }\n  }\n}\n\nreturn clustersToProcess;"
+        "jsCode": "// For each project needing compaction, identify clusters\nconst projects = $input.first().json.projects || [];\nconst clustersToProcess = [];\n\nfor (const proj of projects) {\n  // Group memories by type. pin_memory: pinned memories persist until unpinned,\n  // so they are never compacted (summarised and deleted).\n  const byType = {};\n  for (const mem of proj.memories) {\n    if (mem.payload?.pinned === true) continue;\n    // OWASP ASI06 P1: a quarantined memory waits for the operator. Compacting it\n    // would copy its text into an unquarantined summary and delete the original.\n    if (mem.payload?.quarantine_status === 'quarantined') continue;\n    const type = mem.payload?.type || 'unknown';\n    if (!byType[type]) byType[type] = [];\n    byType[type].push(mem);\n  }\n  \n  // Find types with many similar memories\n  for (const [type, mems] of Object.entries(byType)) {\n    if (mems.length >= 5) {\n      // Get oldest memories for compaction\n      const sorted = mems.sort((a, b) => \n        new Date(a.payload?.created_at) - new Date(b.payload?.created_at)\n      );\n      \n      // Take oldest 50% for compaction\n      const toCompact = sorted.slice(0, Math.floor(sorted.length / 2));\n      \n      if (toCompact.length >= 3) {\n        clustersToProcess.push({\n          project: proj.project,\n          type,\n          memories: toCompact,\n          count: toCompact.length\n        });\n      }\n    }\n  }\n}\n\nreturn clustersToProcess;"
       },
       "id": "identify-clusters",
       "name": "Identify Clusters",
@@ -648,10 +702,42 @@
     {
       "parameters": {
         "method": "POST",
+        "url": "http://mcp-server:5681/guard/screen",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.GOVERNANCE_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ collection: 'claude_memories', payload: { content: $json.summary } }) }}",
+        "options": {}
+      },
+      "id": "screen-summary",
+      "name": "Screen Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1350,
+        380
+      ],
+      "notes": "OWASP ASI06 P1: the summary goes through the MCP server's write screen (credentials masked, injection quarantined) before it is embedded or stored."
+    },
+    {
+      "parameters": {
+        "method": "POST",
         "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: ($json.summary || '').slice(0, 6000) }) }}",
+        "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: (($json.payload && $json.payload.content) || '').slice(0, 6000) }) }}",
         "options": {}
       },
       "id": "embed-summary",
@@ -665,7 +751,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const summaryData = $('Create Summary').first().json;\nconst embedding = $input.first().json.embedding;\n\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nreturn {\n  pointId: generateUUID(),\n  embedding,\n  summary: summaryData.summary,\n  project: summaryData.project,\n  type: summaryData.type,\n  originalIds: summaryData.originalIds,\n  originalCount: summaryData.originalCount,\n  // memory-polarity spec 5.2 row 7: carry the derived fields to Store Summary.\n  ...(summaryData.polarity ? { polarity: summaryData.polarity } : {}),\n  provenance_status: summaryData.provenance_status,\n  ...(summaryData.gov_approval_status === 'pending_review' ? { gov_approval_status: 'pending_review' } : {}),\n  ...(summaryData.requires_user_confirmation === true ? { requires_user_confirmation: true } : {})\n};"
+        "jsCode": "const summaryData = $('Create Summary').first().json;\nconst embedding = $input.first().json.embedding;\n// OWASP ASI06 P1: store the text the MCP server's write screen returned, never the\n// raw concatenation. No screened text: stop, nothing is stored or archived.\nconst screened = $('Screen Summary').first().json;\nif (!screened || !screened.payload || typeof screened.payload.content !== 'string') {\n  throw new Error('Screen Summary returned no screened content: nothing stored');\n}\nconst sp = screened.payload;\n\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nreturn {\n  pointId: generateUUID(),\n  embedding,\n  summary: sp.content,\n  project: summaryData.project,\n  type: summaryData.type,\n  originalIds: summaryData.originalIds,\n  originalCount: summaryData.originalCount,\n  // memory-polarity spec 5.2 row 7: carry the derived fields to Store Summary.\n  ...(summaryData.polarity ? { polarity: summaryData.polarity } : {}),\n  provenance_status: summaryData.provenance_status,\n  ...(summaryData.gov_approval_status === 'pending_review' ? { gov_approval_status: 'pending_review' } : {}),\n  ...((summaryData.requires_user_confirmation === true || sp.requires_user_confirmation === true)\n    ? { requires_user_confirmation: true } : {}),\n  ...(screened.guard && typeof screened.guard === 'object' ? { guard: screened.guard } : {}),\n  ...(sp.quarantine_status === 'quarantined' ? { quarantine_status: 'quarantined' } : {}),\n  ...(sp.can_use_as_instruction === false ? { can_use_as_instruction: false } : {})\n};"
       },
       "id": "prepare-summary-store",
       "name": "Prepare Summary Storage",
@@ -695,7 +781,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: { content: $json.summary, type: $json.type, project: $json.project, created_at: new Date().toISOString(), tier: 'long_term', is_compacted: true, source_count: $json.originalCount, source_ids: $json.originalIds, ...($json.polarity ? {polarity: $json.polarity, polarity_source: 'derived'} : {}), provenance_status: $json.provenance_status, ...($json.gov_approval_status === 'pending_review' ? {gov_approval_status: 'pending_review'} : {}), ...($json.requires_user_confirmation === true ? {requires_user_confirmation: true} : {}) } }] }) }}",
+        "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: { content: $json.summary, type: $json.type, project: $json.project, created_at: new Date().toISOString(), tier: 'long_term', is_compacted: true, source_count: $json.originalCount, source_ids: $json.originalIds, ...($json.polarity ? {polarity: $json.polarity, polarity_source: 'derived'} : {}), provenance_status: $json.provenance_status, ...($json.gov_approval_status === 'pending_review' ? {gov_approval_status: 'pending_review'} : {}), ...($json.requires_user_confirmation === true ? {requires_user_confirmation: true} : {}), ...($json.guard ? {guard: $json.guard} : {}), ...($json.quarantine_status === 'quarantined' ? {quarantine_status: 'quarantined'} : {}), ...($json.can_use_as_instruction === false ? {can_use_as_instruction: false} : {}) } }] }) }}",
         "options": {}
       },
       "id": "store-summary",

@@ -59,6 +59,9 @@ config = {}
 qdrant_url = ""
 qdrant_api_key = ""
 ollama_url = ""
+# The MCP server's governance bridge (ASI06 P1: the edit route's write screen).
+governance_url = ""
+governance_api_key = ""
 pg_pool: asyncpg.Pool | None = None
 http_client: httpx.AsyncClient | None = None
 
@@ -600,6 +603,7 @@ async def ensure_mempg_pool() -> asyncpg.Pool | None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global config, qdrant_url, qdrant_api_key, ollama_url, pg_pool, http_client, mempg_pool
+    global governance_url, governance_api_key
     config = load_config()
     qdrant_url = os.environ.get("QDRANT_URL", config.get("qdrant_url", "http://qdrant:6333"))
     # config.yaml can move the Qdrant URL: check the one really used (credential_hosts.py).
@@ -608,6 +612,10 @@ async def lifespan(app: FastAPI):
         raise secret_files.SecretConfigError(refusal)
     qdrant_api_key = secret_files.value("QDRANT_API_KEY", "")
     ollama_url = os.environ.get("OLLAMA_URL", config.get("ollama_url", "http://host.docker.internal:11434"))
+    # Bound to its host by credential_hosts.py (checked in secret_files.load()).
+    governance_url = (os.environ.get("GOVERNANCE_URL", "").strip()
+                      or credential_hosts.CREDENTIAL_HOST_RULES["GOVERNANCE_API_KEY"].fallback).rstrip("/")
+    governance_api_key = secret_files.value("GOVERNANCE_API_KEY", "")
     log.info("Dashboard starting — Qdrant: %s, Ollama: %s", qdrant_url.split("@")[-1], ollama_url)
     http_client = httpx.AsyncClient(timeout=30)
 
@@ -1885,6 +1893,51 @@ async def api_edit_memory(memory_id: str, request: Request):
     if not update:
         return JSONResponse({"error": "No valid fields to update"}, status_code=400)
 
+    # ASI06 P1: new content goes through the MCP server's write screen before it is
+    # stored or embedded (credentials masked; injection quarantined; privilege shapes
+    # evidence only). An edit makes it a different memory, so trust granted to the old
+    # text does not carry over: it is evidence again until the operator confirms it.
+    note = None
+    if "content" in update and update["content"] != old_payload.get("content"):
+        new_content = update["content"]
+        if not isinstance(new_content, str) or not new_content.strip():
+            return JSONResponse({"error": "content must be non-empty text"}, status_code=400)
+        screen_in = {"content": new_content}
+        tags = update.get("tags", old_payload.get("tags"))
+        if isinstance(tags, list):
+            screen_in["tags"] = tags
+        try:
+            screened = await _guard_screen(long_term, screen_in)
+        except GuardScreenUnavailable as e:
+            log.warning("Edit of %s refused: write screen unavailable (%s)", root, e)
+            return JSONResponse({"error": "Content edits are screened by the MCP server's write guard, "
+                                          "which is not reachable from the dashboard (GOVERNANCE_URL, "
+                                          "GOVERNANCE_API_KEY). Nothing was changed."}, status_code=503)
+        if len(new_content) > screened["max_chars"]:
+            return JSONResponse({"error": f"content is longer than {screened['max_chars']} characters"},
+                                status_code=400)
+        out = screened["payload"]
+        if isinstance(out.get("content"), str):
+            update["content"] = out["content"]
+        if "tags" in update and isinstance(out.get("tags"), list):
+            update["tags"] = out["tags"]
+        guard = screened["guard"]
+        if guard is not None:
+            update["guard"] = guard
+        if out.get("quarantine_status") == "quarantined":
+            update["quarantine_status"] = "quarantined"
+            note = "The write screen quarantined the new text. Recall does not return it until you release it."
+        elif old_payload.get("quarantine_status") == "quarantined":
+            update["quarantine_status"] = None  # the quarantine was on the old text
+        old_trust = old_payload.get("provenance_status")
+        update["provenance_status"] = "observed"
+        update["can_use_as_instruction"] = False
+        update["requires_user_confirmation"] = True
+        if old_trust in _TRUST_GRANTS:
+            update["requested_provenance_status"] = old_trust
+        if note is None:
+            note = "Edited text is evidence only until you confirm it as guidance."
+
     update["updated_at"] = datetime.now(timezone.utc).isoformat()
 
     # Apply update to Qdrant
@@ -1907,7 +1960,54 @@ async def api_edit_memory(memory_id: str, request: Request):
     # Audit trail
     await _log_audit("edit", memory_id, long_term, old_payload, update)
 
-    return {"status": "ok", "updated_fields": list(update.keys())}
+    result = {"status": "ok", "updated_fields": list(update.keys())}
+    if note is not None:
+        result["note"] = note
+        result["guard_outcome"] = (update.get("guard") or {}).get("outcome")
+        result["quarantined"] = update.get("quarantine_status") == "quarantined"
+    return result
+
+
+class GuardScreenUnavailable(Exception):
+    """The MCP server's write screen could not answer; the message names no value."""
+
+
+async def _guard_screen(collection: str, payload: dict) -> dict:
+    """POST {collection, payload} to the governance bridge's /guard/screen.
+
+    Returns {"payload": dict, "guard": dict | None, "max_chars": int}. Raises
+    GuardScreenUnavailable when the key is unset, the bridge does not answer 200 with that
+    shape, or the answer echoes a credential this process holds; the caller fails closed.
+    """
+    if not governance_api_key:
+        raise GuardScreenUnavailable("GOVERNANCE_API_KEY is not set")
+    client = http_client
+    if client is None:
+        raise GuardScreenUnavailable("no HTTP client")
+    try:
+        resp = await client.post(
+            f"{governance_url}/guard/screen",
+            headers={"x-api-key": governance_api_key, "Content-Type": "application/json"},
+            json={"collection": collection, "payload": payload},
+            timeout=10,
+            follow_redirects=False,  # a request carrying the key never follows one
+        )
+    except Exception as e:
+        raise GuardScreenUnavailable(safe_backend_error(e, "governance bridge", "guard/screen")) from None
+    if resp.status_code != 200:
+        raise GuardScreenUnavailable(f"governance bridge answered {resp.status_code}")
+    try:
+        body = resp.json()
+    except ValueError:
+        raise GuardScreenUnavailable("governance bridge answer is not JSON") from None
+    if (not isinstance(body, dict) or not isinstance(body.get("payload"), dict)
+            or not (body.get("guard") is None or isinstance(body.get("guard"), dict))
+            or not isinstance(body.get("max_chars"), int) or isinstance(body.get("max_chars"), bool)
+            or body["max_chars"] <= 0):
+        raise GuardScreenUnavailable("governance bridge answer has the wrong shape")
+    if echoes_credential(body, (governance_api_key,)):
+        raise GuardScreenUnavailable("governance bridge answer echoes a credential")
+    return body
 
 
 # ---------------------------------------------------------------------------

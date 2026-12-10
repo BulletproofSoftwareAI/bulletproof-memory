@@ -42,10 +42,22 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
 - The sensitivity classifier prompt fences the memory in a per-call nonce block, so stored text cannot steer its own label.
 - `red_team`'s offline fallback no longer credits memory-poisoning defence to a store-time contradiction check that does not exist.
 
+### Write paths outside the server (P1; spec `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p1-spec.md`)
+
+- **Governance bridge `POST /guard/screen`** answers the write screen's verdict and masked payload for writers that are not the MCP server, and `memory_store` is callable over the bridge (`/tools/call`).
+- **The gateway webhook stores through `memory_store`** (changed). It no longer writes Qdrant or computes an embedding. A webhook body cannot set provenance, instruction use or sensitivity. A `type` other than the four memory types is stored as `fact`. Writes are `source: "n8n-gateway"`. The response adds `quarantined`, `provenance_status` and `can_use_as_instruction`. Gateway recall never returns a quarantined memory.
+- **The dashboard edit route re-screens new content (changed).**
+  - It sends the new content through the bridge, using `GOVERNANCE_URL` and `GOVERNANCE_API_KEY` (or `GOVERNANCE_API_KEY_FILE`).
+  - It refuses the edit with 503 when the bridge cannot answer, and with 400 above the server's content cap.
+  - It stores the screened text and verdict.
+  - Edited text is evidence until the operator confirms it again; an earlier trust grant is kept as `requested_provenance_status`.
+  - Compose passes both variables to the dashboard.
+- **Compaction no longer launders a quarantined memory** (fixed). It summarised quarantined memories into a summary that was not quarantined, then deleted the originals. Quarantined memories are now skipped, and the summary goes through the write screen (new `Screen Summary` node) before it is embedded or stored.
+- **Hierarchical abstraction** skips quarantined learnings. It screens each principle before storing it, and stores it as `provenance_status: generated` evidence.
+
 ### Not covered yet
 
-- n8n workflows and the gateway webhook still write to Qdrant directly. The read-side controls apply to what they write; the write screen does not.
-- The dashboard edit route does not re-screen content.
+- Memories stored before these controls were never screened. Tier moves copy them as they are; a backfill is planned.
 
 ## Unreleased — past-session search
 

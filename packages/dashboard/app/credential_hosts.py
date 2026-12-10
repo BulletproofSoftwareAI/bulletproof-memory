@@ -37,6 +37,8 @@ CREDENTIAL_HOST_RULES: dict[str, CredentialHostRule] = {
     "QDRANT_API_KEY": CredentialHostRule("QDRANT_URL", "url", LOOPBACK_HOSTS + ("qdrant",), "http://qdrant:6333"),
     "MEMPG_PASSWORD": CredentialHostRule("MEMPG_HOST", "host", LOOPBACK_HOSTS + ("postgres",), "postgres"),
     "DECISIONS_PG_PASSWORD": CredentialHostRule("DECISIONS_PG_HOST", "host", LOOPBACK_HOSTS + ("postgres",), "localhost"),
+    # The MCP server's governance bridge: the memory edit route re-screens content through it.
+    "GOVERNANCE_API_KEY": CredentialHostRule("GOVERNANCE_URL", "url", LOOPBACK_HOSTS + ("mcp-server",), "http://mcp-server:5681"),
 }
 
 

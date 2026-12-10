@@ -30,7 +30,7 @@ KEY = secrets.token_hex(16)
 
 
 def test_the_dashboard_table_is_the_fixture_table():
-    assert sorted(credential_hosts.CREDENTIAL_HOST_RULES) == ["DECISIONS_PG_PASSWORD", "MEMPG_PASSWORD", "QDRANT_API_KEY"]
+    assert sorted(credential_hosts.CREDENTIAL_HOST_RULES) == ["DECISIONS_PG_PASSWORD", "GOVERNANCE_API_KEY", "MEMPG_PASSWORD", "QDRANT_API_KEY"]
     for name, rule in credential_hosts.CREDENTIAL_HOST_RULES.items():
         f = _RULES[name]
         assert (rule.destination, rule.kind, list(rule.defaults)) == (f["destination"], f["kind"], f["defaults"]), name

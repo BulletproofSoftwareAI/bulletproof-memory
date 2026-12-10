@@ -228,6 +228,7 @@ before any `*_FILE` is read:
 | `A2A_GATEWAY_API_KEY` | `A2A_GATEWAY_URL` (`http://127.0.0.1:8100`) | from the file: `localhost`, `127.0.0.1`, `::1` (the stack runs no gateway service) |
 | `CLAUDE_MEMORY_PG_PASSWORD` | `CLAUDE_MEMORY_PG_HOST` (`127.0.0.1`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
 | `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD` (dashboard) | `MEMPG_HOST` (`postgres`), `DECISIONS_PG_HOST` (`localhost`) | from the file: `localhost`, `127.0.0.1`, `::1`, `postgres` |
+| `GOVERNANCE_API_KEY` (dashboard; the server receives it) | `GOVERNANCE_URL` (`http://mcp-server:5681`): the memory edit route's write screen | from the file: `localhost`, `127.0.0.1`, `::1`, `mcp-server` |
 
 | Credential from | `<NAME>_ALLOWED_HOSTS` | Sent to |
 |-----------------|------------------------|---------|

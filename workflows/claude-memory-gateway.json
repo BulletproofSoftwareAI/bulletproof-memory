@@ -32,17 +32,6 @@
           ]
         ]
       },
-      "Generate Store Embedding": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Prepare Store Request",
-              "type": "main"
-            }
-          ]
-        ]
-      },
       "Memory Webhook": {
         "main": [
           [
@@ -58,9 +47,9 @@
         "main": [
           [
             {
-              "index": 0,
-              "node": "Store in Qdrant",
-              "type": "main"
+              "node": "Store via MCP Server",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -69,9 +58,9 @@
         "main": [
           [
             {
-              "index": 0,
-              "node": "Generate Store Embedding",
-              "type": "main"
+              "node": "Prepare Store Request",
+              "type": "main",
+              "index": 0
             }
           ],
           [
@@ -112,17 +101,6 @@
           ]
         ]
       },
-      "Store in Qdrant": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Store Success Response",
-              "type": "main"
-            }
-          ]
-        ]
-      },
       "Validate API Key": {
         "main": [
           [
@@ -137,6 +115,28 @@
               "index": 0,
               "node": "Unauthorized Response",
               "type": "main"
+            }
+          ]
+        ]
+      },
+      "Store via MCP Server": {
+        "main": [
+          [
+            {
+              "node": "Read Store Result",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Read Store Result": {
+        "main": [
+          [
+            {
+              "node": "Store Success Response",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -314,24 +314,6 @@
         "typeVersion": 3
       },
       {
-        "id": "store-embedding",
-        "name": "Generate Store Embedding",
-        "parameters": {
-          "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.body.content }) }}",
-          "method": "POST",
-          "options": {},
-          "sendBody": true,
-          "specifyBody": "json",
-          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
-        },
-        "position": [
-          900,
-          150
-        ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
-      },
-      {
         "id": "recall-embedding",
         "name": "Generate Recall Embedding",
         "parameters": {
@@ -371,24 +353,27 @@
         "id": "prepare-store",
         "name": "Prepare Store Request",
         "parameters": {
-          "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// The gateway only creates memories. \"Store in Qdrant\" replaces the whole\n// payload of the id it is given, so a caller-supplied id would let any key\n// holder overwrite an existing memory. Refuse it: the run stops here and\n// nothing is written. Change an existing memory through the MCP server.\nif (webhookData.body.id !== undefined && webhookData.body.id !== null) {\n  throw new Error('store does not accept an id: the gateway only creates new memories');\n}\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nconst pointId = generateUUID();\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString()\n};"
+          "jsCode": "// The gateway stores through the MCP server's memory_store (governance bridge,\n// mcp-server:5681/tools/call), so a webhook write gets the same write screen,\n// provenance cap, content cap and rate limit as any other client (OWASP ASI06 P1).\n// It no longer writes Qdrant itself.\nconst webhookData = $('Memory Webhook').first().json;\nconst body = webhookData.body || {};\n\n// The gateway only creates memories: a caller-supplied id would let any key holder\n// overwrite an existing memory. Refuse it: the run stops here and nothing is\n// written. Change an existing memory through the MCP server.\nif (body.id !== undefined && body.id !== null) {\n  throw new Error('store does not accept an id: the gateway only creates new memories');\n}\nif (typeof body.content !== 'string' || body.content.trim() === '') {\n  throw new Error('store needs content: a non-empty string');\n}\n\nconst TYPES = ['preference', 'fact', 'context', 'decision'];\nconst args = {\n  content: body.content,\n  // memory_store's four types; anything else (the gateway's old default \"memory\")\n  // is stored as the server default, fact.\n  ...(TYPES.includes(body.type) ? { type: body.type } : {}),\n  tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === 'string') : [],\n  ...(typeof body.project === 'string' && body.project ? { project: body.project } : {}),\n  // Names the writer for the audit log and the per-source rate limit. Not a trust\n  // grant: the server stores webhook writes as generated evidence.\n  source: 'n8n-gateway',\n};\n\nreturn { tool: 'memory_store', args };"
         },
         "position": [
-          1050,
+          900,
           150
         ],
         "type": "n8n-nodes-base.code",
         "typeVersion": 2
       },
       {
-        "id": "store-qdrant",
-        "name": "Store in Qdrant",
+        "id": "store-mcp",
+        "name": "Store via MCP Server",
         "parameters": {
+          "method": "POST",
+          "url": "http://mcp-server:5681/tools/call",
+          "sendHeaders": true,
           "headerParameters": {
             "parameters": [
               {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
+                "name": "x-api-key",
+                "value": "={{ $env.GOVERNANCE_API_KEY }}"
               },
               {
                 "name": "Content-Type",
@@ -396,20 +381,30 @@
               }
             ]
           },
-          "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: Object.assign({ content: $json.content, type: $json.type, created_at: $json.created_at, tags: $json.tags }, $json.keepPin || {}) }] }) }}",
-          "method": "PUT",
-          "options": {},
           "sendBody": true,
-          "sendHeaders": true,
           "specifyBody": "json",
-          "url": "http://qdrant:6333/collections/claude_memories/points"
+          "jsonBody": "={{ JSON.stringify({ tool: $json.tool, args: $json.args }) }}",
+          "options": {}
         },
         "position": [
-          1200,
+          1050,
           150
         ],
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2
+      },
+      {
+        "parameters": {
+          "jsCode": "// memory_store answers an MCP tool result: {content: [{type: 'text', text}], isError?}.\n// A refusal (rate limit, embedding failure) stops the run, as a Qdrant error did.\nconst result = $input.first().json;\nconst text = Array.isArray(result.content) && result.content[0] ? String(result.content[0].text || '') : '';\nlet parsed = null;\ntry { parsed = JSON.parse(text); } catch (e) { parsed = null; }\nif (result.isError || !parsed || parsed.success !== true) {\n  const why = parsed && parsed.error ? parsed.error : text;\n  throw new Error('memory_store refused the write: ' + String(why).slice(0, 300));\n}\nreturn {\n  id: parsed.id,\n  message: parsed.message,\n  quarantined: parsed.quarantined === true,\n  provenance_status: parsed.provenance_status,\n  can_use_as_instruction: parsed.can_use_as_instruction === true,\n  ...(parsed.guard ? { guard_outcome: parsed.guard.outcome } : {}),\n};"
+        },
+        "id": "read-store-result",
+        "name": "Read Store Result",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1200,
+          150
+        ]
       },
       {
         "id": "search-qdrant",
@@ -427,7 +422,7 @@
               }
             ]
           },
-          "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7 }) }}",
+          "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7, filter: { must_not: [{ key: 'quarantine_status', match: { value: 'quarantined' } }] } }) }}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -489,7 +484,7 @@
             }
           },
           "respondWith": "json",
-          "responseBody": "={{ JSON.stringify({ success: true, message: \"Memory stored successfully\", id: $('Prepare Store Request').first().json.pointId }) }}"
+          "responseBody": "={{ JSON.stringify({ success: true, message: $json.message, id: $json.id, quarantined: $json.quarantined, provenance_status: $json.provenance_status, can_use_as_instruction: $json.can_use_as_instruction }) }}"
         },
         "position": [
           1400,
@@ -589,7 +584,7 @@
       "main": [
         [
           {
-            "node": "Generate Store Embedding",
+            "node": "Prepare Store Request",
             "type": "main",
             "index": 0
           }
@@ -610,22 +605,11 @@
         ]
       ]
     },
-    "Generate Store Embedding": {
-      "main": [
-        [
-          {
-            "node": "Prepare Store Request",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Prepare Store Request": {
       "main": [
         [
           {
-            "node": "Store in Qdrant",
+            "node": "Store via MCP Server",
             "type": "main",
             "index": 0
           }
@@ -654,17 +638,6 @@
         ]
       ]
     },
-    "Store in Qdrant": {
-      "main": [
-        [
-          {
-            "node": "Store Success Response",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Search Qdrant": {
       "main": [
         [
@@ -681,6 +654,28 @@
         [
           {
             "node": "RAG Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store via MCP Server": {
+      "main": [
+        [
+          {
+            "node": "Read Store Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Store Result": {
+      "main": [
+        [
+          {
+            "node": "Store Success Response",
             "type": "main",
             "index": 0
           }
@@ -865,24 +860,6 @@
         "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt:String($json.body.content).slice(0,6000)}) }}",
-        "options": {}
-      },
-      "id": "store-embedding",
-      "name": "Generate Store Embedding",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        900,
-        150
-      ]
-    },
-    {
-      "parameters": {
-        "method": "POST",
-        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings",
-        "sendBody": true,
-        "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ model: $env.EMBED_MODEL || 'nomic-embed-text', prompt:String($json.body.query).slice(0,6000)}) }}",
         "options": {}
       },
@@ -915,27 +892,27 @@
     },
     {
       "parameters": {
-        "jsCode": "// Get the original webhook data and embedding\nconst webhookData = $('Memory Webhook').first().json;\nconst embedding = $input.first().json.embedding;\n\n// The gateway only creates memories. \"Store in Qdrant\" replaces the whole\n// payload of the id it is given, so a caller-supplied id would let any key\n// holder overwrite an existing memory. Refuse it: the run stops here and\n// nothing is written. Change an existing memory through the MCP server.\nif (webhookData.body.id !== undefined && webhookData.body.id !== null) {\n  throw new Error('store does not accept an id: the gateway only creates new memories');\n}\n\n// Generate UUID using crypto\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\nconst pointId = generateUUID();\n\nreturn {\n  pointId: pointId,\n  embedding: embedding,\n  content: webhookData.body.content,\n  type: webhookData.body.type || 'memory',\n  tags: webhookData.body.tags || [],\n  created_at: new Date().toISOString()\n};"
+        "jsCode": "// The gateway stores through the MCP server's memory_store (governance bridge,\n// mcp-server:5681/tools/call), so a webhook write gets the same write screen,\n// provenance cap, content cap and rate limit as any other client (OWASP ASI06 P1).\n// It no longer writes Qdrant itself.\nconst webhookData = $('Memory Webhook').first().json;\nconst body = webhookData.body || {};\n\n// The gateway only creates memories: a caller-supplied id would let any key holder\n// overwrite an existing memory. Refuse it: the run stops here and nothing is\n// written. Change an existing memory through the MCP server.\nif (body.id !== undefined && body.id !== null) {\n  throw new Error('store does not accept an id: the gateway only creates new memories');\n}\nif (typeof body.content !== 'string' || body.content.trim() === '') {\n  throw new Error('store needs content: a non-empty string');\n}\n\nconst TYPES = ['preference', 'fact', 'context', 'decision'];\nconst args = {\n  content: body.content,\n  // memory_store's four types; anything else (the gateway's old default \"memory\")\n  // is stored as the server default, fact.\n  ...(TYPES.includes(body.type) ? { type: body.type } : {}),\n  tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === 'string') : [],\n  ...(typeof body.project === 'string' && body.project ? { project: body.project } : {}),\n  // Names the writer for the audit log and the per-source rate limit. Not a trust\n  // grant: the server stores webhook writes as generated evidence.\n  source: 'n8n-gateway',\n};\n\nreturn { tool: 'memory_store', args };"
       },
       "id": "prepare-store",
       "name": "Prepare Store Request",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1050,
+        900,
         150
       ]
     },
     {
       "parameters": {
-        "method": "PUT",
-        "url": "http://qdrant:6333/collections/claude_memories/points",
+        "method": "POST",
+        "url": "http://mcp-server:5681/tools/call",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
             {
-              "name": "api-key",
-              "value": "={{ $env.QDRANT_API_KEY }}"
+              "name": "x-api-key",
+              "value": "={{ $env.GOVERNANCE_API_KEY }}"
             },
             {
               "name": "Content-Type",
@@ -945,13 +922,26 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ points: [{ id: $json.pointId, vector: $json.embedding, payload: Object.assign({ content: $json.content, type: $json.type, created_at: $json.created_at, tags: $json.tags }, $json.keepPin || {}) }] }) }}",
+        "jsonBody": "={{ JSON.stringify({ tool: $json.tool, args: $json.args }) }}",
         "options": {}
       },
-      "id": "store-qdrant",
-      "name": "Store in Qdrant",
+      "id": "store-mcp",
+      "name": "Store via MCP Server",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
+      "position": [
+        1050,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// memory_store answers an MCP tool result: {content: [{type: 'text', text}], isError?}.\n// A refusal (rate limit, embedding failure) stops the run, as a Qdrant error did.\nconst result = $input.first().json;\nconst text = Array.isArray(result.content) && result.content[0] ? String(result.content[0].text || '') : '';\nlet parsed = null;\ntry { parsed = JSON.parse(text); } catch (e) { parsed = null; }\nif (result.isError || !parsed || parsed.success !== true) {\n  const why = parsed && parsed.error ? parsed.error : text;\n  throw new Error('memory_store refused the write: ' + String(why).slice(0, 300));\n}\nreturn {\n  id: parsed.id,\n  message: parsed.message,\n  quarantined: parsed.quarantined === true,\n  provenance_status: parsed.provenance_status,\n  can_use_as_instruction: parsed.can_use_as_instruction === true,\n  ...(parsed.guard ? { guard_outcome: parsed.guard.outcome } : {}),\n};"
+      },
+      "id": "read-store-result",
+      "name": "Read Store Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
         1200,
         150
@@ -976,7 +966,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7 }) }}",
+        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7, filter: { must_not: [{ key: 'quarantine_status', match: { value: 'quarantined' } }] } }) }}",
         "options": {}
       },
       "id": "search-qdrant",
@@ -1022,7 +1012,7 @@
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ success: true, message: \"Memory stored successfully\", id: $('Prepare Store Request').first().json.pointId }) }}",
+        "responseBody": "={{ JSON.stringify({ success: true, message: $json.message, id: $json.id, quarantined: $json.quarantined, provenance_status: $json.provenance_status, can_use_as_instruction: $json.can_use_as_instruction }) }}",
         "options": {
           "responseCode": 200,
           "responseHeaders": {
