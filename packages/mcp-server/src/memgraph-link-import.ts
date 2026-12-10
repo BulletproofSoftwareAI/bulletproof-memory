@@ -39,7 +39,9 @@
 // from memory_links (each named on stdout); 2 usage or configuration error (nothing was
 // written to a store; the mapping and report files are opened before anything is
 // written); 3 Memgraph, Qdrant, the embedder or the mapping file failed (safe to retry: a
-// re-run skips what was written; the mapping file holds a line for every point written).
+// re-run skips what was written; the mapping file holds a line for every point written,
+// unless the mapping file itself failed: then the report says mapping_complete false and
+// the points it misses carry imported_from "memgraph").
 //
 // Settings: MEMGRAPH_URI (default bolt://localhost:7687; bolt://, bolt+s:// or bolt+ssc://
 // only: a neo4j:// routing URI would send the credentials to hosts from the server's
@@ -52,6 +54,7 @@
 
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsc, openSync, realpathSync, writeSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import neo4j, { type Driver } from "neo4j-driver";
 import { CREDENTIAL_HOST_RULES, LOOPBACK_HOSTS, allowedHosts, credentialDestinationRefusal, normaliseHost } from "./credential-hosts.js";
@@ -309,6 +312,8 @@ export interface ImportReport {
   memory_ids_without_memory: Array<{ memory_id: string; edges: number }>;
   conflicts: Array<{ memgraph_edge_id: string; source_id: string; relationship: string; target_id: string; tried: string[] }>;
   missing: Array<{ memgraph_edge_id: string; source_id: string; relationship: string; target_id: string; point_id: string | null }>;
+  /** With --mapping: true when every line was written to the mapping file (set by runCli). */
+  mapping_complete?: boolean;
 }
 
 export interface ImportOptions {
@@ -929,10 +934,12 @@ export interface CliArgs {
 const COLLECTION_RE = /^[A-Za-z0-9_.-]{1,255}$/;
 
 /**
- * The server's own collections apart from memory_links (index.ts COLLECTIONS, the memory
- * collections and every collection erasure reaches): --links-collection may name none of
- * them, so a typo cannot write link points into memories. tests/memgraph-link-import.test.ts
- * checks this list against index.ts.
+ * The server's core collections apart from memory_links (index.ts COLLECTIONS); with the
+ * memory collections and every collection erasure reaches they make RESERVED_COLLECTIONS,
+ * which --links-collection may not name, so a typo cannot write link points into memories.
+ * The advanced-feature collections (advanced-memory.ts ADVANCED_COLLECTIONS) are not on it.
+ * tests/memgraph-link-import.test.ts checks this list against index.ts, and the list
+ * docs/CONFIGURATION.md gives against RESERVED_COLLECTIONS.
  */
 export const SERVER_DATA_COLLECTIONS: readonly string[] = Object.freeze([
   "claude_memories", "short_term_memory", "working_memory", "memories_hot", "memories_warm", "memories_cold",
@@ -1000,7 +1007,7 @@ export function parseArgs(argv: string[]): CliArgs | "help" {
   }
   if (!modeSeen) throw new ImportConfigError(`give one of --dry-run, apply, verify. ${USAGE}`);
   if (out.mode === "apply" && out.mapping === null) throw new ImportConfigError("apply needs --mapping FILE (one JSON line per Memgraph edge)");
-  if (out.report !== null && out.report === out.mapping) throw new ImportConfigError("--report and --mapping must be different files");
+  if (out.report !== null && out.mapping !== null && resolvePath(out.report) === resolvePath(out.mapping)) throw new ImportConfigError("--report and --mapping must be different files");
   if (RESERVED_COLLECTIONS.has(out.linksCollection) || out.memoryCollections.includes(out.linksCollection)) {
     throw new ImportConfigError("--links-collection names a memory or server data collection; links are written only to a links collection");
   }
@@ -1013,7 +1020,12 @@ export function parseArgs(argv: string[]): CliArgs | "help" {
  * and owner. O_NOFOLLOW refuses a symbolic link as the last path component (ELOOP); a
  * symbolic link in a parent directory is followed.
  */
-class OutputFile {
+export interface OutputSink {
+  write(text: string): void;
+  close(): void;
+}
+
+class OutputFile implements OutputSink {
   private fd: number | null;
   constructor(path: string) {
     this.fd = openSync(path, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_TRUNC | fsc.O_NOFOLLOW, 0o600);
@@ -1050,6 +1062,8 @@ export interface CliDeps {
   /** Builds the stores and the embedder; tests pass fakes. */
   connect?: (args: CliArgs, cfg: { env: Env; fromFile: Map<string, string> }) => Connection;
   now?: () => string;
+  /** Opens the mapping and report files (default: OutputFile); tests pass one that fails. */
+  openOutput?: (path: string) => OutputSink;
 }
 
 function defaultConnect(args: CliArgs, { env, fromFile }: { env: Env; fromFile: Map<string, string> }): Connection {
@@ -1103,11 +1117,12 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
   // The mapping and report files are opened (and truncated) before anything is written to a
   // store: a bad path is exit 2 with nothing written, and apply can record each batch as it lands.
   const reportPath = args.report ?? (args.mapping !== null ? `${args.mapping}.report.json` : null);
-  let mappingFile: OutputFile | null = null;
-  let reportFile: OutputFile | null = null;
+  const openOutput = deps.openOutput ?? ((path: string): OutputSink => new OutputFile(path));
+  let mappingFile: OutputSink | null = null;
+  let reportFile: OutputSink | null = null;
   try {
-    if (args.mapping !== null) mappingFile = new OutputFile(args.mapping);
-    if (reportPath !== null) reportFile = new OutputFile(reportPath);
+    if (args.mapping !== null) mappingFile = openOutput(args.mapping);
+    if (reportPath !== null) reportFile = openOutput(reportPath);
   } catch (err) {
     mappingFile?.close();
     io.err(`${NAME}: cannot open the mapping or report file (${fsCode(err)}); nothing was written`);
@@ -1115,23 +1130,41 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
   }
   const closeFiles = () => { mappingFile?.close(); reportFile?.close(); };
   const emitted = new Set<MappingEntry>();
+  // Points upserted to Qdrant, counted before their mapping lines are written so a failed
+  // mapping write cannot hide them; mappingComplete turns false on the first failed write.
+  let upserted = 0;
+  let mappingComplete = true;
   const writeMapping = (entries: MappingEntry[]) => {
     if (mappingFile === null) return;
     try {
       mappingFile.write(entries.map((m) => `${JSON.stringify(m)}\n`).join(""));
     } catch (err) {
+      mappingComplete = false;
       throw new ImportBackendError(`cannot write the mapping file (${fsCode(err)})`);
     }
     for (const m of entries) emitted.add(m);
   };
+  const onWritten = (entries: MappingEntry[]) => {
+    upserted += entries.length;
+    writeMapping(entries);
+  };
   const startedAt = (deps.now ?? (() => new Date().toISOString()))();
-  const fail = (code: number, message: string): number => {
+  /** The failure report: `base` (the run's report, when it got that far) plus the failure fields. */
+  const fail = (code: number, message: string, base?: ImportReport): number => {
     io.err(`${NAME}: ${message}`);
-    if (emitted.size > 0) io.err(`${NAME}: ${emitted.size} point(s) were written before the failure; each has a line in the mapping file`);
+    if (upserted > 0) {
+      const recorded = [...emitted].filter((m) => m.action === "written").length;
+      io.err(mappingComplete
+        ? `${NAME}: ${upserted} point(s) were written before the failure; each has a line in the mapping file`
+        : `${NAME}: ${upserted} point(s) were written before the failure; the mapping file may be incomplete ` +
+          `(${recorded} of them recorded); every imported point in ${args.linksCollection} carries imported_from "memgraph"`);
+    }
     try {
       reportFile?.write(JSON.stringify({
+        ...(base ?? {}),
         tool: NAME, mode: args.mode, started_at: startedAt, failed: true, exit_status: code, error: message,
-        written: emitted.size, links_collection: args.linksCollection,
+        written: upserted, ...(mappingFile !== null ? { mapping_complete: mappingComplete } : {}),
+        links_collection: args.linksCollection,
       }, null, 2) + "\n");
     } catch { /* the failure is already reported */ }
     closeFiles();
@@ -1151,7 +1184,7 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
     result = await runImport(conn.graph, conn.store, conn.embed, {
       mode: args.mode, linksCollection: args.linksCollection, idProperty: args.idProperty,
       nodeLabel: args.nodeLabel, memoryCheck: args.memoryCheck, batch: args.batch, now: deps.now,
-      onWritten: writeMapping,
+      onWritten,
     });
   } catch (err) {
     if (err instanceof ImportConfigError) return fail(EXIT_CONFIG, err.message);
@@ -1165,10 +1198,15 @@ export async function runCli(argv: string[], env: Env = process.env, io: Io = st
   try {
     // Lines for written points are already in the file (in write order); the rest follow.
     writeMapping(mapping.filter((m) => !emitted.has(m)));
+  } catch (err) {
+    return fail(EXIT_BACKEND, err instanceof ImportBackendError ? err.message : `cannot write the mapping file (${fsCode(err)})`, report);
+  }
+  if (mappingFile !== null) report.mapping_complete = mappingComplete;
+  try {
     reportFile?.write(JSON.stringify(report, null, 2) + "\n");
   } catch (err) {
     closeFiles();
-    io.err(`${NAME}: cannot write the mapping or report file (${err instanceof ImportBackendError ? err.message : fsCode(err)})`);
+    io.err(`${NAME}: cannot write the report file (${fsCode(err)})`);
     return EXIT_BACKEND;
   }
   closeFiles();

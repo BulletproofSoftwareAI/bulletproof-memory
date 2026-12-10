@@ -78,9 +78,13 @@ write), becomes one `memory_links` point:
 link `memory_store` inferred from similarity from a real derivation. So an imported
 `derived_from`, `caused_by` or `informed` link could be either, and `cascading_delete` does
 not follow any link marked `imported_from: "memgraph"` or `inferred_from: "memgraph-import"`
-(`isImportedLink` in `src/erasure.ts`): erasing a memory never erases more because of an
-imported edge. A link you know to be a derivation counts again once both markers are
-removed from its payload.
+(`isImportedLink` in `src/erasure.ts`; either marker is enough): erasing a memory never
+erases more because of an imported edge. It may erase less, so the skip is reported: each
+imported `derived_from`, `caused_by` or `informed` link out of the erased memory or one of its
+descendants is listed in the `cascading_delete` response as `imported_links_not_followed`
+(`{link_id, source_id, target_id, relationship}`, at most 100; `imported_links_not_followed_count`
+is the full number), and the memory at its derived end is not erased through it. A link you
+know to be a derivation counts again once both markers are removed from its payload.
 
 **Never duplicated.** An edge whose `(source_id, relationship, target_id)` is already in
 `memory_links` (under `relationship` or `edge_type`, compared in lower case, ids in
@@ -101,10 +105,19 @@ point_id, id_source, action, reason?}`, where `id_source` is `qdrant_id`, `uuid5
 `memory_links`; `point_id` is the existing point), `duplicate`, `dangling` or `conflict`.
 In `apply` the line of each written point is appended as soon as its batch is in Qdrant, and
 the other edges' lines follow at the end, so a run that fails part-way (exit 3) still lists
-every point it wrote.
-**Report file** (`--report FILE`, default `<mapping>.report.json`; must differ from the
-mapping file): the counts and the lists above, plus the edges the check found missing; after
-a failure, `{"failed": true, "exit_status", "error", "written"}` instead. Both files are
+every point it wrote, unless the mapping file itself is what failed (a full disk, say): the
+run then stops, the mapping may be incomplete (a written batch can be in Qdrant without its
+lines), and the report says `"mapping_complete": false`. Every point the importer wrote
+carries `imported_from: "memgraph"` (and `imported_at`), so the points the mapping misses can
+be found in the links collection by that marker; a re-run skips them.
+**Report file** (`--report FILE`, default `<mapping>.report.json`; must not be the mapping
+file, compared as absolute paths, so `./m` and `m` are the same file): the counts and the
+lists above, the edges the check found missing, and `mapping_complete` (with `--mapping`:
+`true` when every mapping line was written). After a failure it holds
+`{"failed": true, "exit_status", "error", "written", "mapping_complete"}` instead (on top of
+the counts and lists when the failure came after the import itself), where `written` is the
+number of points actually upserted to Qdrant before the failure, whether or not their mapping
+lines were written. Both files are
 opened before anything is written to a store, so a path that cannot be opened is exit 2
 with nothing written. A new file is created with mode 0600; an existing file is truncated
 and keeps its mode and owner. A symbolic link as the last path component is refused
@@ -120,13 +133,19 @@ Dangling edges are reported but do not fail the check.
 configuration error (a bad flag, a refused destination, a `*_FILE` error, a mapping or report
 file that cannot be opened, `memory_links` missing or of another vector size): nothing was
 written; 3 Memgraph, Qdrant, the embedder or the mapping file failed: safe to retry, a re-run
-skips what was written, and the mapping file has a line for every point already written.
+skips what was written, and the mapping file has a line for every point already written
+(when the mapping file failed, see `mapping_complete` above).
 
 **Options:** `--node-label LABEL` reads only nodes with that label and edges between them;
 the edges it leaves out (an endpoint without the label) are counted, printed as a warning
 on stderr and recorded as `edges_excluded_by_label` in the report.
-`--links-collection NAME` (default `memory_links`; a memory or other server data collection,
-or one named in `--memory-collections`, is refused); `--memory-collections A,B,…` (default the
+`--links-collection NAME` (default `memory_links`; refused: `claude_memories`,
+`short_term_memory`, `working_memory`, `memories_hot`, `memories_warm`, `memories_cold`,
+`episodes`, `learnings`, `benchmarks`, `procedures`, `trajectories`, `obsidian_docs`,
+`audit_log` and `heuristics` (the server's core collections apart from `memory_links`, and
+every collection erasure reaches), and any collection named in `--memory-collections`; the
+other collections the server creates, such as `sovereignty_zones` and the other
+advanced-feature collections, are not on the list); `--memory-collections A,B,…` (default the
 five memory collections) for the memory-id check, `--no-memory-check` to skip it; `--batch N`
 points per write (default 64).
 

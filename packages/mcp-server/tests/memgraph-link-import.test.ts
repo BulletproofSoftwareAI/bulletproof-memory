@@ -17,7 +17,8 @@ import {
   type Embedder, type ExistingLink, type GraphEdge, type GraphNodeInfo, type GraphSource, type ImportOptions,
   type LinkPoint, type LinkStore,
 } from '../src/memgraph-link-import.js';
-import { DERIVATION_EDGE_TYPES, isImportedLink, isNonDerivationLink, linkFlow } from '../src/erasure.js';
+import { DERIVATION_EDGE_TYPES, ERASURE_COLLECTIONS, isImportedLink, isNonDerivationLink, linkFlow } from '../src/erasure.js';
+import { MEMORY_COLLECTIONS } from '../src/memory-journal.js';
 
 // ── fakes ───────────────────────────────────────────────────────────────────
 
@@ -526,6 +527,24 @@ describe('--links-collection', () => {
   it('--report and --mapping must differ', () => {
     expect(() => parseArgs(['apply', '--mapping', 'm', '--report', 'm'])).toThrow(/different files/);
   });
+
+  it('docs/CONFIGURATION.md names exactly the collections --links-collection refuses', () => {
+    const doc = readFileSync(fileURLToPath(new URL('../docs/CONFIGURATION.md', import.meta.url)), 'utf8').replace(/\s+/g, ' ');
+    const span = /`--links-collection NAME` \(default `memory_links`; refused: (.*?) \(the server's core collections/.exec(doc)![1]!;
+    const documented = [...span.matchAll(/`([A-Za-z0-9_.-]+)`/g)].map((m) => m[1]!).sort();
+    const reserved = [...new Set([...SERVER_DATA_COLLECTIONS, ...MEMORY_COLLECTIONS, ...Object.values(ERASURE_COLLECTIONS)])].sort();
+    expect(documented).toEqual(reserved);
+    for (const c of documented) expect(() => parseArgs(['verify', '--links-collection', c]), c).toThrow(/memory or server data collection/);
+    // the doc says the advanced-feature collections are not on the list: keep that true
+    expect(parseArgs(['verify', '--links-collection', 'sovereignty_zones'])).toMatchObject({ linksCollection: 'sovereignty_zones' });
+  });
+
+  it('--report and --mapping are compared as resolved paths, not strings', () => {
+    expect(() => parseArgs(['apply', '--mapping', './m', '--report', 'm'])).toThrow(/different files/);
+    expect(() => parseArgs(['apply', '--mapping', 'm', '--report', join(process.cwd(), 'm')])).toThrow(/different files/);
+    expect(() => parseArgs(['apply', '--mapping', 'd/../m', '--report', 'm'])).toThrow(/different files/);
+    expect(parseArgs(['apply', '--mapping', './m', '--report', 'm2'])).toMatchObject({ mapping: './m', report: 'm2' });
+  });
 });
 
 describe('--node-label warning', () => {
@@ -622,6 +641,75 @@ describe('mapping and report files', () => {
     const report = JSON.parse(readFileSync(`${mapping}.report.json`, 'utf8'));
     expect(report).toMatchObject({ failed: true, exit_status: EXIT_BACKEND, written: 2, error: 'Qdrant answered HTTP 503 to write points to memory_links' });
     expect(err.join('\n')).toContain('2 point(s) were written before the failure');
+  });
+
+  /** In-memory mapping/report files; the mapping file throws EIO from its `failAt`-th write on. */
+  function memFiles(failAt: number) {
+    const files = new Map<string, string>();
+    let mappingWrites = 0;
+    const openOutput = (path: string) => {
+      files.set(path, '');
+      return {
+        write(text: string) {
+          if (path.endsWith('.jsonl') && ++mappingWrites >= failAt) throw Object.assign(new Error('io'), { code: 'EIO' });
+          files.set(path, files.get(path)! + text);
+        },
+        close() {},
+      };
+    };
+    const lines = (p: string) => files.get(p)!.trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l));
+    return { files, openOutput, lines };
+  }
+
+  it('a failed mapping write mid-apply: the report counts every point upserted and says mapping_complete false', async () => {
+    const store = new FakeStore();
+    store.memories = new Set([A, B, C]);
+    const graph = fakeGraph([edge('1', 'R', A, B), edge('2', 'R', B, A), edge('3', 'R', A, C)]);
+    const mem = memFiles(2); // batch 1 is recorded; batch 2 is upserted, then its mapping write fails
+    const err: string[] = [];
+    const code = await runCli(['apply', '--mapping', 'm.jsonl', '--batch', '1'], {}, { out: () => {}, err: (s) => err.push(s) }, {
+      connect: () => ({ graph, store, embed: fakeEmbedder(), close: async () => {} }), now: () => NOW, openOutput: mem.openOutput,
+    });
+    expect(code).toBe(EXIT_BACKEND);
+    expect(store.points.size).toBe(2); // the run stopped at the failure: batch 3 was never written
+    expect(mem.lines('m.jsonl').map((l) => l.memgraph_edge_id)).toEqual(['1']);
+    const report = JSON.parse(mem.files.get('m.jsonl.report.json')!);
+    expect(report).toMatchObject({ failed: true, exit_status: EXIT_BACKEND, written: 2, mapping_complete: false, error: 'cannot write the mapping file (EIO)' });
+    const msg = err.join('\n');
+    expect(msg).toContain('2 point(s) were written before the failure; the mapping file may be incomplete (1 of them recorded)');
+    expect(msg).toContain('imported_from "memgraph"');
+    expect(msg).not.toContain('each has a line in the mapping file');
+    // the point the mapping misses is found by its marker
+    const recorded = new Set(mem.lines('m.jsonl').map((l) => l.point_id));
+    const unrecorded = [...store.points].filter(([id]) => !recorded.has(id));
+    expect(unrecorded).toHaveLength(1);
+    expect(unrecorded[0]![1].payload).toMatchObject({ imported_from: 'memgraph' });
+  });
+
+  it('a failed mapping write after the last batch: a failure report with the full counts and mapping_complete false', async () => {
+    const store = new FakeStore();
+    store.memories = new Set([A, B]);
+    const graph = fakeGraph([edge('1', 'R', A, B), edge('2', 'R', A, null)]);
+    const mem = memFiles(2); // the written line lands; the closing lines (the dangling edge) fail
+    const code = await runCli(['apply', '--mapping', 'm.jsonl'], {}, { out: () => {}, err: () => {} }, {
+      connect: () => ({ graph, store, embed: fakeEmbedder(), close: async () => {} }), now: () => NOW, openOutput: mem.openOutput,
+    });
+    expect(code).toBe(EXIT_BACKEND);
+    const report = JSON.parse(mem.files.get('m.jsonl.report.json')!);
+    expect(report).toMatchObject({ failed: true, written: 1, mapping_complete: false, counts: { written: 1, dangling: 1 } });
+  });
+
+  it('control: a mapping file that never fails gives mapping_complete true', async () => {
+    const store = new FakeStore();
+    store.memories = new Set([A, B]);
+    const mem = memFiles(Number.POSITIVE_INFINITY);
+    expect(await runCli(['apply', '--mapping', 'm.jsonl', '--batch', '1'], {}, { out: () => {}, err: () => {} }, {
+      connect: () => ({ graph: fakeGraph([edge('1', 'R', A, B), edge('2', 'R', B, A)]), store, embed: fakeEmbedder(), close: async () => {} }),
+      openOutput: mem.openOutput,
+    })).toBe(EXIT_OK);
+    const report = JSON.parse(mem.files.get('m.jsonl.report.json')!);
+    expect(report).toMatchObject({ mapping_complete: true, counts: { written: 2 } });
+    expect(report.failed).toBeUndefined();
   });
 
   it('a successful apply writes the written lines first, then every other edge', async () => {

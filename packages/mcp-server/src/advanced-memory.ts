@@ -13,7 +13,7 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
-import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
 // ---------------------------------------------------------------------------
@@ -1058,9 +1058,27 @@ export interface CascadingDeleteResult {
   conflict_reasons_stripped?: number;
   /** audit.recall_trace queries hashed, when the sink is configured. */
   recall_traces_stripped?: number;
+  /**
+   * Derivation-type links (derived_from, caused_by, informed) out of the root or one of
+   * its descendants that were NOT followed because bulletproof-memory-memgraph-import
+   * copied them from Memgraph (imported_from: "memgraph" or inferred_from:
+   * "memgraph-import"; isImportedLink): nothing was erased through them. At most IMPORTED_NOT_FOLLOWED_SHOWN entries; the count is the full number.
+   */
+  imported_links_not_followed: ImportedLinkNotFollowed[];
+  imported_links_not_followed_count: number;
   /** True for an EU erasure that is complete (nothing left readable, no errors). */
   gdpr_compliant: boolean;
 }
+
+export interface ImportedLinkNotFollowed {
+  link_id: string;
+  source_id: string;
+  target_id: string;
+  relationship: string;
+}
+
+/** The most imported links cascading_delete lists in imported_links_not_followed. */
+export const IMPORTED_NOT_FOLLOWED_SHOWN = 100;
 
 export interface JurisdictionFilterResult {
   memories: any[];
@@ -1189,16 +1207,28 @@ export class DataSovereignty {
     // followed, whatever its type (isSimilarityLink): a similar memory is not a
     // derived one. Nor is a link bulletproof-memory-memgraph-import copied from
     // Memgraph (isImportedLink): Memgraph never held the markers that tell the
-    // two apart. The derived_from links consolidation writes are followed.
+    // two apart. Such an imported link of a derivation type out of the root or a
+    // descendant is listed in imported_links_not_followed, so the narrower
+    // erasure is visible. The derived_from links consolidation writes are followed.
     const rootKey = normalizePointId(memoryId);
     if (!/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/.test(rootKey)) {
       throw new Error(`${JSON.stringify(memoryId)} is not a valid point id (a UUID in any spelling Qdrant accepts, or an unsigned integer)`);
     }
     const links = await this.scrollAllPages("memory_links", anyFieldSet(["source_id", "target_id"]));
     const derivedFrom = new Map<string, string[]>(); // origin -> the memories derived from it
+    const importedDerivations: Array<{ from: string; link: ImportedLinkNotFollowed }> = [];
     for (const link of links) {
       const lp = link.payload || {};
-      if (isNonDerivationLink(lp)) continue;
+      if (isNonDerivationLink(lp)) {
+        const flow = isImportedLink(lp) ? linkFlow(lp) : null;
+        if (flow && DERIVATION_EDGE_TYPES.has(flow.type)) {
+          importedDerivations.push({
+            from: flow.from,
+            link: { link_id: String(link.id), source_id: String(lp.source_id), target_id: String(lp.target_id), relationship: flow.type },
+          });
+        }
+        continue;
+      }
       const flow = linkFlow(lp);
       if (!flow || !DERIVATION_EDGE_TYPES.has(flow.type)) continue;
       (derivedFrom.get(flow.from) ?? derivedFrom.set(flow.from, []).get(flow.from)!).push(flow.to);
@@ -1221,6 +1251,10 @@ export class DataSovereignty {
         }
       }
     }
+
+    // The imported derivation links the cascade would have followed from the root
+    // or a descendant, had they not been imported.
+    const importedNotFollowed = importedDerivations.filter((d) => visited.has(d.from)).map((d) => d.link);
 
     // 2. Erase the root, then each descendant, everywhere (and rewrite or
     // delete the summaries built from them).
@@ -1304,6 +1338,8 @@ export class DataSovereignty {
       audit_entries_stripped: auditStrip.stripped,
       ...(reasons.stripped > 0 ? { conflict_reasons_stripped: reasons.stripped } : {}),
       ...(traces.configured ? { recall_traces_stripped: traces.stripped } : {}),
+      imported_links_not_followed: importedNotFollowed.slice(0, IMPORTED_NOT_FOLLOWED_SHOWN),
+      imported_links_not_followed_count: importedNotFollowed.length,
       gdpr_compliant: jurisdiction === "eu" && complete,
     };
 
