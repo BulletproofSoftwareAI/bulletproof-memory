@@ -6,7 +6,8 @@ name: release
 #                         ghcr.io/<owner>/bulletproof-memory-mcp-server:<version>,
 #                         ghcr.io/<owner>/bulletproof-memory-dashboard:<version>,
 #                         cosign keyless signature, SPDX SBOM attestation, SBOM and checksums
-#                         attached to the release;
+#                         attached to the release (per image: <image>.image-digest.txt and
+#                         <image>.SHA256SUMS, so the two images' records do not collide);
 #   workflow_dispatch  -> the same for an existing tag, or a dry run (the default);
 #   pull_request       -> a dry run whenever the image's inputs change, so the build and the
 #                         scan are proven before a release needs them.
@@ -56,11 +57,12 @@ jobs:
       contents: write   # attach the SBOM and checksums to the release
       packages: write   # push to GHCR
       id-token: write   # keyless cosign signature
-    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@be901a5b7bd06d8709684ee7a01068639f49599d # main
+    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@35a8b0bd909f18ec0e6490b998a493ad444aedd3 # main
     with:
       image: bulletproof-memory-mcp-server
       dockerfile: packages/mcp-server/Dockerfile
       context: packages/mcp-server
+      per_image_assets: true
       platforms: linux/amd64,linux/arm64
       tag: ${{ github.event.release.tag_name || inputs.tag || '' }}
       # Only a published release, or a dispatch that turns dry_run off, pushes and signs.
@@ -73,11 +75,12 @@ jobs:
       contents: write   # attach the SBOM and checksums to the release
       packages: write   # push to GHCR
       id-token: write   # keyless cosign signature
-    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@be901a5b7bd06d8709684ee7a01068639f49599d # main
+    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@35a8b0bd909f18ec0e6490b998a493ad444aedd3 # main
     with:
       image: bulletproof-memory-dashboard
       dockerfile: packages/dashboard/Dockerfile
       context: packages/dashboard
+      per_image_assets: true
       platforms: linux/amd64,linux/arm64
       tag: ${{ github.event.release.tag_name || inputs.tag || '' }}
       # Only a published release, or a dispatch that turns dry_run off, pushes and signs.
