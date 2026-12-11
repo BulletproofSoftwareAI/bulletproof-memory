@@ -19,9 +19,14 @@ explicit timeout. The rules:
   whatever other keys it has, in a group that applies to every occurrence of the event
   (no "matcher", or null, "" or "*"). A command that only mentions the script (a pipeline, a
   commented-out entry), or an entry under a narrower matcher such as "startup", does not
-  count. An entry exactly as an earlier installer wrote it (`bash <script>`, our
-  timeout) is upgraded in place to the `bash -p` form. A second install changes nothing
-  (and writes nothing), whichever spelling of the checkout path it was run through.
+  count, and neither does an entry without "type": "command". An entry exactly as an
+  earlier installer wrote it (`bash <script>`, our timeout) is upgraded in place to the
+  `bash -p` form; when a `bash -p` entry for the script is already there, the earlier
+  entry is removed instead, so the script never ends up registered twice. A second
+  install changes nothing (and writes nothing), whichever spelling of the checkout path
+  it was run through.
+- "Exactly" means the same JSON value, types included: a hand-written `"timeout": 15.0`
+  or `1.5e1` is not our `15`, so such an entry is never upgraded or removed.
 - uninstall removes only an entry exactly as an installer writes it: {"type":
   "command", "command": "bash -p <resolved script>" (or the earlier "bash <resolved
   script>"), "timeout": <ours>} and no other key, and only from a group without a
@@ -34,7 +39,9 @@ explicit timeout. The rules:
 - A missing file (and its directory) is created. The file is refused (exit 2, file
   untouched, no backup) when it is not valid JSON, has a duplicate key, NaN/Infinity or
   a number too large for a float, a string that cannot be written back as UTF-8 (a lone
-  surrogate), a "hooks" value or event value of the wrong shape (null included), no
+  surrogate), a "hooks" value or event value of the wrong shape (null included), nesting
+  more than 64 levels deep, more than 4 MiB of content (before or after it is re-written
+  as 2-space JSON, which indents every nested value), no
   write permission for its owner (chmod 444: a deliberately read-only file), or more
   than one hard link (replacing it would detach the other names).
 - The read-modify-replace runs under an exclusive lock (flock on the settings file's
@@ -62,6 +69,9 @@ import stat
 import sys
 import tempfile
 import time
+
+MAX_BYTES = 4 * 1024 * 1024  # settings.json is a few KiB; refuse anything near this
+MAX_DEPTH = 64  # nesting levels; also bounds how much 2-space indentation can add
 
 HOOKS = (
     ("UserPromptSubmit", "prompt-memory-recall.sh", 15),
@@ -97,14 +107,35 @@ def finite_float(text):
     return value
 
 
+def too_deep():
+    return Refused(f"it is nested more than {MAX_DEPTH} levels deep")
+
+
+def nesting_depth(value):
+    """Levels of objects and arrays (a flat object is 1), computed without recursion."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            deepest = max(deepest, depth)
+            if deepest > MAX_DEPTH:
+                return deepest
+            stack.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return deepest
+
+
 def parse(text):
     if not text.strip():
         return {}
     try:
         data = json.loads(text, object_pairs_hook=no_duplicate_keys,
                           parse_constant=no_constant, parse_float=finite_float)
+    except RecursionError:
+        raise too_deep()
     except ValueError as e:
         raise Refused(f"not valid JSON ({e})")
+    if nesting_depth(data) > MAX_DEPTH:
+        raise too_deep()
     if not isinstance(data, dict):
         raise Refused("the top level is not a JSON object")
     if "hooks" in data and not isinstance(data["hooks"], dict):
@@ -116,11 +147,18 @@ def parse(text):
     return data
 
 
+def too_large(what):
+    return Refused(f"{what} larger than {MAX_BYTES // (1024 * 1024)} MiB")
+
+
 def serialise(data):
     try:
-        return (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        payload = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     except (ValueError, UnicodeEncodeError) as e:
         raise Refused(f"its content cannot be written back unchanged ({e.__class__.__name__}: {e})")
+    if len(payload) > MAX_BYTES:
+        raise too_large("re-written as 2-space JSON, it would be")
+    return payload
 
 
 def entry_for(script, timeout):
@@ -132,6 +170,15 @@ def earlier_entry_for(script, timeout):
     return {"type": "command", "command": "bash " + shlex.quote(script), "timeout": timeout}
 
 
+def same_value(a, b):
+    """The same JSON value, types included: 15.0 (or 1.5e1) is not 15, true is not 1."""
+    return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(b, sort_keys=True, ensure_ascii=False)
+
+
+def is_entry(hook, entry):
+    return isinstance(hook, dict) and same_value(hook, entry)
+
+
 def applies_always(group):
     """A group that runs on every occurrence of its event (no narrower matcher).
 
@@ -141,7 +188,7 @@ def applies_always(group):
 
 def runs_script(hook, script):
     """True when `hook` is a command hook running exactly `bash [-p] <path>`, path -> `script`."""
-    if not isinstance(hook, dict) or hook.get("type", "command") != "command":
+    if not isinstance(hook, dict) or hook.get("type") != "command":
         return False
     command = hook.get("command")
     if not isinstance(command, str):
@@ -157,10 +204,30 @@ def runs_script(hook, script):
             and os.path.realpath(words[1]) == os.path.realpath(script))
 
 
+def runs_script_privileged(hook, script):
+    """runs_script, and the command is `bash -p <path>`."""
+    return runs_script(hook, script) and shlex.split(hook["command"])[1] == "-p"
+
+
 def group_hooks(group):
     if isinstance(group, dict) and isinstance(group.get("hooks"), list):
         return group["hooks"]
     return []
+
+
+def remove_entries(groups, targets):
+    """`groups` without the entries exactly equal to one of `targets`, removed only from
+    groups that apply always. A group is dropped only when that removal empties it."""
+    kept = []
+    for group in groups:
+        entries = group_hooks(group)
+        if applies_always(group) and any(is_entry(h, t) for h in entries for t in targets):
+            group = dict(group)
+            group["hooks"] = [h for h in entries if not any(is_entry(h, t) for t in targets)]
+            if not group["hooks"]:
+                continue  # the removal emptied this group
+        kept.append(group)
+    return kept
 
 
 def install(data, hook_dir):
@@ -169,15 +236,16 @@ def install(data, hook_dir):
         script = os.path.join(hook_dir, name)
         groups = [g for g in (data.get("hooks") or {}).get(event) or [] if applies_always(g)]
         earlier, current = earlier_entry_for(script, timeout), entry_for(script, timeout)
-        upgraded = False
-        for g in groups:
-            entries = group_hooks(g)
-            for i, h in enumerate(entries):
-                if h == earlier:
-                    entries[i] = dict(current)
-                    upgraded = True
-        if upgraded:
-            report.append(f"{event}: upgraded to bash -p ({script})")
+        olds = [(entries, i) for g in groups for entries in [group_hooks(g)]
+                for i, h in enumerate(entries) if is_entry(h, earlier)]
+        if olds:
+            if any(runs_script_privileged(h, script) for g in groups for h in group_hooks(g)):
+                report.append(f"{event}: removed the earlier bash entry, bash -p is already registered ({script})")
+            else:
+                entries, i = olds[0]
+                entries[i] = dict(current)  # in place; any further copies are removed below
+                report.append(f"{event}: upgraded to bash -p ({script})")
+            data["hooks"][event] = remove_entries(data["hooks"][event], [earlier])
             continue
         if any(runs_script(h, script) for g in groups for h in group_hooks(g)):
             report.append(f"{event}: already installed ({script})")
@@ -194,19 +262,10 @@ def uninstall(data, hook_dir):
         script = os.path.join(hook_dir, name)
         mine = (entry_for(script, timeout), earlier_entry_for(script, timeout))
         groups = hooks.get(event) or []
-        if not any(h in mine for g in groups if applies_always(g) for h in group_hooks(g)):
+        if not any(is_entry(h, m) for g in groups if applies_always(g) for h in group_hooks(g) for m in mine):
             report.append(f"{event}: not installed ({script})")
             continue
-        kept = []
-        for group in groups:
-            entries = group_hooks(group)
-            if applies_always(group) and any(h in mine for h in entries):
-                group = dict(group)
-                group["hooks"] = [h for h in entries if h not in mine]
-                if not group["hooks"]:
-                    continue  # the removal emptied this group
-            kept.append(group)
-        hooks[event] = kept  # left in place even when empty
+        hooks[event] = remove_entries(groups, mine)  # left in place even when empty
         report.append(f"{event}: removed {script}")
     return report
 
@@ -305,7 +364,9 @@ def run(action, settings, hook_dir):
             if not stat.S_ISREG(st.st_mode):
                 raise Refused("it is not a regular file")
             with open(path, "rb") as f:
-                raw = f.read()
+                raw = f.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise too_large("it is")
             try:
                 text = raw.decode("utf-8")
             except UnicodeDecodeError as e:

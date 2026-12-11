@@ -90,9 +90,12 @@ The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
   `""` or `"*"`). An entry under a narrower matcher such as `"startup"` does not count, since the hook
   would then miss resume, clear and compact. A run through a symlinked checkout path registers
   the physical path, so it is recognised whichever spelling ran it, and a second run changes
-  nothing. A command that merely mentions the script (a pipeline, a commented-out entry) does not
-  count. An entry exactly as the earlier installer wrote it (`bash <script>` with our timeout) is
-  upgraded in place to `bash -p`;
+  nothing. A command that merely mentions the script (a pipeline, a commented-out entry), or an
+  entry without `"type": "command"`, does not count. An entry exactly as the earlier installer
+  wrote it (`bash <script>` with our timeout) is upgraded in place to `bash -p`; when a `bash -p`
+  entry for the script is already there, the earlier entry is removed instead, so the script is
+  never registered twice. "Exactly" compares JSON values with their types, so a hand-written
+  `"timeout": 15.0` or `1.5e1` is not ours and is never upgraded or removed;
 - `--uninstall` removes only an entry exactly as an installer writes it (`type`, `command` with
   the resolved path, our `timeout`, and no other key), and only from a group without a narrower
   matcher. Your own entry for the script, with another timeout, extra keys such as `async`, or a
@@ -110,7 +113,9 @@ The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
 - refuses, with exit status 2 and the file untouched, a file that is not valid JSON, has a
   duplicate key, `NaN`/`Infinity` or a number too large for a float, a string that cannot be
   written back as UTF-8 (a lone surrogate), a `hooks` or event value of the wrong shape (`null`
-  included), no owner write permission (a deliberately read-only file), or more than one hard link;
+  included), nesting more than 64 levels deep, more than 4 MiB of content (as it is, or once
+  re-written as 2-space JSON, which indents every nested value), no owner write permission (a
+  deliberately read-only file), or more than one hard link;
 - writes through a symlinked `settings.json` on purpose (the usual dotfiles layout): the link is
   kept and its target is updated, with the backup beside the target. A dangling symlink is refused.
 

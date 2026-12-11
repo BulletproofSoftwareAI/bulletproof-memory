@@ -485,6 +485,90 @@ describe("install-hooks.sh: settings merge", () => {
     expect(readJson(old)).toEqual({ hooks: { UserPromptSubmit: [], SessionStart: [] } });
   });
 
+  it("compares entries type-strictly: a hand-written timeout of 15.0 or 1.5e1 is never upgraded or removed", async () => {
+    const home = scratch();
+    const file = join(home, "settings.json");
+    // Written as text: JSON.stringify would print 15.0 as 15.
+    const body = `{"hooks": {"UserPromptSubmit": [{"hooks": [`
+      + `{"type": "command", "command": "bash -p ${PROMPT_HOOK}", "timeout": 15.0}, `
+      + `{"type": "command", "command": "bash ${PROMPT_HOOK}", "timeout": 1.5e1}]}], `
+      + `"SessionStart": [{"hooks": [{"type": "command", "command": "bash ${SESSION_HOOK}", "timeout": 10.0}]}]}}\n`;
+    writeFileSync(file, body);
+    const before = snapshot(file);
+    const u = await install(home, ["--settings", file, "--uninstall"]);
+    expect(u.code, u.stderr).toBe(0);
+    expect(u.stdout).toMatch(/UserPromptSubmit: not installed[\s\S]*SessionStart: not installed/);
+    expect(snapshot(file)).toEqual(before);
+    const i = await install(home, ["--settings", file]);
+    expect(i.code, i.stderr).toBe(0);
+    expect(i.stdout).toMatch(/UserPromptSubmit: already installed[\s\S]*SessionStart: already installed/);
+    expect(i.stdout).not.toContain("upgraded");
+    expect(snapshot(file)).toEqual(before);
+    expect(readdirSync(home)).toEqual(["settings.json"]);
+  });
+
+  it("never registers the script twice when the earlier form sits beside a bash -p entry", async () => {
+    const home = scratch();
+    const earlierPrompt = { type: "command", command: `bash ${PROMPT_HOOK}`, timeout: 15 };
+    const earlierSession = { type: "command", command: `bash ${SESSION_HOOK}`, timeout: 10 };
+    const userPrivileged = { type: "command", command: `bash -p ${SESSION_HOOK}`, timeout: 30 };
+    const layouts: [string, any, any][] = [
+      // both forms in one group: the earlier one is dropped, the rest of the group stays
+      ["same group", { hooks: {
+        UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo a" }, earlierPrompt, PROMPT_ENTRY] }],
+        SessionStart: [{ hooks: [earlierSession, SESSION_ENTRY] }],
+      } }, { hooks: {
+        UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo a" }, PROMPT_ENTRY] }],
+        SessionStart: [{ hooks: [SESSION_ENTRY] }],
+      } }],
+      // in different groups: the group the removal empties goes, the user's bash -p entry stays
+      ["other groups", { hooks: {
+        UserPromptSubmit: [{ hooks: [PROMPT_ENTRY] }, { matcher: "*", hooks: [earlierPrompt] }],
+        SessionStart: [{ hooks: [earlierSession] }, { hooks: [userPrivileged] }],
+      } }, { hooks: {
+        UserPromptSubmit: [{ hooks: [PROMPT_ENTRY] }],
+        SessionStart: [{ hooks: [userPrivileged] }],
+      } }],
+      // the earlier form twice: the first is upgraded, the copy removed
+      ["earlier form twice", { hooks: {
+        UserPromptSubmit: [{ hooks: [earlierPrompt, earlierPrompt] }],
+        SessionStart: [{ hooks: [earlierSession] }, { hooks: [earlierSession] }],
+      } }, { hooks: {
+        UserPromptSubmit: [{ hooks: [PROMPT_ENTRY] }],
+        SessionStart: [{ hooks: [SESSION_ENTRY] }],
+      } }],
+    ];
+    for (const [name, input, expected] of layouts) {
+      const file = join(home, `${name.replace(/ /g, "-")}.json`);
+      writeFileSync(file, JSON.stringify(input));
+      const r = await install(home, ["--settings", file]);
+      expect(r.code, `${name}: ${r.stderr}`).toBe(0);
+      expect(readJson(file), name).toEqual(expected);
+      const again = await install(home, ["--settings", file]);
+      expect(again.stdout, name).toContain("No change");
+    }
+  });
+
+  it('an entry without "type": "command" does not count as installed', async () => {
+    const home = scratch();
+    const file = join(home, "settings.json");
+    const untyped = { command: `bash -p ${PROMPT_HOOK}`, timeout: 15 };
+    writeFileSync(file, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [untyped] }] } }));
+    const r = await install(home, ["--settings", file]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toContain("UserPromptSubmit: added");
+    expect(readJson(file).hooks.UserPromptSubmit).toEqual([{ hooks: [untyped] }, { hooks: [PROMPT_ENTRY] }]);
+  });
+
+  it("accepts settings nested exactly 64 levels deep (the limit)", async () => {
+    const home = scratch();
+    const file = join(home, "settings.json");
+    writeFileSync(file, '{"x": ' + "[".repeat(63) + "]".repeat(63) + "}");
+    const r = await install(home, ["--settings", file]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(commandsFor(readJson(file), "SessionStart")).toEqual([SESSION_ENTRY.command]);
+  });
+
   it("works when run by a relative path with CDPATH exported", async () => {
     const base = scratch();
     const repo = join(base, "repo");
@@ -578,6 +662,13 @@ describe("install-hooks.sh: settings merge", () => {
     ["-Infinity", '{"x": -Infinity}', "Infinity"],
     ["a number that overflows a float", '{"x": 1e400}', "too large"],
     ["a lone surrogate", '{"x": "\\ud800"}', "cannot be written back"],
+    ["nesting 65 levels deep", '{"x": ' + "[".repeat(64) + "]".repeat(64) + "}", "nested more than 64 levels deep"],
+    ["nesting deep enough to overflow the parser", '{"x": ' + "[".repeat(200_000) + "]".repeat(200_000) + "}",
+      "nested more than 64 levels deep"],
+    ["a file over 4 MiB", '{"x": "' + "a".repeat(4 * 1024 * 1024) + '"}', "it is larger than 4 MiB"],
+    ["content that 2-space indentation would grow past 4 MiB",
+      '{"x": ' + "[".repeat(59) + "1,".repeat(300_000) + "1" + "]".repeat(59) + "}",
+      "re-written as 2-space JSON, it would be larger than 4 MiB"],
   ] as const) {
     it(`refuses ${name}: non-zero exit, file untouched, no backup`, async () => {
       const home = scratch();
