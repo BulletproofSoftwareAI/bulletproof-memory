@@ -542,7 +542,8 @@ every install, inside the compose `mcp-server` container too. Node ids are memor
 Read hygiene, as `memory_recall`: every node returned is a memory read from the tier
 collections (hot, warm, long-term, short-term), as `{id, tier, use, payload}`. A quarantined
 memory is never returned and is never a step of a walk or a path; every string in `payload`
-(`content`, `summary`, each tag, …) is credential-masked; `use` is recall's trust marker
+(`content`, `summary`, each tag, nested values and keys at any depth) is credential-masked,
+and a value nested more than 8 levels deep is left out; `use` is recall's trust marker
 (`"instruction"` only for an instruction-grade, unflagged memory, else `"evidence"`). A link
 end that is no longer a memory (or is not a UUID) is returned as `{id, missing: true}`; it is
 a dead end: never a step of a walk or a path, and never a path end. Ids are accepted in any
@@ -658,7 +659,7 @@ graph_path(args: {
 - Unweighted and undirected: a link is followed in either direction. `max_depth` is 1 to 10,
   default 6. The path from a memory to itself has length 0. Both ends must be memories the
   caller may see; otherwise `found` is false.
-- At most 5000 nodes explored; `truncated` is true when that cap, or the 1000-link read
+- At most 5000 nodes explored (hidden and missing memories take no room); `truncated` is true when that cap, or the 1000-link read
   limit of one level (per end), cut the search short, so a `found: false` is then no proof
   that no path exists.
 

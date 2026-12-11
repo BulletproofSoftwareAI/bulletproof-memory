@@ -20,7 +20,7 @@
  * Read hygiene (AMG C3, as recall): every node returned comes from the hydrator
  * (hydrateAcrossTiers). A quarantined memory is never returned and is never a waypoint of
  * a walk or a path, so no returned edge touches it; every string in a returned payload
- * (content and the rest) is masked with maskCredentials, and each node carries recall's
+ * (content and the rest, at any depth, keys too) is masked with maskCredentials, and each node carries recall's
  * `use` marker; an id that does not hydrate is returned as {id, missing: true} and is a
  * dead end: never a waypoint, never a path end. graph_store treats a quarantined endpoint
  * as unknown. A project scope is applied at hydration when the wiring supplies one
@@ -238,12 +238,9 @@ function screenNode(deps: GraphDeps, id: string, h: HydratedMemory | undefined):
   if (deps.inScope && !deps.inScope(payload)) return null;
   // Credentials are masked in every string field and every string in a list (tags), as
   // rag_search masks its documents; content is one of them.
-  const masked: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(payload)) {
-    masked[k] = typeof v === "string" ? maskCredentials(v).text
-      : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? maskCredentials(x).text : x))
-      : v;
-  }
+  // At any depth (nested objects, lists of objects), keys too, with a "__proto__" key kept
+  // as an own key; a value nested deeper than MASK_MAX_DEPTH is left out.
+  const masked = maskJson(payload, 0) as Record<string, unknown>;
   // As recall: "instruction" only for an instruction-grade, unflagged memory; else "evidence".
   return { id, tier: h.tier, use: recallUse(payload), payload: masked };
 }
@@ -303,16 +300,16 @@ export interface GraphStoreResult {
   ignored: string[];
 }
 
-/** Mask every string in an edge property map (credentials), depth-bounded. */
-function maskProperties(value: unknown, depth: number): unknown {
+/** Mask every string (credentials) in a JSON value, keys included, depth-bounded: a node's payload, an edge's property map. */
+function maskJson(value: unknown, depth: number): unknown {
   if (typeof value === "string") return maskCredentials(value).text;
   if (value === null || typeof value === "number" || typeof value === "boolean") return value;
   if (depth >= MASK_MAX_DEPTH) return undefined;
-  if (Array.isArray(value)) return value.map((v) => maskProperties(v, depth + 1)).filter((v) => v !== undefined);
+  if (Array.isArray(value)) return value.map((v) => maskJson(v, depth + 1)).filter((v) => v !== undefined);
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      const m = maskProperties(v, depth + 1);
+      const m = maskJson(v, depth + 1);
       // defineProperty: a "__proto__" key stays an own key instead of setting the prototype.
       if (m !== undefined) Object.defineProperty(out, maskCredentials(k).text, { value: m, enumerable: true, writable: true, configurable: true });
     }
@@ -396,7 +393,8 @@ export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () 
     const rawRel = typeof edge.relationship === "string" ? edge.relationship : "";
     const relationship = mapRelationship(rawRel);
     // The echo is the caller's own text, masked and cut to the relationship cap anyway.
-    const echo = (v: unknown) => maskCredentials(String(v ?? "").slice(0, GRAPH_RELATIONSHIP_MAX_CHARS)).text;
+    // Masked whole, then cut: cutting first could split a credential so the mask misses it.
+    const echo = (v: unknown) => maskCredentials(String(v ?? "")).text.slice(0, GRAPH_RELATIONSHIP_MAX_CHARS);
     const reject = (reason: string) =>
       result.rejected.push({ target_id: target ?? echo(edge.target_id), relationship: echo(relationship || rawRel), reason });
 
@@ -427,7 +425,7 @@ export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () 
       rawBytes = Infinity;
     }
     if (rawBytes > GRAPH_EDGE_PROPERTIES_MAX_BYTES * RAW_PROPERTIES_FACTOR) { reject(tooBig); continue; }
-    const masked = maskProperties(props, 0) as Record<string, unknown>;
+    const masked = maskJson(props, 0) as Record<string, unknown>;
     const hasProps = Object.keys(masked).length > 0;
     if (hasProps && Buffer.byteLength(JSON.stringify(masked), "utf8") > GRAPH_EDGE_PROPERTIES_MAX_BYTES) {
       reject(tooBig);
@@ -633,6 +631,8 @@ export async function graphPath(
       for (const id of fresh) {
         const node = nodes.get(id);
         if (!node) continue;
+        // A missing memory can never be a step, so it takes no room under the cap.
+        if (isMissing(node)) { hidden.add(id); continue; }
         if (shown.size >= GRAPH_PATH_NODE_CAP) { truncated = true; break; }
         shown.set(id, node);
       }

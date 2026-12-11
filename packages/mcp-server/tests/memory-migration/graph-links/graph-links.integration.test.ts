@@ -90,6 +90,15 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
     for (const field of ["source_id", "target_id"]) {
       await q("PUT", `/collections/memory_links/index?wait=true`, { field_name: field, field_schema: "keyword" });
     }
+    // Two links through Q written straight to memory_links, as if Q was quarantined after it
+    // was linked (graph_store itself refuses Q). A -> Q -> D is a 2-hop route to D, shorter
+    // than A -> B -> C -> D, so a read path that let Q through would change every answer.
+    await q("PUT", `/collections/memory_links/points?wait=true`, {
+      points: [[A, Q, "aq"], [Q, D, "qd"]].map(([s, t]) => ({
+        id: randomUUID(), vector: fakeVector(`${s} related ${t}`),
+        payload: { source_id: s, target_id: t, edge_type: "related", relationship: "related", strength: 1, created_at: new Date().toISOString() },
+      })),
+    });
     // One memory per hydration tier at least: A (memory_trace's root, read from the
     // long-term tier) and Q in claude_memories, B hot, C warm, D and S short-term.
     const tierOf: Record<string, string> = { [A]: "claude_memories", [B]: "memories_hot", [C]: "memories_warm", [D]: "short_term_memory", [Q]: "claude_memories", [S]: "short_term_memory" };
@@ -168,7 +177,7 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
     expect((await call("graph_store", { node_type: "Memory", node_id: B, edges: [{ target_id: C, relationship: "derived_from" }] })).json.edges_created).toBe(1);
     expect((await call("graph_store", { node_type: "Memory", node_id: C, edges: [{ target_id: D, relationship: "informed" }] })).json.edges_created).toBe(1);
     expect((await call("graph_store", { node_type: "Memory", node_id: D, edges: [{ target_id: S, relationship: "related" }] })).json.edges_created).toBe(1);
-    expect(await count("memory_links")).toBe(4);
+    expect(await count("memory_links")).toBe(6); // the four written here and the two through Q
 
     const { uuid5Id } = await import("../../../src/memgraph-link-import.js");
     const got = await q("POST", "/collections/memory_links/points", { ids: [uuid5Id(A, "related", B)], with_payload: true });
@@ -213,6 +222,23 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
     expect(r.json.edges_created + again.json.edges_created).toBe(0);
     expect(r.json.edges_existing + again.json.edges_existing).toBe(3);
     expect(await count("memory_links")).toBe(before);
+  });
+
+  it("a memory quarantined after it was linked is never returned and never a step", async () => {
+    const outs = [
+      await call("graph_neighbors", { node_id: A }),
+      await call("graph_neighbors", { node_id: D, direction: "incoming" }),
+      await call("graph_traverse", { start_id: A, direction: "both", max_depth: 4 }),
+      await call("graph_path", { from_id: A, to_id: D }),
+      await call("graph_path", { from_id: A, to_id: Q }),
+    ];
+    for (const o of outs) {
+      expect(o.isError).toBe(false);
+      expect(o.text).not.toContain(Q);
+      expect(o.text).not.toContain("poisoned");
+    }
+    expect(outs[3]!.json).toMatchObject({ found: true, length: 3 }); // the route through Q would be 2
+    expect(outs[4]!.json.found).toBe(false);
   });
 
   it("a credential in a memory comes back masked from every read tool, across tiers", async () => {

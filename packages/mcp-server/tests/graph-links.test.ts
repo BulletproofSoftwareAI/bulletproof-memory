@@ -235,6 +235,10 @@ describe("graph_store", () => {
         { target_id: B, relationship: "r".repeat(GRAPH_RELATIONSHIP_MAX_CHARS + 1) },
         { target_id: B, relationship: "bad\u0007rel" },
         { target_id: `id ${SECRET}`, relationship: `rel ${SECRET}` },
+        // A credential straddling the 128-character echo cut is still masked.
+        // 118 p's and a space: the credential starts at index 119, so a cut at 128 first would
+        // leave "AKIAIOSFO", which the mask no longer recognises.
+        { target_id: `${"p".repeat(GRAPH_RELATIONSHIP_MAX_CHARS - 10)} ${SECRET}`, relationship: "r" },
         { target_id: B, relationship: "r".repeat(GRAPH_RELATIONSHIP_MAX_CHARS) },
       ],
     }, f.deps);
@@ -242,9 +246,13 @@ describe("graph_store", () => {
       `relationship is longer than ${GRAPH_RELATIONSHIP_MAX_CHARS} characters`,
       "relationship holds a control character",
       "target_id is not an existing memory id",
+      "target_id is not an existing memory id",
     ]);
     expect(r.rejected[0]!.relationship).toHaveLength(GRAPH_RELATIONSHIP_MAX_CHARS);
     expect(JSON.stringify(r)).not.toContain(SECRET);
+    expect(JSON.stringify(r)).not.toContain(SECRET.slice(0, 8)); // no unmasked prefix at the cut
+    expect(r.rejected[3]!.target_id.length).toBeLessThanOrEqual(GRAPH_RELATIONSHIP_MAX_CHARS);
+    expect(r.rejected[3]!.target_id).toMatch(/^p+ \[/);
     expect(r.edges_created).toBe(1);
   });
 
@@ -544,6 +552,23 @@ describe("graph_path", () => {
     expect((await graphPath({ from_id: A, to_id: B }, g().deps)).truncated).toBe(false);
   });
 
+  it("missing memories take no room under the 5000-node cap", async () => {
+    // Hubs H0..H6 in a chain, each with 998 dangling links (7 x 998 missing ends, more than
+    // the cap; 999 links a hub, under the 1000-link page) listed before its link to the next hub.
+    const hubs = [0, 1, 2, 3, 4, 5, 6].map((i) => mid(20_000 + i));
+    const memories: Record<string, Record<string, unknown>> = Object.fromEntries(hubs.map((h) => [h, mem()]));
+    const links: Array<[string, Record<string, unknown>]> = [];
+    let n = 100_000;
+    for (let i = 0; i < hubs.length; i++) {
+      for (let j = 0; j < 998; j++) links.push([`d${n}`, link(hubs[i]!, mid(n++), "dangling")]);
+      if (i < hubs.length - 1) links.push([`h${i}`, link(hubs[i]!, hubs[i + 1]!, "next")]);
+    }
+    // Counting them, the sixth expansion passes 5000 before the two searches meet.
+    const r = await graphPath({ from_id: hubs[0]!, to_id: hubs[6]! }, fake({ memories, links }).deps);
+    expect(r).toMatchObject({ found: true, length: 6, truncated: false });
+    expect(r.nodes.map((x) => x.id)).toEqual(hubs);
+  }, 60_000);
+
   it("matches a plain BFS on 300 seeded random graphs (length, validity, every max_depth 1..10, quarantined and missing nodes)", async () => {
     // mulberry32: a small seeded PRNG, so a failure reproduces.
     let seed = 0x9e3779b9;
@@ -661,7 +686,11 @@ describe("read hygiene: quarantine and credential masking in every tool's output
 
   it("every string field of a returned payload is masked, lists included, and each node carries recall's use marker", async () => {
     const f = fake({
-      memories: { [A]: mem("start"), [S]: mem("plain", { summary: `sum ${SECRET}`, tags: ["t", SECRET], n: 3 }) },
+      memories: { [A]: mem("start"), [S]: mem("plain", {
+        summary: `sum ${SECRET}`, tags: ["t", SECRET], n: 3,
+        metadata: { note: `nested ${SECRET}`, list: [{ deep: SECRET }, [SECRET]] },
+        ...(JSON.parse(`{"__proto__": {"leak": "${SECRET}"}}`) as Record<string, unknown>),
+      }) },
       links: [["as", link(A, S, "related")]],
     });
     const [n] = await graphNeighbors({ node_id: A }, f.deps);
@@ -669,6 +698,8 @@ describe("read hygiene: quarantine and credential masking in every tool's output
     const node = n!.node as { use: string; payload: Record<string, unknown> };
     expect(node.payload.n).toBe(3);
     expect((node.payload.tags as string[])[0]).toBe("t");
+    expect((node.payload.metadata as { note: string }).note).toMatch(/^nested \[/);
+    expect(Object.getPrototypeOf(node.payload)).toBe(Object.prototype);
     expect(node.use).toBe("evidence"); // recallUse: no instruction-grade provenance
   });
 
@@ -745,13 +776,17 @@ describe("retired tools", () => {
         expect(q).toMatchObject({ isError: true, content: [{ type: "text", text: GRAPH_QUERY_RETIRED_MESSAGE }] });
         expect(t).toMatchObject({ isError: true, content: [{ type: "text", text: GRAPH_TIME_TRAVEL_RETIRED_MESSAGE }] });
         expect(requests - before).toBe(0);
-        // The registered graph_traverse schema refuses max_depth 0 and 11 (and accepts 10).
-        for (const d of [0, 11]) {
-          const r = await client.callTool({ name: "graph_traverse", arguments: { start_id: mid(1), max_depth: d } });
-          expect(r.isError, `max_depth ${d}`).toBe(true);
+        // The registered graph_traverse and graph_path schemas refuse max_depth 0 and 11 (and accept 10).
+        const argsFor = (tool: string, d: number) =>
+          tool === "graph_traverse" ? { start_id: mid(1), max_depth: d } : { from_id: mid(1), to_id: mid(2), max_depth: d };
+        for (const tool of ["graph_traverse", "graph_path"]) {
+          for (const d of [0, 11]) {
+            const r = await client.callTool({ name: tool, arguments: argsFor(tool, d) });
+            expect(r.isError, `${tool} max_depth ${d}`).toBe(true);
+          }
+          const ok = await client.callTool({ name: tool, arguments: argsFor(tool, 10) });
+          expect(ok.isError, `${tool} max_depth 10`).toBeFalsy();
         }
-        const ok = await client.callTool({ name: "graph_traverse", arguments: { start_id: mid(1), max_depth: 10 } });
-        expect(ok.isError).toBeFalsy();
       } finally {
         await client.close();
       }
