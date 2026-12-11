@@ -22,6 +22,10 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
 
 ### Added
 
+- **The MCP tool manifest, `contracts/mcp-tools-v1.json`.** It records the server name (`bulletproof-memory`), the 79 tool names and a SHA-256 of each tool's input schema. Consumers vendor it, pin its hash and test their `mcp__<server>__<tool>` references against it.
+  - `scripts/mcp-tools-manifest.ts` generates it from the live `tools/list` (`npm run contract:write`).
+  - CI fails when the registry and the manifest differ, or when a change skips the version rule (`npm run contract:check -- --base-ref HEAD^1`). `tests/mcp-tools-manifest.test.ts` runs the same comparison in `test:ci`.
+  - The rule is in `contracts/README.md`. Removals, renames, a server rename and breaking schema changes are major and start a new `mcp-tools-v<N+1>.json`. Additions and other schema changes are minor.
 - **Write screen on every server write path** (`src/memory-guard.ts`). It is called from `storePoint`, and from payload updates that change content, for every memory collection.
   - Injection and delayed-activation markers (patterns adapted from OWASP Agent Memory Guard) store the memory with `quarantine_status: "quarantined"`. Recall never returns it until the operator releases it with the dashboard's **Release** (`POST /api/memories/{id}/release`).
   - Privilege, autonomy and tool-abuse shapes keep the memory recallable, but never instruction-grade.

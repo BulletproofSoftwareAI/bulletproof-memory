@@ -12,11 +12,17 @@ jobs:
     defaults: { run: { working-directory: packages/mcp-server } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { persist-credentials: false }
+        # Depth 2: the contract check reads the manifest at HEAD^1 (the base branch tip on a
+        # pull request's merge commit, the previous main on a push) to enforce the version rule.
+        with: { persist-credentials: false, fetch-depth: 2 }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with: { node-version: '22' }
       - run: npm ci
       - run: npm run build
+      # contracts/mcp-tools-v<N>.json must equal what the tool registry generates, and any
+      # change to it must carry the version bump contracts/README.md requires.
+      - name: MCP tool manifest matches the registry
+        run: npm run contract:check -- --base-ref HEAD^1
       # Hermetic subset: tests/memory-migration/** are integration suites that need a
       # live Qdrant/Postgres/Memgraph and run against a real stack, not on a runner.
       - run: npm run test:ci
