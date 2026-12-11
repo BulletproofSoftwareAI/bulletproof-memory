@@ -11577,7 +11577,7 @@ server.tool(
 
 server.tool(
   "graph_query",
-  "RETIRED (removed in the next minor release): there is no Cypher over the memory_links graph. Always returns an error; use graph_neighbors, graph_traverse, graph_path or memory_trace.",
+  "RETIRED (removed in the next major release): there is no Cypher over the memory_links graph. Always returns an error; use graph_neighbors, graph_traverse, graph_path or memory_trace.",
   z.object({
     query: z.string().describe("Cypher query string"),
     parameters: z.record(z.string(), z.unknown()).optional().describe("Query parameters"),
@@ -11642,7 +11642,7 @@ server.tool(
 
 server.tool(
   "graph_time_travel",
-  "RETIRED (removed in the next minor release): memory_links keeps no history, so past graph states cannot be rebuilt. Always returns an error; use graph_neighbors, graph_traverse, graph_path or memory_trace.",
+  "RETIRED (removed in the next major release): memory_links keeps no history, so past graph states cannot be rebuilt. Always returns an error; use graph_neighbors, graph_traverse, graph_path or memory_trace.",
   z.object({
     node_id: z.string().optional(),
     query: z.string().optional(),

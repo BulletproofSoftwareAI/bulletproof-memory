@@ -134,11 +134,11 @@ export const GRAPH_REPLACEMENT_TOOLS = ["graph_neighbors", "graph_traverse", "gr
 
 export const GRAPH_QUERY_RETIRED_MESSAGE =
   "graph_query is retired: memory links live in the Qdrant memory_links collection, which has no Cypher. " +
-  "Use graph_neighbors, graph_traverse, graph_path or memory_trace. graph_query will be removed in the next minor release.";
+  "Use graph_neighbors, graph_traverse, graph_path or memory_trace. graph_query will be removed in the next major release.";
 
 export const GRAPH_TIME_TRAVEL_RETIRED_MESSAGE =
   "graph_time_travel is retired: memory_links keeps no history (unlink deletes the link), so past states of the graph cannot be rebuilt. " +
-  "Use graph_neighbors, graph_traverse, graph_path or memory_trace. graph_time_travel will be removed in the next minor release.";
+  "Use graph_neighbors, graph_traverse, graph_path or memory_trace. graph_time_travel will be removed in the next major release.";
 
 /** graph_store's failure: the message is a fixed phrase, safe to return to a caller. */
 export class GraphStoreError extends Error {
@@ -731,7 +731,7 @@ export async function graphPath(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Retired tools: registered for one minor release, answer an error, touch no store
+// Retired tools: registered until the next major release, answer an error, touch no store
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface RetiredToolResult {

@@ -699,8 +699,8 @@ graph_path(args: {
 
 ### graph_query
 **Retired.** There is no Cypher over `memory_links`. The tool stays registered until the
-next minor release and always answers an error naming `graph_neighbors`, `graph_traverse`,
-`graph_path` and `memory_trace`; it is removed in the next minor release.
+next major release and always answers an error naming `graph_neighbors`, `graph_traverse`,
+`graph_path` and `memory_trace`; it is removed in the next major release.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript
@@ -716,7 +716,7 @@ graph_query(args: {
 
 ### graph_time_travel
 **Retired.** `memory_links` keeps no history (unlink deletes the link), so past states of the
-graph cannot be rebuilt. Registered until the next minor release, always answers an error, and is removed
+graph cannot be rebuilt. Registered until the next major release, always answers an error, and is removed
 then.
 
 **Arguments** (generated from the server's advertised input schema):

@@ -19,7 +19,7 @@ Same exported names and tool schemas, so callers keep working. The runtime no lo
 | `graph_neighbors` | `node_id` through `canonicalMemoryId`, then one scroll per end (the `fetchCandidateLinks` pattern), with direction and `relationship_filter` (matched on `edge_type`, then `relationship`). Results capped at 100. Hydrated through `hydrateAcrossTiers`. |
 | `graph_traverse` | BFS over links from `start_id`, honouring direction, `max_depth` (1–10, default 3), `relationship_filter`, a 500-node cap, and cycles. Returns `{nodes, edges}` with typed edges `{source_id, target_id, relationship, strength}`, not mgconsole raw strings. |
 | `graph_path` | Unweighted shortest path through bidirectional BFS, undirected like today's `-[*BFS..n]-`, with `max_depth` 1–10 (default 6). Same return shape, `{found, length, nodes, relationships}`. |
-| `graph_query` | **Retired.** There is no Cypher over `memory_links`. It stays registered for 1.2.x and returns `isError` with a fixed message naming `graph_neighbors`, `graph_traverse`, `graph_path` and `memory_trace`. It is removed in the next minor release. |
+| `graph_query` | **Retired.** There is no Cypher over `memory_links`. It stays registered until the next major release and returns `isError` with a fixed message naming `graph_neighbors`, `graph_traverse`, `graph_path` and `memory_trace`. It is removed in the next major release (a major bump of the tools contract, see G4). |
 | `graph_time_travel` | **Retired**, same handling. Links have a `created_at`, but unlink deletes the point, so past states can't be rebuilt and a partial answer would mislead. |
 
 **Read hygiene (AMG C3 parity).** Every node a graph tool returns comes from `hydrateAcrossTiers`. Quarantined memories (`isQuarantined`) are dropped, and `payload.content` is masked with `maskCredentials`. An id that doesn't hydrate is returned as `{id, missing: true}` and is never invented. Project scope follows recall's rule: it is applied at hydration, when the caller's project is known.
@@ -71,6 +71,6 @@ Quote the output of each in the PR.
 - Removing Memgraph entirely, including the stage-12 scripts and the importer. That waits until no install needs the importer.
 
 ## Decisions taken by default (say if you want otherwise)
-- The two retired tools stay registered with an error for one minor release, rather than being dropped at once.
+- The two retired tools stay registered with an error until the next major release, rather than being dropped at once.
 - Unknown endpoints are rejected, rather than stored as dangling links, because recall would hydrate nothing from them.
 - `graph_store` links carry the same erasure behaviour as `memory_organize` links, so a `derived_from` edge it writes is followed by cascading delete. That matches the existing link tool. The marker `created_by: "graph_store"` lets a later change treat them differently.
