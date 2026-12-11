@@ -63,33 +63,40 @@ the checkout:
 
 It adds one `UserPromptSubmit` entry for `hooks/prompt-memory-recall.sh` and one `SessionStart`
 entry for `hooks/load-project-memory.sh`, by absolute path into this checkout (the hooks find
-`render-recall.py` and the checkout's `.env` from there, so they are not copied):
+`render-recall.py` and the checkout's `.env` from there, so they are not copied). `bash -p`
+(privileged mode) makes bash ignore `BASH_ENV`, `ENV`, `CDPATH` and exported functions from the
+hook's environment:
 
 ```json
 {
   "hooks": {
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command",
-        "command": "bash /path/to/bulletproof-memory/integrations/claude-code/hooks/prompt-memory-recall.sh", "timeout": 15 }] }
+        "command": "bash -p /path/to/bulletproof-memory/integrations/claude-code/hooks/prompt-memory-recall.sh", "timeout": 15 }] }
     ],
     "SessionStart": [
       { "hooks": [{ "type": "command",
-        "command": "bash /path/to/bulletproof-memory/integrations/claude-code/hooks/load-project-memory.sh", "timeout": 10 }] }
+        "command": "bash -p /path/to/bulletproof-memory/integrations/claude-code/hooks/load-project-memory.sh", "timeout": 10 }] }
     ]
   }
 }
 ```
 
 The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
-- counts the hook as installed when a command hook in that event runs exactly `bash <script>`
-  (quoted or not) for a path that resolves to this checkout's script, whatever other keys it
-  has. A run through a symlinked checkout path registers the physical path, so it is recognised
-  whichever spelling ran it, and a second run changes nothing. A command that merely mentions
-  the script (a pipeline, a commented-out entry) does not count;
-- `--uninstall` removes only an entry exactly as install writes it (`type`, `command` with the
-  resolved path, our `timeout`, and no other key). Your own entry for the script, with another
-  timeout or extra keys such as `async`, stays. A group is dropped only when that removal empties
-  it; event arrays and the `hooks` object are left in place even when empty;
+- counts the hook as installed when a command hook in that event runs exactly `bash [-p]
+  <script>` (quoted or not) for a path that resolves to this checkout's script, whatever other
+  keys it has, in a group that applies to every occurrence of the event (no `matcher`, or `""`
+  or `"*"`). An entry under a narrower matcher such as `"startup"` does not count, since the hook
+  would then miss resume, clear and compact. A run through a symlinked checkout path registers
+  the physical path, so it is recognised whichever spelling ran it, and a second run changes
+  nothing. A command that merely mentions the script (a pipeline, a commented-out entry) does not
+  count. An entry exactly as the earlier installer wrote it (`bash <script>` with our timeout) is
+  upgraded in place to `bash -p`;
+- `--uninstall` removes only an entry exactly as an installer writes it (`type`, `command` with
+  the resolved path, our `timeout`, and no other key), and only from a group without a narrower
+  matcher. Your own entry for the script, with another timeout, extra keys such as `async`, or a
+  matcher, stays. A group is dropped only when that removal empties it; event arrays and the
+  `hooks` object are left in place even when empty;
 - leaves every other key and hook as it was (other hooks in the same events stay first);
 - holds an exclusive lock (`flock` on the settings file's directory) around read, merge and
   replace, so two installs at once do not lose each other's entries. It waits at most
@@ -113,7 +120,11 @@ they exit 0 with nothing on stderr and never block a prompt or a session start (
 says recall is unavailable). Their HTTP calls are capped so the worst case stays inside the
 registered timeouts: about 8 s for the prompt hook (`timeout` 15) and 6 s for the session hook
 (`timeout` 10). Every HTTP answer is cut at 1 MiB. Every `python3` they start runs isolated
-(`-I`), so a `json.py` or other module in the project directory is never imported. The prompt
+(`-I`), so a `json.py` or other module in the project directory is never imported. Nothing from
+the prompt, no key and no recalled memory text goes on a command line, where any local user's
+`ps` could read it: the prompt reaches `jq` and `curl` on stdin, request bodies are sent with
+`--data-binary @-`, keys go in a header file (`-H @<(...)`), and the recalled one-liners reach
+`render-recall.py` through its environment. The prompt
 hook reads Claude Code's `prompt` input field (and the older `message.content`).
 `packages/mcp-server/tests/claude-code-install-hooks.test.ts` covers the installer and this
 behaviour in CI.
@@ -127,3 +138,11 @@ Known limits:
 - A memory server that accepts connections but never answers adds up to about 4 s to every
   prompt (about 6 s with `QDRANT_API_KEY` set) and about 6 s to every session start, inside the
   registered timeouts. A refused connection costs well under a second.
+- `--uninstall` cannot tell an entry you pasted by hand that is byte-identical to the
+  installer's from one the installer wrote; it removes it.
+- The atomic replace writes a new file, so ACLs and extended attributes on `settings.json` are
+  not carried over (its mode is).
+- The hooks take `BPM_GOVERNANCE_URL`, `OLLAMA_URL`, `QDRANT_URL`, `BPM_ENV_FILE` and the keys
+  from their environment, so a project whose settings set those variables can point them (and
+  the key) elsewhere. A project trusted to set environment variables can register its own hooks
+  anyway.

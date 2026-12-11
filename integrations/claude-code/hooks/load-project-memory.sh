@@ -9,7 +9,9 @@
 # untrusted data (OWASP Agent Memory Guard / ASI06 P0, control C4).
 # If the bridge is not reachable, one line says so and nothing is injected.
 
-HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# Registered as `bash -p <script>`: privileged mode ignores BASH_ENV, ENV, CDPATH and
+# exported functions, so the hook's environment cannot inject code before this line.
+HOOK_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
 RENDER="$HOOK_DIR/render-recall.py"
 # Every HTTP answer is cut at 1 MiB (--max-filesize, and head -c for chunked answers), so
 # a runaway server cannot make the hook hold an unbounded response in memory.
@@ -24,7 +26,7 @@ CWD=$(echo "$SESSION_DATA" | jq -r '.cwd // empty' 2>/dev/null)
 if [ -n "${BPM_ENV_FILE:-}" ]; then
   ENV_FILE="$BPM_ENV_FILE"
 else
-  ENV_FILE="$(cd "$HOOK_DIR/../../.." 2>/dev/null && pwd)/.env"
+  ENV_FILE="$(CDPATH='' cd -P -- "$HOOK_DIR/../../.." 2>/dev/null && pwd -P)/.env"
   [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.bulletproof-memory/.env"
 fi
 env_value() { [ -f "$ENV_FILE" ] && grep -m1 "^$1=" "$ENV_FILE" | cut -d'=' -f2-; }
@@ -42,11 +44,12 @@ REQUEST=$(jq -cn --arg p "$PROJECT_NAME" \
   '{tool:"memory_recall", args:{query:("project " + $p + " context preferences workflow decisions corrections"), project:$p, limit:10, include_short_term:true}}' 2>/dev/null)
 [ -n "$REQUEST" ] || exit 0
 
-# The key is passed as a header file, never on the command line (ps would show it).
-RESPONSE=$(curl -s --connect-timeout 2 -m 6 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+# The key goes in a header file and the body on stdin, never on the command line (any
+# local user's ps would show it).
+RESPONSE=$(printf '%s' "$REQUEST" | curl -s --connect-timeout 2 -m 6 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
-  --data-binary "$REQUEST" 2>/dev/null | head -c "$MAX_BYTES")
+  --data-binary @- 2>/dev/null | head -c "$MAX_BYTES")
 
 printf '%s' "$RESPONSE" | python3 -I "$RENDER" "Project memories auto-loaded for $PROJECT_NAME" 2>/dev/null
 exit 0

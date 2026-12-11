@@ -4,7 +4,7 @@
 # + dashboard, initializes collections, and imports the scheduled workflows.
 set -euo pipefail
 
-cd "$(cd "$(dirname "$0")" && pwd)"
+cd -P -- "$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd -P)"
 
 DOCKER="${DOCKER:-docker}"
 

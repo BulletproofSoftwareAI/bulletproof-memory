@@ -15,10 +15,11 @@
 # writes atomically, and refuses a file that is not valid JSON without touching it.
 set -euo pipefail
 # pwd -P: the physical path, so a run through a symlinked checkout registers (and later
-# recognises) the same script path as a run through the real one.
-HERE="$(cd "$(dirname "$0")" && pwd -P)"
+# recognises) the same script path as a run through the real one. CDPATH='': an exported
+# CDPATH would make cd resolve a relative path elsewhere and print it into $(...).
+HERE="$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd -P)"
 HOOK_DIR="$HERE/hooks"
-REPO_ENV="$(cd "$HERE/../.." && pwd)/.env"
+REPO_ENV="$(CDPATH='' cd -P -- "$HERE/../.." && pwd -P)/.env"
 SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
 ACTION=install
 

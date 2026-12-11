@@ -11,15 +11,22 @@ Registers hooks/prompt-memory-recall.sh on UserPromptSubmit and
 hooks/load-project-memory.sh on SessionStart, by resolved absolute path, each with an
 explicit timeout. The rules:
 
+- The command is `bash -p <script>`: privileged mode makes bash ignore BASH_ENV, ENV,
+  CDPATH and exported functions from the hook's environment.
 - install counts the hook as present when a command hook in that event runs exactly
-  `bash <script>` (the path quoted or not) for a path that resolves to our script,
-  whatever other keys it has. A command that only mentions the script (a pipeline, a
-  commented-out entry) does not count. A second install changes nothing (and writes
-  nothing), whichever spelling of the checkout path it was run through.
-- uninstall removes only an entry exactly as install writes it: {"type": "command",
-  "command": "bash <resolved script>", "timeout": <ours>} and no other key. A group is
-  dropped only when that removal empties it; event arrays and the "hooks" object are
-  left in place even when empty, so containers the user had are never deleted.
+  `bash [-p] <script>` (the path quoted or not) for a path that resolves to our script,
+  whatever other keys it has, in a group that applies to every occurrence of the event
+  (no "matcher", or "" or "*"). A command that only mentions the script (a pipeline, a
+  commented-out entry), or an entry under a narrower matcher such as "startup", does not
+  count. An entry exactly as an earlier installer wrote it (`bash <script>`, our
+  timeout) is upgraded in place to the `bash -p` form. A second install changes nothing
+  (and writes nothing), whichever spelling of the checkout path it was run through.
+- uninstall removes only an entry exactly as an installer writes it: {"type":
+  "command", "command": "bash -p <resolved script>" (or the earlier "bash <resolved
+  script>"), "timeout": <ours>} and no other key, and only from a group without a
+  narrower matcher. A group is dropped only when that removal empties it; event arrays
+  and the "hooks" object are left in place even when empty, so containers the user had
+  are never deleted. A hand-pasted entry byte-identical to ours cannot be told apart.
 - Nothing else in the file is touched: other keys keep their values and order, other
   hooks stay where they are. The file is re-serialised as 2-space JSON (numbers are
   re-printed by Python: 1e2 becomes 100.0).
@@ -112,16 +119,22 @@ def serialise(data):
         raise Refused(f"its content cannot be written back unchanged ({e.__class__.__name__}: {e})")
 
 
-def command_for(script):
-    return "bash " + shlex.quote(script)
-
-
 def entry_for(script, timeout):
-    return {"type": "command", "command": command_for(script), "timeout": timeout}
+    return {"type": "command", "command": "bash -p " + shlex.quote(script), "timeout": timeout}
+
+
+def earlier_entry_for(script, timeout):
+    """The entry as the first version of this installer wrote it (no -p)."""
+    return {"type": "command", "command": "bash " + shlex.quote(script), "timeout": timeout}
+
+
+def applies_always(group):
+    """A group that runs on every occurrence of its event (no narrower matcher)."""
+    return isinstance(group, dict) and group.get("matcher", "") in ("", "*")
 
 
 def runs_script(hook, script):
-    """True when `hook` is a command hook running exactly `bash <path>`, path -> `script`."""
+    """True when `hook` is a command hook running exactly `bash [-p] <path>`, path -> `script`."""
     if not isinstance(hook, dict) or hook.get("type", "command") != "command":
         return False
     command = hook.get("command")
@@ -131,7 +144,10 @@ def runs_script(hook, script):
         words = shlex.split(command)
     except ValueError:
         return False
-    return (len(words) == 2 and words[0] == "bash" and os.path.isabs(words[1])
+    if words[:2] in (["bash", "-p"], ["/bin/bash", "-p"]):
+        words = words[1:]
+        words[0] = "bash"
+    return (len(words) == 2 and words[0] in ("bash", "/bin/bash") and os.path.isabs(words[1])
             and os.path.realpath(words[1]) == os.path.realpath(script))
 
 
@@ -145,7 +161,18 @@ def install(data, hook_dir):
     report = []
     for event, name, timeout in HOOKS:
         script = os.path.join(hook_dir, name)
-        groups = (data.get("hooks") or {}).get(event) or []
+        groups = [g for g in (data.get("hooks") or {}).get(event) or [] if applies_always(g)]
+        earlier, current = earlier_entry_for(script, timeout), entry_for(script, timeout)
+        upgraded = False
+        for g in groups:
+            entries = group_hooks(g)
+            for i, h in enumerate(entries):
+                if h == earlier:
+                    entries[i] = dict(current)
+                    upgraded = True
+        if upgraded:
+            report.append(f"{event}: upgraded to bash -p ({script})")
+            continue
         if any(runs_script(h, script) for g in groups for h in group_hooks(g)):
             report.append(f"{event}: already installed ({script})")
             continue
@@ -158,22 +185,23 @@ def uninstall(data, hook_dir):
     report = []
     hooks = data.get("hooks") or {}
     for event, name, timeout in HOOKS:
-        mine = entry_for(os.path.join(hook_dir, name), timeout)
+        script = os.path.join(hook_dir, name)
+        mine = (entry_for(script, timeout), earlier_entry_for(script, timeout))
         groups = hooks.get(event) or []
-        if not any(h == mine for g in groups for h in group_hooks(g)):
-            report.append(f"{event}: not installed ({mine['command']})")
+        if not any(h in mine for g in groups if applies_always(g) for h in group_hooks(g)):
+            report.append(f"{event}: not installed ({script})")
             continue
         kept = []
         for group in groups:
             entries = group_hooks(group)
-            if any(h == mine for h in entries):
+            if applies_always(group) and any(h in mine for h in entries):
                 group = dict(group)
-                group["hooks"] = [h for h in entries if h != mine]
+                group["hooks"] = [h for h in entries if h not in mine]
                 if not group["hooks"]:
                     continue  # the removal emptied this group
             kept.append(group)
         hooks[event] = kept  # left in place even when empty
-        report.append(f"{event}: removed {mine['command']}")
+        report.append(f"{event}: removed {script}")
     return report
 
 

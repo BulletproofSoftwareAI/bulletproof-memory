@@ -13,13 +13,15 @@ Memory Guard / ASI06 P0, control C4). Reads the governance bridge's
   and newlines are flattened so content cannot start a header line.
 - Instruction-grade (operator-confirmed) memories and evidence are listed in
   separate sections, each line showing type and provenance.
-- Extra one-liners (related episode, similar trajectory) are passed as argv and
-  rendered inside the same fence.
+- Extra one-liners (related episode, similar trajectory) are passed as argv, or
+  newline-separated in BPM_RECALL_EXTRAS (kept off the command line, where any
+  local user's ps could read them), and rendered inside the same fence.
 
 Exit status is always 0; on an unusable answer it prints one line saying recall
 is unavailable (fail closed: no memories are injected).
 """
 import json
+import os
 import re
 import secrets
 import sys
@@ -48,7 +50,7 @@ def unavailable(reason: str) -> None:
 
 def main() -> None:
     header = sys.argv[1] if len(sys.argv) > 1 else "Recalled memories"
-    extras = [clean(a) for a in sys.argv[2:] if a.strip()]
+    extras = [clean(a) for a in sys.argv[2:] + os.environ.get("BPM_RECALL_EXTRAS", "").split("\n") if a.strip()]
     raw = sys.stdin.read()
     if not raw.strip():
         unavailable("the governance bridge did not answer")

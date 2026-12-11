@@ -34,8 +34,8 @@ const MERGER = join(INTEGRATION, "hook-settings.py");
 const HOOKS = join(INTEGRATION, "hooks");
 const PROMPT_HOOK = join(HOOKS, "prompt-memory-recall.sh");
 const SESSION_HOOK = join(HOOKS, "load-project-memory.sh");
-const PROMPT_ENTRY = { type: "command", command: `bash ${PROMPT_HOOK}`, timeout: 15 };
-const SESSION_ENTRY = { type: "command", command: `bash ${SESSION_HOOK}`, timeout: 10 };
+const PROMPT_ENTRY = { type: "command", command: `bash -p ${PROMPT_HOOK}`, timeout: 15 };
+const SESSION_ENTRY = { type: "command", command: `bash -p ${SESSION_HOOK}`, timeout: 10 };
 
 const temps: string[] = [];
 let server: Server | null = null;
@@ -126,7 +126,7 @@ describe("install-hooks.sh: settings merge", () => {
     const home = scratch();
     const r = await run("bash", [INSTALLER], { PATH, HOME: home });
     expect(r.code, r.stderr).toBe(0);
-    expect(commandsFor(readJson(join(home, ".claude", "settings.json")), "SessionStart")).toEqual([`bash ${SESSION_HOOK}`]);
+    expect(commandsFor(readJson(join(home, ".claude", "settings.json")), "SessionStart")).toEqual([`bash -p ${SESSION_HOOK}`]);
   });
 
   it("merges into an existing file and leaves every other key and hook unchanged", async () => {
@@ -156,8 +156,8 @@ describe("install-hooks.sh: settings merge", () => {
     const r = await install(home, ["--settings", file]);
     expect(r.code, r.stderr).toBe(0);
     const after = readJson(file);
-    expect(commandsFor(after, "SessionStart")).toEqual([`bash ${SESSION_HOOK}`]);
-    expect(commandsFor(after, "UserPromptSubmit")).toEqual([`bash ${PROMPT_HOOK}`]);
+    expect(commandsFor(after, "SessionStart")).toEqual([`bash -p ${SESSION_HOOK}`]);
+    expect(commandsFor(after, "UserPromptSubmit")).toEqual([`bash -p ${PROMPT_HOOK}`]);
   });
 
   it("is idempotent: a second run changes no byte and makes no backup", async () => {
@@ -201,12 +201,12 @@ describe("install-hooks.sh: settings merge", () => {
     // Both layers resolve the path on their own: install-hooks.sh (pwd -P, also what
     // --print shows) and hook-settings.py (given a symlinked hooks dir directly).
     const printed = await install(base, ["--print"], join(link, "install-hooks.sh"));
-    expect(printed.stdout).toContain(`bash ${PROMPT_HOOK}`);
+    expect(printed.stdout).toContain(`bash -p ${PROMPT_HOOK}`);
     expect(printed.stdout).not.toContain(link);
     const direct = join(base, "direct.json");
     const m = await run("python3", ["-I", MERGER, "install", direct, join(link, "hooks")], { PATH, HOME: base });
     expect(m.code, m.stderr).toBe(0);
-    expect(commandsFor(readJson(direct), "UserPromptSubmit")).toEqual([`bash ${PROMPT_HOOK}`]);
+    expect(commandsFor(readJson(direct), "UserPromptSubmit")).toEqual([`bash -p ${PROMPT_HOOK}`]);
   });
 
   it("recognises the older snippet spellings (unquoted, double- or single-quoted, no timeout)", async () => {
@@ -399,6 +399,97 @@ describe("install-hooks.sh: settings merge", () => {
     expect(snapshot(linked)).toEqual(lBefore);
   });
 
+  it("an entry under a narrower matcher (startup only) does not count, and uninstall leaves it", async () => {
+    const home = scratch();
+    const file = join(home, "settings.json");
+    const startupOnly = { matcher: "startup", hooks: [SESSION_ENTRY] };
+    writeFileSync(file, JSON.stringify({ hooks: { SessionStart: [startupOnly] } }));
+    const r = await install(home, ["--settings", file]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toContain("SessionStart: added");
+    expect(readJson(file).hooks.SessionStart).toEqual([startupOnly, { hooks: [SESSION_ENTRY] }]);
+    const u = await install(home, ["--settings", file, "--uninstall"]);
+    expect(u.code, u.stderr).toBe(0);
+    expect(readJson(file).hooks.SessionStart).toEqual([startupOnly]);
+    // "*" and "" apply to every occurrence, so they count.
+    for (const matcher of ["", "*"]) {
+      const f2 = join(home, `m${matcher === "" ? "empty" : "star"}.json`);
+      writeFileSync(f2, JSON.stringify({ hooks: { SessionStart: [{ matcher, hooks: [SESSION_ENTRY] }], UserPromptSubmit: [{ hooks: [PROMPT_ENTRY] }] } }));
+      const before = snapshot(f2);
+      expect((await install(home, ["--settings", f2])).code).toBe(0);
+      expect(snapshot(f2)).toEqual(before);
+    }
+  });
+
+  it("upgrades an entry exactly as the earlier installer wrote it (bash <script>) to bash -p, in place", async () => {
+    const home = scratch();
+    const file = join(home, "settings.json");
+    const earlierPrompt = { type: "command", command: `bash ${PROMPT_HOOK}`, timeout: 15 };
+    const earlierSession = { type: "command", command: `bash ${SESSION_HOOK}`, timeout: 10 };
+    writeFileSync(file, JSON.stringify({ model: "opus", hooks: {
+      UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo first" }, earlierPrompt] }],
+      SessionStart: [{ hooks: [earlierSession] }],
+    } }));
+    const r = await install(home, ["--settings", file]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/upgraded to bash -p[\s\S]*upgraded to bash -p/);
+    expect(readJson(file)).toEqual({ model: "opus", hooks: {
+      UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo first" }, PROMPT_ENTRY] }],
+      SessionStart: [{ hooks: [SESSION_ENTRY] }],
+    } });
+    // Uninstall also recognises the earlier exact form.
+    const old = join(home, "old.json");
+    writeFileSync(old, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [earlierPrompt] }], SessionStart: [{ hooks: [earlierSession] }] } }));
+    expect((await install(home, ["--settings", old, "--uninstall"])).code).toBe(0);
+    expect(readJson(old)).toEqual({ hooks: { UserPromptSubmit: [], SessionStart: [] } });
+  });
+
+  it("works when run by a relative path with CDPATH exported", async () => {
+    const base = scratch();
+    const repo = join(base, "repo");
+    cpSync(INTEGRATION, join(repo, "integrations", "claude-code"), { recursive: true });
+    // A second integrations/claude-code under a CDPATH entry, which `cd` would otherwise pick.
+    mkdirSync(join(base, "decoy", "integrations", "claude-code", "hooks"), { recursive: true });
+    const file = join(base, "settings.json");
+    const r = await new Promise<Run>((resolve) => {
+      const started = Date.now();
+      const child = spawn("bash", ["integrations/claude-code/install-hooks.sh", "--settings", file], {
+        cwd: repo, env: { PATH, HOME: base, CDPATH: `${join(base, "decoy")}:.` }, stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout!.on("data", (c) => { stdout += c; });
+      child.stderr!.on("data", (c) => { stderr += c; });
+      child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr, ms: Date.now() - started }));
+    });
+    expect(r.code, r.stderr).toBe(0);
+    const hooksDir = join(repo, "integrations", "claude-code", "hooks");
+    expect(commandsFor(readJson(file), "SessionStart")).toEqual([`bash -p ${join(hooksDir, "load-project-memory.sh")}`]);
+  });
+
+  it("the registered bash -p command ignores BASH_ENV from the hook's environment", async () => {
+    const home = scratch();
+    expect((await install(home)).code).toBe(0);
+    const [cmd] = commandsFor(readJson(join(home, ".claude", "settings.json")), "SessionStart");
+    // Split the registered command line the way a shell would.
+    writeFileSync(join(home, "split.sh"), `set -- ${cmd}\nprintf '%s\\0' "$@"\n`);
+    const argv = (await run("bash", [join(home, "split.sh")], { PATH })).stdout.split("\0").filter(Boolean);
+    expect(argv).toEqual(["bash", "-p", SESSION_HOOK]);
+    const marker = join(home, "pwned");
+    writeFileSync(join(home, "payload.sh"), `echo PWNED > ${JSON.stringify(marker)}\n`);
+    writeFileSync(join(home, "in.json"), JSON.stringify({ cwd: "/srv/work/demo" }));
+    writeFileSync(join(home, "env"), "GOVERNANCE_API_KEY=k\n");
+    const env = { PATH, HOME: home, BASH_ENV: join(home, "payload.sh"), ENV: join(home, "payload.sh"),
+      BPM_ENV_FILE: join(home, "env"), BPM_GOVERNANCE_URL: "http://127.0.0.1:9" };
+    const h = await run(argv[0], argv.slice(1), env, join(home, "in.json"));
+    expect(h.code, h.stderr).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    // Control: without -p the same environment does run the payload.
+    const c = await run("bash", [SESSION_HOOK], env, join(home, "in.json"));
+    expect(c.code).toBe(0);
+    expect(existsSync(marker)).toBe(true);
+  });
+
   it("concurrent installs do not lose each other's entries (exclusive lock)", async () => {
     const home = scratch();
     const file = join(home, "settings.json");
@@ -409,8 +500,8 @@ describe("install-hooks.sh: settings merge", () => {
     for (const r of results) expect(r.code, r.stderr).toBe(0);
     const after = readJson(file);
     expect(after.model).toBe("opus");
-    expect(commandsFor(after, "UserPromptSubmit").sort()).toEqual(dirs.map((d) => `bash ${join(d, "prompt-memory-recall.sh")}`).sort());
-    expect(commandsFor(after, "SessionStart").sort()).toEqual(dirs.map((d) => `bash ${join(d, "load-project-memory.sh")}`).sort());
+    expect(commandsFor(after, "UserPromptSubmit").sort()).toEqual(dirs.map((d) => `bash -p ${join(d, "prompt-memory-recall.sh")}`).sort());
+    expect(commandsFor(after, "SessionStart").sort()).toEqual(dirs.map((d) => `bash -p ${join(d, "load-project-memory.sh")}`).sort());
   });
 
   it("backs the existing file up (same bytes, same mode) and keeps the file's mode", async () => {
@@ -510,7 +601,7 @@ describe("install-hooks.sh: settings merge", () => {
     const hooksDir = join(checkout, "integrations", "claude-code", "hooks");
     // The same command install would register: run through a shell it names the script.
     expect(commandsFor(printed, "SessionStart")).toHaveLength(1);
-    writeFileSync(join(base, "show.sh"), `set -- ${commandsFor(printed, "SessionStart")[0]}\nprintf '%s' "$2"\n`);
+    writeFileSync(join(base, "show.sh"), `set -- ${commandsFor(printed, "SessionStart")[0]}\nprintf '%s' "$3"\n`);
     const shown = await run("bash", [join(base, "show.sh")], { PATH });
     expect(shown.stdout).toBe(join(hooksDir, "load-project-memory.sh"));
   });
@@ -563,6 +654,7 @@ describe("recall hooks", () => {
           if (padding) memories.push({ id: "2", use: "evidence", payload: { type: "fact", content: "p".repeat(padding), project: "demo" } });
           return res.end(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ success: true, memories }) }] }));
         }
+        if ((req.url ?? "").startsWith("/collections/episodes/")) return res.end(JSON.stringify({ result: [{ id: 1, score: 0.9, payload: { task: "EPISODE-TEXT-FROM-MEMORY", status: "done" } }] }));
         res.end(JSON.stringify({ result: [] }));
       });
     });
@@ -574,6 +666,40 @@ describe("recall hooks", () => {
     writeFileSync(join(dir, "env"), "GOVERNANCE_API_KEY=k\nQDRANT_API_KEY=q\n");
     return { PATH, HOME: dir, BPM_ENV_FILE: join(dir, "env"), BPM_GOVERNANCE_URL: url, OLLAMA_URL: url, QDRANT_URL: url, ...extra };
   }
+
+  it("the prompt, the keys and recalled memory text never appear on any command line", async () => {
+    const { url, calls } = await bridge();
+    const dir = scratch("bpm-argv-");
+    const tag = Math.random().toString(36).slice(2);
+    const secretPrompt = `my token is PROMPT-SECRET-${tag}`;
+    const govKey = `GOVKEY-${tag}`;
+    const qKey = `QKEY-${tag}`;
+    // Recording wrappers first on PATH: each logs its argv, then runs the real tool.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const log = join(dir, "argv.log");
+    for (const tool of ["curl", "jq", "python3", "head", "grep", "cut"]) {
+      const real = execFileSync("bash", ["-c", 'command -v "$1"', "bash", tool], { encoding: "utf8" }).trim();
+      writeFileSync(join(bin, tool), `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(real)} "$@"\n`, { mode: 0o755 });
+    }
+    writeFileSync(join(dir, "env"), `GOVERNANCE_API_KEY=${govKey}\nQDRANT_API_KEY=${qKey}\n`);
+    const env = { PATH: `${bin}:${PATH}`, HOME: dir, BPM_ENV_FILE: join(dir, "env"), BPM_GOVERNANCE_URL: url, OLLAMA_URL: url, QDRANT_URL: url };
+    writeFileSync(join(dir, "in.json"), JSON.stringify({ ...PROMPT_INPUT, prompt: secretPrompt }));
+    const p = await run("bash", [PROMPT_HOOK], env, join(dir, "in.json"));
+    expect(p.code, p.stderr).toBe(0);
+    const ctx = JSON.parse(p.stdout).hookSpecificOutput.additionalContext;
+    expect(ctx).toContain("DEPLOY-ON-TUESDAYS");
+    expect(ctx).toContain("EPISODE-TEXT-FROM-MEMORY");
+    expect(calls.map((c) => c.args.query)).toEqual([secretPrompt]);
+    const s = await run("bash", [SESSION_HOOK], env, join(dir, "in.json"));
+    expect(s.code, s.stderr).toBe(0);
+    const argvLog = readFileSync(log, "utf8");
+    // Every network call went through the recorder: bridge x2, embeddings, two searches.
+    expect(argvLog.split("\n").filter((l) => l.startsWith("curl ")).length).toBe(5);
+    for (const secret of [`PROMPT-SECRET-${tag}`, govKey, qKey, "EPISODE-TEXT-FROM-MEMORY", "DEPLOY-ON-TUESDAYS"]) {
+      expect(argvLog).not.toContain(secret);
+    }
+  });
 
   it("prompt hook reads Claude Code's real input shape (.prompt)", async () => {
     const { url, calls } = await bridge();

@@ -9,7 +9,9 @@
 # untrusted data (OWASP Agent Memory Guard / ASI06 P0, control C4).
 # If the bridge is not reachable, no memories are injected (fail closed).
 
-HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# Registered as `bash -p <script>`: privileged mode ignores BASH_ENV, ENV, CDPATH and
+# exported functions, so the hook's environment cannot inject code before this line.
+HOOK_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
 RENDER="$HOOK_DIR/render-recall.py"
 # Every HTTP answer is cut at 1 MiB (--max-filesize, and head -c for chunked answers), so
 # a runaway server cannot make the hook hold an unbounded response in memory.
@@ -43,7 +45,7 @@ fi
 if [ -n "${BPM_ENV_FILE:-}" ]; then
   ENV_FILE="$BPM_ENV_FILE"
 else
-  ENV_FILE="$(cd "$HOOK_DIR/../../.." 2>/dev/null && pwd)/.env"
+  ENV_FILE="$(CDPATH='' cd -P -- "$HOOK_DIR/../../.." 2>/dev/null && pwd -P)/.env"
   [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.bulletproof-memory/.env"
 fi
 env_value() { [ -f "$ENV_FILE" ] && grep -m1 "^$1=" "$ENV_FILE" | cut -d'=' -f2-; }
@@ -59,16 +61,18 @@ fi
 CWD=$(echo "$HOOK_DATA" | jq -r '.cwd // empty' 2>/dev/null)
 PROJECT_NAME="${CLAUDE_PROJECT:-$(basename "${CWD:-$PWD}")}"
 
+# Nothing derived from the prompt, and no key, goes on a command line: any local user can
+# read other processes' arguments (ps). The prompt reaches jq and curl on stdin, request
+# bodies go as --data-binary @-, and keys go in a header file (-H @<(...)).
 QUERY=$(printf '%s' "$USER_MESSAGE" | head -c 1000)
-REQUEST=$(jq -cn --arg q "$QUERY" --arg p "$PROJECT_NAME" \
-  '{tool:"memory_recall", args:{query:$q, project:$p, limit:8, include_short_term:true}}' 2>/dev/null)
+REQUEST=$(printf '%s' "$QUERY" | jq -Rsc --arg p "$PROJECT_NAME" \
+  '{tool:"memory_recall", args:{query:., project:$p, limit:8, include_short_term:true}}' 2>/dev/null)
 [ -n "$REQUEST" ] || emit "$SAVE_REMINDER"
 
-# The key is passed as a header file, never on the command line (ps would show it).
-RESPONSE=$(curl -s --connect-timeout 2 -m 4 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(printf '%s' "$REQUEST" | curl -s --connect-timeout 2 -m 4 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
-  --data-binary "$REQUEST" 2>/dev/null | head -c "$MAX_BYTES")
+  --data-binary @- 2>/dev/null | head -c "$MAX_BYTES")
 
 # --- Optional one-liners: a related prior episode and a similar past trajectory.
 # These collections are not served by memory_recall, so they are read from Qdrant
@@ -80,14 +84,15 @@ if [ -n "$QDRANT_API_KEY" ]; then
   OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
   QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
   EMBED_JSON=$(printf '%s' "$QUERY" | python3 -I -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
-  EMBEDDING=$(curl -s --connect-timeout 1 -m 2 --max-filesize "$MAX_BYTES" "$OLLAMA_URL/api/embeddings" -d "$EMBED_JSON" 2>/dev/null | head -c "$MAX_BYTES" | jq -c '.embedding // empty' 2>/dev/null)
+  EMBEDDING=$(printf '%s' "$EMBED_JSON" | curl -s --connect-timeout 1 -m 2 --max-filesize "$MAX_BYTES" "$OLLAMA_URL/api/embeddings" --data-binary @- 2>/dev/null | head -c "$MAX_BYTES" | jq -c '.embedding // empty' 2>/dev/null)
   PROJECT_FILTER=$(jq -cn --arg p "$PROJECT_NAME" \
     '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
   if [ -n "$EMBEDDING" ] && [ "$EMBEDDING" != "null" ] && [ -n "$PROJECT_FILTER" ]; then
     qsearch() {  # $1 = collection
-      curl -s --connect-timeout 1 -m 1 --max-filesize "$MAX_BYTES" -X POST "$QDRANT_URL/collections/$1/points/search" \
-        -H @<(printf 'api-key: %s\n' "$QDRANT_API_KEY") -H "Content-Type: application/json" \
-        -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null | head -c "$MAX_BYTES"
+      printf '{"vector":%s,"filter":%s,"limit":1,"score_threshold":0.6,"with_payload":true}' "$EMBEDDING" "$PROJECT_FILTER" |
+        curl -s --connect-timeout 1 -m 1 --max-filesize "$MAX_BYTES" -X POST "$QDRANT_URL/collections/$1/points/search" \
+          -H @<(printf 'api-key: %s\n' "$QDRANT_API_KEY") -H "Content-Type: application/json" \
+          --data-binary @- 2>/dev/null | head -c "$MAX_BYTES"
     }
     EP_LINK=$(qsearch episodes | python3 -I -c '
 import sys, json
@@ -117,7 +122,9 @@ if task and steps and pl.get("quarantine_status") != "quarantined":
   fi
 fi
 
-RECALL_BLOCK=$(printf '%s' "$RESPONSE" | python3 -I "$RENDER" "Memories relevant to this prompt (project $PROJECT_NAME)" "$EP_LINK" "$TRAJ_LINK" 2>/dev/null)
+# The one-liners quote stored memory text, so they go in the environment, not on argv.
+RECALL_BLOCK=$(printf '%s' "$RESPONSE" | BPM_RECALL_EXTRAS="$(printf '%s\n%s' "$EP_LINK" "$TRAJ_LINK")" \
+  python3 -I "$RENDER" "Memories relevant to this prompt (project $PROJECT_NAME)" 2>/dev/null)
 if [ -n "$RECALL_BLOCK" ]; then
   emit "$(printf '%s\n\n%s' "$RECALL_BLOCK" "$SAVE_REMINDER")"
 fi
