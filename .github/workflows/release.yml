@@ -57,7 +57,7 @@ jobs:
       contents: write   # attach the SBOM and checksums to the release
       packages: write   # push to GHCR
       id-token: write   # keyless cosign signature
-    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@35a8b0bd909f18ec0e6490b998a493ad444aedd3 # main
+    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@d5e08497bfdcd70a803bebf11c5813fdd7f4a44c # main
     with:
       image: bulletproof-memory-mcp-server
       dockerfile: packages/mcp-server/Dockerfile
@@ -75,7 +75,7 @@ jobs:
       contents: write   # attach the SBOM and checksums to the release
       packages: write   # push to GHCR
       id-token: write   # keyless cosign signature
-    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@35a8b0bd909f18ec0e6490b998a493ad444aedd3 # main
+    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@d5e08497bfdcd70a803bebf11c5813fdd7f4a44c # main
     with:
       image: bulletproof-memory-dashboard
       dockerfile: packages/dashboard/Dockerfile
