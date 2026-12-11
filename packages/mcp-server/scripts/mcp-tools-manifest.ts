@@ -8,6 +8,8 @@
 //
 //   npm run contract:write                     regenerate; bump the version as the rule says
 //   npm run contract:write -- --bump major     a removal, rename or breaking schema change
+//   npm run contract:write -- --base-ref origin/main   plan the bump from the base branch, so a
+//                                              branch with several changes gets exactly one bump
 //   npm run contract:check                     exit 1 when the registry and the manifest differ
 //   npm run contract:check -- --base-ref HEAD^1  also enforce the version rule against a base commit
 //
@@ -18,8 +20,9 @@
 //       MAJOR when an old call can now be rejected (an argument removed or renamed, a new required
 //       argument, a narrower type or enum); MINOR otherwise (a new optional argument, a description).
 //
-// Hermetic: Qdrant and Ollama point at dead loopback ports behind a fetch stub, and the Postgres
-// env is cleared, so no backend is needed and nothing is dialed.
+// Hermetic: every environment variable except the process basics is cleared, so the manifest
+// is the default configuration's surface whatever the caller's settings. Qdrant and Ollama
+// point at dead loopback ports behind a fetch stub, so no backend is needed and nothing is dialed.
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -95,28 +98,25 @@ export function schemaHash(schema: unknown): string {
 // ---------------------------------------------------------------------------------------------
 // The registry
 
-const HERMETIC_ENV: Record<string, string | undefined> = {
+// The contract is the surface a default install advertises. Settings can reach a schema
+// (BPM_MAX_MEMORY_CHARS is the max length of memory_store.content), so the server is imported
+// with every variable cleared except these process basics, plus two dead backend URLs.
+const KEPT_ENV = new Set(["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "NODE_ENV", "SystemRoot", "USERPROFILE"]);
+const HERMETIC_ENV: Record<string, string> = {
   QDRANT_URL: "http://127.0.0.1:59989",
   OLLAMA_URL: "http://127.0.0.1:59987",
-  CLAUDE_MEMORY_PG_USER: undefined,
-  CLAUDE_MEMORY_PG_DB: undefined,
-  CLAUDE_MEMORY_PG_PASSWORD: undefined,
-  CLAUDE_MEMORY_PG_HOST: undefined,
-  CLAUDE_MEMORY_PG_PORT: undefined,
-  GOVERNANCE_API_KEY: undefined,
 };
 
 /**
  * The server name and every tool the server registers, read through a real MCP client
- * (tools/list), with the server module imported fresh. Restores env and fetch afterwards.
+ * (tools/list) with the default configuration. Call it in a process (or vitest file) that
+ * has not imported src/index.ts yet: settings are read once, at the module's first import.
+ * Restores the environment and fetch afterwards.
  */
 export async function collectRegistry(): Promise<Registry> {
-  const savedEnv: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(HERMETIC_ENV)) {
-    savedEnv[k] = process.env[k];
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
+  const savedEnv = { ...process.env };
+  for (const k of Object.keys(process.env)) if (!KEPT_ENV.has(k)) delete process.env[k];
+  Object.assign(process.env, HERMETIC_ENV);
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({ result: [] }), { status: 200 })) as typeof fetch;
   try {
@@ -146,10 +146,8 @@ export async function collectRegistry(): Promise<Registry> {
     }
   } finally {
     globalThis.fetch = realFetch;
-    for (const [k, v] of Object.entries(savedEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
+    for (const k of Object.keys(process.env)) delete process.env[k];
+    Object.assign(process.env, savedEnv);
   }
 }
 
@@ -249,9 +247,31 @@ export function checkVersionRule(base: Manifest, current: Manifest): string[] {
   } else if (need === "major") {
     errs.push(`${describeDiff(d).join("; ")}: needs a MAJOR bump (a new contracts/mcp-tools-v${b.major + 1}.json at ${b.major + 1}.0.0), but the version is ${current.version}`);
   } else if (need === "minor") {
-    if (c.minor !== b.minor + 1) errs.push(`${describeDiff(d).join("; ")}: needs a MINOR bump to ${b.major}.${b.minor + 1}.0, but the version is ${current.version}`);
+    // At least one minor step: a branch that ran contract:write after each of two additions
+    // reaches N.(m+2).0, which is still a correct minor release.
+    if (c.minor <= b.minor) errs.push(`${describeDiff(d).join("; ")}: needs a MINOR bump to at least ${b.major}.${b.minor + 1}.0, but the version is ${current.version}`);
   } else if (c.minor !== b.minor) {
     errs.push(`version changed ${base.version} -> ${current.version} with no change to the surface`);
+  }
+  return errs;
+}
+
+/**
+ * Manifest files other than the newest are frozen: consumers pin them. Between a base and the
+ * current tree, no file may disappear, every base file that is not the current newest must be
+ * byte-identical, and at most one new file (the new newest, one major bump) may appear.
+ */
+export function checkFrozenFiles(baseFiles: Map<string, string>, currentFiles: Map<string, string>): string[] {
+  const errs: string[] = [];
+  const newest = latestManifestFile([...currentFiles.keys()])?.file ?? null;
+  for (const [file, text] of baseFiles) {
+    if (!currentFiles.has(file)) errs.push(`${file} was deleted; published manifest files stay for the consumers that pin them`);
+    else if (file !== newest && currentFiles.get(file) !== text) errs.push(`${file} changed; only the newest manifest file may change`);
+  }
+  for (const file of currentFiles.keys()) {
+    if (!baseFiles.has(file) && file !== newest) {
+      errs.push(`${file} is new but not the newest file: one change makes at most one major bump; delete it and keep ${newest}`);
+    }
   }
   return errs;
 }
@@ -317,15 +337,19 @@ export function planWrite(
 // ---------------------------------------------------------------------------------------------
 // CLI
 
-function readCommitted(dir: string): { file: string; manifest: Manifest; text: string } | null {
+const isManifestFile = (f: string) => FILE_RE.test(f);
+
+function readCommitted(dir: string): { file: string; manifest: Manifest; text: string; all: Map<string, string> } | null {
   if (!existsSync(dir)) return null;
-  const latest = latestManifestFile(readdirSync(dir));
+  const names = readdirSync(dir).filter(isManifestFile);
+  const latest = latestManifestFile(names);
   if (!latest) return null;
-  const text = readFileSync(join(dir, latest.file), "utf8");
-  return { file: latest.file, manifest: parseManifest(text, latest.file), text };
+  const all = new Map(names.map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+  const text = all.get(latest.file)!;
+  return { file: latest.file, manifest: parseManifest(text, latest.file), text, all };
 }
 
-function readAtRef(ref: string): { file: string; manifest: Manifest } | null {
+function readAtRef(ref: string): { file: string; manifest: Manifest; all: Map<string, string> } | null {
   const rel = relative(REPO_ROOT, CONTRACTS_DIR);
   // An unresolvable base (a depth-1 clone, a typo) is an error, never "no manifest there".
   try {
@@ -342,10 +366,13 @@ function readAtRef(ref: string): { file: string; manifest: Manifest } | null {
   } catch {
     return null; // no contracts/ at the base: the manifest is being introduced
   }
-  const latest = latestManifestFile(listing.split("\n").filter(Boolean));
+  const names = listing.split("\n").filter(isManifestFile);
+  const latest = latestManifestFile(names);
   if (!latest) return null;
-  const text = execFileSync("git", ["-C", REPO_ROOT, "show", `${ref}:${rel}/${latest.file}`], { encoding: "utf8" });
-  return { file: latest.file, manifest: parseManifest(text, `${ref}:${rel}/${latest.file}`) };
+  const all = new Map(
+    names.map((f) => [f, execFileSync("git", ["-C", REPO_ROOT, "show", `${ref}:${rel}/${f}`], { encoding: "utf8" })]),
+  );
+  return { file: latest.file, manifest: parseManifest(all.get(latest.file)!, `${ref}:${rel}/${latest.file}`), all };
 }
 
 function parseArgs(argv: string[]): { mode: "check" | "write"; bump: Level | null; baseRef: string | null } {
@@ -371,7 +398,6 @@ function parseArgs(argv: string[]): { mode: "check" | "write"; bump: Level | nul
   }
   if (!mode) throw new Error("give --check or --write");
   if (bump && mode !== "write") throw new Error("--bump applies to --write only");
-  if (baseRef && mode !== "check") throw new Error("--base-ref applies to --check only");
   return { mode, bump, baseRef };
 }
 
@@ -382,12 +408,23 @@ async function runCli(argv: string[]): Promise<number> {
   const shown = (f: string) => relative(REPO_ROOT, join(CONTRACTS_DIR, f));
 
   if (args.mode === "write") {
-    const plan = planWrite(committed, registry, args.bump);
+    // With --base-ref the bump is planned from the base branch's manifest, not the working
+    // copy, so a branch with several changes still lands exactly one bump above its base.
+    const from = args.baseRef ? readAtRef(args.baseRef) : committed;
+    const plan = planWrite(from, registry, args.bump);
     mkdirSync(CONTRACTS_DIR, { recursive: true });
     writeFileSync(join(CONTRACTS_DIR, plan.file), renderManifest(plan.manifest));
     const changes = plan.diff ? describeDiff(plan.diff) : ["first manifest"];
     console.log(`wrote ${shown(plan.file)}: ${plan.manifest.server}, ${plan.manifest.tools.length} tools, version ${plan.manifest.version}`);
     for (const c of changes) console.log(`  ${c}`);
+    if (args.baseRef) {
+      const baseFiles = from?.all ?? new Map<string, string>();
+      const stray = [...(committed?.all.keys() ?? [])].filter((f) => !baseFiles.has(f) && f !== plan.file);
+      if (stray.length) {
+        console.error(`FAIL: ${stray.map(shown).join(", ")} not in ${args.baseRef} and not this change's file; delete it`);
+        return 1;
+      }
+    }
     return 0;
   }
 
@@ -396,7 +433,7 @@ async function runCli(argv: string[]): Promise<number> {
     console.error(`FAIL: no contracts/mcp-tools-v<N>.json; run npm run contract:write`);
     return 1;
   }
-  errs.push(...checkFileVersion(committed.file, committed.manifest));
+  for (const [file, text] of committed.all) errs.push(...checkFileVersion(file, parseManifest(text, file)));
   const expected = buildManifest(registry, committed.manifest.version);
   const diff = diffSurface(committed.manifest, expected);
   if (!isEmptyDiff(diff)) {
@@ -412,6 +449,7 @@ async function runCli(argv: string[]): Promise<number> {
       console.log(`base ${args.baseRef} has no manifest: the version rule starts with this one`);
     } else {
       for (const e of checkVersionRule(base.manifest, committed.manifest)) errs.push(`version rule vs ${args.baseRef}: ${e}`);
+      for (const e of checkFrozenFiles(base.all, committed.all)) errs.push(`version rule vs ${args.baseRef}: ${e}`);
     }
   }
   if (errs.length) {

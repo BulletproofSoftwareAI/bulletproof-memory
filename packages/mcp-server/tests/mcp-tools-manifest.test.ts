@@ -17,6 +17,7 @@ import {
   CONTRACTS_DIR,
   buildManifest,
   checkFileVersion,
+  checkFrozenFiles,
   checkVersionRule,
   collectRegistry,
   diffSurface,
@@ -31,9 +32,20 @@ import {
 } from "../scripts/mcp-tools-manifest.js";
 
 let registry: Registry;
+let envAfter: { maxChars?: string; marker?: string } = {};
 
 beforeAll(async () => {
-  registry = await collectRegistry();
+  // A setting that reaches a schema (memory_store.content's max length). The manifest is the
+  // default surface, so collectRegistry must ignore it, and must put the environment back.
+  process.env.BPM_MAX_MEMORY_CHARS = "5000";
+  process.env.MCP_TOOLS_MANIFEST_TEST_MARKER = "kept";
+  try {
+    registry = await collectRegistry();
+    envAfter = { maxChars: process.env.BPM_MAX_MEMORY_CHARS, marker: process.env.MCP_TOOLS_MANIFEST_TEST_MARKER };
+  } finally {
+    delete process.env.BPM_MAX_MEMORY_CHARS;
+    delete process.env.MCP_TOOLS_MANIFEST_TEST_MARKER;
+  }
 }, 60_000);
 
 function reg(server: string, tools: Array<[string, unknown]>): Registry {
@@ -53,6 +65,14 @@ describe("the committed manifest", () => {
     const expected = buildManifest(registry, committed.version);
     expect(diffSurface(committed, expected)).toEqual({ added: [], removed: [], changed: [], serverRenamed: null });
     expect(text).toBe(renderManifest(expected));
+  });
+
+  it("is the default surface: a caller's setting does not reach it, and the environment is restored", () => {
+    const store = registry.tools.find((t) => t.name === "memory_store")!.inputSchema as {
+      properties: { content: { maxLength?: number } };
+    };
+    expect(store.properties.content.maxLength).toBe(20000);
+    expect(envAfter).toEqual({ maxChars: "5000", marker: "kept" });
   });
 
   it("names the server and lists the tools consumers grant", () => {
@@ -100,8 +120,9 @@ describe("version rule", () => {
   it("an added tool needs exactly a minor bump", () => {
     const added = buildManifest(reg("bulletproof-memory", [["memory_recall", S1], ["memory_store", S1], ["memory_new", S1]]), "1.1.0");
     expect(checkVersionRule(base(), added)).toEqual([]);
-    expect(checkVersionRule(base(), { ...added, version: "1.0.0" }).join()).toMatch(/needs a MINOR bump to 1\.1\.0/);
-    expect(checkVersionRule(base(), { ...added, version: "1.2.0" }).join()).toMatch(/needs a MINOR bump to 1\.1\.0/);
+    expect(checkVersionRule(base(), { ...added, version: "1.0.0" }).join()).toMatch(/needs a MINOR bump to at least 1\.1\.0/);
+    // contract:write run after each of two additions on one branch: still a minor release.
+    expect(checkVersionRule(base(), { ...added, version: "1.2.0" })).toEqual([]);
   });
 
   it("a removed or renamed tool needs a major bump", () => {
@@ -130,6 +151,20 @@ describe("version rule", () => {
     expect(checkVersionRule(base("1.3.0"), base("1.4.0")).join()).toMatch(/with no change to the surface/);
     expect(checkVersionRule(base("1.3.0"), base("2.0.0")).join()).toMatch(/major bump .* with no change to the surface/);
     expect(checkVersionRule(base("1.3.0"), base("1.2.0")).join()).toMatch(/went backwards/);
+  });
+
+  it("older manifest files are frozen, and one change adds at most one major", () => {
+    const m = (pairs: Array<[string, string]>) => new Map(pairs);
+    // A minor change edits the newest file in place.
+    expect(checkFrozenFiles(m([["mcp-tools-v1.json", "a"]]), m([["mcp-tools-v1.json", "b"]]))).toEqual([]);
+    // A major bump adds v2 and leaves v1 byte-identical.
+    expect(checkFrozenFiles(m([["mcp-tools-v1.json", "a"]]), m([["mcp-tools-v1.json", "a"], ["mcp-tools-v2.json", "c"]]))).toEqual([]);
+    expect(checkFrozenFiles(m([["mcp-tools-v1.json", "a"]]), m([["mcp-tools-v1.json", "b"], ["mcp-tools-v2.json", "c"]])).join())
+      .toMatch(/mcp-tools-v1\.json changed; only the newest/);
+    expect(checkFrozenFiles(m([["mcp-tools-v1.json", "a"], ["mcp-tools-v2.json", "c"]]), m([["mcp-tools-v2.json", "c"]])).join())
+      .toMatch(/mcp-tools-v1\.json was deleted/);
+    expect(checkFrozenFiles(m([["mcp-tools-v1.json", "a"]]), m([["mcp-tools-v1.json", "a"], ["mcp-tools-v2.json", "c"], ["mcp-tools-v3.json", "d"]])).join())
+      .toMatch(/mcp-tools-v2\.json is new but not the newest file/);
   });
 
   it("the file name carries the major version", () => {

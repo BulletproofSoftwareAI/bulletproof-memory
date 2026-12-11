@@ -18,7 +18,9 @@ manifest publishes both, so a consumer can test its references instead of trusti
 The file is generated, never edited by hand.
 `packages/mcp-server/scripts/mcp-tools-manifest.ts` imports the server, connects an MCP client
 over an in-memory transport and reads `tools/list`, so the manifest is the real registry. No
-backend is needed.
+backend is needed. Every environment variable is cleared first, so the manifest describes
+the surface of a default install. A setting can still change what a deployment advertises:
+`BPM_MAX_MEMORY_CHARS`, for example, sets `memory_store.content`'s maximum length.
 
 ```sh
 cd packages/mcp-server
@@ -31,7 +33,13 @@ CI runs `npm run contract:check -- --base-ref HEAD^1` in the `mcp-server` job. T
 
 - the manifest differs from the registry;
 - the file is not in the generated form;
-- the version change against the base commit breaks the rule below.
+- the version change against the base commit is smaller than the rule below requires;
+- an older manifest file was edited or deleted;
+- one change adds more than one major file.
+
+CI can see that an input schema changed, but not whether old calls still validate. It
+therefore accepts a minor bump for any schema change. Choosing major for a breaking change
+is the author's call, and the reviewer checks it.
 
 `tests/mcp-tools-manifest.test.ts` runs the same comparison in `npm run test:ci`.
 
@@ -51,6 +59,18 @@ CI runs `npm run contract:check -- --base-ref HEAD^1` in the `mcp-server` job. T
 removal, a rename or a server rename is refused until you pass `--bump major`. A changed
 schema hash is refused until you pass `--bump minor` or `--bump major`, because only the
 author can tell whether old calls still validate.
+
+The minor version must rise by at least one. Two additions on one branch, each followed by a
+plain `contract:write`, end at `<N>.<m+2>.0`, and that is accepted. A major bump must be
+exactly `<N+1>.0.0`. On a branch with more than one change, plan the bump from the base
+branch:
+
+```sh
+npm run contract:write -- --base-ref origin/main [--bump minor|major]
+```
+
+That writes exactly one bump above the base. It fails, naming the file to delete, if an
+earlier run on the branch left another new manifest file behind.
 
 A major bump leaves the previous file in place, unchanged. Consumers that pinned
 `mcp-tools-v1.json` keep a valid pin. They see the break when they re-vendor the newest
