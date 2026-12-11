@@ -10,10 +10,10 @@
 // memory server is unreachable or curl/jq are missing.
 
 import { describe, it, expect, afterEach } from "vitest";
-import { execFile, execFileSync } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import {
   mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, readdirSync,
-  statSync, chmodSync, symlinkSync, lstatSync, cpSync,
+  statSync, chmodSync, symlinkSync, lstatSync, cpSync, openSync, fstatSync, closeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -39,12 +39,31 @@ function scratch(prefix = "bpm-install-") {
 
 interface Run { code: number; stdout: string; stderr: string }
 
+/** Run a program (no shell). stdin is a real file when given: the hooks read /dev/stdin,
+ *  which Linux cannot open when stdin is the socket pair node gives a child. */
 function run(cmd: string, args: string[], env: Record<string, string>, stdinFile?: string): Promise<Run> {
-  const argv = stdinFile ? ["-c", 'f="$1"; shift; exec "$@" < "$f"', "bash", stdinFile, cmd, ...args] : ["-c", 'exec "$@"', "bash", cmd, ...args];
   return new Promise((resolve) => {
-    execFile("bash", argv, { env, timeout: 30_000 }, (err, stdout, stderr) =>
-      resolve({ code: err ? ((err as any).code ?? 1) : 0, stdout, stderr }));
+    const stdin = stdinFile ? openSync(stdinFile, "r") : "ignore";
+    const child = spawn(cmd, args, { env, stdio: [stdin, "pipe", "pipe"], timeout: 30_000 });
+    if (typeof stdin === "number") closeSync(stdin); // the child holds its own copy
+    let stdout = "";
+    let stderr = "";
+    child.stdout!.on("data", (c) => { stdout += c; });
+    child.stderr!.on("data", (c) => { stderr += c; });
+    child.on("error", (e) => resolve({ code: 127, stdout, stderr: stderr + String(e) }));
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
   });
+}
+
+/** Mode, mtime and content of a file, read through one descriptor. */
+function snapshot(file: string) {
+  const fd = openSync(file, "r");
+  try {
+    const st = fstatSync(fd);
+    return { mode: st.mode & 0o777, mtimeMs: st.mtimeMs, text: readFileSync(fd, "utf8") };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Run the installer with a scratch HOME and CLAUDE_CONFIG_DIR. */
@@ -180,15 +199,13 @@ describe("install-hooks.sh: settings merge", () => {
     it(`refuses ${name}: non-zero exit, file untouched, no backup`, async () => {
       const home = scratch();
       const file = join(home, "settings.json");
-      writeFileSync(file, body);
-      chmodSync(file, 0o644);
-      const before = statSync(file);
+      writeFileSync(file, body, { mode: 0o644 });
+      const before = snapshot(file);
+      expect(before.text).toBe(body);
       const r = await install(home, ["--settings", file]);
       expect(r.code).toBe(2);
       expect(r.stderr).toContain("The file was not modified");
-      expect(readFileSync(file, "utf8")).toBe(body);
-      expect(statSync(file).mtimeMs).toBe(before.mtimeMs);
-      expect(statSync(file).mode & 0o777).toBe(0o644);
+      expect(snapshot(file)).toEqual(before);
       expect(readdirSync(home)).toEqual(["settings.json"]);
     });
   }
@@ -243,11 +260,12 @@ describe("install-hooks.sh: settings merge", () => {
     const settings = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8"));
     const [cmd] = commandsFor(settings, "SessionStart");
     expect(cmd).toContain("my checkout");
-    // Run the registered command the way Claude Code does (through a shell), with no
+    // Run the registered command line the way Claude Code does (as shell code), with no
     // memory server: it must find the script and exit 0.
+    writeFileSync(join(base, "registered.sh"), cmd + "\n");
     writeFileSync(join(base, "in.json"), JSON.stringify({ cwd: "/srv/work/demo" }));
     writeFileSync(join(base, "env"), "GOVERNANCE_API_KEY=k\n");
-    const h = await run("bash", ["-c", cmd], {
+    const h = await run("bash", [join(base, "registered.sh")], {
       PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, BPM_ENV_FILE: join(base, "env"),
       BPM_GOVERNANCE_URL: "http://127.0.0.1:9",
     }, join(base, "in.json"));
