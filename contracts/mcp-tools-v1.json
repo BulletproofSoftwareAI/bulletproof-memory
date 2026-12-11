@@ -1,6 +1,6 @@
 {
   "contract": "bulletproof-memory/mcp-tools",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "server": "bulletproof-memory",
   "generated_by": "packages/mcp-server/scripts/mcp-tools-manifest.ts",
   "input_schema_hash": "sha256 of the tool's tools/list inputSchema as canonical JSON: object keys sorted, no whitespace, the top-level $schema key dropped, and every \"required\" array sorted",
@@ -107,7 +107,7 @@
     },
     {
       "name": "graph_store",
-      "input_schema_sha256": "8bcfe9c4e363783464be5ee5a18cd27a89c9a623a1d4a85933ede71ea2743f02"
+      "input_schema_sha256": "60c5875f9247089c467e4c7c0dc8ea1fb22b96d7a7b1280120e17b8dbd73d9a7"
     },
     {
       "name": "graph_time_travel",
