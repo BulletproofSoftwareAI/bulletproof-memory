@@ -894,8 +894,9 @@ describe("project scope", () => {
 
   it("a present but empty (or non-string) project fails closed: nothing is in scope", async () => {
     const f = scopeFake();
-    for (const project of ["", 5 as unknown as string, null as unknown as string]) {
-      const d = scoped(f, { project });
+    const malformed = ["", 5 as unknown as string, null as unknown as string];
+    for (const args of [...malformed.map((project) => ({ project })), ...malformed.map((project) => ({ project, include_all_projects: true }))]) {
+      const d = scoped(f, args);
       expect(d).not.toBe(f.deps);
       expect(await graphNeighbors({ node_id: G, direction: "both" }, d)).toEqual([]);
       expect((await graphStore({ node_type: "memory", node_id: A, edges: [{ target_id: B, relationship: "supports" }] }, d)).rejected)

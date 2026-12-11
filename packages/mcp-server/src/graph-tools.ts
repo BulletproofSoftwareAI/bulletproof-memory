@@ -103,11 +103,12 @@ export function scopedGraphDeps(
   args: GraphScopeArgs,
   passes: (payload: Record<string, unknown>, project: string) => boolean,
 ): GraphDeps {
-  if (args.include_all_projects === true) return deps;
-  if (args.project === undefined) return deps;
-  const outer = deps.inScope;
   const project = args.project;
-  if (typeof project !== "string" || project === "") return { ...deps, inScope: () => false };
+  // Checked first, so include_all_projects cannot turn a malformed project into no scope
+  // (the MCP schema refuses that combination too).
+  if (project !== undefined && (typeof project !== "string" || project === "")) return { ...deps, inScope: () => false };
+  if (args.include_all_projects === true || project === undefined) return deps;
+  const outer = deps.inScope;
   return { ...deps, inScope: (payload) => (outer === undefined || outer(payload)) && passes(payload, project) };
 }
 
