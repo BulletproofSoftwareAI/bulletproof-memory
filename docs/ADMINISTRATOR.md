@@ -8,7 +8,8 @@ use it, start with the [Install Guide](INSTALL.md) and [How To Use](HOW-TO-USE.m
 
 ## Architecture at a glance
 
-The stack is seven services (Memgraph optional) orchestrated by `docker-compose.yml`:
+The stack is six services, plus Memgraph when you start the `graph` profile, orchestrated by
+`docker-compose.yml`:
 
 | Service | Image | Role | Host port (default) |
 |---------|-------|------|---------------------|
@@ -18,7 +19,7 @@ The stack is seven services (Memgraph optional) orchestrated by `docker-compose.
 | **n8n** | `n8nio/n8n` | Runs the 33 maintenance workflows (31 scheduled) | 5679 → 5678 |
 | **mcp-server** | `ghcr.io/bulletproofsoftware-ai/bulletproof-memory-mcp-server` (built from `packages/mcp-server`) | MCP tools (stdio) + governance HTTP | 5681 |
 | **dashboard** | `ghcr.io/bulletproofsoftware-ai/bulletproof-memory-dashboard` (built from `packages/dashboard`) | FastAPI web UI | 8092 |
-| **memgraph** *(optional)* | `memgraph/memgraph` | Memory-link graph | 7687 |
+| **memgraph** *(opt-in, profile `graph`)* | `memgraph/memgraph` | Only for moving an existing Memgraph graph into `memory_links` (the importer) or the stage-12 scripts. Not started by `docker compose up -d`; start it with `docker compose --profile graph up -d memgraph`. Memory links live in the Qdrant `memory_links` collection. | 7687 |
 
 Persistent state lives in named Docker volumes: `qdrant_data`, `postgres_data`,
 `ollama_data`, `n8n_data`, `memgraph_data`. **These volumes are your data** — back them
@@ -149,12 +150,20 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   pinned the same way; each release moves their pins, so `git pull` then `docker compose pull`
   fetches the new release.
 
-- **Moving off Memgraph** (it is optional, and the graph is not backed up above): first copy
-  its edges into the Qdrant `memory_links` collection with
-  `bulletproof-memory-memgraph-import --dry-run`, then `apply --mapping <file>`, then
-  `verify` (exit 0 only when every convertible edge is in `memory_links`). Usage, the id and
-  payload rules, the mapping and report files and the exit codes:
-  [Memgraph link importer](../packages/mcp-server/docs/CONFIGURATION.md#memgraph-link-importer-moving-off-memgraph).
+- **Upgrading with Memgraph data.** From the release with the graph tools on `memory_links`, Memgraph is opt-in (compose profile
+  `graph`): `docker compose up -d` no longer starts it, and the `graph_*` tools read and write
+  the Qdrant `memory_links` collection instead. The `memgraph_data` volume is kept, so nothing
+  is lost on upgrade, but edges that exist only in Memgraph are invisible until you copy them:
+  1. Start Memgraph on its own: `docker compose --profile graph up -d memgraph`.
+  2. Copy its edges into `memory_links`: `bulletproof-memory-memgraph-import --dry-run`, then
+     `apply --mapping <file>`, then `verify` (exit 0 only when every convertible edge is in
+     `memory_links`). Usage, the id and payload rules, the mapping and report files and the
+     exit codes:
+     [Memgraph link importer](../packages/mcp-server/docs/CONFIGURATION.md#memgraph-link-importer-moving-off-memgraph).
+  3. Stop and remove the Memgraph container: `docker compose --profile graph rm -sf memgraph`
+     (a stopped container still holds its volume). Remove the volume
+     (`docker volume rm <project>_memgraph_data`) only after `verify` exited 0. The graph is
+     not part of the backups above.
 - The `init/*` scripts are idempotent — safe to re-run.
 - Re-run `workflows/import-workflows.sh` if a release adds/changes workflows.
 - **Back up first** (above) before any major version bump of Qdrant or Postgres.
@@ -540,7 +549,7 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 | `DASHBOARD_TRUSTED_HEADER_FILE` | *(unset: off)* | A file holding the name of a request header that a front door sets to the signed-in user. With it, a request from a loopback peer whose header equals `DASHBOARD_USER` is signed in without the dashboard's own login, and the header is the only way in. Every process that can reach the dashboard from loopback is then trusted as the operator. Details below the table. |
 | `DASHBOARD_BASE_PATH` | *(empty)* | The path prefix a front door shows the dashboard under, for example `/memory`: empty, or `/` and 1 to 32 lower-case letters, digits or `-`; anything else refuses to start. The front door strips it before relaying (the routes answer the unprefixed paths); the pages write every link, fetch and redirect, and the cookie's `Path`, under it. Not uvicorn's `--root-path`. |
 | `DASHBOARD_READ_ONLY` | `false` | `true`: `PUT`, `PATCH` and `DELETE` are refused with 403 before any route runs (the only writes are `PUT` and `DELETE /api/memories/{id}`), and the Memories page shows no Edit or Delete. `true`, `false` or empty; anything else refuses to start. |
-| `MEMGRAPH_PROBE_ENABLED` | `true` | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is not part of the overall status either way. |
+| `MEMGRAPH_PROBE_ENABLED` | `true` (`docker-compose.yml` sets `false`) | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is opt-in in the compose stack (profile `graph`), so compose turns the probe off; set `MEMGRAPH_PROBE_ENABLED=true` in `.env` when you run that profile. Memgraph is not part of the overall status either way. |
 
 Framing: every answer carries `Content-Security-Policy: frame-ancestors 'self'` and
 `X-Frame-Options: SAMEORIGIN` (1.1.24), so only a page of the dashboard's own origin can

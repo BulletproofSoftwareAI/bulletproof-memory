@@ -23,7 +23,7 @@ call a local [Ollama](https://ollama.com).
 | `CLAUDE_MEMORY_PG_HOST` | `127.0.0.1` | Postgres host (cold tier, episodes, transcripts, audit). |
 | `CLAUDE_MEMORY_PG_PORT` | `5432` | Postgres port. |
 | `CLAUDE_MEMORY_PG_USER` / `_DB` / `_PASSWORD` | *(none)* | All three are needed for the Postgres tiers; when absent those tiers report `unconfigured` and recall degrades to the vector tiers. |
-| `MEMGRAPH_CONTAINER` | `memgraph` | Container name the `graph_*` tools reach through `docker exec … mgconsole`. This needs the Docker CLI and socket, so the graph tools work only when the server runs on a host with Docker access; inside the compose `mcp-server` container (no Docker CLI, and the compose container is named `<project>-memgraph-1`) they fail. The server does not use `MEMGRAPH_URL`. The [Memgraph link importer](#memgraph-link-importer-moving-off-memgraph) uses `MEMGRAPH_URI` (Bolt) instead. |
+| `MEMGRAPH_CONTAINER` | `memgraph` | Used only by the stage-12 migration scripts (`scripts/migrations/stage-12`, `memory_links` → Memgraph), which reach Memgraph through `docker exec … mgconsole`. The server does not read it: the `graph_*` tools run on the Qdrant `memory_links` collection and need no Memgraph and no Docker access. The server does not use `MEMGRAPH_URL` either. The [Memgraph link importer](#memgraph-link-importer-moving-off-memgraph) uses `MEMGRAPH_URI` (Bolt). |
 
 The Postgres schema lives in [`../db/init/`](../db/init/). The compose stack applies it on
 first start; against your own server run `bash db/apply-schema.sh` (idempotent; needs the
@@ -58,8 +58,8 @@ and give `--mapping` a path on a mounted volume so the file outlives the contain
 `memory_links` first if it does not exist: `bulletproof-memory-init qdrant`.
 
 **What an edge becomes.** `(a)-[r:TYPE]->(b)`, where `a` and `b` carry a memory id in the
-node property `--id-property` (default `node_id`, which the `graph_*` tools and stage-12
-write), becomes one `memory_links` point:
+node property `--id-property` (default `node_id`, which stage-12 writes and the `graph_*`
+tools wrote while they ran on Memgraph), becomes one `memory_links` point:
 
 | Part | Value |
 |------|-------|

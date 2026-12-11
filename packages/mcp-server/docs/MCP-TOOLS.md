@@ -232,7 +232,7 @@ trail's `collections_searched`, which names only tiers that genuinely ran.
 
 **Behavior:**
 - Searches HOT, WARM, LONG_TERM, SHORT_TERM and the Postgres COLD tier in parallel. Nothing in this release writes the Postgres COLD tier, and the Qdrant `memories_cold` collection that pruning fills is not searched
-- Graph-based expansion via Memgraph for entity coactivation
+- Graph-based expansion over the Qdrant `memory_links` graph (graph-first routing and coactivation)
 - **Feature 2 (v1.1):** Persists a durable trace to `audit.recall_trace` with query, results, and tier info. Trace write is fire-and-forget (fail-open).
 - Returns `trace_id` so downstream code can report back which memories were used via `memory_trace_feedback`
 - If `verify_top=true`, touches `last_verified_date` on the returned memories
@@ -534,8 +534,173 @@ memory_boost(args: {
 
 ## Graph & Analytics Tools
 
+The `graph_*` tools read and write the Qdrant `memory_links` collection, the same links
+`memory_recall` (graph-first routing), `memory_trace`, `memory_organize`, cascading delete
+and the dashboard graph use. They need no Memgraph and no Docker access, so they work in
+every install, inside the compose `mcp-server` container too. Node ids are memory ids.
+
+Read hygiene, as `memory_recall`: every node returned is a memory read from the tier
+collections (hot, warm, long-term, short-term), as `{id, tier, use, payload}`. A quarantined
+memory is never returned and is never a step of a walk or a path; every string in `payload`
+(`content`, `summary`, each tag, nested values and keys at any depth) is credential-masked,
+and a value nested more than 8 levels deep is left out; `use` is recall's trust marker
+(`"instruction"` only for an instruction-grade, unflagged memory, else `"evidence"`). A link
+end that is no longer a memory (or is not a UUID) is returned as `{id, missing: true}`; it is
+a dead end: never a step of a walk or a path, and never a path end. The start of
+`graph_neighbors` and `graph_traverse`, and both ends of `graph_path`, must be memories the
+caller may see: an id that is no memory, a quarantined memory and (with `project`) an
+out-of-scope one all answer the same empty result (`[]`; `{nodes: [], edges: [], truncated:
+false}`; `found: false`), so the answer never tells whether such an id exists. Ids are
+accepted in any spelling Qdrant accepts (any case, braces, `urn:uuid:`) and answered in
+canonical form. When `memory_links` cannot be read, a read tool returns an empty result.
+
+Project scope is optional, per call. With `project` given, `graph_store`,
+`graph_neighbors`, `graph_traverse` and `graph_path` apply `memory_recall`'s rule to every
+memory they read, the start included: a memory is visible only when its `project` is
+exactly that string (case-sensitive, not trimmed, as `memory_recall`) or `"global"`, and a
+memory with no `project`, or a `project` that is not a string, is left out. An out-of-scope
+memory is handled exactly as a quarantined one: never returned (not even as `{id, missing:
+true}`), never a step of a walk or a path, never a path end, no returned edge touches it,
+and `graph_store` refuses it as an endpoint with the same reason as an unknown id. The caps
+count only visible memories. `include_all_projects: true` lifts the scope. Without
+`project`, no project scope applies (as `memory_trace`); unlike `memory_recall`, the tools
+do not fall back to the server's active project. An empty `project` is refused with a tool
+error before anything is read or written, also with `include_all_projects: true`.
+
+The scope is a filter the caller chooses, not an access-control boundary: the same caller
+can omit `project` and read every project's memories, as with `memory_recall`'s
+`include_all_projects`. One signal is not filtered: `truncated` reports that a level read
+the 1000-link limit, and links to hidden memories count toward that limit.
+
+### graph_store
+Link an existing memory to other existing memories: one `memory_links` point per edge.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_store(args: {
+  node_type: string;  // Accepted for compatibility and not stored: memory_links has no node types
+  node_id: string;  // Id of an existing memory: the source of every edge
+  properties?: Record<string, unknown>;  // Accepted for compatibility and not stored: memory_links has no node properties
+  edges?: Array<{ target_id: string; relationship: string; properties?: Record<string, unknown> }>;  // Outgoing edges to create
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
+})
+```
+
+**Behavior:**
+- Point id `uuid5(MEMGRAPH_LINK_NAMESPACE, "<source_id>|<relationship>|<target_id>")`, the
+  id `bulletproof-memory-memgraph-import` gives the same link. The relationship is stored in
+  lower case, as `edge_type` and `relationship`.
+- An edge that already exists (same source, relationship and target, under any id,
+  including a `memory_organize` link) is skipped and listed under `existing`, so a re-run
+  writes nothing.
+- An edge whose `target_id` is not an existing memory is rejected and listed under
+  `rejected` (`{target_id, relationship, reason}`); the other edges still write. When
+  `node_id` is not an existing memory, every edge is rejected. A quarantined memory, or one
+  outside the `project` scope, is refused as an endpoint with the same reason as an unknown id.
+- A relationship longer than 128 characters or holding a control character is rejected. A
+  repeat of an edge in the same call is listed under `existing`. A self-link (`target_id`
+  equal to `node_id`) is allowed.
+- `node_type` and node `properties` are not stored; they are listed under `ignored`.
+- Edge `properties.strength` (a number, default 1.0) becomes the link's `strength`; the other
+  edge properties are kept under the link's `properties`, credentials masked. An edge whose
+  masked property map is larger than 2048 bytes serialized (UTF-8) is rejected. Edge
+  properties live in `memory_links`, which `memory_forget` and `cascading_delete` do not
+  erase: keep memory text out of them.
+- When the source and targets already have 1000 or more links between them, the call fails
+  before writing anything (the existing-link check would be incomplete): send fewer edges.
+- `created`, `existing` and `rejected` list `{link_id, source_id, relationship, target_id}`
+  (`rejected`: `{target_id, relationship, reason}`); `ignored` lists argument names.
+- Links carry `created_by: "graph_store"` and no `inferred_from` marker, so, as with
+  `memory_organize`'s `derived_from` links, a `derived_from`, `caused_by` or `informed` link
+  it writes is followed by `data_sovereignty` `cascading_delete`, from origin to derived only.
+
+**Returns:** `{node_id, edges_created, edges_existing, created, existing, rejected, ignored}`.
+
+---
+
+### graph_neighbors
+The memories one link away from a memory.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_neighbors(args: {
+  node_id: string;
+  direction?: "outgoing" | "incoming" | "both";
+  relationship_filter?: string;
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
+})
+```
+
+**Behavior:**
+- `direction` defaults to `both`. `relationship_filter` keeps a link when its `edge_type` or
+  its `relationship` matches, case-insensitively. A self-link is one neighbour, `outgoing`
+  (`incoming` with `direction: "incoming"`).
+- At most 100 neighbours, from at most 1000 links read per end.
+
+**Returns:** `[{node, relationship, direction, strength, link_id}]`, where `node` is
+`{id, tier, use, payload}` or `{id, missing: true}`.
+
+---
+
+### graph_traverse
+Breadth-first walk from a memory.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_traverse(args: {
+  start_id: string;
+  direction?: "outgoing" | "incoming" | "both";
+  max_depth?: number;
+  relationship_filter?: string;
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
+})
+```
+
+**Behavior:**
+- `direction` defaults to `outgoing`; `max_depth` is 1 to 10, default 3. The start is the
+  node at `depth` 0, and each memory is visited once, at its shortest depth, so cycles end.
+  At most 500 nodes (hidden memories take no room); `truncated` is true when that cap, or
+  the 1000-link read limit of one level (per end), cut the walk short.
+
+**Returns:** `{nodes, edges, truncated}`: each node with its `depth`; edges as
+`{source_id, target_id, relationship, strength}`.
+
+---
+
+### graph_path
+Shortest path between two memories.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_path(args: {
+  from_id: string;
+  to_id: string;
+  max_depth?: number;
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
+})
+```
+
+**Behavior:**
+- Unweighted and undirected: a link is followed in either direction. `max_depth` is 1 to 10,
+  default 6. The path from a memory to itself has length 0. Both ends must be memories the
+  caller may see; otherwise `found` is false.
+- At most 5000 nodes explored (hidden and missing memories take no room); `truncated` is true when that cap, or the 1000-link read
+  limit of one level (per end), cut the search short, so a `found: false` is then no proof
+  that no path exists.
+
+**Returns:** `{found, length, nodes, relationships, truncated}`, nodes in order from
+`from_id` to `to_id`.
+
+---
+
 ### graph_query
-Run a Cypher query against the Memgraph knowledge graph. Use for complex multi-hop queries.
+**Retired.** There is no Cypher over `memory_links`. The tool stays registered until the
+next major release and always answers an error naming `graph_neighbors`, `graph_traverse`,
+`graph_path` and `memory_trace`; it is removed in the next major release.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript
@@ -545,53 +710,14 @@ graph_query(args: {
 })
 ```
 
-**Behavior:**
-- The `graph_*` tools reach Memgraph through `docker exec <MEMGRAPH_CONTAINER> mgconsole`: they need a host process with Docker access and fail inside the compose `mcp-server` container.
-
-**Returns:** an MCP text result (JSON).
-
----
-
-### graph_neighbors
-Get immediate neighbors (1-hop) of a node with relationship types.
-
-**Arguments** (generated from the server's advertised input schema):
-```typescript
-graph_neighbors(args: {
-  node_id: string;
-  direction?: "outgoing" | "incoming" | "both";
-  relationship_filter?: string;
-})
-```
-
-**Behavior:**
-- Same Memgraph access requirement as `graph_query`.
-
-**Returns:** an MCP text result (JSON).
-
----
-
-### graph_path
-Find shortest path between two nodes in the knowledge graph.
-
-**Arguments** (generated from the server's advertised input schema):
-```typescript
-graph_path(args: {
-  from_id: string;
-  to_id: string;
-  max_depth?: number;
-})
-```
-
-**Behavior:**
-- Same Memgraph access requirement as `graph_query`.
-
-**Returns:** an MCP text result (JSON).
+**Returns:** an MCP error result (`isError: true`).
 
 ---
 
 ### graph_time_travel
-Query the knowledge graph as it existed at a specific historical timestamp.
+**Retired.** `memory_links` keeps no history (unlink deletes the link), so past states of the
+graph cannot be rebuilt. Registered until the next major release, always answers an error, and is removed
+then.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript
@@ -602,10 +728,7 @@ graph_time_travel(args: {
 })
 ```
 
-**Behavior:**
-- Same Memgraph access requirement as `graph_query`.
-
-**Returns:** an MCP text result (JSON).
+**Returns:** an MCP error result (`isError: true`).
 
 ---
 ## Past-Session Tools
@@ -768,14 +891,14 @@ sessions_read(args: {
 
 ### For Retrieving Memories
 - `memory_recall` — primary read interface; returns Feature 2 trace_id
-- `graph_query` — advanced graph queries
-- `graph_neighbors` — find related memories
+- `graph_neighbors` — find linked memories
+- `graph_traverse` — walk the memory_links graph from a memory
 - `sessions_search` / `sessions_list` / `sessions_read` — word-for-word past-session search (masked, read-only)
 
 ### For Analytics & Feedback
 - `memory_trace_feedback` — report which recalled memories were used (Feature 2)
 - `memory_impact` — measure influence
-- `graph_path` — trace decision chains
+- `graph_path` — shortest link path between two memories
 
 ### For Maintenance
 - `memory_forget` — delete stale memories (Qdrant tiers)
@@ -785,6 +908,7 @@ sessions_read(args: {
 
 ### For Organization
 - `memory_organize` — link/unlink, traverse, cluster and prune related memories
+- `graph_store` — link a memory to other memories (memory_links)
 - `memory_summarize` — summarize several memories into one
 - `memory_boost` — boost a memory's relevance score
 

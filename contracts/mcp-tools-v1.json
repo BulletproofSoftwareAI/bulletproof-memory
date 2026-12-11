@@ -1,6 +1,6 @@
 {
   "contract": "bulletproof-memory/mcp-tools",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "server": "bulletproof-memory",
   "generated_by": "packages/mcp-server/scripts/mcp-tools-manifest.ts",
   "input_schema_hash": "sha256 of the tool's tools/list inputSchema as canonical JSON: object keys sorted, no whitespace, the top-level $schema key dropped, and every \"required\" array sorted",
@@ -95,11 +95,11 @@
     },
     {
       "name": "graph_neighbors",
-      "input_schema_sha256": "a898b43235b231a9082de57316ab5be8f7587a7fd79eca994093999a9d4ded7f"
+      "input_schema_sha256": "e6d00ddac6b8fac356853be16532d6fb02643f43e6af5ce43a55b251b9036d1a"
     },
     {
       "name": "graph_path",
-      "input_schema_sha256": "24bc7ee46a014453e9f6155c05c5d4cf260627aa81254a9ccb4782e1c8af275c"
+      "input_schema_sha256": "c17bc071747cf78f3ae33b48d1931ca8e5d7ef5ea88738891242c4ba4cda2948"
     },
     {
       "name": "graph_query",
@@ -107,7 +107,7 @@
     },
     {
       "name": "graph_store",
-      "input_schema_sha256": "8bcfe9c4e363783464be5ee5a18cd27a89c9a623a1d4a85933ede71ea2743f02"
+      "input_schema_sha256": "3446260564ea73ca5c3eee902a0b2058fcd3cb871d2abbe4823fe88acf9e8dcf"
     },
     {
       "name": "graph_time_travel",
@@ -115,7 +115,7 @@
     },
     {
       "name": "graph_traverse",
-      "input_schema_sha256": "d5b6e9c4bec28b53759a414370aa6e31b720754378ba052677fd98271926a05d"
+      "input_schema_sha256": "b536e5e5c4cb28f0553a609ed75899be7f0ad97a6c972208a4c808b8ee1c0339"
     },
     {
       "name": "guardrail_proof",

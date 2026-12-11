@@ -70,7 +70,7 @@ The harness prints only the presence of secrets, never their values.
 | `OLLAMA_URL` / `OLLAMA_HOST` | `http://localhost:11434` | No | Embedding service |
 | `OLLAMA_MODEL` | `nomic-embed-text` | No | Embedding model |
 | `CLAUDE_MEMORY_PG_HOST/PORT/USER/DB/PASSWORD` | 127.0.0.1 / 5432 / — / — / — | Yes (all) | PostgreSQL credentials |
-| `MEMGRAPH_URL` (or `MEMGRAPH_BOLT`) | `bolt://localhost:7687` | No | Graph DB endpoint (self-test only; the server's graph tools use `docker exec mgconsole`) |
+| `MEMGRAPH_URL` (or `MEMGRAPH_BOLT`) | unset: M1/M2 skipped (`bolt://localhost:7687` with `MEMGRAPH_DISABLE=0`) | No | Opt-in Memgraph endpoint (self-test only; the server's graph tools use the Qdrant `memory_links` collection) |
 | `MEMGRAPH_USER` / `MEMGRAPH_PASSWORD` | `""` | No | Graph auth (optional) |
 | `GOVERNANCE_HTTP_PORT` | `5681` | No | HTTP bridge port |
 | `GOVERNANCE_API_KEY` | `""` | Yes, for the `governance` checks | API key for the governance HTTP bridge. No fallback to `QDRANT_API_KEY`. |
@@ -84,6 +84,11 @@ The harness prints only the presence of secrets, never their values.
 
 `OLLAMA_DISABLE=1`, `MEMGRAPH_DISABLE=1`, `N8N_DISABLE=1`, `SELFTEST_GOV_OPTIONAL=1`,
 `SELFTEST_SKIP_DOCKER=1`.
+
+Memgraph is opt-in in the compose stack (profile `graph`) and is not started by
+`docker compose up -d`, and the `graph_*` tools no longer use it. So M1 and M2 are skipped
+unless you ask for them: set `MEMGRAPH_DISABLE=0` (Bolt at `bolt://localhost:7687`) or
+`MEMGRAPH_URL` / `MEMGRAPH_BOLT`. `MEMGRAPH_DISABLE=1` always skips them.
 
 ## Related: recall-trace retention
 
