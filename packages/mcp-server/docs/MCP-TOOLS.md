@@ -232,7 +232,7 @@ trail's `collections_searched`, which names only tiers that genuinely ran.
 
 **Behavior:**
 - Searches HOT, WARM, LONG_TERM, SHORT_TERM and the Postgres COLD tier in parallel. Nothing in this release writes the Postgres COLD tier, and the Qdrant `memories_cold` collection that pruning fills is not searched
-- Graph-based expansion via Memgraph for entity coactivation
+- Graph-based expansion over the Qdrant `memory_links` graph (graph-first routing and coactivation)
 - **Feature 2 (v1.1):** Persists a durable trace to `audit.recall_trace` with query, results, and tier info. Trace write is fire-and-forget (fail-open).
 - Returns `trace_id` so downstream code can report back which memories were used via `memory_trace_feedback`
 - If `verify_top=true`, touches `last_verified_date` on the returned memories
@@ -534,26 +534,54 @@ memory_boost(args: {
 
 ## Graph & Analytics Tools
 
-### graph_query
-Run a Cypher query against the Memgraph knowledge graph. Use for complex multi-hop queries.
+The `graph_*` tools read and write the Qdrant `memory_links` collection, the same links
+`memory_recall` (graph-first routing), `memory_trace`, `memory_organize`, cascading delete
+and the dashboard graph use. They need no Memgraph and no Docker access, so they work in
+every install, inside the compose `mcp-server` container too. Node ids are memory ids.
+
+Read hygiene, as `memory_recall`: every node returned is a memory read from the tier
+collections (hot, warm, long-term, short-term). A quarantined memory is never returned and
+is never a step of a walk or a path; `payload.content` is credential-masked; a link end
+that is no longer a memory is returned as `{id, missing: true}`. The tools take no
+`project` argument and apply no project scope (as `memory_trace`). When `memory_links`
+cannot be read, a read tool returns an empty result.
+
+### graph_store
+Link an existing memory to other existing memories: one `memory_links` point per edge.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript
-graph_query(args: {
-  query: string;  // Cypher query string
-  parameters?: Record<string, unknown>;  // Query parameters
+graph_store(args: {
+  node_type: string;  // Accepted for compatibility and not stored: memory_links has no node types
+  node_id: string;  // Id of an existing memory: the source of every edge
+  properties?: Record<string, unknown>;  // Accepted for compatibility and not stored: memory_links has no node properties
+  edges?: Array<{ target_id: string; relationship: string; properties?: Record<string, unknown> }>;  // Outgoing edges to create
 })
 ```
 
 **Behavior:**
-- The `graph_*` tools reach Memgraph through `docker exec <MEMGRAPH_CONTAINER> mgconsole`: they need a host process with Docker access and fail inside the compose `mcp-server` container.
+- Point id `uuid5(MEMGRAPH_LINK_NAMESPACE, "<source_id>|<relationship>|<target_id>")`, the
+  id `bulletproof-memory-memgraph-import` gives the same link. The relationship is stored in
+  lower case, as `edge_type` and `relationship`.
+- An edge that already exists (same source, relationship and target, under any id,
+  including a `memory_organize` link) is skipped and listed under `existing`, so a re-run
+  writes nothing.
+- An edge whose `node_id` or `target_id` is not an existing memory is rejected and listed
+  under `rejected`; the other edges still write.
+- `node_type` and node `properties` are not stored; they are listed under `ignored`.
+- Edge `properties.strength` (a number, default 1.0) becomes the link's `strength`; the other
+  edge properties are kept under the link's `properties`, credentials masked. An edge whose
+  masked property map is larger than 2048 bytes serialized is rejected.
+- Links carry `created_by: "graph_store"` and no `inferred_from` marker, so, like
+  `memory_organize` links, a `derived_from`, `caused_by` or `informed` link it writes is
+  followed by `data_sovereignty` `cascading_delete`.
 
-**Returns:** an MCP text result (JSON).
+**Returns:** `{node_id, edges_created, edges_existing, created, existing, rejected, ignored}`.
 
 ---
 
 ### graph_neighbors
-Get immediate neighbors (1-hop) of a node with relationship types.
+The memories one link away from a memory.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript
@@ -565,14 +593,40 @@ graph_neighbors(args: {
 ```
 
 **Behavior:**
-- Same Memgraph access requirement as `graph_query`.
+- `direction` defaults to `both`. `relationship_filter` matches a link's `edge_type`, then
+  its `relationship`, case-insensitively.
+- At most 100 neighbours.
 
-**Returns:** an MCP text result (JSON).
+**Returns:** `[{node, relationship, direction, strength, link_id}]`, where `node` is
+`{id, tier, payload}` or `{id, missing: true}`.
+
+---
+
+### graph_traverse
+Breadth-first walk from a memory.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_traverse(args: {
+  start_id: string;
+  direction?: "outgoing" | "incoming" | "both";
+  max_depth?: number;
+  relationship_filter?: string;
+})
+```
+
+**Behavior:**
+- `direction` defaults to `outgoing`; `max_depth` is 1 to 10, default 3. Each memory is
+  visited once, so cycles end. At most 500 nodes; `truncated` is true when that cap or a
+  1000-link read limit cut the walk short.
+
+**Returns:** `{nodes, edges, truncated}`: each node with its `depth`; edges as
+`{source_id, target_id, relationship, strength}`.
 
 ---
 
 ### graph_path
-Find shortest path between two nodes in the knowledge graph.
+Shortest path between two memories.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript
@@ -584,14 +638,34 @@ graph_path(args: {
 ```
 
 **Behavior:**
-- Same Memgraph access requirement as `graph_query`.
+- Unweighted and undirected: a link is followed in either direction. `max_depth` is 1 to 10,
+  default 6. The path from a memory to itself has length 0.
 
-**Returns:** an MCP text result (JSON).
+**Returns:** `{found, length, nodes, relationships}`, nodes in order from `from_id` to `to_id`.
+
+---
+
+### graph_query
+**Retired.** There is no Cypher over `memory_links`. The tool stays registered for the 1.2
+releases and always answers an error naming `graph_neighbors`, `graph_traverse`,
+`graph_path` and `memory_trace`; it is removed in the next minor release.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+graph_query(args: {
+  query: string;  // Cypher query string
+  parameters?: Record<string, unknown>;  // Query parameters
+})
+```
+
+**Returns:** an MCP error result (`isError: true`).
 
 ---
 
 ### graph_time_travel
-Query the knowledge graph as it existed at a specific historical timestamp.
+**Retired.** `memory_links` keeps no history (unlink deletes the link), so past states of the
+graph cannot be rebuilt. Registered for the 1.2 releases, always answers an error, removed in
+the next minor release.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript
@@ -602,10 +676,7 @@ graph_time_travel(args: {
 })
 ```
 
-**Behavior:**
-- Same Memgraph access requirement as `graph_query`.
-
-**Returns:** an MCP text result (JSON).
+**Returns:** an MCP error result (`isError: true`).
 
 ---
 ## Past-Session Tools
@@ -768,14 +839,14 @@ sessions_read(args: {
 
 ### For Retrieving Memories
 - `memory_recall` — primary read interface; returns Feature 2 trace_id
-- `graph_query` — advanced graph queries
-- `graph_neighbors` — find related memories
+- `graph_neighbors` — find linked memories
+- `graph_traverse` — walk the memory_links graph from a memory
 - `sessions_search` / `sessions_list` / `sessions_read` — word-for-word past-session search (masked, read-only)
 
 ### For Analytics & Feedback
 - `memory_trace_feedback` — report which recalled memories were used (Feature 2)
 - `memory_impact` — measure influence
-- `graph_path` — trace decision chains
+- `graph_path` — shortest link path between two memories
 
 ### For Maintenance
 - `memory_forget` — delete stale memories (Qdrant tiers)
@@ -785,6 +856,7 @@ sessions_read(args: {
 
 ### For Organization
 - `memory_organize` — link/unlink, traverse, cluster and prune related memories
+- `graph_store` — link a memory to other memories (memory_links)
 - `memory_summarize` — summarize several memories into one
 - `memory_boost` — boost a memory's relevance score
 

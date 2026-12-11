@@ -85,6 +85,10 @@ The harness prints only the presence of secrets, never their values.
 `OLLAMA_DISABLE=1`, `MEMGRAPH_DISABLE=1`, `N8N_DISABLE=1`, `SELFTEST_GOV_OPTIONAL=1`,
 `SELFTEST_SKIP_DOCKER=1`.
 
+Memgraph is opt-in in the compose stack (profile `graph`) and is not started by
+`docker compose up -d`, so against a default stack set `MEMGRAPH_DISABLE=1`; otherwise M1
+and M2 fail because nothing listens on Bolt.
+
 ## Related: recall-trace retention
 
 The recall-trace tables (`audit.recall_trace`, `audit.recall_trace_result`) persist recall

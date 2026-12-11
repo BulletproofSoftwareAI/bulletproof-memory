@@ -5,8 +5,9 @@
  * scripts/migrations/stage-12/lib/memgraph-driver.ts and the operator command
  * src/memgraph-link-import.ts (its own live test is
  * tests/memory-migration/memgraph-link-import/). The runtime graph_* tools
- * (src/graph-tools.ts) shell out to `docker exec … mgconsole` and never load the
- * driver, so this suite goes through the migration wrapper's cypher(): connect,
+ * (src/graph-tools.ts) run on the Qdrant memory_links collection and only borrow the
+ * importer's pure id helpers, never a Bolt connection, so this suite goes through the
+ * migration wrapper's cypher(): connect,
  * write two nodes and a relationship, read them back, delete them.
  *
  * Runs only when MEMGRAPH_URI is set (the variable memgraph-driver.ts reads), so
