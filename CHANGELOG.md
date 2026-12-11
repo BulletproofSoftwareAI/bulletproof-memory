@@ -7,6 +7,25 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased — Claude Code recall hooks on by default
+
+### Changed
+
+- **`integrations/claude-code/install-hooks.sh` installs the hooks instead of printing a snippet.** It merges a `UserPromptSubmit` entry (`hooks/prompt-memory-recall.sh`) and a `SessionStart` entry (`hooks/load-project-memory.sh`), by absolute path into the checkout, into `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json` (`--settings <file>` for another file). The merge (`integrations/claude-code/hook-settings.py`, python3 standard library):
+  - is idempotent: an entry whose command names the script's absolute path counts as installed, and a run with nothing to add writes nothing;
+  - leaves every other key and hook unchanged, in order;
+  - copies an existing file to `settings.json.bak-<UTC timestamp>` (mode kept) before changing it, then writes atomically (temp file + rename, original mode kept); a symlinked settings file stays a symlink;
+  - creates a missing file (mode 600);
+  - refuses invalid JSON, a duplicate key or a wrongly shaped `hooks` value with exit status 2 and leaves the file untouched.
+
+  `--uninstall` removes the two entries; `--print` keeps the old print-only behaviour.
+- **`install.sh` registers the hooks by default** (`docs/INSTALL.md` step 8) when Claude Code is on the machine (`claude` on `PATH`, or an existing `~/.claude` / `$CLAUDE_CONFIG_DIR`). `BPM_CLAUDE_HOOKS=0` skips the step. The final summary says whether they were registered.
+- The hooks give up on an unreachable host after 3 s (`curl --connect-timeout 3`) instead of waiting for the 8–10 s request timeout. They already exited 0 with nothing on stderr when the server, `curl`, `jq` or `python3` was missing; that is now tested.
+
+### Added
+
+- `packages/mcp-server/tests/claude-code-install-hooks.test.ts` (runs in the `mcp-server` CI job): fresh install, merge with other keys and hooks, idempotency, backup, refusal of invalid JSON with the file untouched, symlinked settings, uninstall, `--print`, a checkout path with a space, and the hooks failing open with no server and with `curl`/`jq`/`python3` missing.
+
 ## Unreleased — memory poisoning defences (OWASP Agent Memory Guard, ASI06)
 
 Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.

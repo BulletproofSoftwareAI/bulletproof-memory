@@ -2,7 +2,8 @@
 
 The memory system runs fully without Claude Code. If you *do* use
 [Claude Code](https://claude.com/claude-code), these hooks add automatic
-memory recall and project-memory loading at session start.
+memory recall and project-memory loading at session start. They are on by default:
+`install.sh` registers them when Claude Code is installed (see [Install](#install)).
 
 ## MCP server (no build)
 
@@ -48,7 +49,21 @@ export BPM_ENV_FILE=/path/to/your.env   # unset: <checkout>/.env, else ~/.bullet
 
 ## Install
 
-Wire them into `~/.claude/settings.json` as hooks. Example:
+`./install.sh` at the checkout root registers both hooks for you when Claude Code is on the
+machine (a `claude` command on `PATH`, or an existing `~/.claude` / `$CLAUDE_CONFIG_DIR`).
+Set `BPM_CLAUDE_HOOKS=0` to skip that step. To register them yourself, or again after moving
+the checkout:
+
+```bash
+./install-hooks.sh                      # ~/.claude/settings.json, or $CLAUDE_CONFIG_DIR/settings.json
+./install-hooks.sh --settings <file>    # another settings file
+./install-hooks.sh --uninstall          # remove the two entries
+./install-hooks.sh --print              # only print the snippet, change nothing
+```
+
+It adds one `UserPromptSubmit` entry for `hooks/prompt-memory-recall.sh` and one `SessionStart`
+entry for `hooks/load-project-memory.sh`, by absolute path into this checkout (the hooks find
+`render-recall.py` and the checkout's `.env` from there, so they are not copied):
 
 ```json
 {
@@ -65,4 +80,17 @@ Wire them into `~/.claude/settings.json` as hooks. Example:
 }
 ```
 
-Run `./install-hooks.sh` to print the exact snippet with absolute paths filled in.
+The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
+- is idempotent: an entry whose command names the script's absolute path counts as installed,
+  so a second run changes nothing;
+- leaves every other key and hook as it was (other hooks in the same events stay first);
+- copies an existing file to `settings.json.bak-<UTC timestamp>` (same mode) before changing it,
+  then writes a temp file and renames it over the original, keeping its mode;
+- creates the file if it is missing (mode 600);
+- refuses a file that is not valid JSON (or has a duplicate key, or a `hooks` value of the wrong
+  shape) with exit status 2 and leaves it untouched.
+
+The hooks fail open: with the server unreachable, or `curl`, `jq` or `python3` missing, they
+exit 0 with nothing on stderr and never block a prompt or a session start (at most one line says
+recall is unavailable). `packages/mcp-server/tests/claude-code-install-hooks.test.ts` covers the
+installer and this behaviour in CI.
