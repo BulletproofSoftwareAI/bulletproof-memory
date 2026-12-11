@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs";
 
 import { AAB_PRINCIPAL_HEADER, createAabSigner, didKeyFromPrivate } from "../src/aab-principal.js";
 
-const VECTORS_SHA256 = "5bc891cc844b669c195c8a9c2be95a7e2aa746d06dfd6ed1731f43c1d2c5f682";
+const VECTORS_SHA256 = "bd098fd773f81e7599a1acc0cf70382c60b66dec67e46c6c21be7b810b0f2311";
 
 interface Signer {
   key: string;
