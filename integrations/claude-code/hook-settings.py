@@ -11,12 +11,13 @@ Registers hooks/prompt-memory-recall.sh on UserPromptSubmit and
 hooks/load-project-memory.sh on SessionStart, by resolved absolute path, each with an
 explicit timeout. The rules:
 
-- The command is `bash -p <script>`: privileged mode makes bash ignore BASH_ENV, ENV,
-  CDPATH and exported functions from the hook's environment.
+- The command is `bash -p <script>`: privileged mode makes the bash that runs the
+  script ignore BASH_ENV, ENV, CDPATH and exported functions. It does not cover the outer
+  shell Claude Code runs the command line in.
 - install counts the hook as present when a command hook in that event runs exactly
   `bash [-p] <script>` (the path quoted or not) for a path that resolves to our script,
   whatever other keys it has, in a group that applies to every occurrence of the event
-  (no "matcher", or "" or "*"). A command that only mentions the script (a pipeline, a
+  (no "matcher", or null, "" or "*"). A command that only mentions the script (a pipeline, a
   commented-out entry), or an entry under a narrower matcher such as "startup", does not
   count. An entry exactly as an earlier installer wrote it (`bash <script>`, our
   timeout) is upgraded in place to the `bash -p` form. A second install changes nothing
@@ -38,7 +39,10 @@ explicit timeout. The rules:
   than one hard link (replacing it would detach the other names).
 - The read-modify-replace runs under an exclusive lock (flock on the settings file's
   directory), so concurrent installs do not lose each other's entries. Waiting for the
-  lock gives up after BPM_HOOK_SETTINGS_LOCK_TIMEOUT seconds (default 10), exit 1.
+  lock gives up after BPM_HOOK_SETTINGS_LOCK_TIMEOUT seconds, exit 1 (default 10, also
+  used when the value is not a finite positive number). Claude Code itself does not take
+  this lock, so a settings write it makes during the install can be lost: install while
+  no Claude Code session is running.
 - Before an existing file changes, it is copied to a new <file>.bak-<UTC timestamp>
   (created with O_EXCL|O_NOFOLLOW, so never through an existing name or symlink; mode
   kept). The new content goes to a temp file in the same directory, which then replaces
@@ -129,8 +133,10 @@ def earlier_entry_for(script, timeout):
 
 
 def applies_always(group):
-    """A group that runs on every occurrence of its event (no narrower matcher)."""
-    return isinstance(group, dict) and group.get("matcher", "") in ("", "*")
+    """A group that runs on every occurrence of its event (no narrower matcher).
+
+    A missing, null, "" or "*" matcher all match every occurrence."""
+    return isinstance(group, dict) and group.get("matcher") in (None, "", "*")
 
 
 def runs_script(hook, script):
@@ -205,11 +211,18 @@ def uninstall(data, hook_dir):
     return report
 
 
-def lock_directory(directory):
+def lock_timeout():
+    """Seconds to wait for the lock. A value that is not a finite, positive number of
+    seconds (nan, inf, 0, -1, junk) falls back to 10, so the wait is always bounded."""
     try:
         limit = float(os.environ.get("BPM_HOOK_SETTINGS_LOCK_TIMEOUT", "10"))
     except ValueError:
-        limit = 10.0
+        return 10.0
+    return limit if math.isfinite(limit) and limit > 0 else 10.0
+
+
+def lock_directory(directory):
+    limit = lock_timeout()
     fd = os.open(directory, os.O_RDONLY)
     deadline = time.monotonic() + limit
     while True:

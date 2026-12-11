@@ -64,8 +64,9 @@ the checkout:
 It adds one `UserPromptSubmit` entry for `hooks/prompt-memory-recall.sh` and one `SessionStart`
 entry for `hooks/load-project-memory.sh`, by absolute path into this checkout (the hooks find
 `render-recall.py` and the checkout's `.env` from there, so they are not copied). `bash -p`
-(privileged mode) makes bash ignore `BASH_ENV`, `ENV`, `CDPATH` and exported functions from the
-hook's environment:
+(privileged mode) makes the bash that runs the script ignore `BASH_ENV`, `ENV`, `CDPATH` and
+exported functions. It protects only that inner bash, not the shell Claude Code runs the command
+line in (see Known limits):
 
 ```json
 {
@@ -85,8 +86,8 @@ hook's environment:
 The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
 - counts the hook as installed when a command hook in that event runs exactly `bash [-p]
   <script>` (quoted or not) for a path that resolves to this checkout's script, whatever other
-  keys it has, in a group that applies to every occurrence of the event (no `matcher`, or `""`
-  or `"*"`). An entry under a narrower matcher such as `"startup"` does not count, since the hook
+  keys it has, in a group that applies to every occurrence of the event (no `matcher`, or `null`,
+  `""` or `"*"`). An entry under a narrower matcher such as `"startup"` does not count, since the hook
   would then miss resume, clear and compact. A run through a symlinked checkout path registers
   the physical path, so it is recognised whichever spelling ran it, and a second run changes
   nothing. A command that merely mentions the script (a pipeline, a commented-out entry) does not
@@ -100,7 +101,8 @@ The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
 - leaves every other key and hook as it was (other hooks in the same events stay first);
 - holds an exclusive lock (`flock` on the settings file's directory) around read, merge and
   replace, so two installs at once do not lose each other's entries. It waits at most
-  `BPM_HOOK_SETTINGS_LOCK_TIMEOUT` seconds (default 10) for the lock, then exits 1;
+  `BPM_HOOK_SETTINGS_LOCK_TIMEOUT` seconds for the lock (default 10, also used when the value is
+  not a finite positive number), then exits 1;
 - copies an existing file to a new `settings.json.bak-<UTC timestamp>` (same mode; created
   exclusively, never through an existing name or symlink) before changing it, then writes a temp
   file and renames it over the original, keeping its mode;
@@ -124,7 +126,9 @@ registered timeouts: about 8 s for the prompt hook (`timeout` 15) and 6 s for th
 the prompt, no key and no recalled memory text goes on a command line, where any local user's
 `ps` could read it: the prompt reaches `jq` and `curl` on stdin, request bodies are sent with
 `--data-binary @-`, keys go in a header file (`-H @<(...)`), and the recalled one-liners reach
-`render-recall.py` through its environment. The prompt
+`render-recall.py` through its environment. `curl` runs with `-q` (no `~/.curlrc`) and
+`--noproxy '*'`: the endpoints are local by design, and a proxy from `http_proxy`, `HTTPS_PROXY`
+or `ALL_PROXY` would otherwise receive the key and the prompt. The prompt
 hook reads Claude Code's `prompt` input field (and the older `message.content`).
 `packages/mcp-server/tests/claude-code-install-hooks.test.ts` covers the installer and this
 behaviour in CI.
@@ -142,6 +146,14 @@ Known limits:
   installer's from one the installer wrote; it removes it.
 - The atomic replace writes a new file, so ACLs and extended attributes on `settings.json` are
   not carried over (its mode is).
+- `bash -p` covers only the bash that runs the hook script. Claude Code runs the registered
+  command line in its own shell first, and that shell still reads `BASH_ENV` and exported
+  functions from the environment, so a project's environment can still affect it.
+- Claude Code writes `settings.json` without taking the installer's lock, so a settings change
+  it makes during the install's read-merge-replace window can be lost. Install (or uninstall)
+  while no Claude Code session is running.
+- The hooks never use a proxy (`--noproxy '*'`). A memory server configured at a remote URL
+  that is reachable only through a proxy is not supported.
 - The hooks take `BPM_GOVERNANCE_URL`, `OLLAMA_URL`, `QDRANT_URL`, `BPM_ENV_FILE` and the keys
   from their environment, so a project whose settings set those variables can point them (and
   the key) elsewhere. A project trusted to set environment variables can register its own hooks

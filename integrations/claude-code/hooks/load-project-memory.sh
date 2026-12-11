@@ -9,10 +9,13 @@
 # untrusted data (OWASP Agent Memory Guard / ASI06 P0, control C4).
 # If the bridge is not reachable, one line says so and nothing is injected.
 
-# Registered as `bash -p <script>`: privileged mode ignores BASH_ENV, ENV, CDPATH and
-# exported functions, so the hook's environment cannot inject code before this line.
+# Registered as `bash -p <script>`: privileged mode makes this bash ignore BASH_ENV, ENV,
+# CDPATH and exported functions. It protects only this bash: the shell Claude Code uses to
+# run the command line has already read its own environment by then.
 HOOK_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
 RENDER="$HOOK_DIR/render-recall.py"
+# curl runs with -q (no ~/.curlrc) and --noproxy '*' (the endpoints are local by design, and a
+# proxy from http_proxy/ALL_PROXY would otherwise receive the key and the prompt).
 # Every HTTP answer is cut at 1 MiB (--max-filesize, and head -c for chunked answers), so
 # a runaway server cannot make the hook hold an unbounded response in memory.
 MAX_BYTES=1048576
@@ -46,7 +49,7 @@ REQUEST=$(jq -cn --arg p "$PROJECT_NAME" \
 
 # The key goes in a header file and the body on stdin, never on the command line (any
 # local user's ps would show it).
-RESPONSE=$(printf '%s' "$REQUEST" | curl -s --connect-timeout 2 -m 6 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(printf '%s' "$REQUEST" | curl -q -s --noproxy '*' --connect-timeout 2 -m 6 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
   --data-binary @- 2>/dev/null | head -c "$MAX_BYTES")

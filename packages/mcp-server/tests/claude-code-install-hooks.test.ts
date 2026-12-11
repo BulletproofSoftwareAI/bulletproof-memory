@@ -399,6 +399,45 @@ describe("install-hooks.sh: settings merge", () => {
     expect(snapshot(linked)).toEqual(lBefore);
   });
 
+  it("falls back to a 10 s lock wait for a timeout that is not a finite positive number", async () => {
+    const probe = [
+      "import importlib.util, sys",
+      "spec = importlib.util.spec_from_file_location('hs', sys.argv[1])",
+      "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+      "print(m.lock_timeout())",
+    ].join("\n");
+    const cases: [string | undefined, string][] = [
+      ["nan", "10.0"], ["NaN", "10.0"], ["inf", "10.0"], ["-inf", "10.0"], ["0", "10.0"], ["-1", "10.0"],
+      ["junk", "10.0"], ["", "10.0"], [undefined, "10.0"], ["2.5", "2.5"],
+    ];
+    for (const [value, expected] of cases) {
+      const env: Record<string, string> = { PATH };
+      if (value !== undefined) env.BPM_HOOK_SETTINGS_LOCK_TIMEOUT = value;
+      const r = await run("python3", ["-I", "-c", probe, MERGER], env);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stdout.trim(), `BPM_HOOK_SETTINGS_LOCK_TIMEOUT=${value}`).toBe(expected);
+    }
+  });
+
+  it('a "matcher": null group counts as applying always (no duplicate; uninstall removes from it)', async () => {
+    const home = scratch();
+    const file = join(home, "settings.json");
+    writeFileSync(file, JSON.stringify({ hooks: {
+      UserPromptSubmit: [{ matcher: null, hooks: [PROMPT_ENTRY] }],
+      SessionStart: [{ matcher: null, hooks: [{ type: "command", command: "echo mine" }, SESSION_ENTRY] }],
+    } }));
+    const before = snapshot(file);
+    const r = await install(home, ["--settings", file]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toContain("No change");
+    expect(snapshot(file)).toEqual(before);
+    expect((await install(home, ["--settings", file, "--uninstall"])).code).toBe(0);
+    expect(readJson(file)).toEqual({ hooks: {
+      UserPromptSubmit: [],
+      SessionStart: [{ matcher: null, hooks: [{ type: "command", command: "echo mine" }] }],
+    } });
+  });
+
   it("an entry under a narrower matcher (startup only) does not count, and uninstall leaves it", async () => {
     const home = scratch();
     const file = join(home, "settings.json");
@@ -641,10 +680,12 @@ describe("recall hooks", () => {
   /** A bridge that answers memory_recall with one memory; `hang` paths never answer. */
   async function bridge(hang: (url: string) => boolean = () => false, padding = 0) {
     const calls: any[] = [];
+    const agents: string[] = [];
     server = createServer((req, res) => {
       let raw = "";
       req.on("data", (c) => { raw += c; });
       req.on("end", () => {
+        agents.push(String(req.headers["user-agent"] ?? ""));
         if (hang(req.url ?? "")) return; // never answer
         res.writeHead(200, { "content-type": "application/json" }); // no length: chunked
         if (req.url === "/api/embeddings") return res.end(JSON.stringify({ embedding: [0.1, 0.2] }));
@@ -659,13 +700,46 @@ describe("recall hooks", () => {
       });
     });
     await new Promise<void>((r) => server!.listen(0, "127.0.0.1", () => r()));
-    return { url: `http://127.0.0.1:${(server!.address() as AddressInfo).port}`, calls };
+    return { url: `http://127.0.0.1:${(server!.address() as AddressInfo).port}`, calls, agents };
   }
 
   function hookEnv(dir: string, url: string, extra: Record<string, string> = {}) {
     writeFileSync(join(dir, "env"), "GOVERNANCE_API_KEY=k\nQDRANT_API_KEY=q\n");
     return { PATH, HOME: dir, BPM_ENV_FILE: join(dir, "env"), BPM_GOVERNANCE_URL: url, OLLAMA_URL: url, QDRANT_URL: url, ...extra };
   }
+
+  it("never sends through a proxy from the environment or ~/.curlrc: a stub proxy gets nothing", async () => {
+    const { url, calls, agents } = await bridge();
+    let proxied = 0;
+    const proxy = createServer((req, res) => { proxied += 1; res.writeHead(502); res.end(); });
+    await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", () => r()));
+    try {
+      const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+      const dir = scratch("bpm-proxy-");
+      // A ~/.curlrc that also sets a proxy and a user agent: -q makes curl skip it entirely.
+      writeFileSync(join(dir, ".curlrc"), `proxy = "${proxyUrl}"\nuser-agent = "CURLRC-WAS-READ"\n`);
+      const env = {
+        ...hookEnv(dir, url),
+        http_proxy: proxyUrl, HTTP_PROXY: proxyUrl, https_proxy: proxyUrl, HTTPS_PROXY: proxyUrl,
+        all_proxy: proxyUrl, ALL_PROXY: proxyUrl,
+      };
+      writeFileSync(join(dir, "in.json"), JSON.stringify(PROMPT_INPUT));
+      const p = await run("bash", [PROMPT_HOOK], env, join(dir, "in.json"));
+      expect(p.code, p.stderr).toBe(0);
+      const ctx = JSON.parse(p.stdout).hookSpecificOutput.additionalContext;
+      expect(ctx).toContain("DEPLOY-ON-TUESDAYS");
+      expect(ctx).toContain("EPISODE-TEXT-FROM-MEMORY"); // embeddings and Qdrant calls went direct too
+      const s = await run("bash", [SESSION_HOOK], env, join(dir, "in.json"));
+      expect(s.code, s.stderr).toBe(0);
+      expect(s.stdout).toContain("DEPLOY-ON-TUESDAYS");
+      expect(calls).toHaveLength(2);
+      expect(proxied).toBe(0);
+      expect(agents.length).toBe(5);
+      expect(agents.filter((a) => a.includes("CURLRC-WAS-READ"))).toEqual([]);
+    } finally {
+      await new Promise<void>((r) => { proxy.closeAllConnections(); proxy.close(() => r()); });
+    }
+  });
 
   it("the prompt, the keys and recalled memory text never appear on any command line", async () => {
     const { url, calls } = await bridge();

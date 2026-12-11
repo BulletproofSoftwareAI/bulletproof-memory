@@ -9,10 +9,13 @@
 # untrusted data (OWASP Agent Memory Guard / ASI06 P0, control C4).
 # If the bridge is not reachable, no memories are injected (fail closed).
 
-# Registered as `bash -p <script>`: privileged mode ignores BASH_ENV, ENV, CDPATH and
-# exported functions, so the hook's environment cannot inject code before this line.
+# Registered as `bash -p <script>`: privileged mode makes this bash ignore BASH_ENV, ENV,
+# CDPATH and exported functions. It protects only this bash: the shell Claude Code uses to
+# run the command line has already read its own environment by then.
 HOOK_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
 RENDER="$HOOK_DIR/render-recall.py"
+# curl runs with -q (no ~/.curlrc) and --noproxy '*' (the endpoints are local by design, and a
+# proxy from http_proxy/ALL_PROXY would otherwise receive the key and the prompt).
 # Every HTTP answer is cut at 1 MiB (--max-filesize, and head -c for chunked answers), so
 # a runaway server cannot make the hook hold an unbounded response in memory.
 MAX_BYTES=1048576
@@ -69,7 +72,7 @@ REQUEST=$(printf '%s' "$QUERY" | jq -Rsc --arg p "$PROJECT_NAME" \
   '{tool:"memory_recall", args:{query:., project:$p, limit:8, include_short_term:true}}' 2>/dev/null)
 [ -n "$REQUEST" ] || emit "$SAVE_REMINDER"
 
-RESPONSE=$(printf '%s' "$REQUEST" | curl -s --connect-timeout 2 -m 4 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(printf '%s' "$REQUEST" | curl -q -s --noproxy '*' --connect-timeout 2 -m 4 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
   --data-binary @- 2>/dev/null | head -c "$MAX_BYTES")
@@ -84,13 +87,13 @@ if [ -n "$QDRANT_API_KEY" ]; then
   OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
   QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
   EMBED_JSON=$(printf '%s' "$QUERY" | python3 -I -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
-  EMBEDDING=$(printf '%s' "$EMBED_JSON" | curl -s --connect-timeout 1 -m 2 --max-filesize "$MAX_BYTES" "$OLLAMA_URL/api/embeddings" --data-binary @- 2>/dev/null | head -c "$MAX_BYTES" | jq -c '.embedding // empty' 2>/dev/null)
+  EMBEDDING=$(printf '%s' "$EMBED_JSON" | curl -q -s --noproxy '*' --connect-timeout 1 -m 2 --max-filesize "$MAX_BYTES" "$OLLAMA_URL/api/embeddings" --data-binary @- 2>/dev/null | head -c "$MAX_BYTES" | jq -c '.embedding // empty' 2>/dev/null)
   PROJECT_FILTER=$(jq -cn --arg p "$PROJECT_NAME" \
     '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
   if [ -n "$EMBEDDING" ] && [ "$EMBEDDING" != "null" ] && [ -n "$PROJECT_FILTER" ]; then
     qsearch() {  # $1 = collection
       printf '{"vector":%s,"filter":%s,"limit":1,"score_threshold":0.6,"with_payload":true}' "$EMBEDDING" "$PROJECT_FILTER" |
-        curl -s --connect-timeout 1 -m 1 --max-filesize "$MAX_BYTES" -X POST "$QDRANT_URL/collections/$1/points/search" \
+        curl -q -s --noproxy '*' --connect-timeout 1 -m 1 --max-filesize "$MAX_BYTES" -X POST "$QDRANT_URL/collections/$1/points/search" \
           -H @<(printf 'api-key: %s\n' "$QDRANT_API_KEY") -H "Content-Type: application/json" \
           --data-binary @- 2>/dev/null | head -c "$MAX_BYTES"
     }
