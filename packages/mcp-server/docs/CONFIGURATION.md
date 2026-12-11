@@ -59,7 +59,7 @@ and give `--mapping` a path on a mounted volume so the file outlives the contain
 
 **What an edge becomes.** `(a)-[r:TYPE]->(b)`, where `a` and `b` carry a memory id in the
 node property `--id-property` (default `node_id`, which stage-12 writes and the `graph_*`
-tools wrote before 1.2), becomes one `memory_links` point:
+tools wrote while they ran on Memgraph), becomes one `memory_links` point:
 
 | Part | Value |
 |------|-------|

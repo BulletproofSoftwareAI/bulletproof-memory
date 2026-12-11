@@ -540,11 +540,15 @@ and the dashboard graph use. They need no Memgraph and no Docker access, so they
 every install, inside the compose `mcp-server` container too. Node ids are memory ids.
 
 Read hygiene, as `memory_recall`: every node returned is a memory read from the tier
-collections (hot, warm, long-term, short-term). A quarantined memory is never returned and
-is never a step of a walk or a path; `payload.content` is credential-masked; a link end
-that is no longer a memory is returned as `{id, missing: true}`. The tools take no
-`project` argument and apply no project scope (as `memory_trace`). When `memory_links`
-cannot be read, a read tool returns an empty result.
+collections (hot, warm, long-term, short-term), as `{id, tier, use, payload}`. A quarantined
+memory is never returned and is never a step of a walk or a path; every string in `payload`
+(`content`, `summary`, each tag, …) is credential-masked; `use` is recall's trust marker
+(`"instruction"` only for an instruction-grade, unflagged memory, else `"evidence"`). A link
+end that is no longer a memory (or is not a UUID) is returned as `{id, missing: true}`; it is
+a dead end: never a step of a walk or a path, and never a path end. Ids are accepted in any
+spelling Qdrant accepts (any case, braces, `urn:uuid:`) and answered in canonical form. The
+tools take no `project` argument and apply no project scope (as `memory_trace`). When
+`memory_links` cannot be read, a read tool returns an empty result.
 
 ### graph_store
 Link an existing memory to other existing memories: one `memory_links` point per edge.
@@ -566,15 +570,26 @@ graph_store(args: {
 - An edge that already exists (same source, relationship and target, under any id,
   including a `memory_organize` link) is skipped and listed under `existing`, so a re-run
   writes nothing.
-- An edge whose `node_id` or `target_id` is not an existing memory is rejected and listed
-  under `rejected`; the other edges still write.
+- An edge whose `target_id` is not an existing memory is rejected and listed under
+  `rejected` (`{target_id, relationship, reason}`); the other edges still write. When
+  `node_id` is not an existing memory, every edge is rejected. A quarantined memory is
+  refused as an endpoint with the same reason as an unknown id.
+- A relationship longer than 128 characters or holding a control character is rejected. A
+  repeat of an edge in the same call is listed under `existing`. A self-link (`target_id`
+  equal to `node_id`) is allowed.
 - `node_type` and node `properties` are not stored; they are listed under `ignored`.
 - Edge `properties.strength` (a number, default 1.0) becomes the link's `strength`; the other
   edge properties are kept under the link's `properties`, credentials masked. An edge whose
-  masked property map is larger than 2048 bytes serialized is rejected.
-- Links carry `created_by: "graph_store"` and no `inferred_from` marker, so, like
-  `memory_organize` links, a `derived_from`, `caused_by` or `informed` link it writes is
-  followed by `data_sovereignty` `cascading_delete`.
+  masked property map is larger than 2048 bytes serialized (UTF-8) is rejected. Edge
+  properties live in `memory_links`, which `memory_forget` and `cascading_delete` do not
+  erase: keep memory text out of them.
+- When the source and targets already have 1000 or more links between them, the call fails
+  before writing anything (the existing-link check would be incomplete): send fewer edges.
+- `created`, `existing` and `rejected` list `{link_id, source_id, relationship, target_id}`
+  (`rejected`: `{target_id, relationship, reason}`); `ignored` lists argument names.
+- Links carry `created_by: "graph_store"` and no `inferred_from` marker, so, as with
+  `memory_organize`'s `derived_from` links, a `derived_from`, `caused_by` or `informed` link
+  it writes is followed by `data_sovereignty` `cascading_delete`, from origin to derived only.
 
 **Returns:** `{node_id, edges_created, edges_existing, created, existing, rejected, ignored}`.
 
@@ -593,12 +608,13 @@ graph_neighbors(args: {
 ```
 
 **Behavior:**
-- `direction` defaults to `both`. `relationship_filter` matches a link's `edge_type`, then
-  its `relationship`, case-insensitively.
-- At most 100 neighbours.
+- `direction` defaults to `both`. `relationship_filter` keeps a link when its `edge_type` or
+  its `relationship` matches, case-insensitively. A self-link is one neighbour, `outgoing`
+  (`incoming` with `direction: "incoming"`).
+- At most 100 neighbours, from at most 1000 links read per end.
 
 **Returns:** `[{node, relationship, direction, strength, link_id}]`, where `node` is
-`{id, tier, payload}` or `{id, missing: true}`.
+`{id, tier, use, payload}` or `{id, missing: true}`.
 
 ---
 
@@ -616,9 +632,10 @@ graph_traverse(args: {
 ```
 
 **Behavior:**
-- `direction` defaults to `outgoing`; `max_depth` is 1 to 10, default 3. Each memory is
-  visited once, so cycles end. At most 500 nodes; `truncated` is true when that cap or a
-  1000-link read limit cut the walk short.
+- `direction` defaults to `outgoing`; `max_depth` is 1 to 10, default 3. The start is the
+  node at `depth` 0, and each memory is visited once, at its shortest depth, so cycles end.
+  At most 500 nodes (hidden memories take no room); `truncated` is true when that cap, or
+  the 1000-link read limit of one level (per end), cut the walk short.
 
 **Returns:** `{nodes, edges, truncated}`: each node with its `depth`; edges as
 `{source_id, target_id, relationship, strength}`.
@@ -639,15 +656,20 @@ graph_path(args: {
 
 **Behavior:**
 - Unweighted and undirected: a link is followed in either direction. `max_depth` is 1 to 10,
-  default 6. The path from a memory to itself has length 0.
+  default 6. The path from a memory to itself has length 0. Both ends must be memories the
+  caller may see; otherwise `found` is false.
+- At most 5000 nodes explored; `truncated` is true when that cap, or the 1000-link read
+  limit of one level (per end), cut the search short, so a `found: false` is then no proof
+  that no path exists.
 
-**Returns:** `{found, length, nodes, relationships}`, nodes in order from `from_id` to `to_id`.
+**Returns:** `{found, length, nodes, relationships, truncated}`, nodes in order from
+`from_id` to `to_id`.
 
 ---
 
 ### graph_query
-**Retired.** There is no Cypher over `memory_links`. The tool stays registered for the 1.2
-releases and always answers an error naming `graph_neighbors`, `graph_traverse`,
+**Retired.** There is no Cypher over `memory_links`. The tool stays registered until the
+next minor release and always answers an error naming `graph_neighbors`, `graph_traverse`,
 `graph_path` and `memory_trace`; it is removed in the next minor release.
 
 **Arguments** (generated from the server's advertised input schema):
@@ -664,8 +686,8 @@ graph_query(args: {
 
 ### graph_time_travel
 **Retired.** `memory_links` keeps no history (unlink deletes the link), so past states of the
-graph cannot be rebuilt. Registered for the 1.2 releases, always answers an error, removed in
-the next minor release.
+graph cannot be rebuilt. Registered until the next minor release, always answers an error, and is removed
+then.
 
 **Arguments** (generated from the server's advertised input schema):
 ```typescript

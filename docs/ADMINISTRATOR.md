@@ -150,7 +150,7 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   pinned the same way; each release moves their pins, so `git pull` then `docker compose pull`
   fetches the new release.
 
-- **Upgrading to 1.2 with Memgraph data.** From 1.2 Memgraph is opt-in (compose profile
+- **Upgrading with Memgraph data.** From the release with the graph tools on `memory_links`, Memgraph is opt-in (compose profile
   `graph`): `docker compose up -d` no longer starts it, and the `graph_*` tools read and write
   the Qdrant `memory_links` collection instead. The `memgraph_data` volume is kept, so nothing
   is lost on upgrade, but edges that exist only in Memgraph are invisible until you copy them:
@@ -160,7 +160,8 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
      `memory_links`). Usage, the id and payload rules, the mapping and report files and the
      exit codes:
      [Memgraph link importer](../packages/mcp-server/docs/CONFIGURATION.md#memgraph-link-importer-moving-off-memgraph).
-  3. Stop Memgraph: `docker compose --profile graph stop memgraph`. Remove its volume
+  3. Stop and remove the Memgraph container: `docker compose --profile graph rm -sf memgraph`
+     (a stopped container still holds its volume). Remove the volume
      (`docker volume rm <project>_memgraph_data`) only after `verify` exited 0. The graph is
      not part of the backups above.
 - The `init/*` scripts are idempotent — safe to re-run.

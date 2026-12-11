@@ -20,7 +20,7 @@ There are two paths:
 | **Docker Engine + Compose v2** | `docker compose version` must work. Docker Desktop (macOS/Windows) or Docker Engine (Linux). |
 | **Disk** | ~8–10 GB free. The Ollama service pulls `nomic-embed-text` and `llama3.2:3b` (multi-GB) on first run. |
 | **RAM** | 4 GB is enough for a local install; 8 GB comfortable with the opt-in Memgraph profile running. |
-| **Ports** | Defaults: `6333` (Qdrant), `5432` (Postgres), `11434` (Ollama), `5679` (n8n), `5681` (governance HTTP), `8092` (dashboard), `7687` (Memgraph). All overridable in `.env`. |
+| **Ports** | Defaults: `6333` (Qdrant), `5432` (Postgres), `11434` (Ollama), `5679` (n8n), `5681` (governance HTTP), `8092` (dashboard), `7687` (Memgraph, opt-in profile `graph`). All overridable in `.env`. |
 | **Node.js 22+** | Only for the *MCP-server-only* path (§2). Not needed for the turnkey stack. |
 
 > **Bring your own Ollama.** The `ollama` service in the compose file pulls
