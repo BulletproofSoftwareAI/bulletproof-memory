@@ -12,10 +12,29 @@ const root = join(here, "..", "..", "..");
 const base = readFileSync(join(root, "docker-compose.yml"), "utf8");
 const body = base.split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");
 
-/** The lines of one top-level service block (two-space key), comments dropped. */
+/**
+ * Each service block under the top-level `services:` key, by name: its body lines,
+ * comments dropped. Parsed line by line, not with a block-spanning regex, so the
+ * match time stays linear in the file size (CodeQL js/redos).
+ */
+function serviceBlocks(): Map<string, string[]> {
+  const blocks = new Map<string, string[]>();
+  let section: string | null = null;
+  let current: string | null = null;
+  for (const line of body.split("\n")) {
+    const top = /^([A-Za-z0-9_-]+):/.exec(line);
+    if (top) { section = top[1]!; current = null; continue; }
+    const head = /^ {2}([a-z0-9-]+):$/.exec(line);
+    if (head) { current = section === "services" ? head[1]! : null; if (current) blocks.set(current, []); continue; }
+    if (current !== null) blocks.get(current)!.push(line);
+  }
+  return blocks;
+}
+const serviceMap = serviceBlocks();
+
+/** The body of one service block, comments dropped ("" if there is no such service). */
 function service(name: string): string {
-  const m = body.match(new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\s*\\n)*)`, "m"));
-  return m ? m[1]! : "";
+  return (serviceMap.get(name) ?? []).join("\n");
 }
 
 describe("docker-compose.yml: Memgraph opt-in, read as text", () => {
@@ -24,7 +43,7 @@ describe("docker-compose.yml: Memgraph opt-in, read as text", () => {
   });
 
   it("gives no other service a profile, so everything else starts by default", () => {
-    const profiled = [...body.matchAll(/^ {2}([a-z0-9-]+):\n(?:(?: {4}.*|\s*)\n)*? {4}profiles:/gm)].map((m) => m[1]);
+    const profiled = [...serviceMap].filter(([, lines]) => lines.some((l) => l.startsWith("    profiles:"))).map(([name]) => name);
     expect(profiled).toEqual(["memgraph"]);
   });
 
