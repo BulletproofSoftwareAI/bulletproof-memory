@@ -11,6 +11,9 @@
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 RENDER="$HOOK_DIR/render-recall.py"
+# Every HTTP answer is cut at 1 MiB (--max-filesize, and head -c for chunked answers), so
+# a runaway server cannot make the hook hold an unbounded response in memory.
+MAX_BYTES=1048576
 
 SESSION_DATA=$(cat /dev/stdin 2>/dev/null)
 CWD=$(echo "$SESSION_DATA" | jq -r '.cwd // empty' 2>/dev/null)
@@ -40,10 +43,10 @@ REQUEST=$(jq -cn --arg p "$PROJECT_NAME" \
 [ -n "$REQUEST" ] || exit 0
 
 # The key is passed as a header file, never on the command line (ps would show it).
-RESPONSE=$(curl -s --connect-timeout 2 -m 6 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(curl -s --connect-timeout 2 -m 6 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
-  --data-binary "$REQUEST" 2>/dev/null)
+  --data-binary "$REQUEST" 2>/dev/null | head -c "$MAX_BYTES")
 
 printf '%s' "$RESPONSE" | python3 -I "$RENDER" "Project memories auto-loaded for $PROJECT_NAME" 2>/dev/null
 exit 0

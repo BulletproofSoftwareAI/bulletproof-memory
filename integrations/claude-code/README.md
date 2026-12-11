@@ -58,7 +58,7 @@ the checkout:
 ./install-hooks.sh                      # ~/.claude/settings.json, or $CLAUDE_CONFIG_DIR/settings.json
 ./install-hooks.sh --settings <file>    # another settings file
 ./install-hooks.sh --uninstall          # remove the two entries
-./install-hooks.sh --print              # only print the snippet, change nothing
+./install-hooks.sh --print              # only print the entries as JSON, change nothing
 ```
 
 It adds one `UserPromptSubmit` entry for `hooks/prompt-memory-recall.sh` and one `SessionStart`
@@ -81,27 +81,49 @@ entry for `hooks/load-project-memory.sh`, by absolute path into this checkout (t
 ```
 
 The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
-- treats as ours only a command hook that is exactly `bash <script>` (quoted or not) for a path
-  that resolves to this checkout's script. A run through a symlinked checkout path registers the
-  physical path, so it is recognised whichever spelling ran it, and a second run changes nothing.
-  A command that merely mentions the script (a pipeline, a commented-out entry) is yours: it is
-  neither counted as installed nor removed by `--uninstall`;
+- counts the hook as installed when a command hook in that event runs exactly `bash <script>`
+  (quoted or not) for a path that resolves to this checkout's script, whatever other keys it
+  has. A run through a symlinked checkout path registers the physical path, so it is recognised
+  whichever spelling ran it, and a second run changes nothing. A command that merely mentions
+  the script (a pipeline, a commented-out entry) does not count;
+- `--uninstall` removes only an entry exactly as install writes it (`type`, `command` with the
+  resolved path, our `timeout`, and no other key). Your own entry for the script, with another
+  timeout or extra keys such as `async`, stays. A group is dropped only when that removal empties
+  it; event arrays and the `hooks` object are left in place even when empty;
 - leaves every other key and hook as it was (other hooks in the same events stay first);
 - holds an exclusive lock (`flock` on the settings file's directory) around read, merge and
-  replace, so two installs at once do not lose each other's entries;
-- copies an existing file to `settings.json.bak-<UTC timestamp>` (same mode) before changing it,
-  then writes a temp file and renames it over the original, keeping its mode;
+  replace, so two installs at once do not lose each other's entries. It waits at most
+  `BPM_HOOK_SETTINGS_LOCK_TIMEOUT` seconds (default 10) for the lock, then exits 1;
+- copies an existing file to a new `settings.json.bak-<UTC timestamp>` (same mode; created
+  exclusively, never through an existing name or symlink) before changing it, then writes a temp
+  file and renames it over the original, keeping its mode;
 - creates the file if it is missing (mode 600);
 - refuses, with exit status 2 and the file untouched, a file that is not valid JSON, has a
   duplicate key, `NaN`/`Infinity` or a number too large for a float, a string that cannot be
-  written back as UTF-8 (a lone surrogate), or a `hooks` value of the wrong shape;
+  written back as UTF-8 (a lone surrogate), a `hooks` or event value of the wrong shape (`null`
+  included), no owner write permission (a deliberately read-only file), or more than one hard link;
 - writes through a symlinked `settings.json` on purpose (the usual dotfiles layout): the link is
   kept and its target is updated, with the backup beside the target. A dangling symlink is refused.
+
+`--print` writes only JSON to stdout (built with `json.dumps`, so any path is quoted correctly):
+the same entries install would add.
 
 The hooks fail open: with the server unreachable or hung, or `curl`, `jq` or `python3` missing,
 they exit 0 with nothing on stderr and never block a prompt or a session start (at most one line
 says recall is unavailable). Their HTTP calls are capped so the worst case stays inside the
 registered timeouts: about 8 s for the prompt hook (`timeout` 15) and 6 s for the session hook
-(`timeout` 10). The prompt hook reads Claude Code's `prompt` input field (and the older
-`message.content`). `packages/mcp-server/tests/claude-code-install-hooks.test.ts` covers the
-installer and this behaviour in CI.
+(`timeout` 10). Every HTTP answer is cut at 1 MiB. Every `python3` they start runs isolated
+(`-I`), so a `json.py` or other module in the project directory is never imported. The prompt
+hook reads Claude Code's `prompt` input field (and the older `message.content`).
+`packages/mcp-server/tests/claude-code-install-hooks.test.ts` covers the installer and this
+behaviour in CI.
+
+Known limits:
+- The settings file is re-serialised by Python's `json`, so number spellings change (`1e2`
+  becomes `100.0`, `1.00000000000000001` becomes `1.0`); values of other keys are otherwise
+  unchanged.
+- Only an absolute `bash <path>` spelling is recognised as the existing hook. A hand-written
+  `bash ~/...` entry, or one without `bash`, is not, so install adds a second entry next to it.
+- A memory server that accepts connections but never answers adds up to about 4 s to every
+  prompt (about 6 s with `QDRANT_API_KEY` set) and about 6 s to every session start, inside the
+  registered timeouts. A refused connection costs well under a second.

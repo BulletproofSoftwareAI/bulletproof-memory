@@ -11,12 +11,15 @@
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 RENDER="$HOOK_DIR/render-recall.py"
+# Every HTTP answer is cut at 1 MiB (--max-filesize, and head -c for chunked answers), so
+# a runaway server cannot make the hook hold an unbounded response in memory.
+MAX_BYTES=1048576
 
 SAVE_REMINDER="REMINDER: if your previous turn taught you something worth keeping (a fact, preference, correction, decision or gotcha), store it with memory_store and tell the user in one line what you stored. When you store an error, include the fix in the same memory."
 
 emit() {  # $1 = context text
   local escaped
-  escaped=$(printf '%s' "$1" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))' 2>/dev/null)
+  escaped=$(printf '%s' "$1" | python3 -I -c 'import sys,json; print(json.dumps(sys.stdin.read()))' 2>/dev/null)
   [ -n "$escaped" ] || escaped='""'
   echo "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":$escaped}}"
   exit 0
@@ -62,10 +65,10 @@ REQUEST=$(jq -cn --arg q "$QUERY" --arg p "$PROJECT_NAME" \
 [ -n "$REQUEST" ] || emit "$SAVE_REMINDER"
 
 # The key is passed as a header file, never on the command line (ps would show it).
-RESPONSE=$(curl -s --connect-timeout 2 -m 4 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(curl -s --connect-timeout 2 -m 4 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
-  --data-binary "$REQUEST" 2>/dev/null)
+  --data-binary "$REQUEST" 2>/dev/null | head -c "$MAX_BYTES")
 
 # --- Optional one-liners: a related prior episode and a similar past trajectory.
 # These collections are not served by memory_recall, so they are read from Qdrant
@@ -76,17 +79,17 @@ QDRANT_API_KEY="${QDRANT_API_KEY:-$(env_value QDRANT_API_KEY)}"
 if [ -n "$QDRANT_API_KEY" ]; then
   OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
   QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
-  EMBED_JSON=$(printf '%s' "$QUERY" | python3 -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
-  EMBEDDING=$(curl -s --connect-timeout 1 -m 2 "$OLLAMA_URL/api/embeddings" -d "$EMBED_JSON" 2>/dev/null | jq -c '.embedding // empty' 2>/dev/null)
+  EMBED_JSON=$(printf '%s' "$QUERY" | python3 -I -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
+  EMBEDDING=$(curl -s --connect-timeout 1 -m 2 --max-filesize "$MAX_BYTES" "$OLLAMA_URL/api/embeddings" -d "$EMBED_JSON" 2>/dev/null | head -c "$MAX_BYTES" | jq -c '.embedding // empty' 2>/dev/null)
   PROJECT_FILTER=$(jq -cn --arg p "$PROJECT_NAME" \
     '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
   if [ -n "$EMBEDDING" ] && [ "$EMBEDDING" != "null" ] && [ -n "$PROJECT_FILTER" ]; then
     qsearch() {  # $1 = collection
-      curl -s --connect-timeout 1 -m 1 -X POST "$QDRANT_URL/collections/$1/points/search" \
+      curl -s --connect-timeout 1 -m 1 --max-filesize "$MAX_BYTES" -X POST "$QDRANT_URL/collections/$1/points/search" \
         -H @<(printf 'api-key: %s\n' "$QDRANT_API_KEY") -H "Content-Type: application/json" \
-        -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null
+        -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null | head -c "$MAX_BYTES"
     }
-    EP_LINK=$(qsearch episodes | python3 -c '
+    EP_LINK=$(qsearch episodes | python3 -I -c '
 import sys, json
 try:
     r = json.load(sys.stdin).get("result", [])
@@ -99,7 +102,7 @@ if task and pl.get("quarantine_status") != "quarantined":
     status = pl.get("status") or ""
     print("Related prior session: \"" + task + "\"" + ((" (" + when + ((", " + status) if status else "") + ")") if when else ""))
 ' 2>/dev/null)
-    TRAJ_LINK=$(qsearch trajectories | python3 -c '
+    TRAJ_LINK=$(qsearch trajectories | python3 -I -c '
 import sys, json
 try:
     r = json.load(sys.stdin).get("result", [])
