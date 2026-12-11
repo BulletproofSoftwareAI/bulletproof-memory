@@ -89,11 +89,13 @@ describe("aab-principal-v1 vectors (vendored from bulletproof-authz-broker)", ()
   });
 
   it("covers what this signer must reproduce", () => {
-    // Guard against a vendored file that silently stops exercising the signer.
-    expect(reproducible.map((v) => v.id)).toEqual(
-      expect.arrayContaining(["valid", "expired-at-exp", "skew-at-limit", "skew-past-limit", "wrong-audience"])
+    // Exact sets, so an updated vendored file that adds, drops or newly skips a
+    // signer vector fails here and is reviewed along with the new pin.
+    expect(reproducible.map((v) => v.id).sort()).toEqual(
+      ["expired-at-exp", "expired-long-ago", "skew-at-limit", "skew-past-limit", "valid", "valid-last-second", "wrong-audience"]
     );
-    expect(overLong.map((v) => v.id)).toContain("lifetime-exceeded");
+    expect(overLong.map((v) => v.id)).toEqual(["lifetime-exceeded"]);
+    expect(signed.filter((v) => !unbound.includes(v)).map((v) => v.id).sort()).toEqual(["request-bound", "tampered-request-body"]);
   });
 
   it.each(Object.entries(doc.test_keys))("derives the broker's did:key for test key %s", (_name, k) => {
