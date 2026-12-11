@@ -23,7 +23,12 @@ emit() {  # $1 = context text
 }
 
 HOOK_DATA=$(cat /dev/stdin 2>/dev/null)
-USER_MESSAGE=$(echo "$HOOK_DATA" | jq -r '.message.content // empty' 2>/dev/null)
+# Claude Code's UserPromptSubmit input carries the text in .prompt; .message.content is
+# the older shape (a string, or an array of parts for multimodal messages).
+USER_MESSAGE=$(echo "$HOOK_DATA" | jq -r '
+  if (.prompt | type) == "string" and .prompt != "" then .prompt
+  elif (.message.content | type) == "string" then .message.content
+  else empty end' 2>/dev/null)
 # Content that is an array (multimodal messages)
 if [ -z "$USER_MESSAGE" ] || [ "$USER_MESSAGE" = "null" ]; then
   USER_MESSAGE=$(echo "$HOOK_DATA" | jq -r '.message.content[]? | select(.type=="text") | .text' 2>/dev/null | head -c 2000)
@@ -57,7 +62,7 @@ REQUEST=$(jq -cn --arg q "$QUERY" --arg p "$PROJECT_NAME" \
 [ -n "$REQUEST" ] || emit "$SAVE_REMINDER"
 
 # The key is passed as a header file, never on the command line (ps would show it).
-RESPONSE=$(curl -s --connect-timeout 3 -m 10 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(curl -s --connect-timeout 2 -m 4 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
   --data-binary "$REQUEST" 2>/dev/null)
@@ -72,12 +77,12 @@ if [ -n "$QDRANT_API_KEY" ]; then
   OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
   QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
   EMBED_JSON=$(printf '%s' "$QUERY" | python3 -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
-  EMBEDDING=$(curl -s --connect-timeout 3 -m 10 "$OLLAMA_URL/api/embeddings" -d "$EMBED_JSON" 2>/dev/null | jq -c '.embedding // empty' 2>/dev/null)
+  EMBEDDING=$(curl -s --connect-timeout 1 -m 2 "$OLLAMA_URL/api/embeddings" -d "$EMBED_JSON" 2>/dev/null | jq -c '.embedding // empty' 2>/dev/null)
   PROJECT_FILTER=$(jq -cn --arg p "$PROJECT_NAME" \
     '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
   if [ -n "$EMBEDDING" ] && [ "$EMBEDDING" != "null" ] && [ -n "$PROJECT_FILTER" ]; then
     qsearch() {  # $1 = collection
-      curl -s --connect-timeout 3 -m 8 -X POST "$QDRANT_URL/collections/$1/points/search" \
+      curl -s --connect-timeout 1 -m 1 -X POST "$QDRANT_URL/collections/$1/points/search" \
         -H @<(printf 'api-key: %s\n' "$QDRANT_API_KEY") -H "Content-Type: application/json" \
         -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null
     }

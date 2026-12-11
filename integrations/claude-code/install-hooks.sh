@@ -14,7 +14,9 @@
 # leaves every other key and hook as it was, backs the file up before changing it,
 # writes atomically, and refuses a file that is not valid JSON without touching it.
 set -euo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
+# pwd -P: the physical path, so a run through a symlinked checkout registers (and later
+# recognises) the same script path as a run through the real one.
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
 HOOK_DIR="$HERE/hooks"
 REPO_ENV="$(cd "$HERE/../.." && pwd)/.env"
 SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
@@ -41,11 +43,11 @@ Add this to the "hooks" section of $SETTINGS:
 
   "UserPromptSubmit": [
     { "hooks": [{ "type": "command",
-      "command": "bash $HOOK_DIR/prompt-memory-recall.sh" }] }
+      "command": "bash $HOOK_DIR/prompt-memory-recall.sh", "timeout": 15 }] }
   ],
   "SessionStart": [
     { "hooks": [{ "type": "command",
-      "command": "bash $HOOK_DIR/load-project-memory.sh" }] }
+      "command": "bash $HOOK_DIR/load-project-memory.sh", "timeout": 10 }] }
   ]
 
 The hooks read GOVERNANCE_API_KEY from $REPO_ENV (the .env install.sh

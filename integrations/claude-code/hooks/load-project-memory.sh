@@ -40,7 +40,7 @@ REQUEST=$(jq -cn --arg p "$PROJECT_NAME" \
 [ -n "$REQUEST" ] || exit 0
 
 # The key is passed as a header file, never on the command line (ps would show it).
-RESPONSE=$(curl -s --connect-timeout 3 -m 10 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(curl -s --connect-timeout 2 -m 6 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
   --data-binary "$REQUEST" 2>/dev/null)

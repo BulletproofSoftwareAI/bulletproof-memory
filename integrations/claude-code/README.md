@@ -70,27 +70,38 @@ entry for `hooks/load-project-memory.sh`, by absolute path into this checkout (t
   "hooks": {
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command",
-        "command": "bash /path/to/bulletproof-memory/integrations/claude-code/hooks/prompt-memory-recall.sh" }] }
+        "command": "bash /path/to/bulletproof-memory/integrations/claude-code/hooks/prompt-memory-recall.sh", "timeout": 15 }] }
     ],
     "SessionStart": [
       { "hooks": [{ "type": "command",
-        "command": "bash /path/to/bulletproof-memory/integrations/claude-code/hooks/load-project-memory.sh" }] }
+        "command": "bash /path/to/bulletproof-memory/integrations/claude-code/hooks/load-project-memory.sh", "timeout": 10 }] }
     ]
   }
 }
 ```
 
 The merge ([`hook-settings.py`](hook-settings.py), python3 standard library):
-- is idempotent: an entry whose command names the script's absolute path counts as installed,
-  so a second run changes nothing;
+- treats as ours only a command hook that is exactly `bash <script>` (quoted or not) for a path
+  that resolves to this checkout's script. A run through a symlinked checkout path registers the
+  physical path, so it is recognised whichever spelling ran it, and a second run changes nothing.
+  A command that merely mentions the script (a pipeline, a commented-out entry) is yours: it is
+  neither counted as installed nor removed by `--uninstall`;
 - leaves every other key and hook as it was (other hooks in the same events stay first);
+- holds an exclusive lock (`flock` on the settings file's directory) around read, merge and
+  replace, so two installs at once do not lose each other's entries;
 - copies an existing file to `settings.json.bak-<UTC timestamp>` (same mode) before changing it,
   then writes a temp file and renames it over the original, keeping its mode;
 - creates the file if it is missing (mode 600);
-- refuses a file that is not valid JSON (or has a duplicate key, or a `hooks` value of the wrong
-  shape) with exit status 2 and leaves it untouched.
+- refuses, with exit status 2 and the file untouched, a file that is not valid JSON, has a
+  duplicate key, `NaN`/`Infinity` or a number too large for a float, a string that cannot be
+  written back as UTF-8 (a lone surrogate), or a `hooks` value of the wrong shape;
+- writes through a symlinked `settings.json` on purpose (the usual dotfiles layout): the link is
+  kept and its target is updated, with the backup beside the target. A dangling symlink is refused.
 
-The hooks fail open: with the server unreachable, or `curl`, `jq` or `python3` missing, they
-exit 0 with nothing on stderr and never block a prompt or a session start (at most one line says
-recall is unavailable). `packages/mcp-server/tests/claude-code-install-hooks.test.ts` covers the
+The hooks fail open: with the server unreachable or hung, or `curl`, `jq` or `python3` missing,
+they exit 0 with nothing on stderr and never block a prompt or a session start (at most one line
+says recall is unavailable). Their HTTP calls are capped so the worst case stays inside the
+registered timeouts: about 8 s for the prompt hook (`timeout` 15) and 6 s for the session hook
+(`timeout` 10). The prompt hook reads Claude Code's `prompt` input field (and the older
+`message.content`). `packages/mcp-server/tests/claude-code-install-hooks.test.ts` covers the
 installer and this behaviour in CI.

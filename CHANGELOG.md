@@ -11,20 +11,26 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **`integrations/claude-code/install-hooks.sh` installs the hooks instead of printing a snippet.** It merges a `UserPromptSubmit` entry (`hooks/prompt-memory-recall.sh`) and a `SessionStart` entry (`hooks/load-project-memory.sh`), by absolute path into the checkout, into `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json` (`--settings <file>` for another file). The merge (`integrations/claude-code/hook-settings.py`, python3 standard library):
-  - is idempotent: an entry whose command names the script's absolute path counts as installed, and a run with nothing to add writes nothing;
+- **`integrations/claude-code/install-hooks.sh` installs the hooks instead of printing a snippet.** It merges a `UserPromptSubmit` entry (`hooks/prompt-memory-recall.sh`, `timeout` 15) and a `SessionStart` entry (`hooks/load-project-memory.sh`, `timeout` 10), by physical absolute path into the checkout, into `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json` (`--settings <file>` for another file). The merge (`integrations/claude-code/hook-settings.py`, python3 standard library):
+  - recognises an entry as ours only when its command is exactly `bash <script>` (quoted or not) for a path resolving to the checkout's script, so it is idempotent across path spellings (a symlinked checkout, quotes in the path, the older hand-pasted snippet) and never counts or removes a user command that merely mentions the script; a run with nothing to add writes nothing;
   - leaves every other key and hook unchanged, in order;
-  - copies an existing file to `settings.json.bak-<UTC timestamp>` (mode kept) before changing it, then writes atomically (temp file + rename, original mode kept); a symlinked settings file stays a symlink;
+  - runs read-merge-replace under an exclusive `flock` on the settings directory, so concurrent installs keep each other's entries;
+  - copies an existing file to `settings.json.bak-<UTC timestamp>` (mode kept) before changing it, then writes atomically (temp file + rename, original mode kept);
+  - writes through a symlinked settings file on purpose (link kept, target updated and backed up); a dangling symlink is refused;
   - creates a missing file (mode 600);
-  - refuses invalid JSON, a duplicate key or a wrongly shaped `hooks` value with exit status 2 and leaves the file untouched.
+  - refuses invalid JSON, a duplicate key, `NaN`/`Infinity`/an overflowing number, a lone surrogate, or a wrongly shaped `hooks` value with exit status 2, leaving the file untouched and no backup.
 
-  `--uninstall` removes the two entries; `--print` keeps the old print-only behaviour.
+  `--uninstall` removes only the entries it recognises (a group is dropped only when that leaves it empty); `--print` keeps the old print-only behaviour.
 - **`install.sh` registers the hooks by default** (`docs/INSTALL.md` step 8) when Claude Code is on the machine (`claude` on `PATH`, or an existing `~/.claude` / `$CLAUDE_CONFIG_DIR`). `BPM_CLAUDE_HOOKS=0` skips the step. The final summary says whether they were registered.
-- The hooks give up on an unreachable host after 3 s (`curl --connect-timeout 3`) instead of waiting for the 8–10 s request timeout. They already exited 0 with nothing on stderr when the server, `curl`, `jq` or `python3` was missing; that is now tested.
+
+### Fixed
+
+- **`prompt-memory-recall.sh` reads Claude Code's `prompt` input field.** It read only `.message.content`, which Claude Code's `UserPromptSubmit` input does not carry, so it never recalled for a real prompt. `.message.content` (a string or an array of text parts) is still accepted.
+- **The hooks stay inside their timeouts against a hung server.** Their HTTP calls are capped (prompt hook: bridge 4 s, embeddings 2 s, each Qdrant search 1 s, about 8 s worst case; session hook: bridge 6 s), down from up to about 36 s and 10 s. They still exit 0 with nothing on stderr when the server is unreachable or hung, or `curl`, `jq` or `python3` is missing; that is now tested.
 
 ### Added
 
-- `packages/mcp-server/tests/claude-code-install-hooks.test.ts` (runs in the `mcp-server` CI job): fresh install, merge with other keys and hooks, idempotency, backup, refusal of invalid JSON with the file untouched, symlinked settings, uninstall, `--print`, a checkout path with a space, and the hooks failing open with no server and with `curl`/`jq`/`python3` missing.
+- `packages/mcp-server/tests/claude-code-install-hooks.test.ts` (runs in the `mcp-server` CI job): fresh install, merge with other keys and hooks, idempotency (also across a symlinked checkout, a quote in the path and older snippet spellings), exact matching on install and uninstall, concurrent installs, backup, ten refusal cases with the file untouched, symlinked and dangling settings symlinks, `--print`, a checkout path with a space, the real `UserPromptSubmit` input shape, hung-server timing, and the hooks failing open with no server and with `curl`/`jq`/`python3` missing.
 
 ## Unreleased — memory poisoning defences (OWASP Agent Memory Guard, ASI06)
 
