@@ -138,8 +138,12 @@ jobs:
     # GitHub-hosted on purpose: `services:` needs Docker, which the self-hosted runner does
     # not offer. The image is memgraph/memgraph:3.14.0 (pushed 2026-10-21), pinned by digest;
     # docker-compose.yml runs memgraph/memgraph:latest, which was that digest on 2026-11-13.
-    # Covers the driver only: the graph_* tools (src/graph-tools.ts) use
-    # `docker exec … mgconsole`, not Bolt, and are not exercised here.
+    # The graph_* tools (src/graph-tools.ts) run on the Qdrant memory_links collection, not on
+    # Memgraph: their live round trip (tests/memory-migration/graph-links/: store, neighbors,
+    # traverse, path, an idempotent re-store, a memory_trace read, through the registered MCP
+    # server) runs against the same throwaway Qdrant, and so does the compose profile check
+    # (tests/compose-graph-profile.test.ts: memgraph only with --profile graph), which needs
+    # the Docker this runner has.
     # The same job runs the Memgraph -> memory_links importer's live round trip
     # (tests/memory-migration/memgraph-link-import/: dry-run, apply, the edge-set check, a
     # negative control, a re-apply) against a throwaway Qdrant: qdrant/qdrant v1.20.0,
@@ -158,6 +162,7 @@ jobs:
     env:
       MEMGRAPH_URI: bolt://127.0.0.1:7687
       BPM_IMPORT_IT_QDRANT_URL: http://127.0.0.1:6333
+      BPM_GRAPH_IT_QDRANT_URL: http://127.0.0.1:6333
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
@@ -182,14 +187,14 @@ jobs:
           done
           echo "Qdrant did not answer /readyz within 60s" >&2
           exit 1
-      - run: npx vitest run tests/memory-migration/stage-12/memgraph-bolt.integration.test.ts tests/memory-migration/memgraph-link-import --reporter=default --reporter=json --outputFile.json=graph-integration.json
+      - run: npx vitest run tests/memory-migration/stage-12/memgraph-bolt.integration.test.ts tests/memory-migration/memgraph-link-import tests/memory-migration/graph-links tests/compose-graph-profile.test.ts --reporter=default --reporter=json --outputFile.json=graph-integration.json
       - name: Graph tests executed (a skip is not a pass)
         run: |
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync("graph-integration.json", "utf8"));
             console.log("graph tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
             if (!(r.numPassedTests > 0) || r.numPassedTests !== r.numTotalTests) process.exit(1);
-            for (const want of ["memgraph-bolt.integration.test.ts", "memgraph-link-import.integration.test.ts"]) {
+            for (const want of ["memgraph-bolt.integration.test.ts", "memgraph-link-import.integration.test.ts", "graph-links.integration.test.ts", "compose-graph-profile.test.ts"]) {
               if (!r.testResults.some((f) => f.name.endsWith(want))) { console.log("not run: " + want); process.exit(1); }
             }
           '

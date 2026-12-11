@@ -3,7 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { graphStore, graphQuery, graphTraverse, graphNeighbors, graphPath, graphTimeTravel } from "./graph-tools.js";
+import { graphStore, graphQuery, graphTraverse, graphNeighbors, graphPath, graphTimeTravel, type GraphDeps } from "./graph-tools.js";
 import { stigmergyDeposit, stigmergySense, stigmergyDecay } from "./stigmergy-tools.js";
 import { SERVER_NAME, SERVER_VERSION } from "./server-info.js";
 import { exitWhenClientDisconnects } from "./stdio-lifetime.js";
@@ -11518,25 +11518,43 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
     res.end(JSON.stringify({ error: "Not found" }));
 }
 
-// ─── GraphRAG Tools (PRD System Enhancement Suite) ───
+// ─── Graph tools on memory_links (src/graph-tools.ts) ───
+// The graph_* tools read and write the same memory_links points recall, memory_trace,
+// memory_organize, cascading delete and the dashboard use. Hydration goes through
+// hydrateAcrossTiers; the tools take no project argument, so no project scope is applied
+// (as memory_trace and memory_organize traverse).
+
+const graphDeps: GraphDeps = {
+  async scrollLinks(filter, limit) {
+    const must: Array<Record<string, unknown>> = [];
+    if (filter.sourceIds) must.push({ key: "source_id", match: { any: filter.sourceIds } });
+    if (filter.targetIds) must.push({ key: "target_id", match: { any: filter.targetIds } });
+    const points = await scrollPoints(COLLECTIONS.LINKS, must.length > 0 ? { must } : undefined, limit) as Array<{ id: unknown; payload?: Record<string, unknown> }>;
+    return points.map((p) => ({ id: String(p.id), payload: p.payload ?? {} }));
+  },
+  upsertLink: (id, vector, payload) => storePoint(COLLECTIONS.LINKS, id, vector, payload),
+  embed: (text) => generateEmbedding(text),
+  hydrate: (ids) => hydrateAcrossTiers(ids),
+};
+
+const graphResult = (result: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] });
 
 server.tool(
   "graph_store",
-  "Store a node in the Memgraph knowledge graph with optional edges. Nodes get valid_from/valid_to for temporal queries.",
+  "Link an existing memory to other existing memories in the memory_links graph: one link per edge (relationship lower-cased; edge property strength, default 1.0). A link that already exists is skipped. An edge whose target is not a memory is rejected and listed; the other edges still write. node_type and node properties are accepted and not stored (listed under ignored).",
   z.object({
-    node_type: z.string().describe("Node label/type (e.g., Agent, Project, PRD)"),
-    node_id: z.string().describe("Unique node identifier"),
-    properties: z.record(z.string(), z.unknown()).optional().describe("Node properties"),
+    node_type: z.string().describe("Accepted for compatibility and not stored: memory_links has no node types"),
+    node_id: z.string().describe("Id of an existing memory: the source of every edge"),
+    properties: z.record(z.string(), z.unknown()).optional().describe("Accepted for compatibility and not stored: memory_links has no node properties"),
     edges: z.array(z.object({
-      target_id: z.string(),
-      relationship: z.string(),
-      properties: z.record(z.string(), z.unknown()).optional(),
+      target_id: z.string().describe("Id of an existing memory"),
+      relationship: z.string().describe("Relationship type, stored in lower case"),
+      properties: z.record(z.string(), z.unknown()).optional().describe("Edge properties: strength (number, default 1.0); the rest kept with credentials masked, at most 2 KB serialized"),
     })).optional().describe("Outgoing edges to create"),
   }).shape,
   async (args) => {
     try {
-      const result = await graphStore(args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return graphResult(await graphStore(args, graphDeps));
     } catch (err) {
       return { content: [{ type: "text" as const, text: `graph_store error: ${safeToolError(err)}` }], isError: true };
     }
@@ -11545,92 +11563,57 @@ server.tool(
 
 server.tool(
   "graph_query",
-  "Run a Cypher query against the Memgraph knowledge graph. Use for complex multi-hop queries.",
+  "RETIRED (removed in the next minor release): there is no Cypher over the memory_links graph. Always returns an error; use graph_neighbors, graph_traverse, graph_path or memory_trace.",
   z.object({
     query: z.string().describe("Cypher query string"),
     parameters: z.record(z.string(), z.unknown()).optional().describe("Query parameters"),
   }).shape,
-  async (args) => {
-    try {
-      const result = await graphQuery(args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-    } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_query error: ${safeToolError(err)}` }], isError: true };
-    }
-  }
+  async (args) => ({ ...(await graphQuery(args)) })
 );
 
 server.tool(
   "graph_traverse",
-  "BFS/DFS traversal from a start node up to max_depth hops. Returns subgraph as nodes and edges.",
+  "Breadth-first walk of the memory_links graph from a memory, up to max_depth hops (1-10, default 3; at most 500 nodes). Returns {nodes, edges, truncated}: nodes are memories with their depth, edges are {source_id, target_id, relationship, strength}.",
   z.object({
     start_id: z.string(),
     direction: z.enum(["outgoing", "incoming", "both"]).optional(),
     max_depth: z.number().int().min(1).max(10).optional(),
     relationship_filter: z.string().optional(),
   }).shape,
-  async (args) => {
-    try {
-      const result = await graphTraverse(args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-    } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_traverse error: ${safeToolError(err)}` }], isError: true };
-    }
-  }
+  async (args) => graphResult(await graphTraverse(args, graphDeps))
 );
 
 server.tool(
   "graph_neighbors",
-  "Get immediate neighbors (1-hop) of a node with relationship types.",
+  "The memories one link away from a memory in the memory_links graph, with each link's relationship, direction and strength (at most 100).",
   z.object({
     node_id: z.string(),
     direction: z.enum(["outgoing", "incoming", "both"]).optional(),
     relationship_filter: z.string().optional(),
   }).shape,
-  async (args) => {
-    try {
-      const result = await graphNeighbors(args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-    } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_neighbors error: ${safeToolError(err)}` }], isError: true };
-    }
-  }
+  async (args) => graphResult(await graphNeighbors(args, graphDeps))
 );
 
 server.tool(
   "graph_path",
-  "Find shortest path between two nodes in the knowledge graph.",
+  "Shortest path between two memories in the memory_links graph, links followed in either direction, up to max_depth hops (1-10, default 6). Returns {found, length, nodes, relationships}.",
   z.object({
     from_id: z.string(),
     to_id: z.string(),
     max_depth: z.number().int().min(1).max(10).optional(),
   }).shape,
-  async (args) => {
-    try {
-      const result = await graphPath(args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-    } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_path error: ${safeToolError(err)}` }], isError: true };
-    }
-  }
+  async (args) => graphResult(await graphPath(args, graphDeps))
 );
 
 server.tool(
   "graph_time_travel",
-  "Query the knowledge graph as it existed at a specific historical timestamp.",
+  "RETIRED (removed in the next minor release): memory_links keeps no history, so past graph states cannot be rebuilt. Always returns an error; use graph_neighbors, graph_traverse, graph_path or memory_trace.",
   z.object({
     node_id: z.string().optional(),
     query: z.string().optional(),
     as_of: z.string().describe("ISO8601 timestamp"),
   }).shape,
-  async (args) => {
-    try {
-      const result = await graphTimeTravel(args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-    } catch (err) {
-      return { content: [{ type: "text" as const, text: `graph_time_travel error: ${safeToolError(err)}` }], isError: true };
-    }
-  }
+  async (args) => ({ ...(await graphTimeTravel(args)) })
 );
 
 // ─── Stigmergy Tools (PRD System Enhancement Suite) ───

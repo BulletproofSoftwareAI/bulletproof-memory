@@ -1,408 +1,640 @@
 /**
- * Stage-final / Sub-task A: graph_* MCP tools, backed by docker-exec mgconsole.
+ * The graph_* MCP tools, on the Qdrant `memory_links` collection.
  *
- * Why: neo4j-driver v5/v6 cannot authenticate against Memgraph 3.x community
- * in this configuration (Stage #12 partial). The migration scripts already
- * use the docker-exec mgconsole transport successfully — this file applies
- * the same transport to the MCP runtime.
+ * memory_links is the one link store of the server: recall's graph-first routing
+ * (traverseLinks), memory_trace, memory_organize link/unlink/traverse, cascading delete
+ * and the dashboard graph (/api/graph-data) all read it. These tools read and write the
+ * same points, so they work in every install, inside the compose container too, with no
+ * Docker access and no second store. (Until 1.2 they ran Cypher through
+ * `docker exec … mgconsole` against Memgraph; see CHANGELOG.md.)
  *
- * Public surface is identical to the previous neo4j-driver-backed version:
- *   graphStore, graphQuery, graphTraverse, graphNeighbors, graphPath,
- *   graphTimeTravel, closeDriver.
+ *   graph_store       one memory_links point per edge, id uuid5Id(source, relationship,
+ *                     target) (the importer's id, src/memgraph-link-import.ts); a link that
+ *                     already exists under any id is skipped; both ends must be memories
+ *   graph_neighbors   the links at one memory, one scroll per end
+ *   graph_traverse    breadth-first walk from a memory, typed edges
+ *   graph_path        unweighted shortest path, undirected, bidirectional BFS
+ *   graph_query       retired: there is no Cypher over memory_links
+ *   graph_time_travel retired: unlink deletes the point, so past states cannot be rebuilt
  *
- * Failure policy (CISO C-SA-D):
- *   - Reads return [] (or zero-row equivalent) on transport/parse failure,
- *     and log a console.warn with truncated reason. MCP server stays up.
- *   - Writes (graphStore) re-throw with a sanitized message.
+ * Read hygiene (AMG C3, as recall): every node returned comes from the hydrator
+ * (hydrateAcrossTiers). A quarantined memory is never returned and is never a waypoint of
+ * a walk or a path, so no returned edge touches it; payload.content is masked with
+ * maskCredentials; an id that does not hydrate is returned as {id, missing: true}. A
+ * project scope is applied at hydration when the wiring supplies one (`inScope`); the
+ * tools take no project argument.
+ *
+ * Failure policy: a read returns an empty result and logs one console.warn with a fixed
+ * phrase, never backend text. graph_store throws GraphStoreError, whose message is a
+ * fixed phrase.
+ *
+ * Every store access goes through GraphDeps, so the hermetic tests run on fakes and
+ * src/index.ts wires the real Qdrant helpers.
  */
-import {
-  runMgconsole,
-  parseTable,
-  escapeStringLit,
-  escapeNumericLit,
-  sanitizeIdentifier,
-  type ParsedValue,
-  type NodeValue,
-} from "./lib/mgconsole-parser.js";
+import { canonicalMemoryId, linkEmbeddingText, mapRelationship, uuid5Id } from "./memgraph-link-import.js";
+import { isQuarantined as guardIsQuarantined, maskCredentials } from "./memory-guard.js";
 
-/** Sentinel close — keeps the export so src/index.ts still compiles. */
-export async function closeDriver(): Promise<void> {
-  // No long-lived driver; nothing to close.
-  return;
+// ─────────────────────────────────────────────────────────────────────────────
+// Dependencies
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A memory_links point as the tools read it. */
+export interface GraphLink {
+  id: string;
+  payload: Record<string, unknown>;
 }
 
-function isNode(v: ParsedValue): v is NodeValue {
-  return typeof v === "object" && v !== null && (v as NodeValue).__type === "node";
+/** A memory as the hydrator returns it. */
+export interface HydratedMemory {
+  id: string;
+  payload: Record<string, unknown>;
+  tier: string;
 }
 
-function nodeProps(v: ParsedValue): Record<string, ParsedValue> {
-  return isNode(v) ? (v as NodeValue).properties : {};
+/** Which links a scroll returns: every link whose source_id is in sourceIds AND whose target_id is in targetIds (an absent list does not constrain). */
+export interface LinkFilter {
+  sourceIds?: string[];
+  targetIds?: string[];
 }
 
-function logReadFailure(fn: string, error?: string): void {
-  // C-SA-E: truncate error reason.
-  const reason = (error || "unknown").slice(0, 400);
-  // eslint-disable-next-line no-console
-  console.warn(`[graph-tools][${fn}] mgconsole transport failed: ${reason}`);
+export interface GraphDeps {
+  /** Up to `limit` memory_links points matching `filter`. */
+  scrollLinks(filter: LinkFilter, limit: number): Promise<GraphLink[]>;
+  /** Write one memory_links point. */
+  upsertLink(id: string, vector: number[], payload: Record<string, unknown>): Promise<void>;
+  /** The embedding of `text`, or null when the embedder failed. */
+  embed(text: string): Promise<number[] | null>;
+  /** The memories among `ids`, keyed by id (ids that are no memory are absent). */
+  hydrate(ids: string[]): Promise<Map<string, HydratedMemory>>;
+  /** Project scope applied at hydration: a node whose payload fails it is not returned. Absent: no scope. */
+  inScope?: (payload: Record<string, unknown>) => boolean;
+  /** The quarantine predicate. Defaults to memory-guard's isQuarantined; a test seam only. */
+  isQuarantined?: (payload: unknown) => boolean;
+  /** Where the read-failure warning goes. Defaults to console.warn. */
+  warn?: (message: string) => void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// graphStore
+// Limits
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function graphStore(args: {
+/** Links read per scroll (one scroll per end), as fetchCandidateLinks. */
+export const GRAPH_LINK_SCROLL_LIMIT = 1000;
+/** graph_neighbors returns at most this many neighbours. */
+export const GRAPH_NEIGHBORS_CAP = 100;
+/** graph_traverse visits at most this many nodes. */
+export const GRAPH_TRAVERSE_NODE_CAP = 500;
+/** graph_path explores at most this many nodes from both ends together. */
+export const GRAPH_PATH_NODE_CAP = 5000;
+/** The serialized (UTF-8 JSON) size limit of one edge's property map, after masking. */
+export const GRAPH_EDGE_PROPERTIES_MAX_BYTES = 2048;
+/** Nesting depth masked in an edge property map; deeper values are dropped. */
+const MASK_MAX_DEPTH = 8;
+
+/** The tools that replace the retired ones. */
+export const GRAPH_REPLACEMENT_TOOLS = ["graph_neighbors", "graph_traverse", "graph_path", "memory_trace"] as const;
+
+export const GRAPH_QUERY_RETIRED_MESSAGE =
+  "graph_query is retired: memory links live in the Qdrant memory_links collection, which has no Cypher. " +
+  "Use graph_neighbors, graph_traverse, graph_path or memory_trace. graph_query will be removed in the next minor release.";
+
+export const GRAPH_TIME_TRAVEL_RETIRED_MESSAGE =
+  "graph_time_travel is retired: memory_links keeps no history (unlink deletes the link), so past states of the graph cannot be rebuilt. " +
+  "Use graph_neighbors, graph_traverse, graph_path or memory_trace. graph_time_travel will be removed in the next minor release.";
+
+/** graph_store's failure: the message is a fixed phrase, safe to return to a caller. */
+export class GraphStoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Error";
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Shared helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+type Direction = "outgoing" | "incoming" | "both";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A caller's id in the form link ends are stored in, or null when it cannot be a memory id. */
+function memoryId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const id = canonicalMemoryId(raw.trim());
+  // Memory ids are UUIDs (memory_store mints them). Anything else would make the
+  // hydrator's batch retrieve answer 400, so it is no memory.
+  return UUID_RE.test(id) ? id : null;
+}
+
+/** A stored link end as a string id, or null. */
+function linkEnd(v: unknown): string | null {
+  if (typeof v === "string" && v !== "") return canonicalMemoryId(v);
+  if (typeof v === "number" && Number.isInteger(v) && v >= 0) return String(v);
+  return null;
+}
+
+/** A link's type: edge_type, then the legacy relationship field, in lower case. */
+function linkRelationship(p: Record<string, unknown>): string {
+  for (const k of ["edge_type", "relationship"]) {
+    const v = p[k];
+    if (typeof v === "string" && v.trim() !== "") return mapRelationship(v);
+  }
+  return "";
+}
+
+/** True when the link passes `filter` (matched on edge_type, then relationship). */
+function matchesFilter(p: Record<string, unknown>, filter: string | undefined): boolean {
+  if (filter === undefined || filter.trim() === "") return true;
+  const want = mapRelationship(filter);
+  for (const k of ["edge_type", "relationship"]) {
+    const v = p[k];
+    if (typeof v === "string" && mapRelationship(v) === want) return true;
+  }
+  return false;
+}
+
+function linkStrength(p: Record<string, unknown>): number {
+  const s = typeof p.strength === "number" ? p.strength : Number(p.strength);
+  return Number.isFinite(s) ? s : 1.0;
+}
+
+/** One link read from `from`'s side: the neighbour it leads to and the way it was walked. */
+interface Hop {
+  linkId: string;
+  from: string;
+  to: string;
+  direction: "outgoing" | "incoming";
+  source_id: string;
+  target_id: string;
+  relationship: string;
+  strength: number;
+}
+
+/** The links at the `ids`, read one scroll per end, as hops leaving those ids. */
+async function hopsFrom(
+  deps: GraphDeps,
+  ids: string[],
+  direction: Direction,
+  relationshipFilter: string | undefined,
+): Promise<{ hops: Hop[]; truncated: boolean }> {
+  if (ids.length === 0) return { hops: [], truncated: false };
+  const set = new Set(ids);
+  const [outgoing, incoming] = await Promise.all([
+    direction === "incoming" ? Promise.resolve([] as GraphLink[]) : deps.scrollLinks({ sourceIds: ids }, GRAPH_LINK_SCROLL_LIMIT),
+    direction === "outgoing" ? Promise.resolve([] as GraphLink[]) : deps.scrollLinks({ targetIds: ids }, GRAPH_LINK_SCROLL_LIMIT),
+  ]);
+  const truncated = outgoing.length >= GRAPH_LINK_SCROLL_LIMIT || incoming.length >= GRAPH_LINK_SCROLL_LIMIT;
+  const hops: Hop[] = [];
+  const seen = new Set<string>();
+  const add = (l: GraphLink, way: "outgoing" | "incoming") => {
+    const p = l.payload ?? {};
+    const s = linkEnd(p.source_id);
+    const t = linkEnd(p.target_id);
+    if (s === null || t === null || !matchesFilter(p, relationshipFilter)) return;
+    const from = way === "outgoing" ? s : t;
+    const to = way === "outgoing" ? t : s;
+    if (!set.has(from)) return;
+    const key = `${String(l.id)}\u0000${from}\u0000${way}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hops.push({
+      linkId: String(l.id), from, to, direction: way,
+      source_id: s, target_id: t, relationship: linkRelationship(p), strength: linkStrength(p),
+    });
+  };
+  for (const l of outgoing) add(l, "outgoing");
+  for (const l of incoming) add(l, "incoming");
+  return { hops, truncated };
+}
+
+/** A node as the tools return it. */
+export type GraphNode =
+  | { id: string; tier: string; payload: Record<string, unknown> }
+  | { id: string; missing: true };
+
+/**
+ * The read-hygiene gate. Returns the node to show, or null when the memory must not
+ * appear (quarantined, or outside the project scope).
+ */
+function screenNode(deps: GraphDeps, id: string, h: HydratedMemory | undefined): GraphNode | null {
+  if (!h) return { id, missing: true };
+  const payload = h.payload ?? {};
+  const quarantined = deps.isQuarantined ?? guardIsQuarantined;
+  if (quarantined(payload)) return null;
+  if (deps.inScope && !deps.inScope(payload)) return null;
+  const content = payload.content;
+  return {
+    id,
+    tier: h.tier,
+    payload: typeof content === "string" ? { ...payload, content: maskCredentials(content).text } : { ...payload },
+  };
+}
+
+/** Hydrate `ids` and screen each: visible nodes by id; hidden ids in the second set. */
+async function hydrateScreened(deps: GraphDeps, ids: string[]): Promise<{ nodes: Map<string, GraphNode>; hidden: Set<string> }> {
+  const unique = [...new Set(ids)];
+  const hydrated = unique.length > 0 ? await deps.hydrate(unique) : new Map<string, HydratedMemory>();
+  const nodes = new Map<string, GraphNode>();
+  const hidden = new Set<string>();
+  for (const id of unique) {
+    const node = screenNode(deps, id, hydrated.get(id));
+    if (node) nodes.set(id, node);
+    else hidden.add(id);
+  }
+  return { nodes, hidden };
+}
+
+function readFailed(deps: GraphDeps, tool: string): void {
+  // Fixed phrase: a backend's own error text can carry a key or a URL.
+  (deps.warn ?? ((m: string) => console.warn(m)))(`[graph-tools][${tool}] memory_links read failed; returning an empty result`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// graph_store
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface GraphStoreArgs {
   node_type: string;
   node_id: string;
   properties?: Record<string, unknown>;
   edges?: Array<{ target_id: string; relationship: string; properties?: Record<string, unknown> }>;
-}): Promise<{ node_id: string; edges_created: number }> {
-  const validFrom = new Date().toISOString();
-  const label = sanitizeIdentifier(args.node_type, "Node");
-  const propsObj: Record<string, unknown> = { ...(args.properties || {}), node_id: args.node_id, valid_from: validFrom };
-  const propsLit = formatPropertyMap(propsObj);
-
-  const mergeNode =
-    `MERGE (n:${label} {node_id: ${escapeStringLit(args.node_id)}}) SET n += ${propsLit} RETURN n.node_id AS id;`;
-  const r1 = runMgconsole(mergeNode);
-  if (!r1.ok) {
-    throw new Error(`graphStore: MERGE node failed: ${(r1.error || "unknown").slice(0, 200)}`);
-  }
-
-  let edgesCreated = 0;
-  if (args.edges) {
-    for (const edge of args.edges) {
-      const relType = sanitizeIdentifier(edge.relationship, "RELATED");
-      const edgePropsObj: Record<string, unknown> = { ...(edge.properties || {}), valid_from: validFrom };
-      const edgePropsLit = formatPropertyMap(edgePropsObj);
-      const mergeEdge =
-        `MATCH (a {node_id: ${escapeStringLit(args.node_id)}}), (b {node_id: ${escapeStringLit(edge.target_id)}}) ` +
-        `MERGE (a)-[r:${relType}]->(b) SET r += ${edgePropsLit} RETURN type(r) AS t;`;
-      const r2 = runMgconsole(mergeEdge);
-      if (!r2.ok) {
-        throw new Error(`graphStore: MERGE edge failed: ${(r2.error || "unknown").slice(0, 200)}`);
-      }
-      edgesCreated++;
-    }
-  }
-
-  return { node_id: args.node_id, edges_created: edgesCreated };
 }
 
-/** Build a Cypher property-map literal `{key: value, ...}` from a plain object. */
-function formatPropertyMap(props: Record<string, unknown>): string {
-  const entries: string[] = [];
-  for (const [k, v] of Object.entries(props)) {
-    const key = sanitizeIdentifier(k, "");
-    if (!key) continue; // skip keys that resolve to empty after sanitization
-    if (v === null || v === undefined) {
-      entries.push(`${key}: null`);
-    } else if (typeof v === "number") {
-      entries.push(`${key}: ${escapeNumericLit(v)}`);
-    } else if (typeof v === "boolean") {
-      entries.push(`${key}: ${v ? "true" : "false"}`);
-    } else {
-      entries.push(`${key}: ${escapeStringLit(String(v))}`);
-    }
-  }
-  return `{${entries.join(", ")}}`;
+export interface GraphStoreEdgeResult {
+  link_id: string;
+  source_id: string;
+  relationship: string;
+  target_id: string;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// graphQuery
-// ─────────────────────────────────────────────────────────────────────────────
-
-export async function graphQuery(args: {
-  query: string;
-  parameters?: Record<string, unknown>;
-}): Promise<Record<string, unknown>[]> {
-  // CISO note: parameters CANNOT be cleanly passed through mgconsole CLI. If
-  // the caller provides them, we substitute them by replacing $name tokens
-  // with escaped literals. This mirrors how the migration scripts inline
-  // values. The caller's `query` itself is passed through as-is (its trust
-  // boundary is the LLM agent, same as with neo4j-driver).
-  let cypher = args.query;
-  if (args.parameters) {
-    cypher = substituteParams(cypher, args.parameters);
-  }
-  if (!cypher.trim().endsWith(";")) cypher = cypher.trim() + ";";
-
-  const r = runMgconsole(cypher);
-  if (!r.ok) {
-    logReadFailure("graphQuery", r.error);
-    return [];
-  }
-  const parsed = parseTable(r.stdout);
-  if (!parsed.ok) {
-    logReadFailure("graphQuery", parsed.error);
-    return [];
-  }
-  return parsed.rows as Record<string, unknown>[];
-}
-
-/** Replace $name with escaped literal. Only matches outside quoted strings. */
-function substituteParams(cypher: string, params: Record<string, unknown>): string {
-  // Build a regex that matches $word — but we must not substitute inside
-  // string literals. Simplest robust approach: tokenize quote runs and only
-  // substitute between them.
-  let out = "";
-  let i = 0;
-  let inSingle = false;
-  let inDouble = false;
-  while (i < cypher.length) {
-    const c = cypher[i]!;
-    if (c === "\\" && i + 1 < cypher.length) {
-      out += c + cypher[i + 1]!;
-      i += 2;
-      continue;
-    }
-    if (c === "'" && !inDouble) {
-      inSingle = !inSingle;
-      out += c;
-      i++;
-      continue;
-    }
-    if (c === '"' && !inSingle) {
-      inDouble = !inDouble;
-      out += c;
-      i++;
-      continue;
-    }
-    if (c === "$" && !inSingle && !inDouble) {
-      // Match identifier
-      let j = i + 1;
-      while (j < cypher.length && /[a-zA-Z0-9_]/.test(cypher[j]!)) j++;
-      const name = cypher.slice(i + 1, j);
-      if (name && Object.prototype.hasOwnProperty.call(params, name)) {
-        const v = params[name];
-        if (typeof v === "number") out += escapeNumericLit(v);
-        else if (v === null || v === undefined) out += "null";
-        else if (typeof v === "boolean") out += v ? "true" : "false";
-        else out += escapeStringLit(String(v));
-        i = j;
-        continue;
-      }
-    }
-    out += c;
-    i++;
-  }
-  return out;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// graphTraverse
-// ─────────────────────────────────────────────────────────────────────────────
-
-export async function graphTraverse(args: {
-  start_id: string;
-  direction?: "outgoing" | "incoming" | "both";
-  max_depth?: number;
-  relationship_filter?: string;
-}): Promise<{ nodes: Record<string, unknown>[]; edges: Record<string, unknown>[] }> {
-  const depth = Math.max(1, Math.min(10, args.max_depth || 3));
-  const dir = args.direction || "outgoing";
-  const relFilter = args.relationship_filter
-    ? `:${sanitizeIdentifier(args.relationship_filter, "RELATED")}`
-    : "";
-
-  // Memgraph variable-length: use BFS for both shortest-paths-style queries
-  // and for general traversal. Use generic `[r:Type*1..N]` for outgoing/incoming.
-  const startLit = escapeStringLit(args.start_id);
-  const arrow =
-    dir === "outgoing"
-      ? `-[r${relFilter}*1..${depth}]->`
-      : dir === "incoming"
-      ? `<-[r${relFilter}*1..${depth}]-`
-      : `-[r${relFilter}*1..${depth}]-`;
-
-  const cypher =
-    `MATCH p = (start {node_id: ${startLit}})${arrow}(end) ` +
-    `RETURN nodes(p) AS nodes, relationships(p) AS edges LIMIT 100;`;
-
-  const r = runMgconsole(cypher);
-  if (!r.ok) {
-    logReadFailure("graphTraverse", r.error);
-    return { nodes: [], edges: [] };
-  }
-  const parsed = parseTable(r.stdout);
-  if (!parsed.ok) {
-    logReadFailure("graphTraverse", parsed.error);
-    return { nodes: [], edges: [] };
-  }
-
-  const nodesMap = new Map<string, Record<string, unknown>>();
-  const edgesList: Record<string, unknown>[] = [];
-
-  for (const row of parsed.rows) {
-    const nodeList = row.nodes;
-    const edgeList = row.edges;
-    if (Array.isArray(nodeList)) {
-      for (const n of nodeList) {
-        const props = nodeProps(n);
-        const nid = props.node_id;
-        if (typeof nid === "string") {
-          nodesMap.set(nid, props as Record<string, unknown>);
-        }
-      }
-    }
-    if (Array.isArray(edgeList)) {
-      // mgconsole serializes a relationship as e.g. `[:RELATED {strength: 0.8}]`
-      // We get strings here from parseCell's fallback path. Convert minimally.
-      for (const e of edgeList) {
-        if (typeof e === "string" && e.startsWith("[") && e.endsWith("]")) {
-          const t = e.match(/:([A-Za-z0-9_]+)/);
-          edgesList.push({ type: t ? t[1]! : null, raw: e });
-        } else if (isNode(e)) {
-          // shouldn't happen for relationships, but be lenient
-          edgesList.push({ properties: e.properties });
-        } else {
-          edgesList.push({ raw: e });
-        }
-      }
-    }
-  }
-
-  return { nodes: Array.from(nodesMap.values()), edges: edgesList };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// graphNeighbors
-// ─────────────────────────────────────────────────────────────────────────────
-
-export async function graphNeighbors(args: {
+export interface GraphStoreResult {
   node_id: string;
-  direction?: "outgoing" | "incoming" | "both";
-  relationship_filter?: string;
-}): Promise<Array<{ node: Record<string, unknown>; relationship: string; direction: string }>> {
-  const dir = args.direction || "both";
-  const relFilter = args.relationship_filter
-    ? `:${sanitizeIdentifier(args.relationship_filter, "RELATED")}`
-    : "";
-  const nodeLit = escapeStringLit(args.node_id);
-
-  let cypher: string;
-  if (dir === "outgoing") {
-    cypher =
-      `MATCH (a {node_id: ${nodeLit}})-[r${relFilter}]->(b) ` +
-      `RETURN b AS node, type(r) AS relationship, 'outgoing' AS direction LIMIT 100;`;
-  } else if (dir === "incoming") {
-    cypher =
-      `MATCH (a {node_id: ${nodeLit}})<-[r${relFilter}]-(b) ` +
-      `RETURN b AS node, type(r) AS relationship, 'incoming' AS direction LIMIT 100;`;
-  } else {
-    cypher =
-      `MATCH (a {node_id: ${nodeLit}})-[r${relFilter}]-(b) ` +
-      `RETURN b AS node, type(r) AS relationship, ` +
-      `CASE WHEN startNode(r) = a THEN 'outgoing' ELSE 'incoming' END AS direction LIMIT 100;`;
-  }
-
-  const r = runMgconsole(cypher);
-  if (!r.ok) {
-    logReadFailure("graphNeighbors", r.error);
-    return [];
-  }
-  const parsed = parseTable(r.stdout);
-  if (!parsed.ok) {
-    logReadFailure("graphNeighbors", parsed.error);
-    return [];
-  }
-
-  const out: Array<{ node: Record<string, unknown>; relationship: string; direction: string }> = [];
-  for (const row of parsed.rows) {
-    const node = nodeProps(row.node);
-    const rel = typeof row.relationship === "string" ? row.relationship : String(row.relationship ?? "");
-    const direction = typeof row.direction === "string" ? row.direction : String(row.direction ?? "");
-    out.push({
-      node: node as Record<string, unknown>,
-      relationship: rel,
-      direction,
-    });
-  }
-  return out;
+  edges_created: number;
+  edges_existing: number;
+  created: GraphStoreEdgeResult[];
+  existing: Array<GraphStoreEdgeResult>;
+  rejected: Array<{ target_id: string; relationship: string; reason: string }>;
+  /** Arguments accepted and not stored: memory_links has no home for them. */
+  ignored: string[];
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// graphPath
-// ─────────────────────────────────────────────────────────────────────────────
+/** Mask every string in an edge property map (credentials), depth-bounded. */
+function maskProperties(value: unknown, depth: number): unknown {
+  if (typeof value === "string") return maskCredentials(value).text;
+  if (value === null || typeof value === "number" || typeof value === "boolean") return value;
+  if (depth >= MASK_MAX_DEPTH) return undefined;
+  if (Array.isArray(value)) return value.map((v) => maskProperties(v, depth + 1)).filter((v) => v !== undefined);
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const m = maskProperties(v, depth + 1);
+      if (m !== undefined) out[maskCredentials(k).text] = m;
+    }
+    return out;
+  }
+  return undefined; // functions, symbols, bigint: not JSON
+}
 
-export async function graphPath(args: {
-  from_id: string;
-  to_id: string;
-  max_depth?: number;
-}): Promise<{ found: boolean; length: number; nodes: Record<string, unknown>[]; relationships: string[] }> {
-  const depth = Math.max(1, Math.min(10, args.max_depth || 6));
-  const fromLit = escapeStringLit(args.from_id);
-  const toLit = escapeStringLit(args.to_id);
-  // Memgraph BFS variable-length is the supported shortest-path form here.
-  const cypher =
-    `MATCH p = (a {node_id: ${fromLit}})-[*BFS..${depth}]-(b {node_id: ${toLit}}) ` +
-    `RETURN nodes(p) AS nodes, [r IN relationships(p) | type(r)] AS rels LIMIT 1;`;
-  const r = runMgconsole(cypher);
-  if (!r.ok) {
-    logReadFailure("graphPath", r.error);
-    return { found: false, length: 0, nodes: [], relationships: [] };
-  }
-  const parsed = parseTable(r.stdout);
-  if (!parsed.ok) {
-    logReadFailure("graphPath", parsed.error);
-    return { found: false, length: 0, nodes: [], relationships: [] };
-  }
-  if (parsed.rows.length === 0) {
-    return { found: false, length: 0, nodes: [], relationships: [] };
-  }
-  const row = parsed.rows[0]!;
-  const nodes = Array.isArray(row.nodes) ? row.nodes : [];
-  const rels = Array.isArray(row.rels) ? row.rels : [];
-  const nodeProperties = nodes.map((n) => nodeProps(n) as Record<string, unknown>);
-  const relStrings: string[] = rels
-    .map((r2) => (typeof r2 === "string" ? r2 : String(r2 ?? "")))
-    .filter((s) => s.length > 0);
-  return {
-    found: true,
-    length: Math.max(0, nodeProperties.length - 1),
-    nodes: nodeProperties,
-    relationships: relStrings,
+export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () => string = () => new Date().toISOString()): Promise<GraphStoreResult> {
+  const ignored: string[] = ["node_type"];
+  if (args.properties !== undefined && Object.keys(args.properties).length > 0) ignored.push("properties");
+
+  const result: GraphStoreResult = {
+    node_id: args.node_id,
+    edges_created: 0,
+    edges_existing: 0,
+    created: [],
+    existing: [],
+    rejected: [],
+    ignored,
   };
+  const edges = args.edges ?? [];
+  if (edges.length === 0) return result;
+
+  const source = memoryId(args.node_id);
+  const targets = edges.map((e) => memoryId(e.target_id));
+  const candidates = [source, ...targets].filter((x): x is string => x !== null);
+
+  let known: Map<string, HydratedMemory>;
+  try {
+    known = candidates.length > 0 ? await deps.hydrate([...new Set(candidates)]) : new Map();
+  } catch {
+    throw new GraphStoreError("graph_store: the memory collections could not be read");
+  }
+  const sourceKnown = source !== null && known.has(source);
+  if (source !== null) result.node_id = source;
+
+  // Links that already exist from this source to these targets, under any id scheme
+  // (memory_organize's keyToUUID("link_<src>_<tgt>"), the importer's, this tool's).
+  const existingKeys = new Map<string, string>();
+  const validTargets = [...new Set(targets.filter((t): t is string => t !== null && known.has(t)))];
+  if (sourceKnown && validTargets.length > 0) {
+    let links: GraphLink[];
+    try {
+      links = await deps.scrollLinks({ sourceIds: [source], targetIds: validTargets }, GRAPH_LINK_SCROLL_LIMIT);
+    } catch {
+      throw new GraphStoreError("graph_store: memory_links could not be read");
+    }
+    for (const l of links) {
+      const p = l.payload ?? {};
+      const s = linkEnd(p.source_id);
+      const t = linkEnd(p.target_id);
+      if (s === null || t === null) continue;
+      for (const k of ["edge_type", "relationship"]) {
+        const r = p[k];
+        if (typeof r !== "string" || r.trim() === "") continue;
+        const key = `${s}\u0000${mapRelationship(r)}\u0000${t}`;
+        if (!existingKeys.has(key)) existingKeys.set(key, String(l.id));
+      }
+    }
+  }
+
+  for (let i = 0; i < edges.length; i++) {
+    const edge = edges[i]!;
+    const target = targets[i]!;
+    const rawRel = typeof edge.relationship === "string" ? edge.relationship : "";
+    const relationship = mapRelationship(rawRel);
+    const reject = (reason: string) =>
+      result.rejected.push({ target_id: String(edge.target_id), relationship: relationship || rawRel, reason });
+
+    if (!sourceKnown) { reject("node_id is not an existing memory id"); continue; }
+    if (target === null || !known.has(target)) { reject("target_id is not an existing memory id"); continue; }
+    if (relationship === "") { reject("relationship is empty"); continue; }
+
+    const key = `${source}\u0000${relationship}\u0000${target}`;
+    const present = existingKeys.get(key);
+    if (present !== undefined) {
+      result.existing.push({ link_id: present, source_id: source!, relationship, target_id: target });
+      continue;
+    }
+
+    const props = { ...(edge.properties ?? {}) };
+    const strengthRaw = props.strength;
+    delete props.strength;
+    const strength = typeof strengthRaw === "number" && Number.isFinite(strengthRaw) ? strengthRaw : 1.0;
+    const masked = maskProperties(props, 0) as Record<string, unknown>;
+    const hasProps = Object.keys(masked).length > 0;
+    if (hasProps && Buffer.byteLength(JSON.stringify(masked), "utf8") > GRAPH_EDGE_PROPERTIES_MAX_BYTES) {
+      reject(`edge properties exceed ${GRAPH_EDGE_PROPERTIES_MAX_BYTES} bytes serialized`);
+      continue;
+    }
+
+    const linkId = uuid5Id(source!, relationship, target);
+    let vector: number[] | null;
+    try {
+      vector = await deps.embed(linkEmbeddingText(source!, relationship, target));
+    } catch {
+      vector = null;
+    }
+    if (!vector) throw new GraphStoreError("graph_store: the embedder failed; links written before this edge are kept, and a re-run skips them");
+
+    const payload: Record<string, unknown> = {
+      source_id: source,
+      target_id: target,
+      edge_type: relationship,
+      relationship,
+      strength,
+      created_at: now(),
+      created_by: "graph_store",
+    };
+    if (hasProps) payload.properties = masked;
+    try {
+      await deps.upsertLink(linkId, vector, payload);
+    } catch {
+      throw new GraphStoreError("graph_store: memory_links write failed; links written before this edge are kept, and a re-run skips them");
+    }
+    existingKeys.set(key, linkId); // a repeat of this edge in the same call is skipped
+    result.created.push({ link_id: linkId, source_id: source!, relationship, target_id: target });
+  }
+
+  result.edges_created = result.created.length;
+  result.edges_existing = result.existing.length;
+  return result;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// graphTimeTravel
+// graph_neighbors
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function graphTimeTravel(args: {
-  node_id?: string;
-  query?: string;
-  as_of: string;
-}): Promise<Record<string, unknown>[]> {
-  if (!args.as_of || typeof args.as_of !== "string") {
-    throw new Error("graphTimeTravel requires an as_of ISO8601 string");
-  }
-  if (args.query) {
-    // CISO note: arbitrary Cypher with `as_of` substituted as a $as_of param.
-    // We treat the user's query as trusted-from-agent (same as graphQuery).
-    const cypher = substituteParams(args.query, { as_of: args.as_of });
-    return graphQuery({ query: cypher });
-  }
-  if (args.node_id) {
-    const nodeLit = escapeStringLit(args.node_id);
-    const asOfLit = escapeStringLit(args.as_of);
-    const cypher =
-      `MATCH (n {node_id: ${nodeLit}}) ` +
-      `WHERE n.valid_from <= ${asOfLit} AND (n.valid_to IS NULL OR n.valid_to > ${asOfLit}) ` +
-      `RETURN n LIMIT 100;`;
-    const r = runMgconsole(cypher);
-    if (!r.ok) {
-      logReadFailure("graphTimeTravel", r.error);
-      return [];
+export interface GraphNeighbor {
+  node: GraphNode;
+  relationship: string;
+  direction: "outgoing" | "incoming";
+  strength: number;
+  link_id: string;
+}
+
+export async function graphNeighbors(
+  args: { node_id: string; direction?: Direction; relationship_filter?: string },
+  deps: GraphDeps,
+): Promise<GraphNeighbor[]> {
+  const id = memoryId(args.node_id);
+  if (id === null) return [];
+  try {
+    const { nodes: self } = await hydrateScreened(deps, [id]);
+    if (!self.has(id)) return []; // the memory itself must not appear: nothing about it either
+    const { hops } = await hopsFrom(deps, [id], args.direction ?? "both", args.relationship_filter);
+    const { nodes } = await hydrateScreened(deps, hops.map((h) => h.to));
+    const out: GraphNeighbor[] = [];
+    for (const h of hops) {
+      const node = nodes.get(h.to);
+      if (!node) continue;
+      out.push({ node, relationship: h.relationship, direction: h.direction, strength: h.strength, link_id: h.linkId });
+      if (out.length >= GRAPH_NEIGHBORS_CAP) break;
     }
-    const parsed = parseTable(r.stdout);
-    if (!parsed.ok) {
-      logReadFailure("graphTimeTravel", parsed.error);
-      return [];
-    }
-    return parsed.rows.map((row) => {
-      const n = row.n;
-      return isNode(n) ? (n.properties as Record<string, unknown>) : (row as Record<string, unknown>);
-    });
+    return out;
+  } catch {
+    readFailed(deps, "graph_neighbors");
+    return [];
   }
-  throw new Error("graphTimeTravel requires either node_id or query");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// graph_traverse
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface GraphEdge {
+  source_id: string;
+  target_id: string;
+  relationship: string;
+  strength: number;
+}
+
+export interface GraphTraverseResult {
+  nodes: Array<GraphNode & { depth: number }>;
+  edges: GraphEdge[];
+  /** True when the node cap or a scroll limit cut the walk short. */
+  truncated: boolean;
+}
+
+function clampDepth(v: number | undefined, dflt: number): number {
+  const n = typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : dflt;
+  return Math.max(1, Math.min(10, n));
+}
+
+export async function graphTraverse(
+  args: { start_id: string; direction?: Direction; max_depth?: number; relationship_filter?: string },
+  deps: GraphDeps,
+): Promise<GraphTraverseResult> {
+  const empty: GraphTraverseResult = { nodes: [], edges: [], truncated: false };
+  const start = memoryId(args.start_id);
+  if (start === null) return empty;
+  const maxDepth = clampDepth(args.max_depth, 3);
+  const direction = args.direction ?? "outgoing";
+  try {
+    const { nodes: first } = await hydrateScreened(deps, [start]);
+    const startNode = first.get(start);
+    if (!startNode) return empty;
+
+    const visited = new Map<string, GraphNode & { depth: number }>([[start, { ...startNode, depth: 0 }]]);
+    const hidden = new Set<string>();
+    const edges = new Map<string, GraphEdge>();
+    let truncated = false;
+    let frontier = [start];
+
+    for (let depth = 1; depth <= maxDepth && frontier.length > 0; depth++) {
+      const r = await hopsFrom(deps, frontier, direction, args.relationship_filter);
+      truncated ||= r.truncated;
+      const fresh = [...new Set(r.hops.map((h) => h.to).filter((t) => !visited.has(t) && !hidden.has(t)))];
+      const room = GRAPH_TRAVERSE_NODE_CAP - visited.size;
+      if (fresh.length > room) truncated = true;
+      const admitted = fresh.slice(0, Math.max(0, room));
+      const { nodes, hidden: h } = await hydrateScreened(deps, admitted);
+      for (const x of h) hidden.add(x);
+      const next: string[] = [];
+      for (const id of admitted) {
+        const node = nodes.get(id);
+        if (!node) continue;
+        visited.set(id, { ...node, depth });
+        next.push(id);
+      }
+      for (const hop of r.hops) {
+        if (!visited.has(hop.from) || !visited.has(hop.to)) continue;
+        if (!edges.has(hop.linkId)) {
+          edges.set(hop.linkId, { source_id: hop.source_id, target_id: hop.target_id, relationship: hop.relationship, strength: hop.strength });
+        }
+      }
+      frontier = next;
+    }
+    return { nodes: [...visited.values()], edges: [...edges.values()], truncated };
+  } catch {
+    readFailed(deps, "graph_traverse");
+    return empty;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// graph_path
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface GraphPathResult {
+  found: boolean;
+  length: number;
+  nodes: GraphNode[];
+  relationships: string[];
+}
+
+export async function graphPath(
+  args: { from_id: string; to_id: string; max_depth?: number },
+  deps: GraphDeps,
+): Promise<GraphPathResult> {
+  const none: GraphPathResult = { found: false, length: 0, nodes: [], relationships: [] };
+  const from = memoryId(args.from_id);
+  const to = memoryId(args.to_id);
+  if (from === null || to === null) return none;
+  const maxDepth = clampDepth(args.max_depth, 6);
+  try {
+    const { nodes: ends } = await hydrateScreened(deps, [from, to]);
+    const fromNode = ends.get(from);
+    const toNode = ends.get(to);
+    if (!fromNode || !toNode) return none;
+    if (from === to) return { found: true, length: 0, nodes: [fromNode], relationships: [] };
+
+    // Bidirectional BFS, undirected. parent[x] = the node one hop nearer that side's root,
+    // with the relationship of the link between them.
+    type Side = { parent: Map<string, { prev: string | null; rel: string; dist: number }>; frontier: string[]; depth: number };
+    const a: Side = { parent: new Map([[from, { prev: null, rel: "", dist: 0 }]]), frontier: [from], depth: 0 };
+    const b: Side = { parent: new Map([[to, { prev: null, rel: "", dist: 0 }]]), frontier: [to], depth: 0 };
+    const shown = new Map<string, GraphNode>([[from, fromNode], [to, toNode]]);
+    const hidden = new Set<string>();
+
+    let meet: { node: string; total: number } | null = null;
+    while (a.frontier.length > 0 && b.frontier.length > 0 && a.depth + b.depth < maxDepth) {
+      const side = a.frontier.length <= b.frontier.length ? a : b;
+      const other = side === a ? b : a;
+      const { hops } = await hopsFrom(deps, side.frontier, "both", undefined);
+      const fresh = [...new Set(hops.map((h) => h.to).filter((t) => !side.parent.has(t) && !hidden.has(t) && !shown.has(t)))];
+      if (shown.size + fresh.length > GRAPH_PATH_NODE_CAP) fresh.length = Math.max(0, GRAPH_PATH_NODE_CAP - shown.size);
+      const { nodes, hidden: h } = await hydrateScreened(deps, fresh);
+      for (const x of h) hidden.add(x);
+      for (const [id, node] of nodes) shown.set(id, node);
+
+      const next: string[] = [];
+      for (const hop of hops) {
+        if (side.parent.has(hop.to) || !shown.has(hop.to)) continue;
+        side.parent.set(hop.to, { prev: hop.from, rel: hop.relationship, dist: side.depth + 1 });
+        next.push(hop.to);
+        const o = other.parent.get(hop.to);
+        if (o) {
+          const total = side.depth + 1 + o.dist;
+          if (!meet || total < meet.total) meet = { node: hop.to, total };
+        }
+      }
+      side.frontier = next;
+      side.depth += 1;
+      if (meet && meet.total <= maxDepth) break;
+      if (meet) { meet = null; break; }
+    }
+    if (!meet) return none;
+
+    // from … meet (a's parents, reversed), then meet … to (b's parents).
+    const left: string[] = [];
+    const leftRels: string[] = [];
+    for (let x: string | null = meet.node; x !== null; ) {
+      left.unshift(x);
+      const p: { prev: string | null; rel: string } = a.parent.get(x)!;
+      if (p.prev !== null) leftRels.unshift(p.rel);
+      x = p.prev;
+    }
+    const right: string[] = [];
+    const rightRels: string[] = [];
+    for (let x: string | null = meet.node; x !== null; ) {
+      const p: { prev: string | null; rel: string } = b.parent.get(x)!;
+      if (p.prev !== null) { right.push(p.prev); rightRels.push(p.rel); }
+      x = p.prev;
+    }
+    const ids = [...left, ...right];
+    return {
+      found: true,
+      length: ids.length - 1,
+      nodes: ids.map((id) => shown.get(id)!),
+      relationships: [...leftRels, ...rightRels],
+    };
+  } catch {
+    readFailed(deps, "graph_path");
+    return none;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Retired tools: registered for one minor release, answer an error, touch no store
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface RetiredToolResult {
+  content: Array<{ type: "text"; text: string }>;
+  isError: true;
+}
+
+export async function graphQuery(_args: { query: string; parameters?: Record<string, unknown> }): Promise<RetiredToolResult> {
+  return { content: [{ type: "text", text: GRAPH_QUERY_RETIRED_MESSAGE }], isError: true };
+}
+
+export async function graphTimeTravel(_args: { node_id?: string; query?: string; as_of: string }): Promise<RetiredToolResult> {
+  return { content: [{ type: "text", text: GRAPH_TIME_TRAVEL_RETIRED_MESSAGE }], isError: true };
+}
+
+/** Kept so older imports still compile: there is no long-lived connection to close. */
+export async function closeDriver(): Promise<void> {
+  return;
 }
