@@ -546,19 +546,31 @@ memory is never returned and is never a step of a walk or a path; every string i
 and a value nested more than 8 levels deep is left out; `use` is recall's trust marker
 (`"instruction"` only for an instruction-grade, unflagged memory, else `"evidence"`). A link
 end that is no longer a memory (or is not a UUID) is returned as `{id, missing: true}`; it is
-a dead end: never a step of a walk or a path, and never a path end. Ids are accepted in any
-spelling Qdrant accepts (any case, braces, `urn:uuid:`) and answered in canonical form. When
-`memory_links` cannot be read, a read tool returns an empty result.
+a dead end: never a step of a walk or a path, and never a path end. The start of
+`graph_neighbors` and `graph_traverse`, and both ends of `graph_path`, must be memories the
+caller may see: an id that is no memory, a quarantined memory and (with `project`) an
+out-of-scope one all answer the same empty result (`[]`; `{nodes: [], edges: [], truncated:
+false}`; `found: false`), so the answer never tells whether such an id exists. Ids are
+accepted in any spelling Qdrant accepts (any case, braces, `urn:uuid:`) and answered in
+canonical form. When `memory_links` cannot be read, a read tool returns an empty result.
 
-Project scope is optional, per call. With `project` given, the four tools below apply
-`memory_recall`'s rule to every memory they read, the start included: a memory is visible
-only when its `project` is that project or `"global"`, and a memory with no `project` is
-left out. An out-of-scope memory is handled exactly as a quarantined one: never returned,
-never a step of a walk or a path, never a path end, and refused by `graph_store` as an
-endpoint with the same reason as an unknown id, so the answer tells nothing about it.
-`include_all_projects: true` lifts the scope. Without `project`, no project scope applies
-(as `memory_trace`); unlike `memory_recall`, the tools do not fall back to the server's
-active project. An empty `project` is refused.
+Project scope is optional, per call. With `project` given, `graph_store`,
+`graph_neighbors`, `graph_traverse` and `graph_path` apply `memory_recall`'s rule to every
+memory they read, the start included: a memory is visible only when its `project` is
+exactly that string (case-sensitive, not trimmed, as `memory_recall`) or `"global"`, and a
+memory with no `project`, or a `project` that is not a string, is left out. An out-of-scope
+memory is handled exactly as a quarantined one: never returned (not even as `{id, missing:
+true}`), never a step of a walk or a path, never a path end, no returned edge touches it,
+and `graph_store` refuses it as an endpoint with the same reason as an unknown id. The caps
+count only visible memories. `include_all_projects: true` lifts the scope. Without
+`project`, no project scope applies (as `memory_trace`); unlike `memory_recall`, the tools
+do not fall back to the server's active project. An empty `project` is refused with a tool
+error before anything is read or written, also with `include_all_projects: true`.
+
+The scope is a filter the caller chooses, not an access-control boundary: the same caller
+can omit `project` and read every project's memories, as with `memory_recall`'s
+`include_all_projects`. One signal is not filtered: `truncated` reports that a level read
+the 1000-link limit, and links to hidden memories count toward that limit.
 
 ### graph_store
 Link an existing memory to other existing memories: one `memory_links` point per edge.

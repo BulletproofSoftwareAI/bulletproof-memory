@@ -3,7 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { graphStore, graphQuery, graphTraverse, graphNeighbors, graphPath, graphTimeTravel, scopedGraphDeps, type GraphDeps } from "./graph-tools.js";
+import { graphStore, graphQuery, graphTraverse, graphNeighbors, graphPath, graphTimeTravel, scopedGraphDeps, type GraphDeps, type GraphScopeArgs } from "./graph-tools.js";
 import { stigmergyDeposit, stigmergySense, stigmergyDecay } from "./stigmergy-tools.js";
 import { SERVER_NAME, SERVER_VERSION } from "./server-info.js";
 import { exitWhenClientDisconnects } from "./stdio-lifetime.js";
@@ -11541,7 +11541,7 @@ const graphDeps: GraphDeps = {
 };
 
 /** The deps for one graph_* call: graphDeps, project-scoped when the call names a project. */
-const graphDepsFor = (args: { project?: string; include_all_projects?: boolean }): GraphDeps =>
+const graphDepsFor = (args: GraphScopeArgs): GraphDeps =>
   scopedGraphDeps(graphDeps, args, (payload, project) => passesGraphProjectScope(payload, project));
 
 // The same two optional arguments on graph_store, graph_neighbors, graph_traverse and graph_path.
@@ -11587,7 +11587,7 @@ server.tool(
 
 server.tool(
   "graph_traverse",
-  "Breadth-first walk of the memory_links graph from a memory, up to max_depth hops (1-10, default 3; at most 500 nodes). Returns {nodes, edges, truncated}: nodes are memories with their depth, edges are {source_id, target_id, relationship, strength}.",
+  "Breadth-first walk of the memory_links graph from a memory, up to max_depth hops (1-10, default 3; at most 500 nodes). Returns {nodes, edges, truncated}: nodes are memories with their depth, edges are {source_id, target_id, relationship, strength}. Optional project scope (project, include_all_projects) as memory_recall.",
   z.object({
     start_id: z.string(),
     direction: z.enum(["outgoing", "incoming", "both"]).optional(),
@@ -11606,7 +11606,7 @@ server.tool(
 
 server.tool(
   "graph_neighbors",
-  "The memories one link away from a memory in the memory_links graph, with each link's relationship, direction and strength (at most 100).",
+  "The memories one link away from a memory in the memory_links graph, with each link's relationship, direction and strength (at most 100). Optional project scope (project, include_all_projects) as memory_recall.",
   z.object({
     node_id: z.string(),
     direction: z.enum(["outgoing", "incoming", "both"]).optional(),
@@ -11624,7 +11624,7 @@ server.tool(
 
 server.tool(
   "graph_path",
-  "Shortest path between two memories in the memory_links graph, links followed in either direction, up to max_depth hops (1-10, default 6). Returns {found, length, nodes, relationships}.",
+  "Shortest path between two memories in the memory_links graph, links followed in either direction, up to max_depth hops (1-10, default 6). Returns {found, length, nodes, relationships, truncated}. Optional project scope (project, include_all_projects) as memory_recall.",
   z.object({
     from_id: z.string(),
     to_id: z.string(),

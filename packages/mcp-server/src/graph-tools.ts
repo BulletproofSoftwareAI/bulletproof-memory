@@ -28,6 +28,10 @@
  * src/index.ts: that project or "global"; a memory with no project is dropped), applied at
  * hydration like quarantine, and graph_store refuses an endpoint outside it as unknown.
  * Without `project` (or with include_all_projects: true) no project scope applies.
+ * A quarantined or out-of-scope memory is dropped silently, never emitted as
+ * {id, missing: true} (that shape is only for a link end that is no memory at all), and no
+ * returned edge touches it. A start (or path end) that is hidden, or is no memory, answers
+ * the same empty result, so the answer never tells whether such an id exists.
  *
  * Failure policy: a read returns an empty result and logs one console.warn with a fixed
  * phrase, never backend text. graph_store throws GraphStoreError, whose message is a
@@ -90,7 +94,9 @@ export interface GraphScopeArgs {
  * is visible only when `passes(payload, project)` holds. src/index.ts passes recall's own
  * passesGraphProjectScope (that project or "global"; a memory with no project is dropped),
  * so the rule is not re-implemented here. Without `project` the deps come back unchanged:
- * no project scope, the behaviour before the argument existed.
+ * no project scope, the behaviour before the argument existed. A `project` that is present
+ * but not a non-empty string (the MCP schema refuses it; another caller might not) fails
+ * closed: nothing is in scope.
  */
 export function scopedGraphDeps(
   deps: GraphDeps,
@@ -98,9 +104,10 @@ export function scopedGraphDeps(
   passes: (payload: Record<string, unknown>, project: string) => boolean,
 ): GraphDeps {
   if (args.include_all_projects === true) return deps;
-  const project = typeof args.project === "string" && args.project !== "" ? args.project : undefined;
-  if (project === undefined) return deps;
+  if (args.project === undefined) return deps;
   const outer = deps.inScope;
+  const project = args.project;
+  if (typeof project !== "string" || project === "") return { ...deps, inScope: () => false };
   return { ...deps, inScope: (payload) => (outer === undefined || outer(payload)) && passes(payload, project) };
 }
 
@@ -513,7 +520,11 @@ export async function graphNeighbors(
   if (id === null) return [];
   try {
     const { nodes: self } = await hydrateScreened(deps, [id]);
-    if (!self.has(id)) return []; // the memory itself must not appear: nothing about it either
+    // The start must be a memory the caller may see. A hidden one (quarantined, out of
+    // scope) and an id that is no memory answer the same empty result, so neither tells
+    // the caller that the id exists.
+    const selfNode = self.get(id);
+    if (!selfNode || isMissing(selfNode)) return [];
     const { hops } = await hopsFrom(deps, [id], args.direction ?? "both", args.relationship_filter);
     const { nodes } = await hydrateScreened(deps, hops.map((h) => h.to));
     const out: GraphNeighbor[] = [];
@@ -565,7 +576,8 @@ export async function graphTraverse(
   try {
     const { nodes: first } = await hydrateScreened(deps, [start]);
     const startNode = first.get(start);
-    if (!startNode) return empty;
+    // As graph_neighbors: a hidden start and an id that is no memory answer alike.
+    if (!startNode || isMissing(startNode)) return empty;
 
     const visited = new Map<string, GraphNode & { depth: number }>([[start, { ...startNode, depth: 0 }]]);
     const hidden = new Set<string>();

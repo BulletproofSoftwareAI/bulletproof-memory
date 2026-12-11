@@ -790,10 +790,9 @@ describe("project scope", () => {
     expect(p.length).toBe(2);
   });
 
-  it("scopedGraphDeps leaves the deps untouched without a project, with an empty one, and with include_all_projects", () => {
+  it("scopedGraphDeps leaves the deps untouched without a project and with include_all_projects", () => {
     const f = scopeFake();
     expect(scoped(f, {})).toBe(f.deps);
-    expect(scoped(f, { project: "" })).toBe(f.deps);
     expect(scoped(f, { project: "alpha", include_all_projects: true })).toBe(f.deps);
     expect(scoped(f, { include_all_projects: false })).toBe(f.deps);
     expect(scoped(f, { project: "alpha" }).inScope).toBeTypeOf("function");
@@ -893,6 +892,116 @@ describe("project scope", () => {
     expect(lifted.created.map((e) => e.target_id)).toEqual([X]);
   });
 
+  it("a present but empty (or non-string) project fails closed: nothing is in scope", async () => {
+    const f = scopeFake();
+    for (const project of ["", 5 as unknown as string, null as unknown as string]) {
+      const d = scoped(f, { project });
+      expect(d).not.toBe(f.deps);
+      expect(await graphNeighbors({ node_id: G, direction: "both" }, d)).toEqual([]);
+      expect((await graphStore({ node_type: "memory", node_id: A, edges: [{ target_id: B, relationship: "supports" }] }, d)).rejected)
+        .toEqual([{ target_id: B, relationship: "supports", reason: UNKNOWN_SOURCE }]);
+    }
+    expect(f.calls.upsert).toBe(0);
+  });
+
+  it("composes with a scope the deps already carry; include_all_projects lifts only the project scope", async () => {
+    const f = fake({ memories: SCOPE_MEMORIES, links: SCOPE_LINKS, deps: { inScope: (p) => p.content !== "same project" } }); // hides B
+    expect(neighbourIds(await graphNeighbors({ node_id: A }, scoped(f, { project: "alpha" })))).toEqual([G]);
+    expect(neighbourIds(await graphNeighbors({ node_id: A }, scoped(f, { project: "alpha", include_all_projects: false })))).toEqual([G]);
+    expect(neighbourIds(await graphNeighbors({ node_id: A }, scoped(f, { project: "alpha", include_all_projects: true })))).toEqual([G, X, N].sort());
+  });
+
+  it("a hidden start and an id that is no memory answer alike, in every tool", async () => {
+    // U is no memory but has a dangling link to A, so a walk from it could have found A.
+    const f = fake({ memories: SCOPE_MEMORIES, links: [...SCOPE_LINKS, [mid(107), link(U, A, "related_to")]] });
+    const d = scoped(f, { project: "alpha" });
+    const none = { found: false, length: 0, nodes: [], relationships: [], truncated: false };
+    for (const id of [X, N, U]) {
+      expect(await graphNeighbors({ node_id: id, direction: "both" }, d), `neighbors ${id}`).toEqual([]);
+      expect(await graphTraverse({ start_id: id, direction: "both" }, d), `traverse ${id}`).toEqual({ nodes: [], edges: [], truncated: false });
+      expect(await graphPath({ from_id: id, to_id: id }, d), `path ${id}->${id}`).toEqual(none);
+      expect(await graphPath({ from_id: id, to_id: A }, d), `path ${id}->A`).toEqual(none);
+      expect(await graphPath({ from_id: A, to_id: id }, d), `path A->${id}`).toEqual(none);
+      const st = await graphStore({ node_type: "memory", node_id: id }, d);
+      expect(st, `store ${id} without edges`).toEqual({ node_id: id, edges_created: 0, edges_existing: 0, created: [], existing: [], rejected: [], ignored: ["node_type"] });
+    }
+    // Unscoped, the id that is no memory still answers empty (it used to return its dangling links).
+    expect(await graphNeighbors({ node_id: U, direction: "both" }, f.deps)).toEqual([]);
+    expect(await graphTraverse({ start_id: U, direction: "both" }, f.deps)).toEqual({ nodes: [], edges: [], truncated: false });
+  });
+
+  it("graph_store: a link that already exists to or from an out-of-scope memory is rejected, never reported as existing", async () => {
+    const f = scopeFake();
+    const toX = await graphStore({ node_type: "memory", node_id: A, edges: [{ target_id: X, relationship: "related_to" }] }, scoped(f, { project: "alpha" }));
+    expect(toX.existing).toEqual([]);
+    expect(toX.rejected).toEqual([{ target_id: X, relationship: "related_to", reason: UNKNOWN_TARGET }]);
+    const fromX = await graphStore({ node_type: "memory", node_id: X, edges: [{ target_id: Y, relationship: "related_to" }] }, scoped(f, { project: "alpha" }));
+    expect(fromX.existing).toEqual([]);
+    expect(fromX.rejected).toEqual([{ target_id: Y, relationship: "related_to", reason: UNKNOWN_SOURCE }]);
+    // Control: unscoped, the same edge is reported as existing.
+    const control = await graphStore({ node_type: "memory", node_id: A, edges: [{ target_id: X, relationship: "related_to" }] }, f.deps);
+    expect(control.existing.map((e) => e.link_id)).toEqual([mid(103)]);
+    expect(f.calls.upsert).toBe(0);
+  });
+
+  it("graph_traverse from an unscoped start, or backwards from Y, stays inside the scope", async () => {
+    const f = scopeFake();
+    expect(await graphTraverse({ start_id: N, direction: "both" }, scoped(f, { project: "alpha" }))).toEqual({ nodes: [], edges: [], truncated: false });
+    for (const direction of ["incoming", "both"] as const) {
+      const r = await graphTraverse({ start_id: Y, direction, max_depth: 5 }, scoped(f, { project: "alpha" }));
+      expect(ids(r.nodes), direction).toEqual([Y]); // X (beta) is its only link; A is not reached through it
+      expect(r.edges).toEqual([]);
+    }
+  });
+
+  it("graph_path takes a longer in-scope route over a shorter one through another project", async () => {
+    const C = mid(10);
+    const f = fake({
+      memories: { ...SCOPE_MEMORIES, [C]: mem("detour", { project: "alpha" }) },
+      links: [...SCOPE_LINKS, [mid(110), link(B, C, "related_to")], [mid(111), link(C, Y, "related_to")]],
+    });
+    const scopedPath = await graphPath({ from_id: A, to_id: Y }, scoped(f, { project: "alpha" }));
+    expect(scopedPath.found).toBe(true);
+    expect(scopedPath.nodes.map((n) => n.id)).toEqual([A, B, C, Y]);
+    const unscoped = await graphPath({ from_id: A, to_id: Y }, f.deps);
+    expect(unscoped.nodes.map((n) => n.id)).toEqual([A, X, Y]);
+  });
+
+  it("a malformed stored project (empty, null, a number, a list) is out of scope", async () => {
+    const bad = [mid(20), mid(21), mid(22), mid(23)];
+    const f = fake({
+      memories: {
+        [A]: mem("start", { project: "alpha" }),
+        [bad[0]!]: mem("empty", { project: "" }),
+        [bad[1]!]: mem("null", { project: null }),
+        [bad[2]!]: mem("number", { project: 5 }),
+        [bad[3]!]: mem("list", { project: ["alpha"] }),
+      },
+      links: bad.map((t, i) => [mid(120 + i), link(A, t, "related_to")] as [string, Record<string, unknown>]),
+    });
+    expect(await graphNeighbors({ node_id: A }, scoped(f, { project: "alpha" }))).toEqual([]);
+    expect(neighbourIds(await graphNeighbors({ node_id: A }, f.deps))).toEqual([...bad].sort());
+  });
+
+  it("the caps count only memories in scope: hidden ones take no room and do not set truncated", async () => {
+    const beta = Array.from({ length: 600 }, (_, i) => mid(1000 + i));
+    const alpha = [mid(2000), mid(2001), mid(2002)];
+    const memories: Record<string, Record<string, unknown>> = { [A]: mem("start", { project: "alpha" }) };
+    for (const id of beta) memories[id] = mem("other", { project: "beta" });
+    for (const id of alpha) memories[id] = mem("same", { project: "alpha" });
+    // The out-of-scope links come first, so a cap applied before screening would fill up with them.
+    const links: Array<[string, Record<string, unknown>]> = [...beta, ...alpha].map((t, i) => [mid(10_000 + i), link(A, t, "related_to")]);
+    const f = fake({ memories, links });
+    const d = scoped(f, { project: "alpha" });
+    expect(neighbourIds(await graphNeighbors({ node_id: A }, d))).toEqual([...alpha].sort());
+    const t = await graphTraverse({ start_id: A, max_depth: 1 }, d);
+    expect(ids(t.nodes)).toEqual([A, ...alpha].sort());
+    expect(t.truncated).toBe(false);
+    // Control: unscoped, the 603 neighbours overflow both caps.
+    expect((await graphNeighbors({ node_id: A }, f.deps)).length).toBe(GRAPH_NEIGHBORS_CAP);
+    expect((await graphTraverse({ start_id: A, max_depth: 1 }, f.deps)).truncated).toBe(true);
+  });
+
   it("over MCP: the registered tools take project and include_all_projects and apply recall's rule", async () => {
     // The registered server (src/index.ts) against a stub Qdrant/Ollama on dead loopback
     // ports: the stub answers memory retrieves, memory_links scrolls and upserts from
@@ -953,10 +1062,14 @@ describe("project scope", () => {
         expect(st.rejected).toEqual([{ target_id: X, relationship: "supports", reason: UNKNOWN_TARGET }]);
         expect(st.created.map((e: { target_id: string }) => e.target_id)).toEqual([B]);
         expect(upserted.map((p) => p.target_id)).toEqual([B]);
+        expect(st.ignored).toEqual(["node_type"]); // the scope arguments are not reported as ignored
 
         // An empty project is refused by the schema, not read as "no scope".
         const empty = await client.callTool({ name: "graph_neighbors", arguments: { node_id: A, project: "" } });
         expect(empty.isError).toBe(true);
+        const emptyAll = await client.callTool({ name: "graph_store", arguments: { node_type: "memory", node_id: A, project: "", include_all_projects: true, edges: [{ target_id: B, relationship: "other" }] } });
+        expect(emptyAll.isError).toBe(true);
+        expect(upserted.length).toBe(1); // nothing written by the refused call
       } finally {
         await client.close();
       }
