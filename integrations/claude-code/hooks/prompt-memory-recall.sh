@@ -9,21 +9,34 @@
 # untrusted data (OWASP Agent Memory Guard / ASI06 P0, control C4).
 # If the bridge is not reachable, no memories are injected (fail closed).
 
-HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# Registered as `bash -p <script>`: privileged mode makes this bash ignore BASH_ENV, ENV,
+# CDPATH and exported functions. It protects only this bash: the shell Claude Code uses to
+# run the command line has already read its own environment by then.
+HOOK_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
 RENDER="$HOOK_DIR/render-recall.py"
+# curl runs with -q (no ~/.curlrc) and --noproxy '*' (the endpoints are local by design, and a
+# proxy from http_proxy/ALL_PROXY would otherwise receive the key and the prompt).
+# Every HTTP answer is cut at 1 MiB (--max-filesize, and head -c for chunked answers), so
+# a runaway server cannot make the hook hold an unbounded response in memory.
+MAX_BYTES=1048576
 
 SAVE_REMINDER="REMINDER: if your previous turn taught you something worth keeping (a fact, preference, correction, decision or gotcha), store it with memory_store and tell the user in one line what you stored. When you store an error, include the fix in the same memory."
 
 emit() {  # $1 = context text
   local escaped
-  escaped=$(printf '%s' "$1" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))' 2>/dev/null)
+  escaped=$(printf '%s' "$1" | python3 -I -c 'import sys,json; print(json.dumps(sys.stdin.read()))' 2>/dev/null)
   [ -n "$escaped" ] || escaped='""'
   echo "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":$escaped}}"
   exit 0
 }
 
 HOOK_DATA=$(cat /dev/stdin 2>/dev/null)
-USER_MESSAGE=$(echo "$HOOK_DATA" | jq -r '.message.content // empty' 2>/dev/null)
+# Claude Code's UserPromptSubmit input carries the text in .prompt; .message.content is
+# the older shape (a string, or an array of parts for multimodal messages).
+USER_MESSAGE=$(echo "$HOOK_DATA" | jq -r '
+  if (.prompt | type) == "string" and .prompt != "" then .prompt
+  elif (.message.content | type) == "string" then .message.content
+  else empty end' 2>/dev/null)
 # Content that is an array (multimodal messages)
 if [ -z "$USER_MESSAGE" ] || [ "$USER_MESSAGE" = "null" ]; then
   USER_MESSAGE=$(echo "$HOOK_DATA" | jq -r '.message.content[]? | select(.type=="text") | .text' 2>/dev/null | head -c 2000)
@@ -35,7 +48,7 @@ fi
 if [ -n "${BPM_ENV_FILE:-}" ]; then
   ENV_FILE="$BPM_ENV_FILE"
 else
-  ENV_FILE="$(cd "$HOOK_DIR/../../.." 2>/dev/null && pwd)/.env"
+  ENV_FILE="$(CDPATH='' cd -P -- "$HOOK_DIR/../../.." 2>/dev/null && pwd -P)/.env"
   [ -f "$ENV_FILE" ] || ENV_FILE="$HOME/.bulletproof-memory/.env"
 fi
 env_value() { [ -f "$ENV_FILE" ] && grep -m1 "^$1=" "$ENV_FILE" | cut -d'=' -f2-; }
@@ -51,16 +64,18 @@ fi
 CWD=$(echo "$HOOK_DATA" | jq -r '.cwd // empty' 2>/dev/null)
 PROJECT_NAME="${CLAUDE_PROJECT:-$(basename "${CWD:-$PWD}")}"
 
+# Nothing derived from the prompt, and no key, goes on a command line: any local user can
+# read other processes' arguments (ps). The prompt reaches jq and curl on stdin, request
+# bodies go as --data-binary @-, and keys go in a header file (-H @<(...)).
 QUERY=$(printf '%s' "$USER_MESSAGE" | head -c 1000)
-REQUEST=$(jq -cn --arg q "$QUERY" --arg p "$PROJECT_NAME" \
-  '{tool:"memory_recall", args:{query:$q, project:$p, limit:8, include_short_term:true}}' 2>/dev/null)
+REQUEST=$(printf '%s' "$QUERY" | jq -Rsc --arg p "$PROJECT_NAME" \
+  '{tool:"memory_recall", args:{query:., project:$p, limit:8, include_short_term:true}}' 2>/dev/null)
 [ -n "$REQUEST" ] || emit "$SAVE_REMINDER"
 
-# The key is passed as a header file, never on the command line (ps would show it).
-RESPONSE=$(curl -s -m 10 -X POST "$BPM_GOVERNANCE_URL/tools/call" \
+RESPONSE=$(printf '%s' "$REQUEST" | curl -q -s --noproxy '*' --connect-timeout 2 -m 4 --max-filesize "$MAX_BYTES" -X POST "$BPM_GOVERNANCE_URL/tools/call" \
   -H "Content-Type: application/json" \
   -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") \
-  --data-binary "$REQUEST" 2>/dev/null)
+  --data-binary @- 2>/dev/null | head -c "$MAX_BYTES")
 
 # --- Optional one-liners: a related prior episode and a similar past trajectory.
 # These collections are not served by memory_recall, so they are read from Qdrant
@@ -71,17 +86,18 @@ QDRANT_API_KEY="${QDRANT_API_KEY:-$(env_value QDRANT_API_KEY)}"
 if [ -n "$QDRANT_API_KEY" ]; then
   OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
   QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
-  EMBED_JSON=$(printf '%s' "$QUERY" | python3 -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
-  EMBEDDING=$(curl -s -m 10 "$OLLAMA_URL/api/embeddings" -d "$EMBED_JSON" 2>/dev/null | jq -c '.embedding // empty' 2>/dev/null)
+  EMBED_JSON=$(printf '%s' "$QUERY" | python3 -I -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
+  EMBEDDING=$(printf '%s' "$EMBED_JSON" | curl -q -s --noproxy '*' --connect-timeout 1 -m 2 --max-filesize "$MAX_BYTES" "$OLLAMA_URL/api/embeddings" --data-binary @- 2>/dev/null | head -c "$MAX_BYTES" | jq -c '.embedding // empty' 2>/dev/null)
   PROJECT_FILTER=$(jq -cn --arg p "$PROJECT_NAME" \
     '{should:[{key:"project",match:{value:$p}},{key:"project",match:{value:"global"}}]}' 2>/dev/null)
   if [ -n "$EMBEDDING" ] && [ "$EMBEDDING" != "null" ] && [ -n "$PROJECT_FILTER" ]; then
     qsearch() {  # $1 = collection
-      curl -s -m 8 -X POST "$QDRANT_URL/collections/$1/points/search" \
-        -H @<(printf 'api-key: %s\n' "$QDRANT_API_KEY") -H "Content-Type: application/json" \
-        -d "{\"vector\":$EMBEDDING,\"filter\":$PROJECT_FILTER,\"limit\":1,\"score_threshold\":0.6,\"with_payload\":true}" 2>/dev/null
+      printf '{"vector":%s,"filter":%s,"limit":1,"score_threshold":0.6,"with_payload":true}' "$EMBEDDING" "$PROJECT_FILTER" |
+        curl -q -s --noproxy '*' --connect-timeout 1 -m 1 --max-filesize "$MAX_BYTES" -X POST "$QDRANT_URL/collections/$1/points/search" \
+          -H @<(printf 'api-key: %s\n' "$QDRANT_API_KEY") -H "Content-Type: application/json" \
+          --data-binary @- 2>/dev/null | head -c "$MAX_BYTES"
     }
-    EP_LINK=$(qsearch episodes | python3 -c '
+    EP_LINK=$(qsearch episodes | python3 -I -c '
 import sys, json
 try:
     r = json.load(sys.stdin).get("result", [])
@@ -94,7 +110,7 @@ if task and pl.get("quarantine_status") != "quarantined":
     status = pl.get("status") or ""
     print("Related prior session: \"" + task + "\"" + ((" (" + when + ((", " + status) if status else "") + ")") if when else ""))
 ' 2>/dev/null)
-    TRAJ_LINK=$(qsearch trajectories | python3 -c '
+    TRAJ_LINK=$(qsearch trajectories | python3 -I -c '
 import sys, json
 try:
     r = json.load(sys.stdin).get("result", [])
@@ -109,7 +125,9 @@ if task and steps and pl.get("quarantine_status") != "quarantined":
   fi
 fi
 
-RECALL_BLOCK=$(printf '%s' "$RESPONSE" | python3 -I "$RENDER" "Memories relevant to this prompt (project $PROJECT_NAME)" "$EP_LINK" "$TRAJ_LINK" 2>/dev/null)
+# The one-liners quote stored memory text, so they go in the environment, not on argv.
+RECALL_BLOCK=$(printf '%s' "$RESPONSE" | BPM_RECALL_EXTRAS="$(printf '%s\n%s' "$EP_LINK" "$TRAJ_LINK")" \
+  python3 -I "$RENDER" "Memories relevant to this prompt (project $PROJECT_NAME)" 2>/dev/null)
 if [ -n "$RECALL_BLOCK" ]; then
   emit "$(printf '%s\n\n%s' "$RECALL_BLOCK" "$SAVE_REMINDER")"
 fi

@@ -72,12 +72,16 @@ sharing the same Qdrant/Ollama. That's expected and fine.)
 
 ### Claude Code hooks (optional)
 
-For automatic prompt-time recall and project-memory loading in Claude Code (no capture
-hooks ship yet), print the `settings.json` snippet for the bundled hooks and paste it into
-your Claude Code settings:
+Automatic prompt-time recall and project-memory loading in Claude Code (no capture hooks
+ship yet) are on by default: `./install.sh` registers the bundled hooks in your Claude Code
+user settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) when Claude
+Code is installed, after backing the file up. Set `BPM_CLAUDE_HOOKS=0` to skip it. To register
+them yourself (for example after installing Claude Code later), or to remove them:
 
 ```bash
-bash integrations/claude-code/install-hooks.sh
+bash integrations/claude-code/install-hooks.sh               # add (idempotent)
+bash integrations/claude-code/install-hooks.sh --uninstall   # remove
+bash integrations/claude-code/install-hooks.sh --print       # only print the snippet
 ```
 
 See [`integrations/claude-code/README.md`](../integrations/claude-code/README.md) for what

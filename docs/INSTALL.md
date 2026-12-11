@@ -65,6 +65,13 @@ cd bulletproof-memory
 7. **Webhooks and canary fixtures** — restarts n8n so the imported webhook workflows
    register their endpoints, then runs `init/seed-canary-fixtures.sh` to seed the memories
    the weekly DRM canary probes. If seeding fails, re-run that script once the stack is up.
+8. **Claude Code recall hooks** — when Claude Code is on the machine (`claude` on `PATH`, or
+   an existing `~/.claude` / `$CLAUDE_CONFIG_DIR`), runs
+   `integrations/claude-code/install-hooks.sh`, which adds the prompt-recall and
+   project-memory hooks to Claude Code's user `settings.json` (backup first, nothing else in
+   the file changed, a second run adds nothing). `BPM_CLAUDE_HOOKS=0` skips this step;
+   `install-hooks.sh --uninstall` removes the entries. See
+   [`integrations/claude-code/README.md`](../integrations/claude-code/README.md#install).
 
 When it finishes you'll see the service URLs printed:
 

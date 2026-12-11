@@ -4,7 +4,7 @@
 # + dashboard, initializes collections, and imports the scheduled workflows.
 set -euo pipefail
 
-cd "$(cd "$(dirname "$0")" && pwd)"
+cd -P -- "$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd -P)"
 
 DOCKER="${DOCKER:-docker}"
 
@@ -62,6 +62,23 @@ sleep 20
 bash init/seed-canary-fixtures.sh || \
   echo "   (canary fixture seeding failed — re-run init/seed-canary-fixtures.sh once the stack is fully up)"
 
+# 6c. Claude Code recall hooks, on by default when Claude Code is on this machine
+# (BPM_CLAUDE_HOOKS=0 skips). Merges two entries into its user settings.json, with a
+# backup; integrations/claude-code/install-hooks.sh --uninstall removes them.
+CLAUDE_HOOKS_NOTE=""
+if [ "${BPM_CLAUDE_HOOKS:-1}" = "0" ]; then
+  CLAUDE_HOOKS_NOTE="skipped (BPM_CLAUDE_HOOKS=0); add them with: bash integrations/claude-code/install-hooks.sh"
+elif command -v claude >/dev/null 2>&1 || [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
+  say "Registering the Claude Code recall hooks"
+  if bash integrations/claude-code/install-hooks.sh; then
+    CLAUDE_HOOKS_NOTE="registered in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json (remove: bash integrations/claude-code/install-hooks.sh --uninstall)"
+  else
+    CLAUDE_HOOKS_NOTE="NOT registered (see the message above); retry: bash integrations/claude-code/install-hooks.sh"
+  fi
+else
+  CLAUDE_HOOKS_NOTE="Claude Code not found; after installing it run: bash integrations/claude-code/install-hooks.sh"
+fi
+
 # 7. Done
 say "Install complete"
 DASH_PORT="${DASHBOARD_PORT:-8092}"
@@ -80,6 +97,8 @@ cat <<EOF
     2. Connect Claude Code to the MCP server (nothing to build):
          claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
        Other MCP clients: see the README, "Using it with an MCP client".
+
+  Claude Code recall hooks: ${CLAUDE_HOOKS_NOTE}
 
   No cloud API key is needed: embeddings and the LLM-backed workflows run on
   the local Ollama (EMBED_MODEL and MEMORY_LLM_MODEL in .env). The workflows
