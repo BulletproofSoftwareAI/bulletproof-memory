@@ -2,8 +2,8 @@
  * Stage-final / Sub-task A: mgconsole transport + output parser for Memgraph.
  *
  * Why this exists: neo4j-driver v5/v6 could not authenticate against Memgraph 3.x
- * community in this configuration, so the graph_* tools used this transport until
- * 1.2. They now run on the Qdrant memory_links collection (src/graph-tools.ts) and
+ * community in this configuration, so the graph_* tools used this transport
+ * until they moved. They now run on the Qdrant memory_links collection (src/graph-tools.ts) and
  * nothing in the server imports this module; it is kept, with its parser and fuzz
  * tests, until Memgraph support is removed (the stage-12 scripts under
  * scripts/migrations/stage-12 carry their own copy of the docker-exec transport).

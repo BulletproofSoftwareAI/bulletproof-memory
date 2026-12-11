@@ -138,7 +138,14 @@ async function categoryPostgres() {
 // ── Category: memgraph (2) ───────────────────────────────────────────────────
 async function categoryMemgraph() {
   if (process.env.MEMGRAPH_DISABLE === "1") { skip("M1 bolt reachable", "MEMGRAPH_DISABLE=1"); return; }
-  const url = process.env.MEMGRAPH_URL || process.env.MEMGRAPH_BOLT || "bolt://localhost:7687";
+  // Memgraph is opt-in (compose profile "graph"), and the graph tools no longer use it: check
+  // it only when asked to (MEMGRAPH_DISABLE=0) or when a Bolt URL names it.
+  const configured = process.env.MEMGRAPH_URL || process.env.MEMGRAPH_BOLT;
+  if (!configured && process.env.MEMGRAPH_DISABLE !== "0") {
+    skip("M1 bolt reachable", "Memgraph is opt-in (compose profile graph); set MEMGRAPH_DISABLE=0 or MEMGRAPH_URL to check it");
+    return;
+  }
+  const url = configured || "bolt://localhost:7687";
   const driver = neo4j.driver(url, neo4j.auth.basic(process.env.MEMGRAPH_USER || "", process.env.MEMGRAPH_PASSWORD || ""));
   const session = driver.session();
   try {

@@ -5,7 +5,7 @@
  * (traverseLinks), memory_trace, memory_organize link/unlink/traverse, cascading delete
  * and the dashboard graph (/api/graph-data) all read it. These tools read and write the
  * same points, so they work in every install, inside the compose container too, with no
- * Docker access and no second store. (Until 1.2 they ran Cypher through
+ * Docker access and no second store. (Before this change they ran Cypher through
  * `docker exec … mgconsole` against Memgraph; see CHANGELOG.md.)
  *
  *   graph_store       one memory_links point per edge, id uuid5Id(source, relationship,
@@ -19,10 +19,12 @@
  *
  * Read hygiene (AMG C3, as recall): every node returned comes from the hydrator
  * (hydrateAcrossTiers). A quarantined memory is never returned and is never a waypoint of
- * a walk or a path, so no returned edge touches it; payload.content is masked with
- * maskCredentials; an id that does not hydrate is returned as {id, missing: true}. A
- * project scope is applied at hydration when the wiring supplies one (`inScope`); the
- * tools take no project argument.
+ * a walk or a path, so no returned edge touches it; every string in a returned payload
+ * (content and the rest) is masked with maskCredentials, and each node carries recall's
+ * `use` marker; an id that does not hydrate is returned as {id, missing: true} and is a
+ * dead end: never a waypoint, never a path end. graph_store treats a quarantined endpoint
+ * as unknown. A project scope is applied at hydration when the wiring supplies one
+ * (`inScope`); the tools take no project argument.
  *
  * Failure policy: a read returns an empty result and logs one console.warn with a fixed
  * phrase, never backend text. graph_store throws GraphStoreError, whose message is a
@@ -32,7 +34,7 @@
  * src/index.ts wires the real Qdrant helpers.
  */
 import { canonicalMemoryId, linkEmbeddingText, mapRelationship, uuid5Id } from "./memgraph-link-import.js";
-import { isQuarantined as guardIsQuarantined, maskCredentials } from "./memory-guard.js";
+import { isQuarantined as guardIsQuarantined, maskCredentials, recallUse } from "./memory-guard.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Dependencies
@@ -106,6 +108,8 @@ export const GRAPH_TIME_TRAVEL_RETIRED_MESSAGE =
 export class GraphStoreError extends Error {
   constructor(message: string) {
     super(message);
+    // "Error", not "GraphStoreError": safeToolError passes a plain Error's message through
+    // to the caller and replaces anything else with a generic phrase.
     this.name = "Error";
   }
 }
@@ -129,7 +133,7 @@ function memoryId(raw: unknown): string | null {
 
 /** A stored link end as a string id, or null. */
 function linkEnd(v: unknown): string | null {
-  if (typeof v === "string" && v !== "") return canonicalMemoryId(v);
+  if (typeof v === "string" && v.trim() !== "") return canonicalMemoryId(v.trim());
   if (typeof v === "number" && Number.isInteger(v) && v >= 0) return String(v);
   return null;
 }
@@ -155,9 +159,16 @@ function matchesFilter(p: Record<string, unknown>, filter: string | undefined): 
 }
 
 function linkStrength(p: Record<string, unknown>): number {
-  const s = typeof p.strength === "number" ? p.strength : Number(p.strength);
+  const v = p.strength;
+  // Number(null), Number("") and Number(false) are 0: only a number or a numeric string counts.
+  const s = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
   return Number.isFinite(s) ? s : 1.0;
 }
+
+/** The longest relationship graph_store accepts, in characters. */
+export const GRAPH_RELATIONSHIP_MAX_CHARS = 128;
+/** A raw property map this many times the cap is refused before it is masked. */
+const RAW_PROPERTIES_FACTOR = 4;
 
 /** One link read from `from`'s side: the neighbour it leads to and the way it was walked. */
 interface Hop {
@@ -192,6 +203,8 @@ async function hopsFrom(
     const s = linkEnd(p.source_id);
     const t = linkEnd(p.target_id);
     if (s === null || t === null || !matchesFilter(p, relationshipFilter)) return;
+    // A self-link comes back from both scrolls; read it once, as outgoing.
+    if (way === "incoming" && s === t && direction !== "incoming") return;
     const from = way === "outgoing" ? s : t;
     const to = way === "outgoing" ? t : s;
     if (!set.has(from)) return;
@@ -210,7 +223,7 @@ async function hopsFrom(
 
 /** A node as the tools return it. */
 export type GraphNode =
-  | { id: string; tier: string; payload: Record<string, unknown> }
+  | { id: string; tier: string; use: "instruction" | "evidence"; payload: Record<string, unknown> }
   | { id: string; missing: true };
 
 /**
@@ -223,18 +236,25 @@ function screenNode(deps: GraphDeps, id: string, h: HydratedMemory | undefined):
   const quarantined = deps.isQuarantined ?? guardIsQuarantined;
   if (quarantined(payload)) return null;
   if (deps.inScope && !deps.inScope(payload)) return null;
-  const content = payload.content;
-  return {
-    id,
-    tier: h.tier,
-    payload: typeof content === "string" ? { ...payload, content: maskCredentials(content).text } : { ...payload },
-  };
+  // Credentials are masked in every string field and every string in a list (tags), as
+  // rag_search masks its documents; content is one of them.
+  const masked: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    masked[k] = typeof v === "string" ? maskCredentials(v).text
+      : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? maskCredentials(x).text : x))
+      : v;
+  }
+  // As recall: "instruction" only for an instruction-grade, unflagged memory; else "evidence".
+  return { id, tier: h.tier, use: recallUse(payload), payload: masked };
 }
 
 /** Hydrate `ids` and screen each: visible nodes by id; hidden ids in the second set. */
 async function hydrateScreened(deps: GraphDeps, ids: string[]): Promise<{ nodes: Map<string, GraphNode>; hidden: Set<string> }> {
   const unique = [...new Set(ids)];
-  const hydrated = unique.length > 0 ? await deps.hydrate(unique) : new Map<string, HydratedMemory>();
+  // Only UUIDs go to the hydrator: any other link end (a legacy Memgraph id, an integer)
+  // would make its batch retrieve fail for the whole call. Those ends come back missing.
+  const askable = unique.filter((id) => UUID_RE.test(id));
+  const hydrated = askable.length > 0 ? await deps.hydrate(askable) : new Map<string, HydratedMemory>();
   const nodes = new Map<string, GraphNode>();
   const hidden = new Set<string>();
   for (const id of unique) {
@@ -243,6 +263,10 @@ async function hydrateScreened(deps: GraphDeps, ids: string[]): Promise<{ nodes:
     else hidden.add(id);
   }
   return { nodes, hidden };
+}
+
+function isMissing(node: GraphNode): boolean {
+  return "missing" in node;
 }
 
 function readFailed(deps: GraphDeps, tool: string): void {
@@ -289,7 +313,8 @@ function maskProperties(value: unknown, depth: number): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const m = maskProperties(v, depth + 1);
-      if (m !== undefined) out[maskCredentials(k).text] = m;
+      // defineProperty: a "__proto__" key stays an own key instead of setting the prototype.
+      if (m !== undefined) Object.defineProperty(out, maskCredentials(k).text, { value: m, enumerable: true, writable: true, configurable: true });
     }
     return out;
   }
@@ -309,21 +334,31 @@ export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () 
     rejected: [],
     ignored,
   };
+  const source = memoryId(args.node_id);
+  if (source !== null) result.node_id = source;
   const edges = args.edges ?? [];
   if (edges.length === 0) return result;
 
-  const source = memoryId(args.node_id);
   const targets = edges.map((e) => memoryId(e.target_id));
   const candidates = [source, ...targets].filter((x): x is string => x !== null);
 
-  let known: Map<string, HydratedMemory>;
+  let hydrated: Map<string, HydratedMemory>;
   try {
-    known = candidates.length > 0 ? await deps.hydrate([...new Set(candidates)]) : new Map();
+    hydrated = candidates.length > 0 ? await deps.hydrate([...new Set(candidates)]) : new Map();
   } catch {
     throw new GraphStoreError("graph_store: the memory collections could not be read");
   }
+  // A memory the read tools would hide (quarantined, out of scope) is no endpoint either,
+  // and it is refused with the same reason as an unknown id, so the answer tells nothing
+  // about it.
+  const quarantined = deps.isQuarantined ?? guardIsQuarantined;
+  const known = new Map<string, HydratedMemory>();
+  for (const [id, h] of hydrated) {
+    const payload = h.payload ?? {};
+    if (quarantined(payload) || (deps.inScope && !deps.inScope(payload))) continue;
+    known.set(id, h);
+  }
   const sourceKnown = source !== null && known.has(source);
-  if (source !== null) result.node_id = source;
 
   // Links that already exist from this source to these targets, under any id scheme
   // (memory_organize's keyToUUID("link_<src>_<tgt>"), the importer's, this tool's).
@@ -335,6 +370,11 @@ export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () 
       links = await deps.scrollLinks({ sourceIds: [source], targetIds: validTargets }, GRAPH_LINK_SCROLL_LIMIT);
     } catch {
       throw new GraphStoreError("graph_store: memory_links could not be read");
+    }
+    // A full page may hide an existing link, and writing past it could duplicate one:
+    // fail closed, before anything is written.
+    if (links.length >= GRAPH_LINK_SCROLL_LIMIT) {
+      throw new GraphStoreError(`graph_store: these endpoints already have ${GRAPH_LINK_SCROLL_LIMIT} or more links to check; send fewer edges per call`);
     }
     for (const l of links) {
       const p = l.payload ?? {};
@@ -355,12 +395,17 @@ export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () 
     const target = targets[i]!;
     const rawRel = typeof edge.relationship === "string" ? edge.relationship : "";
     const relationship = mapRelationship(rawRel);
+    // The echo is the caller's own text, masked and cut to the relationship cap anyway.
+    const echo = (v: unknown) => maskCredentials(String(v ?? "").slice(0, GRAPH_RELATIONSHIP_MAX_CHARS)).text;
     const reject = (reason: string) =>
-      result.rejected.push({ target_id: String(edge.target_id), relationship: relationship || rawRel, reason });
+      result.rejected.push({ target_id: target ?? echo(edge.target_id), relationship: echo(relationship || rawRel), reason });
 
     if (!sourceKnown) { reject("node_id is not an existing memory id"); continue; }
     if (target === null || !known.has(target)) { reject("target_id is not an existing memory id"); continue; }
     if (relationship === "") { reject("relationship is empty"); continue; }
+    if (relationship.length > GRAPH_RELATIONSHIP_MAX_CHARS) { reject(`relationship is longer than ${GRAPH_RELATIONSHIP_MAX_CHARS} characters`); continue; }
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(relationship)) { reject("relationship holds a control character"); continue; }
 
     const key = `${source}\u0000${relationship}\u0000${target}`;
     const present = existingKeys.get(key);
@@ -373,10 +418,19 @@ export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () 
     const strengthRaw = props.strength;
     delete props.strength;
     const strength = typeof strengthRaw === "number" && Number.isFinite(strengthRaw) ? strengthRaw : 1.0;
+    const tooBig = `edge properties exceed ${GRAPH_EDGE_PROPERTIES_MAX_BYTES} bytes serialized`;
+    // A map far over the cap is refused before masking walks it.
+    let rawBytes: number;
+    try {
+      rawBytes = Buffer.byteLength(JSON.stringify(props) ?? "", "utf8");
+    } catch {
+      rawBytes = Infinity;
+    }
+    if (rawBytes > GRAPH_EDGE_PROPERTIES_MAX_BYTES * RAW_PROPERTIES_FACTOR) { reject(tooBig); continue; }
     const masked = maskProperties(props, 0) as Record<string, unknown>;
     const hasProps = Object.keys(masked).length > 0;
     if (hasProps && Buffer.byteLength(JSON.stringify(masked), "utf8") > GRAPH_EDGE_PROPERTIES_MAX_BYTES) {
-      reject(`edge properties exceed ${GRAPH_EDGE_PROPERTIES_MAX_BYTES} bytes serialized`);
+      reject(tooBig);
       continue;
     }
 
@@ -497,17 +551,19 @@ export async function graphTraverse(
       const r = await hopsFrom(deps, frontier, direction, args.relationship_filter);
       truncated ||= r.truncated;
       const fresh = [...new Set(r.hops.map((h) => h.to).filter((t) => !visited.has(t) && !hidden.has(t)))];
-      const room = GRAPH_TRAVERSE_NODE_CAP - visited.size;
-      if (fresh.length > room) truncated = true;
-      const admitted = fresh.slice(0, Math.max(0, room));
-      const { nodes, hidden: h } = await hydrateScreened(deps, admitted);
+      // Screen first, then apply the cap: a hidden node takes no room and does not set
+      // `truncated` (which would tell the caller it exists).
+      const { nodes, hidden: h } = await hydrateScreened(deps, fresh);
       for (const x of h) hidden.add(x);
       const next: string[] = [];
-      for (const id of admitted) {
+      for (const id of fresh) {
         const node = nodes.get(id);
         if (!node) continue;
+        if (visited.size >= GRAPH_TRAVERSE_NODE_CAP) { truncated = true; break; }
         visited.set(id, { ...node, depth });
-        next.push(id);
+        // A missing memory is returned but is a dead end: a deleted memory's leftover
+        // links do not carry the walk on.
+        if (!isMissing(node)) next.push(id);
       }
       for (const hop of r.hops) {
         if (!visited.has(hop.from) || !visited.has(hop.to)) continue;
@@ -533,13 +589,15 @@ export interface GraphPathResult {
   length: number;
   nodes: GraphNode[];
   relationships: string[];
+  /** True when a scroll limit or the node cap cut the search short: found: false is then no proof that no path exists. */
+  truncated: boolean;
 }
 
 export async function graphPath(
   args: { from_id: string; to_id: string; max_depth?: number },
   deps: GraphDeps,
 ): Promise<GraphPathResult> {
-  const none: GraphPathResult = { found: false, length: 0, nodes: [], relationships: [] };
+  const none: GraphPathResult = { found: false, length: 0, nodes: [], relationships: [], truncated: false };
   const from = memoryId(args.from_id);
   const to = memoryId(args.to_id);
   if (from === null || to === null) return none;
@@ -548,8 +606,9 @@ export async function graphPath(
     const { nodes: ends } = await hydrateScreened(deps, [from, to]);
     const fromNode = ends.get(from);
     const toNode = ends.get(to);
-    if (!fromNode || !toNode) return none;
-    if (from === to) return { found: true, length: 0, nodes: [fromNode], relationships: [] };
+    // Both ends must be memories the caller may see: a missing id is no path end.
+    if (!fromNode || !toNode || isMissing(fromNode) || isMissing(toNode)) return none;
+    if (from === to) return { found: true, length: 0, nodes: [fromNode], relationships: [], truncated: false };
 
     // Bidirectional BFS, undirected. parent[x] = the node one hop nearer that side's root,
     // with the relationship of the link between them.
@@ -559,20 +618,30 @@ export async function graphPath(
     const shown = new Map<string, GraphNode>([[from, fromNode], [to, toNode]]);
     const hidden = new Set<string>();
 
+    let truncated = false;
     let meet: { node: string; total: number } | null = null;
     while (a.frontier.length > 0 && b.frontier.length > 0 && a.depth + b.depth < maxDepth) {
       const side = a.frontier.length <= b.frontier.length ? a : b;
       const other = side === a ? b : a;
-      const { hops } = await hopsFrom(deps, side.frontier, "both", undefined);
+      const r = await hopsFrom(deps, side.frontier, "both", undefined);
+      truncated ||= r.truncated;
+      const hops = r.hops;
       const fresh = [...new Set(hops.map((h) => h.to).filter((t) => !side.parent.has(t) && !hidden.has(t) && !shown.has(t)))];
-      if (shown.size + fresh.length > GRAPH_PATH_NODE_CAP) fresh.length = Math.max(0, GRAPH_PATH_NODE_CAP - shown.size);
+      // Screen first, then apply the cap: a hidden node takes no room.
       const { nodes, hidden: h } = await hydrateScreened(deps, fresh);
       for (const x of h) hidden.add(x);
-      for (const [id, node] of nodes) shown.set(id, node);
+      for (const id of fresh) {
+        const node = nodes.get(id);
+        if (!node) continue;
+        if (shown.size >= GRAPH_PATH_NODE_CAP) { truncated = true; break; }
+        shown.set(id, node);
+      }
 
       const next: string[] = [];
       for (const hop of hops) {
-        if (side.parent.has(hop.to) || !shown.has(hop.to)) continue;
+        const node = shown.get(hop.to);
+        // A missing memory is never a waypoint (the two ends hydrated, so they pass).
+        if (side.parent.has(hop.to) || !node || isMissing(node)) continue;
         side.parent.set(hop.to, { prev: hop.from, rel: hop.relationship, dist: side.depth + 1 });
         next.push(hop.to);
         const o = other.parent.get(hop.to);
@@ -583,10 +652,12 @@ export async function graphPath(
       }
       side.frontier = next;
       side.depth += 1;
-      if (meet && meet.total <= maxDepth) break;
-      if (meet) { meet = null; break; }
+      // The whole level was expanded, so the smallest meeting total is the shortest path.
+      // It is within maxDepth: the loop runs only while a.depth + b.depth < maxDepth, and
+      // the other side's distance is at most its depth.
+      if (meet) break;
     }
-    if (!meet) return none;
+    if (!meet) return { ...none, truncated };
 
     // from … meet (a's parents, reversed), then meet … to (b's parents).
     const left: string[] = [];
@@ -610,6 +681,7 @@ export async function graphPath(
       length: ids.length - 1,
       nodes: ids.map((id) => shown.get(id)!),
       relationships: [...leftRels, ...rightRels],
+      truncated,
     };
   } catch {
     readFailed(deps, "graph_path");

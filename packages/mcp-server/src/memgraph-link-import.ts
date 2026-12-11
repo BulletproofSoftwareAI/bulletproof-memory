@@ -21,7 +21,7 @@
 //            memgraph_relationship_type (TYPE as stored) and imported_at
 // where source_id / target_id are the endpoints' memory ids: the node property
 // --id-property (default node_id, the property stage-12 writes and the graph_* tools wrote
-// before 1.2), in
+// while they ran on Memgraph), in
 // the form the server stores link ends (normalizePointId: a UUID in lower-case hyphenated
 // form; other ids as they are, an integer without leading zeros).
 //

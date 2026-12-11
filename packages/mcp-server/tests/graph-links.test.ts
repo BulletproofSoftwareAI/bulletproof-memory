@@ -5,10 +5,9 @@
  */
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { z } from "zod";
 import {
-  GRAPH_EDGE_PROPERTIES_MAX_BYTES, GRAPH_NEIGHBORS_CAP, GRAPH_QUERY_RETIRED_MESSAGE, GRAPH_TIME_TRAVEL_RETIRED_MESSAGE,
-  GRAPH_TRAVERSE_NODE_CAP, graphNeighbors, graphPath, graphQuery, graphStore, graphTimeTravel, graphTraverse,
+  GRAPH_EDGE_PROPERTIES_MAX_BYTES, GRAPH_LINK_SCROLL_LIMIT, GRAPH_NEIGHBORS_CAP, GRAPH_QUERY_RETIRED_MESSAGE,
+  GRAPH_RELATIONSHIP_MAX_CHARS, GRAPH_TIME_TRAVEL_RETIRED_MESSAGE, GRAPH_TRAVERSE_NODE_CAP, graphNeighbors, graphPath, graphQuery, graphStore, graphTimeTravel, graphTraverse,
   type GraphDeps, type GraphLink, type HydratedMemory, type LinkFilter,
 } from "../src/graph-tools.js";
 import { uuid5Id } from "../src/memgraph-link-import.js";
@@ -211,6 +210,81 @@ describe("graph_store", () => {
     expect(e.message).toBe("graph_store: the memory collections could not be read");
     expect(e.message).not.toContain("SUPERSECRET");
   });
+
+  it("a quarantined or out-of-scope endpoint is refused exactly like an unknown id", async () => {
+    const [Q, P] = [mid(40), mid(41)];
+    const f = fake({
+      memories: { [A]: mem("a", { project: "p1" }), [B]: mem("b", { project: "p1" }), [Q]: mem("q", { ...QUARANTINED, project: "p1" }), [P]: mem("p", { project: "p2" }) },
+      deps: { inScope: (p) => p.project === "p1" },
+    });
+    const r = await graphStore({ node_type: "M", node_id: A, edges: [{ target_id: Q, relationship: "r" }, { target_id: P, relationship: "r" }, { target_id: B, relationship: "r" }] }, f.deps);
+    expect(r.rejected).toEqual([
+      { target_id: Q, relationship: "r", reason: "target_id is not an existing memory id" },
+      { target_id: P, relationship: "r", reason: "target_id is not an existing memory id" },
+    ]);
+    expect(r.created.map((c) => c.target_id)).toEqual([B]);
+    const fromQ = await graphStore({ node_type: "M", node_id: Q, edges: [{ target_id: B, relationship: "r" }] }, f.deps);
+    expect(fromQ.rejected).toEqual([{ target_id: B, relationship: "r", reason: "node_id is not an existing memory id" }]);
+  });
+
+  it(`refuses a relationship over ${GRAPH_RELATIONSHIP_MAX_CHARS} characters or with a control character, and masks what it echoes`, async () => {
+    const f = fake({ memories: { [A]: mem(), [B]: mem() } });
+    const r = await graphStore({
+      node_type: "M", node_id: A,
+      edges: [
+        { target_id: B, relationship: "r".repeat(GRAPH_RELATIONSHIP_MAX_CHARS + 1) },
+        { target_id: B, relationship: "bad\u0007rel" },
+        { target_id: `id ${SECRET}`, relationship: `rel ${SECRET}` },
+        { target_id: B, relationship: "r".repeat(GRAPH_RELATIONSHIP_MAX_CHARS) },
+      ],
+    }, f.deps);
+    expect(r.rejected.map((x) => x.reason)).toEqual([
+      `relationship is longer than ${GRAPH_RELATIONSHIP_MAX_CHARS} characters`,
+      "relationship holds a control character",
+      "target_id is not an existing memory id",
+    ]);
+    expect(r.rejected[0]!.relationship).toHaveLength(GRAPH_RELATIONSHIP_MAX_CHARS);
+    expect(JSON.stringify(r)).not.toContain(SECRET);
+    expect(r.edges_created).toBe(1);
+  });
+
+  it("measures the property cap in UTF-8 bytes, not characters", async () => {
+    const f = fake({ memories: { [A]: mem(), [B]: mem() } });
+    // 1100 characters, 2200 bytes: under the cap by .length, over it in UTF-8.
+    const r = await graphStore({ node_type: "M", node_id: A, edges: [{ target_id: B, relationship: "r", properties: { v: "é".repeat(1100) } }] }, f.deps);
+    expect(r.rejected.map((x) => x.reason)).toEqual([`edge properties exceed ${GRAPH_EDGE_PROPERTIES_MAX_BYTES} bytes serialized`]);
+  });
+
+  it("refuses a property map far over the cap before masking walks it", async () => {
+    const f = fake({ memories: { [A]: mem(), [B]: mem() } });
+    const r = await graphStore({ node_type: "M", node_id: A, edges: [{ target_id: B, relationship: "r", properties: { v: "z".repeat(GRAPH_EDGE_PROPERTIES_MAX_BYTES * 5) } }] }, f.deps);
+    expect(r.rejected.map((x) => x.reason)).toEqual([`edge properties exceed ${GRAPH_EDGE_PROPERTIES_MAX_BYTES} bytes serialized`]);
+    expect(f.calls.embed).toBe(0);
+  });
+
+  it("keeps a __proto__ property key as an own key", async () => {
+    const f = fake({ memories: { [A]: mem(), [B]: mem() } });
+    const props = JSON.parse('{"__proto__": {"polluted": true}, "k": 1}') as Record<string, unknown>;
+    await graphStore({ node_type: "M", node_id: A, edges: [{ target_id: B, relationship: "r", properties: props }] }, f.deps);
+    const stored = [...f.links.values()][0]!.payload.properties as Record<string, unknown>;
+    expect(Object.getPrototypeOf(stored)).toBe(Object.prototype);
+    expect(Object.keys(stored).sort()).toEqual(["__proto__", "k"]);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it(`fails closed, writing nothing, when the existing-link check reads a full page of ${GRAPH_LINK_SCROLL_LIMIT}`, async () => {
+    const links: Array<[string, Record<string, unknown>]> = [];
+    for (let i = 0; i < GRAPH_LINK_SCROLL_LIMIT; i++) links.push([`e${i}`, link(A, B, `r${i}`)]);
+    const f = fake({ memories: { [A]: mem(), [B]: mem() }, links });
+    await expect(graphStore({ node_type: "M", node_id: A, edges: [{ target_id: B, relationship: "new" }] }, f.deps))
+      .rejects.toThrow(/^graph_store: these endpoints already have 1000 or more links to check/);
+    expect(f.calls.upsert).toBe(0);
+  });
+
+  it("answers the canonical node_id even with no edges", async () => {
+    const r = await graphStore({ node_type: "M", node_id: `{${A.toUpperCase()}}` }, fake().deps);
+    expect(r.node_id).toBe(A);
+  });
 });
 
 // ─── graph_neighbors ────────────────────────────────────────────────────────
@@ -260,6 +334,52 @@ describe("graph_neighbors", () => {
     expect(r.map((x) => x.node)).toEqual([{ id: X, missing: true }]);
   });
 
+  it("a self-link is one neighbour, read as outgoing; with direction incoming it is read once as incoming", async () => {
+    const f = fake({ memories: { [A]: mem() }, links: [["self", link(A, A, "related")]] });
+    expect(ids(await graphNeighbors({ node_id: A }, f.deps))).toEqual([`outgoing:${A}:related`]);
+    expect(ids(await graphNeighbors({ node_id: A, direction: "incoming" }, f.deps))).toEqual([`incoming:${A}:related`]);
+  });
+
+  it("reads accept any id spelling, on every tool", async () => {
+    const f = graph();
+    const spellings = [A.toUpperCase(), `{${A}}`, ` ${A} `];
+    for (const s of spellings) {
+      expect(ids(await graphNeighbors({ node_id: s, direction: "outgoing" }, f.deps))).toEqual([`outgoing:${B}:related`, `outgoing:${D}:supersedes`]);
+      expect((await graphTraverse({ start_id: s, max_depth: 1 }, f.deps)).nodes[0]!.id).toBe(A);
+      expect((await graphPath({ from_id: s, to_id: B.toUpperCase() }, f.deps)).nodes.map((n) => n.id)).toEqual([A, B]);
+    }
+  });
+
+  it("a link end that is not a UUID is a missing node and never reaches the hydrator (Qdrant would answer 400)", async () => {
+    const f = fake({
+      memories: { [A]: mem() },
+      links: [["legacy", { source_id: A, target_id: "memgraph-node-17", edge_type: "related" }], ["int", { source_id: A, target_id: 42, edge_type: "related" }], ["ok", link(A, B, "related")]],
+      deps: {},
+    });
+    f.memories.set(B, { id: B, payload: mem("B"), tier: "hot" });
+    const realHydrate = f.deps.hydrate;
+    f.deps.hydrate = async (idsIn) => {
+      for (const id of idsIn) if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error(`Bad Request: ${id}`);
+      return realHydrate(idsIn);
+    };
+    const r = await graphNeighbors({ node_id: A, direction: "outgoing" }, f.deps);
+    expect(r.map((n) => n.node).sort((x, y) => x.id.localeCompare(y.id))).toEqual([
+      { id: B, tier: "hot", use: "evidence", payload: { content: "B" } },
+      { id: "42", missing: true },
+      { id: "memgraph-node-17", missing: true },
+    ].sort((x, y) => x.id.localeCompare(y.id)));
+    expect(f.warnings).toEqual([]);
+  });
+
+  it("a link with a null, empty or non-numeric strength reads as 1.0", async () => {
+    const f = fake({
+      memories: { [A]: mem(), [B]: mem(), [C]: mem(), [D]: mem() },
+      links: [["n", link(A, B, "r", { strength: null })], ["e", link(A, C, "r", { strength: "" })], ["s", link(A, D, "r", { strength: "0.25" })]],
+    });
+    const byId = Object.fromEntries((await graphNeighbors({ node_id: A }, f.deps)).map((n) => [n.node.id, n.strength]));
+    expect(byId).toEqual({ [B]: 1, [C]: 1, [D]: 0.25 });
+  });
+
   it("a store failure is an empty result and one fixed warning", async () => {
     const f = fake({ memories: { [A]: mem() }, deps: { scrollLinks: async () => { throw new Error("Qdrant 500 api-key=SECRET"); } } });
     expect(await graphNeighbors({ node_id: A }, f.deps)).toEqual([]);
@@ -279,17 +399,12 @@ describe("graph_traverse", () => {
     return fake({ memories, links: [...links, ...extra] });
   }
 
-  it("honours max_depth 1 and 10, default 3; the schema refuses 0 and 11", async () => {
+  it("honours max_depth 1 and 10, default 3 (the registered schema refuses 0 and 11: the MCP test below)", async () => {
     const f = chain(15);
     const depthOf = async (d?: number) => (await graphTraverse({ start_id: mid(1), max_depth: d }, f.deps)).nodes.length - 1;
     expect(await depthOf(1)).toBe(1);
     expect(await depthOf(undefined)).toBe(3);
     expect(await depthOf(10)).toBe(10);
-    // The registered schema (src/index.ts graph_traverse) is z.number().int().min(1).max(10).
-    const maxDepth = z.number().int().min(1).max(10).optional();
-    expect(maxDepth.safeParse(11).success).toBe(false);
-    expect(maxDepth.safeParse(0).success).toBe(false);
-    expect(maxDepth.safeParse(10).success).toBe(true);
   });
 
   it("returns typed edges and node depths", async () => {
@@ -334,6 +449,31 @@ describe("graph_traverse", () => {
     expect(r.truncated).toBe(true);
     expect(r.edges).toHaveLength(GRAPH_TRAVERSE_NODE_CAP - 1);
   });
+
+  it("hidden nodes take no room under the cap and do not set truncated", async () => {
+    const memories: Record<string, Record<string, unknown>> = { [mid(1)]: mem() };
+    const links: Array<[string, Record<string, unknown>]> = [];
+    // 50 quarantined neighbours first, then exactly cap - 1 visible ones.
+    for (let i = 2; i < 52; i++) { memories[mid(i)] = mem("q", QUARANTINED); links.push([`q${i}`, link(mid(1), mid(i), "fan")]); }
+    for (let i = 100; i < 100 + GRAPH_TRAVERSE_NODE_CAP - 1; i++) { memories[mid(i)] = mem(); links.push([`v${i}`, link(mid(1), mid(i), "fan")]); }
+    const r = await graphTraverse({ start_id: mid(1) }, fake({ memories, links }).deps);
+    expect(r.nodes).toHaveLength(GRAPH_TRAVERSE_NODE_CAP);
+    expect(r.truncated).toBe(false);
+  });
+
+  it("gives each node its shortest depth (diamond) and treats a missing memory as a dead end", async () => {
+    const X = mid(60); // linked, never stored
+    const f = fake({
+      memories: { [mid(1)]: mem(), [mid(2)]: mem(), [mid(3)]: mem(), [mid(4)]: mem(), [mid(5)]: mem() },
+      links: [
+        ["12", link(mid(1), mid(2), "r")], ["13", link(mid(1), mid(3), "r")], ["24", link(mid(2), mid(4), "r")], ["34", link(mid(3), mid(4), "r")],
+        ["1x", link(mid(1), X, "r")], ["x5", link(X, mid(5), "r")],
+      ],
+    });
+    const r = await graphTraverse({ start_id: mid(1), max_depth: 5 }, f.deps);
+    expect(Object.fromEntries(r.nodes.map((n) => [n.id, n.depth]))).toEqual({ [mid(1)]: 0, [mid(2)]: 1, [mid(3)]: 1, [X]: 1, [mid(4)]: 2 });
+    expect(r.nodes.find((n) => n.id === X)).toMatchObject({ id: X, missing: true });
+  });
 });
 
 // ─── graph_path ─────────────────────────────────────────────────────────────
@@ -371,7 +511,7 @@ describe("graph_path", () => {
 
   it("not found: no connection", async () => {
     const f = fake({ memories: { [A]: mem(), [B]: mem() } });
-    expect(await graphPath({ from_id: A, to_id: B }, f.deps)).toEqual({ found: false, length: 0, nodes: [], relationships: [] });
+    expect(await graphPath({ from_id: A, to_id: B }, f.deps)).toEqual({ found: false, length: 0, nodes: [], relationships: [], truncated: false });
   });
 
   it("not found beyond max_depth; found at exactly max_depth", async () => {
@@ -386,6 +526,88 @@ describe("graph_path", () => {
     expect(r.nodes.map((n) => n.id)).toEqual([A]);
     expect(r.relationships).toEqual([]);
   });
+
+  it("a missing memory is no path end and no waypoint", async () => {
+    const X = mid(70); // linked, never stored
+    const f = fake({ memories: { [A]: mem(), [B]: mem() }, links: [["ax", link(A, X, "r")], ["xb", link(X, B, "r")]] });
+    expect((await graphPath({ from_id: X, to_id: X }, f.deps)).found).toBe(false);
+    expect((await graphPath({ from_id: A, to_id: X }, f.deps)).found).toBe(false);
+    expect((await graphPath({ from_id: A, to_id: B }, f.deps)).found).toBe(false);
+  });
+
+  it(`says truncated when a frontier fills a ${GRAPH_LINK_SCROLL_LIMIT}-link scroll`, async () => {
+    const memories: Record<string, Record<string, unknown>> = { [A]: mem(), [B]: mem() };
+    const links: Array<[string, Record<string, unknown>]> = [];
+    for (let i = 100; i < 100 + GRAPH_LINK_SCROLL_LIMIT; i++) { memories[mid(i)] = mem(); links.push([`h${i}`, link(A, mid(i), "r")]); }
+    const r = await graphPath({ from_id: A, to_id: B, max_depth: 1 }, fake({ memories, links }).deps);
+    expect(r).toMatchObject({ found: false, truncated: true });
+    expect((await graphPath({ from_id: A, to_id: B }, g().deps)).truncated).toBe(false);
+  });
+
+  it("matches a plain BFS on 300 seeded random graphs (length, validity, every max_depth 1..10, quarantined and missing nodes)", async () => {
+    // mulberry32: a small seeded PRNG, so a failure reproduces.
+    let seed = 0x9e3779b9;
+    const rnd = () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    for (let round = 0; round < 300; round++) {
+      const n = 4 + Math.floor(rnd() * 14);
+      const nodes = Array.from({ length: n }, (_, i) => mid(1000 + i));
+      const memories: Record<string, Record<string, unknown>> = {};
+      const blocked = new Set<string>();
+      for (const id of nodes) {
+        const roll = rnd();
+        if (roll < 0.1) { memories[id] = mem("q", QUARANTINED); blocked.add(id); }
+        else if (roll < 0.15) blocked.add(id); // linked but never stored: missing
+        else memories[id] = mem(id);
+      }
+      const links: Array<[string, Record<string, unknown>]> = [];
+      const m = Math.floor(rnd() * n * 1.6);
+      for (let i = 0; i < m; i++) {
+        const s = nodes[Math.floor(rnd() * n)]!;
+        const t = nodes[Math.floor(rnd() * n)]!;
+        links.push([`r${round}-${i}`, link(s, t, `rel${i % 3}`)]);
+      }
+      const adj = new Map<string, Set<string>>();
+      for (const [, l] of links) {
+        const s = String(l.source_id), t = String(l.target_id);
+        if (!adj.has(s)) adj.set(s, new Set());
+        if (!adj.has(t)) adj.set(t, new Set());
+        adj.get(s)!.add(t); adj.get(t)!.add(s);
+      }
+      const from = nodes[Math.floor(rnd() * n)]!;
+      const to = nodes[Math.floor(rnd() * n)]!;
+      // Reference: plain BFS over the visible nodes only.
+      let dist = -1;
+      if (!blocked.has(from) && !blocked.has(to)) {
+        const d = new Map<string, number>([[from, 0]]);
+        const queue = [from];
+        while (queue.length > 0) {
+          const x = queue.shift()!;
+          for (const y of adj.get(x) ?? []) if (!d.has(y) && !blocked.has(y)) { d.set(y, d.get(x)! + 1); queue.push(y); }
+        }
+        dist = d.get(to) ?? -1;
+      }
+      const f = fake({ memories, links });
+      for (let maxDepth = 1; maxDepth <= 10; maxDepth++) {
+        const r = await graphPath({ from_id: from, to_id: to, max_depth: maxDepth }, f.deps);
+        const ctx = `round ${round} max_depth ${maxDepth} from ${from} to ${to} dist ${dist}`;
+        const want = dist >= 0 && dist <= maxDepth;
+        expect(r.found, ctx).toBe(want);
+        if (!want) continue;
+        expect(r.length, ctx).toBe(dist);
+        const path = r.nodes.map((x) => x.id);
+        expect(path[0], ctx).toBe(from);
+        expect(path[path.length - 1], ctx).toBe(to);
+        expect(r.relationships, ctx).toHaveLength(dist);
+        for (let i = 0; i < dist; i++) {
+          const [x, y] = [path[i]!, path[i + 1]!];
+          expect(blocked.has(x) || blocked.has(y), ctx).toBe(false);
+          const ok = links.some(([, l]) => l.edge_type === r.relationships[i] &&
+            ((l.source_id === x && l.target_id === y) || (l.source_id === y && l.target_id === x)));
+          expect(ok, `${ctx}: hop ${i} ${x}-${y} ${r.relationships[i]}`).toBe(true);
+        }
+      }
+    }
+  }, 60_000);
 });
 
 // ─── Read hygiene ───────────────────────────────────────────────────────────
@@ -408,6 +630,8 @@ describe("read hygiene: quarantine and credential masking in every tool's output
       await graphPath({ from_id: A, to_id: C }, f.deps),
       await graphPath({ from_id: A, to_id: Q }, f.deps),
       await graphPath({ from_id: Q, to_id: Q }, f.deps),
+      await graphPath({ from_id: A, to_id: S }, f.deps),
+      await graphPath({ from_id: S, to_id: S }, f.deps),
     ];
     return JSON.stringify(out);
   }
@@ -428,6 +652,37 @@ describe("read hygiene: quarantine and credential masking in every tool's output
     expect(text).not.toContain(SECRET);
     const n = (await graphNeighbors({ node_id: A }, f.deps)).find((x) => x.node.id === S)!;
     expect(String((n.node as { payload: { content: string } }).payload.content)).toMatch(/^token \[/);
+    // graph_path and graph_traverse return the same node, masked the same way.
+    const path = await graphPath({ from_id: A, to_id: S }, f.deps);
+    expect(path.nodes.map((x) => x.id)).toEqual([A, S]);
+    expect(JSON.stringify(path)).not.toContain(SECRET);
+    expect(JSON.stringify(await graphTraverse({ start_id: S, direction: "both" }, f.deps))).not.toContain(SECRET);
+  });
+
+  it("every string field of a returned payload is masked, lists included, and each node carries recall's use marker", async () => {
+    const f = fake({
+      memories: { [A]: mem("start"), [S]: mem("plain", { summary: `sum ${SECRET}`, tags: ["t", SECRET], n: 3 }) },
+      links: [["as", link(A, S, "related")]],
+    });
+    const [n] = await graphNeighbors({ node_id: A }, f.deps);
+    expect(JSON.stringify(n)).not.toContain(SECRET);
+    const node = n!.node as { use: string; payload: Record<string, unknown> };
+    expect(node.payload.n).toBe(3);
+    expect((node.payload.tags as string[])[0]).toBe("t");
+    expect(node.use).toBe("evidence"); // recallUse: no instruction-grade provenance
+  });
+
+  it("a clean route around a quarantined memory is still found and walked", async () => {
+    const [X, Y] = [mid(8), mid(9)];
+    const f = fake({
+      memories: { [A]: mem("start"), [Q]: mem("poisoned", QUARANTINED), [C]: mem("behind"), [X]: mem("x"), [Y]: mem("y") },
+      // The quarantined route is listed first, so a filter applied after the walk would lose C.
+      links: [["aq", link(A, Q, "related")], ["qc", link(Q, C, "related")], ["ax", link(A, X, "r")], ["xy", link(X, Y, "r")], ["yc", link(Y, C, "r")]],
+    });
+    expect((await graphPath({ from_id: A, to_id: C }, f.deps)).nodes.map((n) => n.id)).toEqual([A, X, Y, C]);
+    const t = await graphTraverse({ start_id: A, max_depth: 5 }, f.deps);
+    expect(t.nodes.find((n) => n.id === C)?.depth).toBe(3);
+    expect(JSON.stringify(t)).not.toContain(Q);
   });
 
   it("NEGATIVE CONTROL: the same fixture with the quarantine filter disabled does return the quarantined memory", async () => {
@@ -490,6 +745,13 @@ describe("retired tools", () => {
         expect(q).toMatchObject({ isError: true, content: [{ type: "text", text: GRAPH_QUERY_RETIRED_MESSAGE }] });
         expect(t).toMatchObject({ isError: true, content: [{ type: "text", text: GRAPH_TIME_TRAVEL_RETIRED_MESSAGE }] });
         expect(requests - before).toBe(0);
+        // The registered graph_traverse schema refuses max_depth 0 and 11 (and accepts 10).
+        for (const d of [0, 11]) {
+          const r = await client.callTool({ name: "graph_traverse", arguments: { start_id: mid(1), max_depth: d } });
+          expect(r.isError, `max_depth ${d}`).toBe(true);
+        }
+        const ok = await client.callTool({ name: "graph_traverse", arguments: { start_id: mid(1), max_depth: 10 } });
+        expect(ok.isError).toBeFalsy();
       } finally {
         await client.close();
       }

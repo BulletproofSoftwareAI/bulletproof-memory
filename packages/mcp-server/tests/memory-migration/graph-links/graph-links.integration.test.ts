@@ -3,7 +3,9 @@
  * server (src/index.ts over an in-memory MCP transport): graph_store -> graph_neighbors
  * -> graph_traverse -> graph_path, an idempotent re-store (the memory_links point count
  * does not change), the read-hygiene drop of a quarantined memory, and a memory_trace
- * read of a link graph_store wrote.
+ * read of a link graph_store wrote. The memories sit in all four hydration tiers, and one
+ * holds a credential that every tool must return masked. The cases run in file order (the
+ * first one writes the links the others read).
  *
  * Runs only when BPM_GRAPH_IT_QDRANT_URL is set: CI's graph-integration job points it at
  * its throwaway Qdrant (qdrant/qdrant v1.20.0, pinned by the digest docker-compose.yml
@@ -30,7 +32,10 @@ const B = randomUUID();
 const C = randomUUID();
 const D = randomUUID();
 const Q = randomUUID(); // quarantined
+const S = randomUUID(); // holds a credential in its content and in a tag
 const UNKNOWN = randomUUID(); // no memory behind it
+// A string memory-guard masks (CREDENTIAL_CATEGORIES): AWS's documented example access key id.
+const CREDENTIAL = "AKIAIOSFODNN7EXAMPLE";
 
 async function q(method: string, path: string, body?: unknown): Promise<any> {
   const res = await fetch(`${QDRANT_URL}${path}`, {
@@ -54,6 +59,7 @@ let embedServer: Server | null = null;
 const created: string[] = [];
 const ENV_KEYS = ["QDRANT_URL", "QDRANT_API_KEY", "OLLAMA_URL", "EMBED_MODEL", "CLAUDE_MEMORY_PG_HOST", "CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD", "MEMORY_JOURNAL"] as const;
 const saved: Record<string, string | undefined> = {};
+let envSaved = false;
 let client: any = null;
 
 async function call(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; json: any; text: string }> {
@@ -84,19 +90,30 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
     for (const field of ["source_id", "target_id"]) {
       await q("PUT", `/collections/memory_links/index?wait=true`, { field_name: field, field_schema: "keyword" });
     }
-    await q("PUT", `/collections/claude_memories/points?wait=true`, {
-      points: [
-        ...[A, B, C, D].map((id, i) => ({ id, vector: fakeVector(id), payload: { content: `graph-links memory ${"ABCD"[i]}`, type: "fact", project: "graph-it", created_at: new Date().toISOString() } })),
-        { id: Q, vector: fakeVector(Q), payload: { content: "graph-links poisoned memory", type: "fact", project: "graph-it", quarantine_status: "quarantined" } },
-      ],
-    });
+    // One memory per hydration tier at least: A (memory_trace's root, read from the
+    // long-term tier) and Q in claude_memories, B hot, C warm, D and S short-term.
+    const tierOf: Record<string, string> = { [A]: "claude_memories", [B]: "memories_hot", [C]: "memories_warm", [D]: "short_term_memory", [Q]: "claude_memories", [S]: "short_term_memory" };
+    const payloads: Record<string, Record<string, unknown>> = {
+      ...Object.fromEntries([A, B, C, D].map((id, i) => [id, { content: `graph-links memory ${"ABCD"[i]}`, type: "fact", project: "graph-it", created_at: new Date().toISOString() }])),
+      [Q]: { content: "graph-links poisoned memory", type: "fact", project: "graph-it", quarantine_status: "quarantined" },
+      [S]: { content: `graph-links token ${CREDENTIAL}`, tags: ["it", CREDENTIAL], type: "fact", project: "graph-it" },
+    };
+    for (const [id, payload] of Object.entries(payloads)) {
+      await q("PUT", `/collections/${tierOf[id]}/points?wait=true`, { points: [{ id, vector: fakeVector(id), payload }] });
+    }
 
     embedServer = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => { body += c; });
       req.on("end", () => {
         if (req.method !== "POST" || req.url !== "/api/embeddings") { res.writeHead(404).end(); return; }
-        const { prompt } = JSON.parse(body) as { prompt: string };
+        let prompt: string;
+        try {
+          prompt = String((JSON.parse(body) as { prompt?: unknown }).prompt ?? "");
+        } catch {
+          res.writeHead(400).end();
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ embedding: fakeVector(prompt) }));
       });
     });
@@ -105,6 +122,7 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
     const ollamaUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
     for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+    envSaved = true;
     process.env.QDRANT_URL = QDRANT_URL;
     process.env.OLLAMA_URL = ollamaUrl;
     process.env.EMBED_MODEL = "nomic-embed-text";
@@ -124,13 +142,14 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
     try {
       await client?.close();
     } finally {
-      for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+      // Only restore what beforeAll saved: if it stopped earlier, the environment is untouched.
+      if (envSaved) for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
       if (embedServer) await new Promise<void>((r) => embedServer!.close(() => r()));
       for (const c of created) await q("DELETE", `/collections/${c}`).catch(() => {});
     }
   }, 60_000);
 
-  it("graph_store writes one memory_links point per edge and rejects an unknown endpoint", async () => {
+  it("graph_store writes one memory_links point per edge and rejects an unknown or quarantined endpoint", async () => {
     const r = await call("graph_store", {
       node_type: "Memory", node_id: A, properties: { label: "ignored" },
       edges: [
@@ -140,11 +159,15 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
       ],
     });
     expect(r.isError).toBe(false);
-    expect(r.json.edges_created).toBe(2);
-    expect(r.json.rejected).toEqual([{ target_id: UNKNOWN, relationship: "related", reason: "target_id is not an existing memory id" }]);
+    expect(r.json.edges_created).toBe(1);
+    expect(r.json.rejected).toEqual([
+      { target_id: UNKNOWN, relationship: "related", reason: "target_id is not an existing memory id" },
+      { target_id: Q, relationship: "related", reason: "target_id is not an existing memory id" },
+    ]);
     expect(r.json.ignored).toEqual(["node_type", "properties"]);
     expect((await call("graph_store", { node_type: "Memory", node_id: B, edges: [{ target_id: C, relationship: "derived_from" }] })).json.edges_created).toBe(1);
     expect((await call("graph_store", { node_type: "Memory", node_id: C, edges: [{ target_id: D, relationship: "informed" }] })).json.edges_created).toBe(1);
+    expect((await call("graph_store", { node_type: "Memory", node_id: D, edges: [{ target_id: S, relationship: "related" }] })).json.edges_created).toBe(1);
     expect(await count("memory_links")).toBe(4);
 
     const { uuid5Id } = await import("../../../src/memgraph-link-import.js");
@@ -185,10 +208,28 @@ describe.skipIf(!LIVE)("graph_* tools on memory_links, live Qdrant, through the 
 
   it("re-storing the same edges is idempotent: the point count does not change", async () => {
     const before = await count("memory_links");
-    const r = await call("graph_store", { node_type: "Memory", node_id: A, edges: [{ target_id: B, relationship: "related" }, { target_id: Q, relationship: "RELATED" }] });
-    expect(r.json.edges_created).toBe(0);
-    expect(r.json.edges_existing).toBe(2);
+    const r = await call("graph_store", { node_type: "Memory", node_id: B, edges: [{ target_id: C, relationship: "DERIVED_FROM" }, { target_id: C, relationship: "derived_from" }] });
+    const again = await call("graph_store", { node_type: "Memory", node_id: A, edges: [{ target_id: B, relationship: "related" }] });
+    expect(r.json.edges_created + again.json.edges_created).toBe(0);
+    expect(r.json.edges_existing + again.json.edges_existing).toBe(3);
     expect(await count("memory_links")).toBe(before);
+  });
+
+  it("a credential in a memory comes back masked from every read tool, across tiers", async () => {
+    const outs = [
+      await call("graph_neighbors", { node_id: D }),
+      await call("graph_traverse", { start_id: A, max_depth: 4 }),
+      await call("graph_path", { from_id: A, to_id: S }),
+    ];
+    for (const o of outs) {
+      expect(o.isError).toBe(false);
+      expect(o.text).toContain(S);
+      expect(o.text).not.toContain(CREDENTIAL);
+    }
+    expect(outs[1]!.json.nodes.map((n: any) => [n.id, n.tier])).toEqual([
+      [A, "long_term"], [B, "hot"], [C, "warm"], [D, "short_term"], [S, "short_term"],
+    ]);
+    expect(outs[2]!.json).toMatchObject({ found: true, length: 4, truncated: false });
   });
 
   it("memory_trace reads a link graph_store wrote", async () => {

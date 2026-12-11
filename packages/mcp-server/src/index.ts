@@ -11580,7 +11580,13 @@ server.tool(
     max_depth: z.number().int().min(1).max(10).optional(),
     relationship_filter: z.string().optional(),
   }).shape,
-  async (args) => graphResult(await graphTraverse(args, graphDeps))
+  async (args) => {
+    try {
+      return graphResult(await graphTraverse(args, graphDeps));
+    } catch (err) {
+      return { content: [{ type: "text" as const, text: `graph_traverse error: ${safeToolError(err)}` }], isError: true };
+    }
+  }
 );
 
 server.tool(
@@ -11591,7 +11597,13 @@ server.tool(
     direction: z.enum(["outgoing", "incoming", "both"]).optional(),
     relationship_filter: z.string().optional(),
   }).shape,
-  async (args) => graphResult(await graphNeighbors(args, graphDeps))
+  async (args) => {
+    try {
+      return graphResult(await graphNeighbors(args, graphDeps));
+    } catch (err) {
+      return { content: [{ type: "text" as const, text: `graph_neighbors error: ${safeToolError(err)}` }], isError: true };
+    }
+  }
 );
 
 server.tool(
@@ -11602,7 +11614,13 @@ server.tool(
     to_id: z.string(),
     max_depth: z.number().int().min(1).max(10).optional(),
   }).shape,
-  async (args) => graphResult(await graphPath(args, graphDeps))
+  async (args) => {
+    try {
+      return graphResult(await graphPath(args, graphDeps));
+    } catch (err) {
+      return { content: [{ type: "text" as const, text: `graph_path error: ${safeToolError(err)}` }], isError: true };
+    }
+  }
 );
 
 server.tool(
