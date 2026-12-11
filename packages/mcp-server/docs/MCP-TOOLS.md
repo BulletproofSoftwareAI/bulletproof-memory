@@ -547,9 +547,18 @@ and a value nested more than 8 levels deep is left out; `use` is recall's trust 
 (`"instruction"` only for an instruction-grade, unflagged memory, else `"evidence"`). A link
 end that is no longer a memory (or is not a UUID) is returned as `{id, missing: true}`; it is
 a dead end: never a step of a walk or a path, and never a path end. Ids are accepted in any
-spelling Qdrant accepts (any case, braces, `urn:uuid:`) and answered in canonical form. The
-tools take no `project` argument and apply no project scope (as `memory_trace`). When
+spelling Qdrant accepts (any case, braces, `urn:uuid:`) and answered in canonical form. When
 `memory_links` cannot be read, a read tool returns an empty result.
+
+Project scope is optional, per call. With `project` given, the four tools below apply
+`memory_recall`'s rule to every memory they read, the start included: a memory is visible
+only when its `project` is that project or `"global"`, and a memory with no `project` is
+left out. An out-of-scope memory is handled exactly as a quarantined one: never returned,
+never a step of a walk or a path, never a path end, and refused by `graph_store` as an
+endpoint with the same reason as an unknown id, so the answer tells nothing about it.
+`include_all_projects: true` lifts the scope. Without `project`, no project scope applies
+(as `memory_trace`); unlike `memory_recall`, the tools do not fall back to the server's
+active project. An empty `project` is refused.
 
 ### graph_store
 Link an existing memory to other existing memories: one `memory_links` point per edge.
@@ -561,6 +570,8 @@ graph_store(args: {
   node_id: string;  // Id of an existing memory: the source of every edge
   properties?: Record<string, unknown>;  // Accepted for compatibility and not stored: memory_links has no node properties
   edges?: Array<{ target_id: string; relationship: string; properties?: Record<string, unknown> }>;  // Outgoing edges to create
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
 })
 ```
 
@@ -573,8 +584,8 @@ graph_store(args: {
   writes nothing.
 - An edge whose `target_id` is not an existing memory is rejected and listed under
   `rejected` (`{target_id, relationship, reason}`); the other edges still write. When
-  `node_id` is not an existing memory, every edge is rejected. A quarantined memory is
-  refused as an endpoint with the same reason as an unknown id.
+  `node_id` is not an existing memory, every edge is rejected. A quarantined memory, or one
+  outside the `project` scope, is refused as an endpoint with the same reason as an unknown id.
 - A relationship longer than 128 characters or holding a control character is rejected. A
   repeat of an edge in the same call is listed under `existing`. A self-link (`target_id`
   equal to `node_id`) is allowed.
@@ -605,6 +616,8 @@ graph_neighbors(args: {
   node_id: string;
   direction?: "outgoing" | "incoming" | "both";
   relationship_filter?: string;
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
 })
 ```
 
@@ -629,6 +642,8 @@ graph_traverse(args: {
   direction?: "outgoing" | "incoming" | "both";
   max_depth?: number;
   relationship_filter?: string;
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
 })
 ```
 
@@ -652,6 +667,8 @@ graph_path(args: {
   from_id: string;
   to_id: string;
   max_depth?: number;
+  project?: string;  // Project scope: only memories of this project or "global"; a memory with no project is left out. Absent: no project scope
+  include_all_projects?: boolean;  // Set true to apply no project scope, even with project given
 })
 ```
 

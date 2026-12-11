@@ -8,8 +8,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   GRAPH_EDGE_PROPERTIES_MAX_BYTES, GRAPH_LINK_SCROLL_LIMIT, GRAPH_NEIGHBORS_CAP, GRAPH_QUERY_RETIRED_MESSAGE,
   GRAPH_RELATIONSHIP_MAX_CHARS, GRAPH_TIME_TRAVEL_RETIRED_MESSAGE, GRAPH_TRAVERSE_NODE_CAP, graphNeighbors, graphPath, graphQuery, graphStore, graphTimeTravel, graphTraverse,
-  type GraphDeps, type GraphLink, type HydratedMemory, type LinkFilter,
+  scopedGraphDeps, type GraphDeps, type GraphLink, type GraphScopeArgs, type HydratedMemory, type LinkFilter,
 } from "../src/graph-tools.js";
+import { passesGraphProjectScope } from "../src/index.js";
 import { uuid5Id } from "../src/memgraph-link-import.js";
 
 // ─── Fixture ────────────────────────────────────────────────────────────────
@@ -737,6 +738,234 @@ describe("read hygiene: quarantine and credential masking in every tool's output
 });
 
 // ─── Retired tools ──────────────────────────────────────────────────────────
+
+// ─── Project scope (optional project, include_all_projects) ─────────────────
+//
+// recall's rule (passesGraphProjectScope, src/index.ts): with a project given, a memory is
+// visible only when its project is that project or "global"; a memory with no project is
+// dropped. The tests below wire the real helper through scopedGraphDeps, as src/index.ts
+// does, and the last one goes through the registered MCP server.
+
+const A = mid(1);  // alpha: the start
+const B = mid(2);  // alpha
+const G = mid(3);  // global
+const X = mid(4);  // beta: out of scope for alpha
+const N = mid(5);  // no project
+const Y = mid(6);  // alpha, reachable from A only through X
+const G2 = mid(8); // global, linked from G
+const U = mid(9);  // no memory at all
+
+const SCOPE_MEMORIES: Record<string, Record<string, unknown>> = {
+  [A]: mem("start", { project: "alpha" }),
+  [B]: mem("same project", { project: "alpha" }),
+  [G]: mem("global one", { project: "global" }),
+  [X]: mem("other project", { project: "beta" }),
+  [N]: mem("no project"),
+  [Y]: mem("behind the other project", { project: "alpha" }),
+  [G2]: mem("global two", { project: "global" }),
+};
+const SCOPE_LINKS: Array<[string, Record<string, unknown>]> = [
+  [mid(101), link(A, B, "related_to")],
+  [mid(102), link(A, G, "related_to")],
+  [mid(103), link(A, X, "related_to")],
+  [mid(104), link(A, N, "related_to")],
+  [mid(105), link(X, Y, "related_to")],
+  [mid(106), link(G, G2, "related_to")],
+];
+
+const scopeFake = () => fake({ memories: SCOPE_MEMORIES, links: SCOPE_LINKS });
+const scoped = (f: Fake, args: GraphScopeArgs) => scopedGraphDeps(f.deps, args, passesGraphProjectScope);
+const ids = (xs: Array<{ id: string }>) => xs.map((x) => x.id).sort();
+const neighbourIds = (r: Awaited<ReturnType<typeof graphNeighbors>>) => r.map((n) => n.node.id).sort();
+const UNKNOWN_TARGET = "target_id is not an existing memory id";
+const UNKNOWN_SOURCE = "node_id is not an existing memory id";
+
+describe("project scope", () => {
+  it("the fixture has something to hide: with no project argument every memory is reachable (behaviour as before)", async () => {
+    const f = scopeFake();
+    expect(neighbourIds(await graphNeighbors({ node_id: A }, scoped(f, {})))).toEqual([B, G, X, N].sort());
+    expect(ids((await graphTraverse({ start_id: A, max_depth: 3 }, scoped(f, {}))).nodes)).toEqual([A, B, G, G2, X, N, Y].sort());
+    const p = await graphPath({ from_id: A, to_id: Y }, scoped(f, {}));
+    expect(p.found).toBe(true);
+    expect(p.length).toBe(2);
+  });
+
+  it("scopedGraphDeps leaves the deps untouched without a project, with an empty one, and with include_all_projects", () => {
+    const f = scopeFake();
+    expect(scoped(f, {})).toBe(f.deps);
+    expect(scoped(f, { project: "" })).toBe(f.deps);
+    expect(scoped(f, { project: "alpha", include_all_projects: true })).toBe(f.deps);
+    expect(scoped(f, { include_all_projects: false })).toBe(f.deps);
+    expect(scoped(f, { project: "alpha" }).inScope).toBeTypeOf("function");
+  });
+
+  it("graph_neighbors: in-scope and global neighbours are returned; another project's and unscoped memories are not", async () => {
+    const f = scopeFake();
+    const r = await graphNeighbors({ node_id: A }, scoped(f, { project: "alpha" }));
+    expect(neighbourIds(r)).toEqual([B, G].sort());
+    expect(JSON.stringify(r)).not.toContain(X);
+    expect(JSON.stringify(r)).not.toContain(N);
+  });
+
+  it("graph_neighbors: a start outside the scope (another project, or no project) answers nothing", async () => {
+    const f = scopeFake();
+    expect(await graphNeighbors({ node_id: X }, scoped(f, { project: "alpha" }))).toEqual([]);
+    expect(await graphNeighbors({ node_id: N }, scoped(f, { project: "alpha" }))).toEqual([]);
+    // In its own project X is visible, but its neighbours A and Y are alpha, so hidden there.
+    expect(await graphNeighbors({ node_id: X, direction: "both" }, scoped(f, { project: "beta" }))).toEqual([]);
+    expect(neighbourIds(await graphNeighbors({ node_id: N }, scoped(f, {})))).toEqual([A]);
+  });
+
+  it("project: \"global\" sees only global memories", async () => {
+    const f = scopeFake();
+    expect(neighbourIds(await graphNeighbors({ node_id: G, direction: "both" }, scoped(f, { project: "global" })))).toEqual([G2]);
+    expect(await graphNeighbors({ node_id: A }, scoped(f, { project: "global" }))).toEqual([]); // A is alpha
+  });
+
+  it("graph_traverse: out-of-scope memories are neither returned nor waypoints, and no edge touches them", async () => {
+    const f = scopeFake();
+    const r = await graphTraverse({ start_id: A, max_depth: 3 }, scoped(f, { project: "alpha" }));
+    expect(ids(r.nodes)).toEqual([A, B, G, G2].sort()); // G2 (global) through G; Y only through X
+    for (const e of r.edges) {
+      for (const hidden of [X, N, Y]) {
+        expect(e.source_id).not.toBe(hidden);
+        expect(e.target_id).not.toBe(hidden);
+      }
+    }
+    expect(r.truncated).toBe(false);
+    expect(await graphTraverse({ start_id: X }, scoped(f, { project: "alpha" }))).toEqual({ nodes: [], edges: [], truncated: false });
+  });
+
+  it("graph_path: no path through, or to, a memory outside the scope", async () => {
+    const f = scopeFake();
+    const viaX = await graphPath({ from_id: A, to_id: Y }, scoped(f, { project: "alpha" }));
+    expect(viaX).toEqual({ found: false, length: 0, nodes: [], relationships: [], truncated: false });
+    expect((await graphPath({ from_id: A, to_id: X }, scoped(f, { project: "alpha" }))).found).toBe(false);
+    expect((await graphPath({ from_id: A, to_id: N }, scoped(f, { project: "alpha" }))).found).toBe(false);
+    const toGlobal = await graphPath({ from_id: A, to_id: G2 }, scoped(f, { project: "alpha" }));
+    expect(toGlobal.found).toBe(true);
+    expect(toGlobal.nodes.map((n) => n.id)).toEqual([A, G, G2]);
+  });
+
+  it("include_all_projects: true lifts the scope even with project given", async () => {
+    const f = scopeFake();
+    const all = { project: "alpha", include_all_projects: true };
+    expect(neighbourIds(await graphNeighbors({ node_id: A }, scoped(f, all)))).toEqual([B, G, X, N].sort());
+    expect(ids((await graphTraverse({ start_id: A, max_depth: 3 }, scoped(f, all))).nodes)).toEqual([A, B, G, G2, X, N, Y].sort());
+    expect((await graphPath({ from_id: A, to_id: Y }, scoped(f, all))).found).toBe(true);
+  });
+
+  it("graph_store refuses an endpoint outside the scope with the unknown-id reason, and writes only the in-scope edges", async () => {
+    const f = scopeFake();
+    const before = f.links.size;
+    const r = await graphStore({
+      node_type: "memory", node_id: A,
+      edges: [
+        { target_id: B, relationship: "supports" },
+        { target_id: G, relationship: "supports" },
+        { target_id: X, relationship: "supports" },
+        { target_id: N, relationship: "supports" },
+        { target_id: U, relationship: "supports" },
+      ],
+    }, scoped(f, { project: "alpha" }));
+    expect(r.created.map((e) => e.target_id)).toEqual([B, G]);
+    expect(r.rejected).toEqual([
+      { target_id: X, relationship: "supports", reason: UNKNOWN_TARGET },
+      { target_id: N, relationship: "supports", reason: UNKNOWN_TARGET },
+      { target_id: U, relationship: "supports", reason: UNKNOWN_TARGET },
+    ]);
+    expect(f.links.size).toBe(before + 2);
+    for (const l of f.links.values()) {
+      if (l.payload.created_by !== "graph_store") continue;
+      expect([X, N]).not.toContain(l.payload.target_id);
+    }
+  });
+
+  it("graph_store: a source outside the scope is refused like an unknown source; include_all_projects lets the edge write", async () => {
+    const f = scopeFake();
+    const out = await graphStore({ node_type: "memory", node_id: X, edges: [{ target_id: B, relationship: "supports" }] }, scoped(f, { project: "alpha" }));
+    const unknown = await graphStore({ node_type: "memory", node_id: U, edges: [{ target_id: B, relationship: "supports" }] }, scoped(f, { project: "alpha" }));
+    expect(out.rejected).toEqual([{ target_id: B, relationship: "supports", reason: UNKNOWN_SOURCE }]);
+    expect(unknown.rejected).toEqual([{ target_id: B, relationship: "supports", reason: UNKNOWN_SOURCE }]);
+    expect(f.calls.upsert).toBe(0);
+    const lifted = await graphStore({ node_type: "memory", node_id: A, edges: [{ target_id: X, relationship: "supports" }] },
+      scoped(f, { project: "alpha", include_all_projects: true }));
+    expect(lifted.created.map((e) => e.target_id)).toEqual([X]);
+  });
+
+  it("over MCP: the registered tools take project and include_all_projects and apply recall's rule", async () => {
+    // The registered server (src/index.ts) against a stub Qdrant/Ollama on dead loopback
+    // ports: the stub answers memory retrieves, memory_links scrolls and upserts from
+    // SCOPE_MEMORIES / SCOPE_LINKS, so this exercises graphDepsFor and the schemas.
+    const keys = ["QDRANT_URL", "OLLAMA_URL"] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    const realFetch = globalThis.fetch;
+    const upserted: Array<Record<string, unknown>> = [];
+    const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
+    process.env.QDRANT_URL = "http://127.0.0.1:59979";
+    process.env.OLLAMA_URL = "http://127.0.0.1:59977";
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (url.pathname === "/api/embeddings") return json({ embedding: [0.1, 0.2, 0.3] });
+      if (url.pathname === "/collections/memory_links/points/scroll") {
+        const must: Array<{ key: string; match: { any: string[] } }> = body.filter?.must ?? [];
+        const points = SCOPE_LINKS.filter(([, p]) => must.every((m) => m.match.any.includes(String(p[m.key]))))
+          .slice(0, body.limit ?? 10).map(([id, payload]) => ({ id, payload }));
+        return json({ status: "ok", time: 0, result: { points, next_page_offset: null } });
+      }
+      if (url.pathname === "/collections/memory_links/points" && init?.method === "PUT") {
+        for (const p of body.points ?? []) upserted.push(p.payload);
+        return json({ status: "ok", time: 0, result: { operation_id: 1, status: "completed" } });
+      }
+      if (url.pathname === "/collections/claude_memories/points" && init?.method === "POST" && Array.isArray(body.ids)) {
+        const result = (body.ids as string[]).filter((id) => SCOPE_MEMORIES[id]).map((id) => ({ id, payload: SCOPE_MEMORIES[id] }));
+        return json({ status: "ok", time: 0, result });
+      }
+      return json({ status: "ok", time: 0, result: [] });
+    }) as typeof fetch;
+    try {
+      vi.resetModules();
+      const idx = await import("../src/index.js");
+      const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+      const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+      const [c, s] = InMemoryTransport.createLinkedPair();
+      await idx._connectServerForTests(s);
+      const client = new Client({ name: "graph-links-scope", version: "0.0.0" });
+      await client.connect(c);
+      try {
+        const call = async (name: string, args: Record<string, unknown>) => {
+          const r = await client.callTool({ name, arguments: args }) as { isError?: boolean; content: Array<{ text: string }> };
+          expect(r.isError, `${name} ${JSON.stringify(args)}`).toBeFalsy();
+          return JSON.parse(r.content[0]!.text);
+        };
+        const nb = (r: Array<{ node: { id: string } }>) => r.map((n) => n.node.id).sort();
+
+        expect(nb(await call("graph_neighbors", { node_id: A }))).toEqual([B, G, X, N].sort());
+        expect(nb(await call("graph_neighbors", { node_id: A, project: "alpha" }))).toEqual([B, G].sort());
+        expect(nb(await call("graph_neighbors", { node_id: A, project: "alpha", include_all_projects: true }))).toEqual([B, G, X, N].sort());
+        expect(ids((await call("graph_traverse", { start_id: A, project: "alpha" })).nodes)).toEqual([A, B, G, G2].sort());
+        expect((await call("graph_path", { from_id: A, to_id: Y, project: "alpha" })).found).toBe(false);
+        expect((await call("graph_path", { from_id: A, to_id: Y })).found).toBe(true);
+
+        const st = await call("graph_store", { node_type: "memory", node_id: A, project: "alpha",
+          edges: [{ target_id: X, relationship: "supports" }, { target_id: B, relationship: "supports" }] });
+        expect(st.rejected).toEqual([{ target_id: X, relationship: "supports", reason: UNKNOWN_TARGET }]);
+        expect(st.created.map((e: { target_id: string }) => e.target_id)).toEqual([B]);
+        expect(upserted.map((p) => p.target_id)).toEqual([B]);
+
+        // An empty project is refused by the schema, not read as "no scope".
+        const empty = await client.callTool({ name: "graph_neighbors", arguments: { node_id: A, project: "" } });
+        expect(empty.isError).toBe(true);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    }
+  }, 60_000);
+});
 
 describe("retired tools", () => {
   it("graph_query and graph_time_travel return the fixed message, naming the replacement tools", async () => {

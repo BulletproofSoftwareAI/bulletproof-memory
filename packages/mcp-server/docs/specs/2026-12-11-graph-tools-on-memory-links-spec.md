@@ -1,7 +1,7 @@
 # Graph tools on memory_links (Memgraph off by default)
 
-**Date:** 2026-12-11 · **Branch:** `fix/graph-tools-on-memory-links` from `main` @ `e29f6b0`
-**Status:** built on this branch (G1–G4), not yet merged. The behaviour as built, including what the reviews added (`truncated` on `graph_path`, payload-wide masking, the `use` marker, quarantined endpoints refused by `graph_store`), is documented in `packages/mcp-server/docs/MCP-TOOLS.md` and `CHANGELOG.md`; this spec is kept as approved.
+**Date:** 2026-12-11 · **Branch:** `fix/graph-tools-on-memory-links` from `main` @ `e29f6b0`, rebased onto `main` @ `f1098f3` (2.0.0)
+**Status:** built on this branch (G1–G4), not yet merged. The behaviour as built, including what the reviews added (`truncated` on `graph_path`, payload-wide masking, the `use` marker, quarantined endpoints refused by `graph_store`, and the optional `project` / `include_all_projects` scope decided on 2026-12-11), is documented in `packages/mcp-server/docs/MCP-TOOLS.md` and `CHANGELOG.md`; this spec is kept as approved.
 **Why:** On the Mac mini boot test, Memgraph holds 0 nodes. The cause is in the design, not a fault: no runtime path fills Memgraph. `memory_store` never writes to it. The `graph_*` tools reach it through `docker exec … mgconsole`, which fails inside the compose `mcp-server` container because it has no Docker CLI and the container is named `<project>-memgraph-1`. Stage 12 is a one-shot copy. Everything else already uses the Qdrant `memory_links` collection: recall graph-first routing (`traverseLinks`), `memory_trace`, `memory_organize` link/unlink/traverse, cascading delete and the dashboard (`/api/graph-data`). PR #91 (Dec 10) added the importer for moving off Memgraph. This change finishes that move: the six `graph_*` tools run on `memory_links`, and Memgraph becomes opt-in.
 
 ## Goal

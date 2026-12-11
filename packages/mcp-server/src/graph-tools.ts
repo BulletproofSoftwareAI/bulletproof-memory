@@ -23,8 +23,11 @@
  * (content and the rest, at any depth, keys too) is masked with maskCredentials, and each node carries recall's
  * `use` marker; an id that does not hydrate is returned as {id, missing: true} and is a
  * dead end: never a waypoint, never a path end. graph_store treats a quarantined endpoint
- * as unknown. A project scope is applied at hydration when the wiring supplies one
- * (`inScope`); the tools take no project argument.
+ * as unknown. Project scope (optional `project`, `include_all_projects`): with `project`
+ * given, scopedGraphDeps sets `inScope` to recall's rule (passesGraphProjectScope in
+ * src/index.ts: that project or "global"; a memory with no project is dropped), applied at
+ * hydration like quarantine, and graph_store refuses an endpoint outside it as unknown.
+ * Without `project` (or with include_all_projects: true) no project scope applies.
  *
  * Failure policy: a read returns an empty result and logs one console.warn with a fixed
  * phrase, never backend text. graph_store throws GraphStoreError, whose message is a
@@ -74,6 +77,31 @@ export interface GraphDeps {
   isQuarantined?: (payload: unknown) => boolean;
   /** Where the read-failure warning goes. Defaults to console.warn. */
   warn?: (message: string) => void;
+}
+
+/** The optional project scope of a graph_* call, named as memory_recall's arguments. */
+export interface GraphScopeArgs {
+  project?: string;
+  include_all_projects?: boolean;
+}
+
+/**
+ * The deps for one call. With `project` given (and include_all_projects not true), a memory
+ * is visible only when `passes(payload, project)` holds. src/index.ts passes recall's own
+ * passesGraphProjectScope (that project or "global"; a memory with no project is dropped),
+ * so the rule is not re-implemented here. Without `project` the deps come back unchanged:
+ * no project scope, the behaviour before the argument existed.
+ */
+export function scopedGraphDeps(
+  deps: GraphDeps,
+  args: GraphScopeArgs,
+  passes: (payload: Record<string, unknown>, project: string) => boolean,
+): GraphDeps {
+  if (args.include_all_projects === true) return deps;
+  const project = typeof args.project === "string" && args.project !== "" ? args.project : undefined;
+  if (project === undefined) return deps;
+  const outer = deps.inScope;
+  return { ...deps, inScope: (payload) => (outer === undefined || outer(payload)) && passes(payload, project) };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

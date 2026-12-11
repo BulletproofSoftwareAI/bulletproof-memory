@@ -3,7 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { graphStore, graphQuery, graphTraverse, graphNeighbors, graphPath, graphTimeTravel, type GraphDeps } from "./graph-tools.js";
+import { graphStore, graphQuery, graphTraverse, graphNeighbors, graphPath, graphTimeTravel, scopedGraphDeps, type GraphDeps } from "./graph-tools.js";
 import { stigmergyDeposit, stigmergySense, stigmergyDecay } from "./stigmergy-tools.js";
 import { SERVER_NAME, SERVER_VERSION } from "./server-info.js";
 import { exitWhenClientDisconnects } from "./stdio-lifetime.js";
@@ -11521,7 +11521,10 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
 // ─── Graph tools on memory_links (src/graph-tools.ts) ───
 // The graph_* tools read and write the same memory_links points recall, memory_trace,
 // memory_organize, cascading delete and the dashboard use. Hydration goes through
-// hydrateAcrossTiers; the tools take no project argument, so no project scope is applied
+// hydrateAcrossTiers. Project scope is opt-in per call: with `project` given (and
+// include_all_projects not true), graphDepsFor applies recall's passesGraphProjectScope at
+// hydration (that project or "global"; a memory with no project is dropped, the start id
+// included: it is the caller's, not a project-scoped search's). Without it, no project scope
 // (as memory_trace and memory_organize traverse).
 
 const graphDeps: GraphDeps = {
@@ -11537,11 +11540,21 @@ const graphDeps: GraphDeps = {
   hydrate: (ids) => hydrateAcrossTiers(ids),
 };
 
+/** The deps for one graph_* call: graphDeps, project-scoped when the call names a project. */
+const graphDepsFor = (args: { project?: string; include_all_projects?: boolean }): GraphDeps =>
+  scopedGraphDeps(graphDeps, args, (payload, project) => passesGraphProjectScope(payload, project));
+
+// The same two optional arguments on graph_store, graph_neighbors, graph_traverse and graph_path.
+const graphScopeShape = {
+  project: z.string().min(1).optional().describe("Project scope: only memories of this project or \"global\" are returned, walked or linked; a memory with no project is left out (memory_recall's rule). Absent: no project scope"),
+  include_all_projects: z.boolean().optional().describe("Set true to apply no project scope, even with project given"),
+};
+
 const graphResult = (result: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] });
 
 server.tool(
   "graph_store",
-  "Link an existing memory to other existing memories in the memory_links graph: one link per edge (relationship lower-cased; edge property strength, default 1.0). A link that already exists is skipped. An edge whose target is not a memory is rejected and listed; the other edges still write. node_type and node properties are accepted and not stored (listed under ignored).",
+  "Link an existing memory to other existing memories in the memory_links graph: one link per edge (relationship lower-cased; edge property strength, default 1.0). A link that already exists is skipped. An edge whose target is not a memory (or is outside the optional project scope) is rejected and listed; the other edges still write. node_type and node properties are accepted and not stored (listed under ignored).",
   z.object({
     node_type: z.string().describe("Accepted for compatibility and not stored: memory_links has no node types"),
     node_id: z.string().describe("Id of an existing memory: the source of every edge"),
@@ -11551,10 +11564,11 @@ server.tool(
       relationship: z.string().describe("Relationship type, stored in lower case"),
       properties: z.record(z.string(), z.unknown()).optional().describe("Edge properties: strength (number, default 1.0); the rest kept with credentials masked, at most 2 KB serialized"),
     })).optional().describe("Outgoing edges to create"),
+    ...graphScopeShape,
   }).shape,
   async (args) => {
     try {
-      return graphResult(await graphStore(args, graphDeps));
+      return graphResult(await graphStore(args, graphDepsFor(args)));
     } catch (err) {
       return { content: [{ type: "text" as const, text: `graph_store error: ${safeToolError(err)}` }], isError: true };
     }
@@ -11579,10 +11593,11 @@ server.tool(
     direction: z.enum(["outgoing", "incoming", "both"]).optional(),
     max_depth: z.number().int().min(1).max(10).optional(),
     relationship_filter: z.string().optional(),
+    ...graphScopeShape,
   }).shape,
   async (args) => {
     try {
-      return graphResult(await graphTraverse(args, graphDeps));
+      return graphResult(await graphTraverse(args, graphDepsFor(args)));
     } catch (err) {
       return { content: [{ type: "text" as const, text: `graph_traverse error: ${safeToolError(err)}` }], isError: true };
     }
@@ -11596,10 +11611,11 @@ server.tool(
     node_id: z.string(),
     direction: z.enum(["outgoing", "incoming", "both"]).optional(),
     relationship_filter: z.string().optional(),
+    ...graphScopeShape,
   }).shape,
   async (args) => {
     try {
-      return graphResult(await graphNeighbors(args, graphDeps));
+      return graphResult(await graphNeighbors(args, graphDepsFor(args)));
     } catch (err) {
       return { content: [{ type: "text" as const, text: `graph_neighbors error: ${safeToolError(err)}` }], isError: true };
     }
@@ -11613,10 +11629,11 @@ server.tool(
     from_id: z.string(),
     to_id: z.string(),
     max_depth: z.number().int().min(1).max(10).optional(),
+    ...graphScopeShape,
   }).shape,
   async (args) => {
     try {
-      return graphResult(await graphPath(args, graphDeps));
+      return graphResult(await graphPath(args, graphDepsFor(args)));
     } catch (err) {
       return { content: [{ type: "text" as const, text: `graph_path error: ${safeToolError(err)}` }], isError: true };
     }
