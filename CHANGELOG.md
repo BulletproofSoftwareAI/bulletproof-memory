@@ -24,6 +24,10 @@ A major release: it changes behaviour existing installs rely on.
 It also carries the changes of 1.1.30 (the cross-spawn security fix) and 1.1.31 (the optional
 AAB signed caller identity, #83), maintenance releases cut from `release/1.1.x`.
 
+Runtime dependency updates: npm `cross-spawn` 7.0.6 → 7.1.2 (1.1.30 shipped 7.1.1),
+`better-sqlite3` 12.11.1 → 13.2.0 (below); PyPI `uvicorn` 0.54.0 → 0.55.0 and `httpx`
+0.28.1 → 0.29.0. `docs/SBOM.md` and the CycloneDX file describe 2.0.0.
+
 ### Claude Code recall hooks on by default
 
 #### Changed

@@ -38,7 +38,7 @@ inside the package, so `prebuild-install`, `bindings` and their 28 transitive pa
 tree and `node-addon-api` 8.9.2 joins it: 147 → 118 npm components. It requires Node.js 22 or
 newer, so `engines.node` is now `>=22`. The component list and dependency edges come from a Trivy
 0.69.1 run on the updated lock; the two new entries carry the `package-lock.json` `integrity`
-hash, the 116 unchanged npm entries and the Python entries are as before, the file's
+hash, the other npm entries (115 of them unchanged since 1.1.29) and the Python entries are as before, the file's
 `metadata.properties` says so. 2.0.0 also moves npm `cross-spawn` 7.0.6 → 7.1.2 (transitive,
 through `@modelcontextprotocol/sdk`) and Python `uvicorn` 0.54.0 → 0.55.0 and `httpx` 0.28.1 →
 0.29.0 (same dependencies, same licences). Those three entries were edited in place (version,
