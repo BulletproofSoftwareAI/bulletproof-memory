@@ -5,7 +5,7 @@
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Path-reference false positives (no secret material present)"
 regexTargets = ["match", "line"]
 regexes = [
@@ -16,3 +16,24 @@ paths = [
   '''\.env\.example$''',
   '''package-lock\.json$''',
 ]
+
+# Test material that is public by design (exemptions scoped to one file and the rules it trips):
+[[allowlists]]
+description = "aab-principal-v1 test vectors: TEST ONLY seeds published with the vectors, the did:key identities derived from them and the proofs they sign"
+targetRules = ["jwt", "generic-api-key"]
+paths = ['''^packages/mcp-server/tests/fixtures/aab-principal-v1/vectors\.json$''']
+
+[[allowlists]]
+description = "single aab-principal test vector signed with the published TEST ONLY seed"
+targetRules = ["jwt", "generic-api-key"]
+paths = ['''^packages/mcp-server/tests/fixtures/aab-principal-vector\.json$''']
+
+[[allowlists]]
+description = "masking test corpus: synthetic EXAMPLE secrets the masker must redact"
+targetRules = ["private-key", "curl-auth-header", "stripe-access-token"]
+paths = ['''^packages/mcp-server/tests/fixtures/past-sessions-mask-corpus\.json$''']
+
+[[allowlists]]
+description = "memgraph link import test: placeholder API key sent to a fake fetch (qdrant.test)"
+targetRules = ["generic-api-key"]
+paths = ['''^packages/mcp-server/tests/memgraph-link-import\.test\.ts$''']
