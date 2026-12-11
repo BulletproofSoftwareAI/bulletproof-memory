@@ -32,14 +32,19 @@ PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says 
 `version` is 6, and the other 144 npm components were re-checked against the lock (version and
 SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
 inventory.
-**Unreleased (2026-12-02) changes the npm runtime tree**: `better-sqlite3` 12.11.1 → 13.2.0
+**Release 2.0.0 (2026-12-11) changes the npm runtime tree**: `better-sqlite3` 12.11.1 → 13.2.0
 (declared `^13.2.0`; Dependabot #36). 13.x is a Node-API addon that ships its prebuilt binaries
 inside the package, so `prebuild-install`, `bindings` and their 28 transitive packages leave the
 tree and `node-addon-api` 8.9.2 joins it: 147 → 118 npm components. It requires Node.js 22 or
 newer, so `engines.node` is now `>=22`. The component list and dependency edges come from a Trivy
 0.69.1 run on the updated lock; the two new entries carry the `package-lock.json` `integrity`
-hash, the 116 unchanged npm entries and the Python entries are as before, the file's
-`metadata.properties` says so and its BOM `version` is 7.
+hash, the other npm entries (115 of them unchanged since 1.1.29) and the Python entries are as before, the file's
+`metadata.properties` says so. 2.0.0 also moves npm `cross-spawn` 7.0.6 → 7.1.2 (transitive,
+through `@modelcontextprotocol/sdk`) and Python `uvicorn` 0.54.0 → 0.55.0 and `httpx` 0.28.1 →
+0.29.0 (same dependencies, same licences). Those three entries were edited in place (version,
+purl, and the publisher hash from `package-lock.json` `integrity` or the PyPI wheel), not
+produced by a fresh Trivy run; the file's `metadata.properties` says so and its BOM `version`
+is 8. This document and the CycloneDX file describe 2.0.0.
 **Release 1.1.28 (2026-11-28) changes no component either**: `package-lock.json`,
 `requirements.txt` and the vendored scripts are as in 1.1.27 (the base images are now pinned
 by digest; the digests are the ones the tags named on 2026-11-28).
@@ -101,7 +106,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@1.1.29`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@2.0.0`. **5 direct runtime dependencies**,
 resolving to **118 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
@@ -153,8 +158,8 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 | Package | Version | License | Role |
 |---------|---------|---------|------|
 | `fastapi` | 0.165.0 | MIT | Web framework |
-| `uvicorn` | 0.54.0 | BSD-3-Clause | ASGI server |
-| `httpx` | 0.28.1 | BSD-3-Clause | Async HTTP client (talks to Qdrant/Ollama) |
+| `uvicorn` | 0.55.0 | BSD-3-Clause | ASGI server |
+| `httpx` | 0.29.0 | BSD-3-Clause | Async HTTP client (talks to Qdrant/Ollama) |
 | `jinja2` | 3.1.6 | BSD-3-Clause | HTML templating |
 | `pyyaml` | 6.0.4 | MIT | Config parsing (`config.yaml`) |
 | `asyncpg` | 0.32.0 | Apache-2.0 | Async Postgres driver |

@@ -167,7 +167,7 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
 
 - `components.lock` pins this repo at tag `v1.1.27`, commit
   `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-24; `main` has since
-  moved to `v1.1.29`), for its `workspace`,
+  moved to `v2.0.0`), for its `workspace`,
   `node-services` and `python-services` images.
 - Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),

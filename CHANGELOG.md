@@ -7,9 +7,30 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased — Claude Code recall hooks on by default
+## 2.0.0 — 2026-12-11 Memory poisoning defences, Claude Code recall hooks on by default, past-session search
 
-### Changed
+A major release: it changes behaviour existing installs rely on.
+
+- **Breaking:** a tool call can no longer grant trust (`provenance_status: "user_confirmed"` or
+  `"imported"` is stored as `observed` until the operator confirms it;
+  `BPM_TRUST_CALLER_PROVENANCE=1` restores the old behaviour).
+- **Breaking:** the Claude Code hooks recall through the governance bridge
+  (`GOVERNANCE_API_KEY`, `BPM_GOVERNANCE_URL`) instead of searching Qdrant, and `install.sh`
+  registers them by default (`BPM_CLAUDE_HOOKS=0` skips it).
+- **Breaking:** the gateway webhook stores through `memory_store`, and the dashboard edit route
+  needs the governance bridge (503 without it).
+- **Breaking for npm users:** `@bulletproofsoftware/memory-mcp` needs Node.js 22 or newer.
+
+It also carries the changes of 1.1.30 (the cross-spawn security fix) and 1.1.31 (the optional
+AAB signed caller identity, #83), maintenance releases cut from `release/1.1.x`.
+
+Runtime dependency updates: npm `cross-spawn` 7.0.6 → 7.1.2 (1.1.30 shipped 7.1.1),
+`better-sqlite3` 12.11.1 → 13.2.0 (below); PyPI `uvicorn` 0.54.0 → 0.55.0 and `httpx`
+0.28.1 → 0.29.0. `docs/SBOM.md` and the CycloneDX file describe 2.0.0.
+
+### Claude Code recall hooks on by default
+
+#### Changed
 
 - **`integrations/claude-code/install-hooks.sh` installs the hooks instead of printing a snippet.** It merges a `UserPromptSubmit` entry (`bash -p hooks/prompt-memory-recall.sh`, `timeout` 15) and a `SessionStart` entry (`bash -p hooks/load-project-memory.sh`, `timeout` 10), by physical absolute path into the checkout (`bash -p` makes the bash running the script ignore `BASH_ENV`, `ENV`, `CDPATH` and exported functions), into `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json` (`--settings <file>` for another file). The merge (`integrations/claude-code/hook-settings.py`, python3 standard library):
   - counts the hook as installed when an entry in that event runs exactly `bash [-p] <script>` (quoted or not) for a path resolving to the checkout's script, in a group with no narrower matcher (none, `null`, `""` or `"*"`), so it is idempotent across path spellings (a symlinked checkout, quotes in the path, the older hand-pasted snippet); a command that merely mentions the script, or a `"startup"`-only entry, does not count; an entry without `"type": "command"` does not count either; an entry exactly as the earlier installer wrote it (`bash <script>`) is upgraded in place to `bash -p`, or removed when a `bash -p` entry for the script is already there, so the script is never registered twice; "exactly" compares JSON values with their types (a hand-written `"timeout": 15.0` or `1.5e1` is not ours, so it is never upgraded or removed); a run with nothing to add writes nothing;
@@ -24,7 +45,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `install.sh` and `install-hooks.sh` resolve their own directory with `CDPATH='' cd -P --`, so an exported `CDPATH` no longer breaks a run by relative path.
 - **`install.sh` registers the hooks by default** (`docs/INSTALL.md` step 8) when Claude Code is on the machine (`claude` on `PATH`, or an existing `~/.claude` / `$CLAUDE_CONFIG_DIR`). `BPM_CLAUDE_HOOKS=0` skips the step. The final summary says whether they were registered.
 
-### Fixed
+#### Fixed
 
 - **The hooks never send through a proxy.** Every `curl` they run has `-q` (no `~/.curlrc`) and `--noproxy '*'`; with `http_proxy`, `HTTPS_PROXY` or `ALL_PROXY` set, the key and the prompt went to the proxy.
 - **The prompt and the keys stay off command lines.** `prompt-memory-recall.sh` put the request body, which holds the prompt, on `curl`'s and `jq`'s argv, where any local user's `ps` can read it. Prompt text now reaches `jq` and `curl` on stdin (`--data-binary @-`), keys stay in header files, and recalled one-liners reach `render-recall.py` through `BPM_RECALL_EXTRAS` instead of argv. `load-project-memory.sh` sends its body the same way.
@@ -32,7 +53,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`prompt-memory-recall.sh` reads Claude Code's `prompt` input field.** It read only `.message.content`, which Claude Code's `UserPromptSubmit` input does not carry, so it never recalled for a real prompt. `.message.content` (a string or an array of text parts) is still accepted.
 - **The hooks stay inside their timeouts against a hung server.** Their HTTP calls are capped (prompt hook: bridge 4 s, embeddings 2 s, each Qdrant search 1 s, about 8 s worst case; session hook: bridge 6 s), down from up to about 36 s and 10 s. Every HTTP answer is cut at 1 MiB (`--max-filesize` and `head -c`). They still exit 0 with nothing on stderr when the server is unreachable or hung, or `curl`, `jq` or `python3` is missing; that is now tested.
 
-### Known limits
+#### Known limits
 
 - The installer re-serialises the settings file with Python's `json`, so number spellings change (`1e2` becomes `100.0`).
 - Only an absolute `bash <path>` spelling counts as the existing hook; a hand-written `bash ~/...` entry does not, so install adds a second entry beside it.
@@ -44,15 +65,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The atomic replace does not carry ACLs or extended attributes of `settings.json` over to the new file (its mode is kept).
 - The hooks read `BPM_GOVERNANCE_URL`, `OLLAMA_URL`, `QDRANT_URL`, `BPM_ENV_FILE` and the keys from their environment, so a project's settings `env` can redirect them; a project trusted to set that can register its own hooks anyway.
 
-### Added
+#### Added
 
 - `packages/mcp-server/tests/claude-code-install-hooks.test.ts` (runs in the `mcp-server` CI job): fresh install, merge with other keys and hooks, idempotency (also across a symlinked checkout, a quote in the path and older snippet spellings), exact matching on install and uninstall, uninstall leaving user entries and empty containers, concurrent installs, the lock timeout, backup (including a dangling symlink at the backup name), sixteen refusal cases (nesting and size caps included) plus read-only and hard-linked files, nesting exactly at the limit accepted, type-strict entry matching (`15.0`, `1.5e1`), the earlier form beside a `bash -p` entry or twice (never registered twice), an entry without `type`, symlinked and dangling settings symlinks, `--print` as valid JSON, checkout paths with a space and a quote, the real `UserPromptSubmit` input shape, a planted `json.py` that must not run, the 1 MiB answer cap, no prompt, key or recalled text on any `curl`/`jq`/`python3` command line (recording wrappers), no request through a proxy from the environment or `~/.curlrc` (stub proxy), matcher-scoped and `"matcher": null` entries, the lock-timeout fallback for non-finite or non-positive values, the upgrade of the earlier `bash <script>` form, a run by relative path with `CDPATH` exported, `BASH_ENV` ignored under `bash -p`, hung-server timing, and the hooks failing open with no server and with `curl`/`jq`/`python3` missing.
 
-## Unreleased — memory poisoning defences (OWASP Agent Memory Guard, ASI06)
+### Memory poisoning defences (OWASP Agent Memory Guard, ASI06)
 
 Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
 
-### Changed (breaking)
+#### Changed (breaking)
 
 - **A tool call can no longer grant trust.** `memory_store` stores a request for `provenance_status: "user_confirmed"` or `"imported"` (explicit, or derived from `source: "user"`) as `observed`. It keeps the request as `requested_provenance_status` and sets `can_use_as_instruction: false` and `requires_user_confirmation: true`. The write is not rejected; the response carries a `confirmation_note`. The operator grants the trust with the dashboard's **Confirm as guidance** (`POST /api/memories/{id}/confirm`). `BPM_TRUST_CALLER_PROVENANCE=1` restores the old behaviour, for deployments whose MCP callers are authenticated people.
 - **The Claude Code hooks recall through the server.** `integrations/claude-code/hooks/*.sh` call `memory_recall` on the governance bridge instead of searching `claude_memories` in Qdrant. They use `GOVERNANCE_API_KEY` and `BPM_GOVERNANCE_URL` (default `http://127.0.0.1:5681`).
@@ -61,7 +82,7 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
   - The prompt reminder no longer says "save silently"; it asks the agent to tell the user what it stored.
 - **`memory_store` content is capped** at `BPM_MAX_MEMORY_CHARS` (default 20000), and writes are rate-limited per `source` at `BPM_MEMORY_WRITE_RATE_PER_MIN` (default 120).
 
-### Added
+#### Added
 
 - **The MCP tool manifest, `contracts/mcp-tools-v1.json`.** It records the server name (`bulletproof-memory`), the 79 tool names and a SHA-256 of each tool's input schema. Consumers vendor it, pin its hash and test their `mcp__<server>__<tool>` references against it.
   - `scripts/mcp-tools-manifest.ts` generates it from the live `tools/list` (`npm run contract:write`).
@@ -87,12 +108,12 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
   - Not applied: stage-14's drop of `memory.episodes.full_transcript`. Nothing reads the column, and an initialiser does not drop data.
   - `--check` now also verifies views, columns added by `ALTER TABLE … ADD COLUMN IF NOT EXISTS`, and triggers (on their table, enabled, executing the named function). A plain `CREATE TRIGGER` is accepted only after a `DROP TRIGGER IF EXISTS` of the same trigger.
 
-### Fixed
+#### Fixed
 
 - The sensitivity classifier prompt fences the memory in a per-call nonce block, so stored text cannot steer its own label.
 - `red_team`'s offline fallback no longer credits memory-poisoning defence to a store-time contradiction check that does not exist.
 
-### Write paths outside the server (P1; spec `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p1-spec.md`)
+#### Write paths outside the server (P1; spec `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p1-spec.md`)
 
 - **Governance bridge `POST /guard/screen`** answers the write screen's verdict and masked payload for writers that are not the MCP server, and `memory_store` is callable over the bridge (`/tools/call`).
 - **The gateway webhook stores through `memory_store`** (changed). It no longer writes Qdrant or computes an embedding. A webhook body cannot set provenance, instruction use or sensitivity. A `type` other than the four memory types is stored as `fact`. Writes are `source: "n8n-gateway"`. The response adds `quarantined`, `provenance_status` and `can_use_as_instruction`. Gateway recall never returns a quarantined memory.
@@ -105,21 +126,21 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
 - **Compaction no longer launders a quarantined memory** (fixed). It summarised quarantined memories into a summary that was not quarantined, then deleted the originals. Quarantined memories are now skipped, and the summary goes through the write screen (new `Screen Summary` node) before it is embedded or stored.
 - **Hierarchical abstraction** skips quarantined learnings. It screens each principle before storing it, and stores it as `provenance_status: generated` evidence.
 
-### Not covered yet
+#### Not covered yet
 
 - Memories stored before these controls were never screened. Tier moves copy them as they are; a backfill is planned.
 
-## Unreleased — past-session search
+### Past-session search
 
-### Added
+#### Added
 
 - **`docker-compose.sessions.yml`, an opt-in overlay for the session folder.** `SESSIONS_HOST_DIR=$HOME/.claude/projects docker compose -f docker-compose.yml -f docker-compose.sessions.yml up -d mcp-server` bind-mounts the folder read-only at `/sessions` and sets `SESSIONS_JSONL_DIR=/sessions`, so the JSONL source answers in the compose stack once `docker-compose.yml` pins an mcp-server image with the past-session tools (the first release after 1.1.29). `SESSIONS_HOST_DIR` has no default (compose refuses to start until it is set) and the folder must exist. The base stack is unchanged.
 - **New tools `sessions_search`, `sessions_list` and `sessions_read`** (MCP only; not on the governance HTTP bridge). Read-only, word-for-word search over past Claude Code sessions from three sources: session summaries (`memory.session_concepts`), stored transcripts (`memory.session_transcripts`) and the raw JSONL session files under `SESSIONS_JSONL_DIR` (default `$HOME/.claude/projects`). Each source is detected at runtime: a missing table reports `unavailable` (`table missing`), and a missing or unreadable folder reports `unavailable` naming the path. Every response carries a `sources` block (`searched`, `unavailable` with a reason, or `truncated` with a count). Every SQL statement runs in `BEGIN READ ONLY` with a 2000 ms statement timeout; archived transcripts are never read; all output, including reasons, is masked (emails, keys, tokens, phone and card numbers become `[EMAIL]`, `[APIKEY]` and so on). Inputs are clamped to hard caps. `search` and `list` need `project` or `include_all_projects: true`. See `packages/mcp-server/docs/MCP-TOOLS.md` and, for the folder in Docker (mount it read-only), `packages/mcp-server/docs/CONFIGURATION.md`.
 - **Recall test set (`npm run eval:recall`, `packages/mcp-server/tests/recall-eval/`).** A write-free harness that scores your own approved questions in four groups (`decision`, `stale`, `old_chat`, `buried`) in two modes (`memory_recall` alone, and with `sessions_search` / `sessions_read`), and judges a proposed summarising stage with a fresh A/B gate. Commands: `run`, `probe` (ranks only), `gate` (off, on, off, each run in its own child process, switched by `--off-env`/`--on-env` assignments or `--off`/`--on` commands; PASS/FAIL per group; VOID when memory changed or the two off runs disagree, REFUSED on ungraded questions) and `compare`; exit codes 0/1/2/3. Recall runs in-process with every write diverted to a recorder, a fetch guard (an escape voids the run, exit 3) and a read-only COLD pool. Grading is by phrase groups, then an optional local Ollama judge: `RECALL_EVAL_JUDGE_MODEL` has no default, so unset means phrase-only grading. `RECALL_EVAL_BACKUP_DIR` (no default) keeps copies of the questions file. The questions file, exclusion lists and `results/` are gitignored; only `questions.example.json` (synthetic) ships. No MCP tool is added. See `packages/mcp-server/tests/recall-eval/README.md` and `packages/mcp-server/docs/CONFIGURATION.md`.
 
-## Unreleased
+### Memory journal, supersession, Memgraph link importer, Node.js 22
 
-### Added
+#### Added
 
 - **Memory journal.** `memory.journal` is an append-only, hash-chained record of memory changes (`db/init/006_memory_journal.sql`, or `memory-journal-cli migrate`). It stores the sha256 of each memory's canonical record, never its text. Writes made through the server are journaled inline. `memory-journal-cli cycle`, run on a schedule, records changes from writers that bypass the server (n8n workflows, scripts) and anchors the head in a table and in a file outside the database. A trigger refuses UPDATE, DELETE and TRUNCATE; `db/init` creates only the tables, and `memory-journal-cli migrate`, `sweep` and `cycle` apply the triggers (idempotent), so run one of them once on a new install.
 - **Model-free verify.** `memory_journal verify` (and `memory-journal-cli verify`) recomputes the chain, checks the anchors and compares every live memory with its latest entry. It exits 0 when clean, 1 when a memory changed without a journal entry (naming the id), and 2 when the journal was edited or truncated (naming the seq).
@@ -129,7 +150,7 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
 - **New tool `memory_supersede`** (`link`, `undo`, `history`, `candidates`). `candidates` lists the keyword-guessed `supersedes` edges whose target is still active, for review.
 - **Beliefs table.** `db/init/007_memory_beliefs.sql` creates `memory.beliefs` (`id` text primary key, `content`, `confidence` numeric bounded 0 to 1, `provenance` jsonb, `freshness_ts`), for external belief writers; the server does not read or write it. On an existing volume, `bulletproof-memory-init postgres` or `db/apply-schema.sh` adds it (idempotent).
 
-### Changed
+#### Changed
 
 - **Breaking for npm users on Node.js 20: `@bulletproofsoftware/memory-mcp` now needs Node.js 22
   or newer.** `better-sqlite3` 12.11.1 → 13.2.0 (Dependabot #36) declares `engines.node >=22`,

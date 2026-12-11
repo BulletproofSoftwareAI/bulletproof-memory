@@ -3,7 +3,7 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 7,
+  "version": 8,
   "metadata": {
     "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
@@ -53,7 +53,11 @@
       },
       {
         "name": "bulletproof:updated-in-place",
-        "value": "Unreleased (2026-12-02): npm better-sqlite3 12.11.1 -> 13.2.0; npm node-addon-api 8.9.2 added; removed (prebuild-install and bindings trees, no longer required): better-sqlite3@12.11.1, bindings@1.5.0, bl@4.1.0, buffer@5.7.1, chownr@1.1.4, decompress-response@6.0.0, deep-extend@0.6.0, detect-libc@2.1.2, end-of-stream@1.4.5, expand-template@2.0.3, file-uri-to-path@1.0.0, fs-constants@1.0.0, github-from-package@0.0.0, ini@1.3.8, mimic-response@3.1.0, minimist@1.2.8, mkdirp-classic@0.5.3, napi-build-utils@2.0.0, node-abi@3.90.0, prebuild-install@7.1.3, pump@3.0.4, rc@1.2.8, readable-stream@3.6.2, semver@7.7.4, simple-concat@1.0.1, simple-get@4.0.1, strip-json-comments@2.0.1, tar-fs@2.1.4, tar-stream@2.2.0, tunnel-agent@0.6.0, util-deprecate@1.0.2. Components and dependency edges taken from a Trivy 0.69.1 run on the updated lock, hashes from package-lock.json integrity; Python entries unchanged."
+        "value": "2.0.0 (2026-12-11): npm better-sqlite3 12.11.1 -> 13.2.0; npm node-addon-api 8.9.2 added; removed (prebuild-install and bindings trees, no longer required): better-sqlite3@12.11.1, bindings@1.5.0, bl@4.1.0, buffer@5.7.1, chownr@1.1.4, decompress-response@6.0.0, deep-extend@0.6.0, detect-libc@2.1.2, end-of-stream@1.4.5, expand-template@2.0.3, file-uri-to-path@1.0.0, fs-constants@1.0.0, github-from-package@0.0.0, ini@1.3.8, mimic-response@3.1.0, minimist@1.2.8, mkdirp-classic@0.5.3, napi-build-utils@2.0.0, node-abi@3.90.0, prebuild-install@7.1.3, pump@3.0.4, rc@1.2.8, readable-stream@3.6.2, semver@7.7.4, simple-concat@1.0.1, simple-get@4.0.1, strip-json-comments@2.0.1, tar-fs@2.1.4, tar-stream@2.2.0, tunnel-agent@0.6.0, util-deprecate@1.0.2. Components and dependency edges taken from a Trivy 0.69.1 run on the updated lock, hashes from package-lock.json integrity; Python entries unchanged."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "2.0.0 (2026-12-11): npm cross-spawn 7.0.6 -> 7.1.2; pypi uvicorn 0.54.0 -> 0.55.0; pypi httpx 0.28.1 -> 0.29.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
       }
     ]
   },
@@ -703,10 +707,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/cross-spawn@7.0.6",
+      "bom-ref": "pkg:npm/cross-spawn@7.1.2",
       "type": "library",
       "name": "cross-spawn",
-      "version": "7.0.6",
+      "version": "7.1.2",
       "licenses": [
         {
           "license": {
@@ -714,11 +718,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/cross-spawn@7.0.6",
+      "purl": "pkg:npm/cross-spawn@7.1.2",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "cross-spawn@7.0.6"
+          "value": "cross-spawn@7.1.2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -732,7 +736,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "b95d903963f69d6ceccb668ca7c69189b862f5d9731791e0879487681f4e893184c834e2249cb1d2ecb9d505ddc966ed00736e6b85c9cd429c6b73b3294777bc"
+          "content": "f013cadabfac2960bcb038a74702f0ac532ada55d3041c33618101f4b882ce77ccbab3a2e053af41f96add738b186f873dd3125697be93fb3debe02d0c43a03e"
         }
       ]
     },
@@ -4167,10 +4171,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/httpx@0.28.1",
+      "bom-ref": "pkg:pypi/httpx@0.29.0",
       "type": "library",
       "name": "httpx",
-      "version": "0.28.1",
+      "version": "0.29.0",
       "licenses": [
         {
           "license": {
@@ -4178,7 +4182,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/httpx@0.28.1",
+      "purl": "pkg:pypi/httpx@0.29.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4186,13 +4190,13 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:httpx-0.28.1-py3-none-any.whl"
+          "value": "pypi:httpx-0.29.0-py3-none-any.whl"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
+          "content": "6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1"
         }
       ]
     },
@@ -4317,11 +4321,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/uvicorn@0.54.0",
+      "bom-ref": "pkg:pypi/uvicorn@0.55.0",
       "type": "library",
       "name": "uvicorn",
-      "version": "0.54.0",
-      "purl": "pkg:pypi/uvicorn@0.54.0",
+      "version": "0.55.0",
+      "purl": "pkg:pypi/uvicorn@0.55.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4329,17 +4333,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:uvicorn-0.54.0-py3-none-any.whl"
+          "value": "pypi:uvicorn-0.55.0-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:uvicorn-0.54.0 info"
+          "value": "pypi:uvicorn-0.55.0 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf"
+          "content": "bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d"
         }
       ],
       "licenses": [
@@ -4364,12 +4368,12 @@
       "dependsOn": [
         "pkg:pypi/asyncpg@0.32.0",
         "pkg:pypi/fastapi@0.165.0",
-        "pkg:pypi/httpx@0.28.1",
+        "pkg:pypi/httpx@0.29.0",
         "pkg:pypi/itsdangerous@2.2.0",
         "pkg:pypi/jinja2@3.1.6",
         "pkg:pypi/python-multipart@0.0.34",
         "pkg:pypi/pyyaml@6.0.4",
-        "pkg:pypi/uvicorn@0.54.0"
+        "pkg:pypi/uvicorn@0.55.0"
       ]
     },
     {
@@ -4396,7 +4400,7 @@
         "pkg:npm/ajv@8.20.0",
         "pkg:npm/content-type@1.0.5",
         "pkg:npm/cors@2.8.6",
-        "pkg:npm/cross-spawn@7.0.6",
+        "pkg:npm/cross-spawn@7.1.2",
         "pkg:npm/eventsource-parser@3.0.8",
         "pkg:npm/eventsource@3.0.7",
         "pkg:npm/express-rate-limit@8.5.2",
@@ -4509,7 +4513,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/cross-spawn@7.0.6",
+      "ref": "pkg:npm/cross-spawn@7.1.2",
       "dependsOn": [
         "pkg:npm/path-key@3.1.1",
         "pkg:npm/shebang-command@2.0.0",
@@ -5095,7 +5099,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/httpx@0.28.1",
+      "ref": "pkg:pypi/httpx@0.29.0",
       "dependsOn": []
     },
     {
@@ -5115,7 +5119,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/uvicorn@0.54.0",
+      "ref": "pkg:pypi/uvicorn@0.55.0",
       "dependsOn": []
     }
   ],
