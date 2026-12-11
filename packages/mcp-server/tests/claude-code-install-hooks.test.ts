@@ -406,6 +406,8 @@ describe("install-hooks.sh: settings merge", () => {
       "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
       "print(m.lock_timeout())",
     ].join("\n");
+    const probeFile = join(scratch("bpm-probe-"), "probe.py");
+    writeFileSync(probeFile, probe + "\n");
     const cases: [string | undefined, string][] = [
       ["nan", "10.0"], ["NaN", "10.0"], ["inf", "10.0"], ["-inf", "10.0"], ["0", "10.0"], ["-1", "10.0"],
       ["junk", "10.0"], ["", "10.0"], [undefined, "10.0"], ["2.5", "2.5"],
@@ -413,7 +415,7 @@ describe("install-hooks.sh: settings merge", () => {
     for (const [value, expected] of cases) {
       const env: Record<string, string> = { PATH };
       if (value !== undefined) env.BPM_HOOK_SETTINGS_LOCK_TIMEOUT = value;
-      const r = await run("python3", ["-I", "-c", probe, MERGER], env);
+      const r = await run("python3", ["-I", probeFile, MERGER], env);
       expect(r.code, r.stderr).toBe(0);
       expect(r.stdout.trim(), `BPM_HOOK_SETTINGS_LOCK_TIMEOUT=${value}`).toBe(expected);
     }
