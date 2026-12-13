@@ -2,19 +2,29 @@ name: Publish
 
 # Publishes packages/mcp-server to npm as @bulletproofsoftware/memory-mcp when a GitHub
 # release is published. The release tag must be v<package.json version>.
+#
+# Authentication is npm trusted publishing (OIDC): no npm token is stored anywhere. On
+# npmjs.com the package's Settings -> Trusted publishing names this repository, the
+# workflow file `publish.yml` and the environment `npm-publish`. npm then attaches a
+# provenance attestation to every publish without a --provenance flag.
 
 on:
   release:
     types: [published]
   # Manual escape hatch for re-running a failed publish without cutting a new
-  # release. Still gated by the `npm-publish` environment below.
+  # release. It publishes the named release tag, never the tip of main, and is still
+  # gated by the `npm-publish` environment below.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v2.0.0"
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -23,24 +33,47 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Protect the release path: configure `npm-publish` in repo settings with
-    # required reviewers and the NPM_TOKEN secret so a publish cannot happen
-    # without an explicit human approval.
+      id-token: write   # OIDC token for npm trusted publishing
+    # Protect the release path: configure `npm-publish` in repo settings with required
+    # reviewers so a publish cannot happen without an explicit human approval.
     environment: npm-publish
     defaults: { run: { working-directory: packages/mcp-server } }
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
+      - name: Check the release tag
+        # Runs before checkout, so a malformed dispatch input never reaches a ref.
+        working-directory: .
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Release tag '$RELEASE_TAG' is not of the form vX.Y.Z."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: packages/mcp-server/package-lock.json
+          # Node 24 ships an npm with trusted publishing (11.5.1 or later). No dependency
+          # cache in the release job, as npm's trusted-publishing guide advises.
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
+
+      - name: Check npm supports trusted publishing
+        run: |
+          set -euo pipefail
+          v=$(npm --version)
+          if ! node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$v"; then
+            echo "::error::npm $v cannot use trusted publishing; it needs 11.5.1 or later."
+            exit 1
+          fi
+          echo "npm $v supports trusted publishing."
 
       - name: Install dependencies
         run: npm ci
@@ -55,10 +88,7 @@ jobs:
 
       - name: Verify package version matches release tag
         # Guards against publishing a version that does not correspond to the
-        # tag that was released. Skipped for manual workflow_dispatch runs.
-        if: github.event_name == 'release'
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        # tag that was released. Applies to manual runs too.
         run: |
           set -euo pipefail
           pkg_version=$(node -p "require('./package.json').version")
@@ -70,6 +100,6 @@ jobs:
           echo "Version $pkg_version matches release tag $RELEASE_TAG."
 
       - name: Publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # Trusted publishing: npm exchanges the job's OIDC token for a short-lived
+        # publish credential and adds a provenance attestation.
         run: npm publish --access public
