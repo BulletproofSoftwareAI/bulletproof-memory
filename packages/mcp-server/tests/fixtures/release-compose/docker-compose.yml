@@ -1,0 +1,17 @@
+# Fixture for tests/render-release-compose.test.ts: the shape of the repo's docker-compose.yml
+# around the two image lines scripts/render-release-compose.sh rewrites.
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.0@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2
+
+  mcp-server:
+    # The published release image, pinned by digest (built from this repo's release tag).
+    # image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:0.0.1 (a comment, never rewritten)
+    image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:1.0.0@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    environment:
+      QDRANT_URL: http://qdrant:6333
+
+  dashboard:
+    image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:1.0.0@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    environment:
+      GOVERNANCE_URL: http://mcp-server:5681

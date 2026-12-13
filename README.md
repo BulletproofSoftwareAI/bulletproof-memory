@@ -28,10 +28,27 @@ One clone, one command, and it runs.
 ## Quickstart
 
 ```bash
-git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
+git clone --branch v3.0.2 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
+# The compose file the release attaches, pinned to that release's signed images:
+base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.0.2
+curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
+curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
+sha256sum -c bulletproof-memory-docker-compose.yml.sha256   # macOS: shasum -a 256 -c …
+mv bulletproof-memory-docker-compose.yml docker-compose.yml
 ./install.sh
 ```
+
+Use the release's compose file, not the repository copy. The `docker-compose.yml` in the
+repository may lag one release: a release's image digests exist only once it is built, so the
+copy in each tag (and on `main`) pins the previous release's `mcp-server` and `dashboard`
+images. From 3.0.2 on, each release attaches `bulletproof-memory-docker-compose.yml`, the tag's
+compose file pinned to that release's images, with its SHA-256 in
+`bulletproof-memory-docker-compose.yml.sha256`. The release workflow attaches it only after
+verifying both images' signatures and checking that the MCP server it starts reports the
+release's version. `install.sh` and `integrations/claude-code/mcp-stdio.sh` read
+`docker-compose.yml` in the checkout, so the downloaded file goes there. To install another
+release, replace `v3.0.2` in both places.
 
 `install.sh` brings up **Qdrant + Postgres + Ollama + n8n + the MCP server + the
 dashboard**, creates the Postgres schema, initializes collections, and imports the 33 workflows. Then open the
@@ -167,7 +184,7 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
 
 - `components.lock` pins this repo at tag `v1.1.27`, commit
   `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-24; `main` has since
-  moved to `v3.0.1`), for its `workspace`,
+  moved to `v3.0.2`), for its `workspace`,
   `node-services` and `python-services` images.
 - Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),
