@@ -34,11 +34,11 @@ There are two paths:
 
 ## 1. Turnkey stack (recommended)
 
-```bash
-git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
-cd bulletproof-memory
-./install.sh
-```
+Follow the [README quickstart](../README.md#quickstart): clone the release tag, download the
+compose file that release attaches (`bulletproof-memory-docker-compose.yml`, pinned to its own
+images), check it against its `.sha256`, move it over `docker-compose.yml`, then run
+`./install.sh`. The repository's own `docker-compose.yml` may lag one release. To upgrade
+later, see [Upgrades](ADMINISTRATOR.md#upgrades).
 
 `install.sh` performs, in order:
 

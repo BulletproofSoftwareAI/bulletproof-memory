@@ -9,6 +9,18 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 3.0.2 — 2026-12-13 Each release attaches a compose file pinned to its own images
+
+### Fixed
+
+- **`docker-compose.yml` in the 3.0.1 release started the 3.0.0 `mcp-server` and `dashboard` images, which report `v3.0.0`.** A release's image digests exist only once it is built, so the compose file inside each tag pins the previous release. `docker-compose.yml` on `main` now pins the signed 3.0.1 images (`ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.0.1@sha256:620141935f80…`, `…-dashboard:3.0.1@sha256:c9eb62b221ca…`); the repository copy still lags one release, and the release asset below does not.
+
+### Added
+
+- **Release asset `bulletproof-memory-docker-compose.yml`, with `bulletproof-memory-docker-compose.yml.sha256`.** A new `compose` job in `.github/workflows/release.yml` runs after both images are pushed and signed, for a real publish only (the release event, or a dispatch with a tag and `dry_run` off). It downloads the release's `bulletproof-memory-mcp-server.image-digest.txt` and `bulletproof-memory-dashboard.image-digest.txt`, renders the tag's `docker-compose.yml` with `scripts/render-release-compose.sh` so both image lines read `ghcr.io/<owner>/bulletproof-memory-<image>:<version>@<digest>` (it fails when either line is not found exactly once or a digest record is malformed), verifies both images' keyless cosign signatures (the shared `tool-release.yml` identity, this repository), and uploads the file and its checksum. The job's token alone may write release assets (`contents: write`). The README install steps download this file and check its SHA-256.
+- **The release checks the version its compose file starts.** `scripts/check-release-compose.sh` resolves the rendered file's images with `docker compose config`, requires the dashboard reference to carry the recorded dashboard digest, starts the `mcp-server` image exactly as compose resolves it over stdio, sends an MCP `initialize`, and fails unless `serverInfo.version` equals the tag without its `v`. The same check run against the 3.0.1 compose file's images reports `3.0.1`; against a file that labels the 3.0.0 image as 3.0.1 it fails with `reports serverInfo.version '3.0.0', expected '3.0.1'`.
+- `tests/render-release-compose.test.ts` (in `test:ci`) runs the render script against a fixture: a success, a missing and a duplicated image line, malformed digest records and bad versions.
+
 ## 3.0.1 — 2026-12-13 The compose stack runs the 3.0.0 images
 
 ### Fixed
