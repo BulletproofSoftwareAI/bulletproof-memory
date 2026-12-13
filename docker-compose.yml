@@ -5,7 +5,8 @@
 #
 # Services: Qdrant (vectors), Postgres + pgvector (relational tiers), Ollama
 # (embeddings + local LLM), n8n (runs the 33 scheduled memory workflows), the MCP
-# server (governance HTTP + stdio), and the dashboard.
+# server (governance HTTP + stdio), and the dashboard. Memgraph is opt-in (profile
+# "graph", see the service below).
 #
 # NETWORK AND SECRETS: every published port binds BIND_ADDR (default 127.0.0.1), so
 # nothing is reachable from other hosts unless you set BIND_ADDR in .env. No secret
@@ -172,6 +173,9 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is empty - run bash init/ensure-session-secret.sh or set 32+ random characters in .env}
       N8N_HEALTH_URL: http://n8n:5678/healthz
       MEMGRAPH_HOST: memgraph
+      # Memgraph is opt-in (profile "graph"), so /health reports "memgraph": "disabled"
+      # unless this is true. Set it to true when you run the graph profile.
+      MEMGRAPH_PROBE_ENABLED: ${MEMGRAPH_PROBE_ENABLED:-false}
       # The memory edit route sends new content through the MCP server's write screen
       # (POST /guard/screen) and refuses the edit when it cannot. Same key as mcp-server.
       GOVERNANCE_URL: http://mcp-server:5681
@@ -184,8 +188,14 @@ services:
       postgres:
         condition: service_healthy
 
-  # Optional graph tier. Comment out if you don't need memory-link graphs.
+  # Opt-in, profile "graph": not started by `docker compose up -d`. Memory links live in
+  # the Qdrant memory_links collection, which the graph_* tools, recall and the dashboard
+  # read. Start Memgraph only to move an existing graph into memory_links
+  # (bulletproof-memory-memgraph-import) or for the stage-12 scripts:
+  #   docker compose --profile graph up -d memgraph
+  # The memgraph_data volume stays declared, so an upgrade loses no graph data.
   memgraph:
+    profiles: ["graph"]
     image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
     restart: unless-stopped
     ports:

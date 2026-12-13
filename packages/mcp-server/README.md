@@ -7,7 +7,8 @@ The bulletproof-memory MCP server (npm package `@bulletproofsoftware/memory-mcp`
 server that gives an AI agent durable, searchable memory. Store facts, preferences,
 decisions, and context; recall them later by meaning, not just keywords. Memory is
 organized into tiers (hot / warm / cold / long-term) backed by a Qdrant vector store,
-a PostgreSQL relational tier, and an optional Memgraph graph of memory links.
+a PostgreSQL relational tier, with links between memories in the Qdrant `memory_links`
+collection.
 
 It pairs with the [dashboard package](../dashboard/)
 for a web UI over the same collections.
@@ -136,7 +137,7 @@ Restart the client and the memory tools appear.
 | **Qdrant** | Vector store for hot / warm / long-term / short-term tiers. Semantic recall. |
 | **PostgreSQL** | Cold tier (full-text + trigram search), episodes, session transcripts, audit. |
 | **Ollama** | Local embeddings (`nomic-embed-text`, 768-dim) and the local classifier / polarity models. |
-| **Memgraph** *(optional)* | Graph of `RELATED` links between memories. |
+| **Memgraph** *(opt-in)* | Only to import an older Memgraph link graph into `memory_links` (`bulletproof-memory-memgraph-import`) and for the stage-12 scripts. |
 
 Recall searches the vector tiers and the Postgres cold tier in parallel, and promotes cold
 hits back to a warm tier on access. `memory_prune` moves pruned memories to the Qdrant

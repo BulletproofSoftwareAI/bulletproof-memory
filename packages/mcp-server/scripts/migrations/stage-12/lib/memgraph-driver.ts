@@ -1,6 +1,6 @@
 // Stage #12 Memgraph driver wrapper for migration scripts.
-// Separate from src/graph-tools.ts (which is the runtime path) so the
-// migration's driver lifecycle is explicit and easy to close.
+// Used by the migration scripts only (the runtime graph_* tools run on the Qdrant
+// memory_links collection), so the migration's driver lifecycle is explicit and easy to close.
 
 import neo4j, { type Driver, type Session } from "neo4j-driver";
 

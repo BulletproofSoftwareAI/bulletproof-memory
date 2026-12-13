@@ -126,7 +126,7 @@ resolving to **118 total runtime components** (transitive included; dev dependen
 the package (`prebuilds/`) instead of being downloaded by `prebuild-install` (its
 `package.json` sets `gypfile: false`, so `npm ci` does not compile it). The multi-stage
 `Dockerfile` still installs a build toolchain in its build stage. `pg` talks to the Postgres tiers; `neo4j-driver`
-to the optional Memgraph link graph; `zod` validates tool inputs; the MCP SDK provides the
+to Memgraph for the link importer (`bulletproof-memory-memgraph-import`); `zod` validates tool inputs; the MCP SDK provides the
 protocol server.
 
 ### License distribution (118 runtime components, transitive)

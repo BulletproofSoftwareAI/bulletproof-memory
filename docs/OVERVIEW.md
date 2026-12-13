@@ -52,7 +52,7 @@ access pattern:
 | **Hot / Warm / Short-term / Long-term** | Qdrant (vectors) | Semantic recall over the active pool. Kept small so every query has low competitor density. |
 | **Cold** | Postgres (FTS + trigram) | Full-text search tier. Nothing in this release writes it: `memory_prune` moves memories, and the scheduled active pruning copies them, to the Qdrant `memories_cold` collection instead (kept 90 days, not searched by recall). |
 | **Episodes / Transcripts / Audit** | Postgres (relational) | Rich structured records: multi-step episodes, session transcripts (searchable), and the audit trail. |
-| **Links** *(optional)* | Memgraph | A `RELATED` graph between memories for traversal queries. |
+| **Links** | Qdrant (`memory_links`) | Typed links between memories (`graph_store`, `memory_organize`), read by graph-first recall, `memory_trace`, the `graph_*` tools and the dashboard graph. |
 
 **Recall flow:** a query searches the vector tiers and the Postgres cold tier in parallel;
 a cold hit is re-embedded and **promoted** back to a warm tier so it's fast next time.
@@ -72,7 +72,7 @@ originals stay recallable.
 | **PostgreSQL** | Cold tier + relational data + n8n store | `tsvector` + `pg_trgm` hybrid search; rich schema for episodes/transcripts; battle-tested durability. |
 | **Ollama** | Local embeddings (`nomic-embed-text`, 768-dim) | Embeddings never leave your machine — no external API calls for the core store/recall path. |
 | **n8n** | Runs the scheduled maintenance workflows | Cross-platform scheduling inside a container (no host cron/launchd); visual, pausable, auditable. |
-| **Memgraph** *(optional)* | Memory-link graph | Graph traversal over `RELATED` edges when you need it; skippable if you don't. |
+| **Memgraph** *(opt-in, compose profile `graph`)* | Source of the link importer | Not started by default. Run it only to copy an existing Memgraph graph into `memory_links` (`bulletproof-memory-memgraph-import`) or for the stage-12 scripts. |
 
 ---
 

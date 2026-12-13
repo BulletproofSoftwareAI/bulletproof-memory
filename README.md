@@ -65,7 +65,7 @@ lists which suite repository owns which port.
 | **Postgres** (pgvector) | Cold tier (full-text + trigram), episodes, transcripts, audit, recall traces |
 | **Ollama** | Local embeddings (`nomic-embed-text`, 768-dim) and local LLM for classification and workflows |
 | **n8n** | Runs the scheduled maintenance workflows |
-| **Memgraph** *(optional)* | Memory-link graph |
+| **Memgraph** *(opt-in, compose profile `graph`)* | Only to move an existing Memgraph graph into `memory_links`; memory links live in Qdrant |
 
 Recall searches the vector tiers and the Postgres cold tier in parallel, and promotes
 cold hits back to a warm tier on access. Nothing in this release writes the Postgres cold
