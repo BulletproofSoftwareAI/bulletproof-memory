@@ -175,7 +175,7 @@ Follow the [README quickstart](../README.md#quickstart): clone the release tag, 
 `install.sh` executes six automated steps:
 1. **Preflight Validation:** Verifies Docker Engine and Docker Compose v2 availability.
 2. **Environment & Secrets Setup:** Copies `.env.example` to `.env` (mode `0600`) and executes `init/ensure-secrets.sh` and `init/ensure-session-secret.sh` to generate random 64-hex cryptographic keys.
-3. **Container Launch:** Executes `docker compose up -d`, which pulls the pinned, signed images and starts Qdrant, PostgreSQL (applying `db/init/*.sql`), Ollama, n8n, MCP Server, and Dashboard (Memgraph is opt-in, compose profile `graph`).
+3. **Container Launch:** Executes `docker compose up -d`, which pulls the pinned images (the project's own MCP Server and Dashboard images are signed) and starts Qdrant, PostgreSQL (applying `db/init/*.sql`), Ollama, n8n, MCP Server, and Dashboard (Memgraph is opt-in, compose profile `graph`).
 4. **Health Checking:** Polls container health until database endpoints report ready.
 5. **Store Initialization:** Executes `init/run-init.sh` to initialize 13 Qdrant vector collections and payload indexes, and generates Ed25519 signing keys.
 6. **Workflow Import:** Executes `workflows/import-workflows.sh` to load 33 maintenance workflows into n8n.

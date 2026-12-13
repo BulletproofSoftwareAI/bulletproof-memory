@@ -34,8 +34,9 @@ cd bulletproof-memory
 base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.0.2
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
-sha256sum -c bulletproof-memory-docker-compose.yml.sha256   # macOS: shasum -a 256 -c …
-mv bulletproof-memory-docker-compose.yml docker-compose.yml
+# Moves the file in only if its checksum matches (macOS: shasum -a 256 -c …):
+sha256sum -c bulletproof-memory-docker-compose.yml.sha256 &&
+  mv bulletproof-memory-docker-compose.yml docker-compose.yml
 ./install.sh
 ```
 
