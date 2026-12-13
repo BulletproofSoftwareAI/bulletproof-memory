@@ -32,14 +32,11 @@ those. See [`docs/MCP-TOOLS.md`](docs/MCP-TOOLS.md) for the core tools; an MCP c
 ## Quickstart (Docker Compose)
 
 The fastest path brings up the whole stack — Qdrant, Postgres (pgvector), Ollama,
-n8n, this server and the dashboard — with one command. The compose file lives at the
-repository root:
-
-```bash
-git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
-cd bulletproof-memory
-./install.sh
-```
+n8n, this server and the dashboard — with one command. Follow the
+[root README quickstart](../../README.md#quickstart): clone the release tag, download the
+compose file that release attaches (`bulletproof-memory-docker-compose.yml`, pinned to its own
+images), check it against its `.sha256`, move it over `docker-compose.yml` at the repository
+root, then run `./install.sh`. The repository's own `docker-compose.yml` may lag one release.
 
 To run `docker compose up -d` yourself instead, first write the required secrets into `.env`
 (`cp .env.example .env && bash init/ensure-secrets.sh .env && bash init/ensure-session-secret.sh .env`;

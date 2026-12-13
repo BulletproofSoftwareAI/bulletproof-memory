@@ -48,7 +48,8 @@ compose file pinned to that release's images, with its SHA-256 in
 verifying both images' signatures and checking that the MCP server it starts reports the
 release's version. `install.sh` and `integrations/claude-code/mcp-stdio.sh` read
 `docker-compose.yml` in the checkout, so the downloaded file goes there. To install another
-release, replace `v3.0.2` in both places.
+release, replace `v3.0.2` in both places. This leaves a tag checkout with a changed tracked
+file, so `git pull` does not upgrade it: follow [Upgrades](docs/ADMINISTRATOR.md#upgrades).
 
 `install.sh` brings up **Qdrant + Postgres + Ollama + n8n + the MCP server + the
 dashboard**, creates the Postgres schema, initializes collections, and imports the 33 workflows. Then open the

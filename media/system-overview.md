@@ -170,11 +170,7 @@ Version 1.1.27 (released 2026-11-24) within Bulletproof suite v1.0.0 represents 
 The system offers two deployment paths:
 
 #### Path 1: Turnkey Docker Stack (Recommended)
-```bash
-git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
-cd bulletproof-memory
-./install.sh
-```
+Follow the [README quickstart](../README.md#quickstart): clone the release tag, download the compose file that release attaches (`bulletproof-memory-docker-compose.yml`, pinned to its own images), check it against its `.sha256`, move it over `docker-compose.yml`, then run `./install.sh`. The repository's own `docker-compose.yml` may lag one release.
 
 `install.sh` executes six automated steps:
 1. **Preflight Validation:** Verifies Docker Engine and Docker Compose v2 availability.

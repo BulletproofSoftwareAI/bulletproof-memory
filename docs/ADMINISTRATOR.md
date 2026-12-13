@@ -133,13 +133,31 @@ plan.
 
 ## Upgrades
 
+Run from the checkout. Set `v` to the release you move to (3.0.2 or later):
+
 ```bash
-git pull
-docker compose pull            # fetch the images the pulled docker-compose.yml pins
+v=vX.Y.Z                       # the release to upgrade to
+git checkout -- docker-compose.yml   # put back the repository copy the last install replaced
+git fetch --tags origin
+git checkout "$v"              # that release's source (a detached tag checkout, as installed)
+base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/$v
+curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
+curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
+sha256sum -c bulletproof-memory-docker-compose.yml.sha256   # macOS: shasum -a 256 -c …
+mv bulletproof-memory-docker-compose.yml docker-compose.yml
+docker compose pull            # fetch the images the release's compose file pins
 docker compose up -d           # recreate changed services
 bash init/run-init.sh          # idempotent; Qdrant collections and indexes only
 bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres schema
 ```
+
+This works from the state the README quickstart leaves (a tag checkout whose tracked
+`docker-compose.yml` was replaced by the release's file) and from an older clone of `main`.
+`git pull` does not: on a tag checkout it stops with "You are not currently on a branch", and
+`git checkout <tag>` without the first line aborts because `docker-compose.yml` has local
+changes. The first line discards every local edit to `docker-compose.yml`, so make your own
+changes again after the `mv` (for example a commented-out `ollama` service). `.env`, the
+volumes and `packages/mcp-server/keys` are untracked and are not touched.
 
 - `qdrant`, `postgres`, `ollama`, `n8n` and `memgraph` are pinned in `docker-compose.yml` to
   a version and its registry digest, so `docker compose pull` does not move them. To update one,
@@ -149,10 +167,9 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   (`ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server` and `-memory-dashboard`),
   pinned the same way. A release's digests exist only once it is built, so the
   `docker-compose.yml` in each tag (and on `main`) pins the previous release's two images;
-  `git pull` alone does not move you to the new release's images. From 3.0.2 on, upgrade by
-  downloading the release's `bulletproof-memory-docker-compose.yml` and checking it against
-  `bulletproof-memory-docker-compose.yml.sha256` (see the README quickstart), replacing
-  `docker-compose.yml` with it, then running `docker compose pull` and `docker compose up -d`.
+  the repository copy alone does not move you to the new release's images. From 3.0.2 on, each
+  release attaches `bulletproof-memory-docker-compose.yml` (and its `.sha256`) pinned to its
+  own images; the procedure above installs it.
 
 - **Upgrading with Memgraph data.** From the release with the graph tools on `memory_links`, Memgraph is opt-in (compose profile
   `graph`): `docker compose up -d` no longer starts it, and the `graph_*` tools read and write

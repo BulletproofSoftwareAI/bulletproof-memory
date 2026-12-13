@@ -28,12 +28,14 @@ collections appear automatically without config changes.
 
 ## Quickstart (Docker Compose — the whole stack)
 
-The dashboard runs as part of the full stack. From the **repo root**, one command
-brings up Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard:
+The dashboard runs as part of the full stack. Follow the
+[root README quickstart](../../README.md#quickstart): clone the release tag, download the
+compose file that release attaches (`bulletproof-memory-docker-compose.yml`, pinned to its own
+images), check it against its `.sha256` and move it over `docker-compose.yml` at the repo root.
+The repository's own `docker-compose.yml` may lag one release. Then, from the **repo root**,
+one command brings up Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard:
 
 ```bash
-git clone https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
-cd bulletproof-memory
 cp .env.example .env      # set DASHBOARD_PASS_HASH, review the rest
 ./install.sh              # writes a random SESSION_SECRET, then brings the stack up
 ```
