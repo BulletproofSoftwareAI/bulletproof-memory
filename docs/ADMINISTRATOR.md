@@ -147,8 +147,12 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   pinned one may not start on the older version.
 - `mcp-server` and `dashboard` are this repo's release images
   (`ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server` and `-memory-dashboard`),
-  pinned the same way; each release moves their pins, so `git pull` then `docker compose pull`
-  fetches the new release.
+  pinned the same way. A release's digests exist only once it is built, so the
+  `docker-compose.yml` in each tag (and on `main`) pins the previous release's two images;
+  `git pull` alone does not move you to the new release's images. From 3.0.2 on, upgrade by
+  downloading the release's `bulletproof-memory-docker-compose.yml` and checking it against
+  `bulletproof-memory-docker-compose.yml.sha256` (see the README quickstart), replacing
+  `docker-compose.yml` with it, then running `docker compose pull` and `docker compose up -d`.
 
 - **Upgrading with Memgraph data.** From the release with the graph tools on `memory_links`, Memgraph is opt-in (compose profile
   `graph`): `docker compose up -d` no longer starts it, and the `graph_*` tools read and write
