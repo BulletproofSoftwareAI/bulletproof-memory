@@ -32,7 +32,7 @@ PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says 
 `version` is 6, and the other 144 npm components were re-checked against the lock (version and
 SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
 inventory.
-**Release 3.0.0 (2026-12-13) changes no component**: `package-lock.json` and the Python requirements are as in 2.0.0, so the CycloneDX file is unchanged and still describes that tree.
+**Releases 3.0.1 and 3.0.0 (2026-12-13) change no component**: `package-lock.json` and the Python requirements are as in 2.0.0, so the CycloneDX file is unchanged and still describes that tree.
 **Release 2.0.0 (2026-12-11) changes the npm runtime tree**: `better-sqlite3` 12.11.1 → 13.2.0
 (declared `^13.2.0`; Dependabot #36). 13.x is a Node-API addon that ships its prebuilt binaries
 inside the package, so `prebuild-install`, `bindings` and their 28 transitive packages leave the
@@ -107,7 +107,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@3.0.0`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@3.0.1`. **5 direct runtime dependencies**,
 resolving to **118 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
