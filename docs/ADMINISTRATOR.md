@@ -17,8 +17,8 @@ The stack is six services, plus Memgraph when you start the `graph` profile, orc
 | **postgres** | `pgvector/pgvector:pg16` | Cold tier (FTS + trigram), episodes, transcripts, audit; also n8n's backing store. Schema: `packages/mcp-server/db/init` | 5432 |
 | **ollama** | `ollama/ollama` | Local embeddings (`nomic-embed-text`, 768-dim) and local LLM (`MEMORY_LLM_MODEL`) | 11434 |
 | **n8n** | `n8nio/n8n` | Runs the 33 maintenance workflows (31 scheduled) | 5679 → 5678 |
-| **mcp-server** | `ghcr.io/bulletproofsoftware-ai/bulletproof-memory-mcp-server` (built from `packages/mcp-server`) | MCP tools (stdio) + governance HTTP | 5681 |
-| **dashboard** | `ghcr.io/bulletproofsoftware-ai/bulletproof-memory-dashboard` (built from `packages/dashboard`) | FastAPI web UI | 8092 |
+| **mcp-server** | `ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server` (built from `packages/mcp-server`) | MCP tools (stdio) + governance HTTP | 5681 |
+| **dashboard** | `ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard` (built from `packages/dashboard`) | FastAPI web UI | 8092 |
 | **memgraph** *(opt-in, profile `graph`)* | `memgraph/memgraph` | Only for moving an existing Memgraph graph into `memory_links` (the importer) or the stage-12 scripts. Not started by `docker compose up -d`; start it with `docker compose --profile graph up -d memgraph`. Memory links live in the Qdrant `memory_links` collection. | 7687 |
 
 Persistent state lives in named Docker volumes: `qdrant_data`, `postgres_data`,
@@ -146,7 +146,7 @@ bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres s
   change its tag and digest there. An n8n data volume written by a newer n8n than the
   pinned one may not start on the older version.
 - `mcp-server` and `dashboard` are this repo's release images
-  (`ghcr.io/bulletproofsoftware-ai/bulletproof-memory-mcp-server` and `-memory-dashboard`),
+  (`ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server` and `-memory-dashboard`),
   pinned the same way; each release moves their pins, so `git pull` then `docker compose pull`
   fetches the new release.
 
