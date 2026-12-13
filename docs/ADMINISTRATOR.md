@@ -143,13 +143,15 @@ git checkout "$v"              # that release's source (a detached tag checkout,
 base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/$v
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
-# Moves the file in only if its checksum matches (macOS: shasum -a 256 -c …):
+# Moves the file in only if its checksum matches (macOS: shasum -a 256 -c …).
+# If this prints FAILED, stop here: the lines below would run the previous release's images.
 sha256sum -c bulletproof-memory-docker-compose.yml.sha256 &&
   mv bulletproof-memory-docker-compose.yml docker-compose.yml
 docker compose pull            # fetch the images the release's compose file pins
 docker compose up -d           # recreate changed services
-set -a; . ./.env; set +a       # the init scripts read the keys from .env, as install.sh does
-bash init/run-init.sh          # idempotent; Qdrant collections and indexes only
+# idempotent; Qdrant collections and indexes only. The init scripts read the keys from .env,
+# as install.sh does; the subshell keeps those values out of your shell.
+( set -a; . ./.env; set +a; bash init/run-init.sh )
 bash packages/mcp-server/db/apply-schema.sh --compose   # idempotent; Postgres schema
 ```
 

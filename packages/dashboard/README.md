@@ -32,13 +32,18 @@ The dashboard runs as part of the full stack. Follow the
 [root README quickstart](../../README.md#quickstart): clone the release tag, download the
 compose file that release attaches (`bulletproof-memory-docker-compose.yml`, pinned to its own
 images), check it against its `.sha256` and move it over `docker-compose.yml` at the repo root.
-The repository's own `docker-compose.yml` may lag one release. Then, from the **repo root**,
-one command brings up Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard:
+The repository's own `docker-compose.yml` may lag one release. The quickstart ends with
+`./install.sh`, which creates `.env` (with random secrets and a `SESSION_SECRET`) and brings up
+Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard. Then, from the
+**repo root**, set your login and recreate the stack:
 
 ```bash
-cp .env.example .env      # set DASHBOARD_PASS_HASH, review the rest
-./install.sh              # writes a random SESSION_SECRET, then brings the stack up
+# In .env, set DASHBOARD_PASS_HASH (double each "$", see .env.example), then:
+docker compose up -d
 ```
+
+Do not copy `.env.example` over `.env` after `install.sh` has run: that replaces the generated
+secrets the running stack already uses.
 
 Open **http://localhost:8092** and log in. See the
 [root README](../../README.md) for the full stack.
