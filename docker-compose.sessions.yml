@@ -2,7 +2,7 @@
 # Claude Code's session files. Without this file the mcp-server container has no such
 # folder, and the tools' `jsonl` source reports `unavailable` (the summary and transcript
 # sources still answer). It needs an mcp-server image that has the past-session tools:
-# 2.0.0 or later, which docker-compose.yml pins.
+# 2.0.0 or later. docker-compose.yml pins a release that has them.
 #
 #   SESSIONS_HOST_DIR=$HOME/.claude/projects \
 #     docker compose -f docker-compose.yml -f docker-compose.sessions.yml up -d mcp-server
