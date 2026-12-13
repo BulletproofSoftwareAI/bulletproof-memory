@@ -27,8 +27,8 @@ VENDORED = {
     "d3-7.9.0.min.js": "CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i",
 }
 PINNED_IMAGES = ["qdrant/qdrant", "ollama/ollama", "n8nio/n8n", "memgraph/memgraph",
-                 "ghcr.io/bulletproofsoftware-ai/bulletproof-memory-mcp-server",
-                 "ghcr.io/bulletproofsoftware-ai/bulletproof-memory-dashboard"]
+                 "ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server",
+                 "ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard"]
 
 
 def _images():

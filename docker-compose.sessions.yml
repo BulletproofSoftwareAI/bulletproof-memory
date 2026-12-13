@@ -1,8 +1,8 @@
 # Opt-in: let the past-session tools (sessions_search, sessions_list, sessions_read) read
 # Claude Code's session files. Without this file the mcp-server container has no such
 # folder, and the tools' `jsonl` source reports `unavailable` (the summary and transcript
-# sources still answer). It needs an mcp-server image that has the past-session tools: the
-# first release after 1.1.29 (until docker-compose.yml pins it, nothing reads the mount).
+# sources still answer). It needs an mcp-server image that has the past-session tools:
+# 2.0.0 or later, which docker-compose.yml pins.
 #
 #   SESSIONS_HOST_DIR=$HOME/.claude/projects \
 #     docker compose -f docker-compose.yml -f docker-compose.sessions.yml up -d mcp-server
