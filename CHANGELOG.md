@@ -9,6 +9,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 3.0.1 — 2026-12-13 The compose stack runs the 3.0.0 images
+
+### Fixed
+
+- **`docker-compose.yml` in the 3.0.0 release still started the 2.0.0 `mcp-server` and `dashboard` images**, because a release can only pin image digests after it is built. 3.0.0's compose makes Memgraph opt-in, while the 2.0.0 server still ran its graph tools through Memgraph, so a 3.0.0 compose install had no working graph tools. 3.0.1 pins the signed 3.0.0 images by digest (`ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.0.0@sha256:ab774e98ee9b…`, `…-dashboard:3.0.0@sha256:d79b5f450244…`) (#105). The 3.0.1 images are built from the same code; nothing else changed.
+
 ## 3.0.0 — 2026-12-13 Graph tools on memory_links, Memgraph opt-in
 
 ### Changed (breaking)
