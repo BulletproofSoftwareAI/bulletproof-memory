@@ -46,8 +46,9 @@ jobs:
         working-directory: .
         run: |
           set -euo pipefail
-          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::Release tag '$RELEASE_TAG' is not of the form vX.Y.Z."
+          # Whole-string match: grep would accept a value with a newline in it.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The release tag is not of the form vX.Y.Z."
             exit 1
           fi
 
