@@ -72,8 +72,8 @@ sharing the same Qdrant/Ollama. That's expected and fine.)
 
 ### Claude Code hooks (optional)
 
-Automatic prompt-time recall and project-memory loading in Claude Code (no capture hooks
-ship yet) are on by default: `./install.sh` registers the bundled hooks in your Claude Code
+Automatic prompt-time recall and project-memory loading in Claude Code are on by default:
+`./install.sh` registers the bundled hooks in your Claude Code
 user settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) when Claude
 Code is installed, after backing the file up. Set `BPM_CLAUDE_HOOKS=0` to skip it. To register
 them yourself (for example after installing Claude Code later), or to remove them:
@@ -86,6 +86,13 @@ bash integrations/claude-code/install-hooks.sh --print       # only print the sn
 
 See [`integrations/claude-code/README.md`](../integrations/claude-code/README.md) for what
 each hook does.
+
+An opt-in session pipeline is not registered by `install.sh`: at session end it stores a
+short summary of the session through the governance bridge and saves where the session left
+off, and at the next session start it shows that. It uses the `claude` CLI (your Claude Code
+login) when it is installed and degrades without it. See
+[Session pipeline](../integrations/claude-code/README.md#session-pipeline-opt-in) for the
+settings snippet and options.
 
 ---
 

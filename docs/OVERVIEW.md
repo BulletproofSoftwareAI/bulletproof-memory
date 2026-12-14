@@ -37,7 +37,7 @@ dashboard and the maintenance automation that keeps it healthy.
 | [`packages/dashboard/`](../packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
 | [`workflows/`](../workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
 | [`init/`](../init/) | Qdrant/Postgres initialization scripts (collections, indexes, governance schema, transcripts) |
-| [`integrations/claude-code/`](../integrations/claude-code/) | Optional Claude Code hooks (prompt-time recall and project-memory loading; no capture hooks ship yet) |
+| [`integrations/claude-code/`](../integrations/claude-code/) | Optional Claude Code hooks (prompt-time recall and project-memory loading; an opt-in session pipeline for capture at session end and warm start) |
 | `docker-compose.yml`, `install.sh` | The turnkey stack — one clone, one command |
 
 ---
