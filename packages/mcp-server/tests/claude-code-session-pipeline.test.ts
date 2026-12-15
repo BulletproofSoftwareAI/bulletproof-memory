@@ -20,7 +20,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, openSync, closeSync,
+  mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, fstatSync, openSync, closeSync,
   realpathSync, chmodSync, readdirSync, mkdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -223,8 +223,18 @@ describe("session-end.sh", () => {
     expect(calls[0].args.content).toMatch(new RegExp(`^Session \\d{4}-\\d{2}-\\d{2} \\(${w.project}\\): Fixed the deploy script`));
 
     const snap = snapshotFile(w.state, w.project);
-    expect(statSync(snap).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(snap, "utf8"))).toMatchObject({ project: w.project, session_id: w.sessionId, source: "claude", pending: ["Run the full suite"] });
+    // One descriptor for the mode check and the read, so both see the same file.
+    const fd = openSync(snap, "r");
+    let mode: number;
+    let body: string;
+    try {
+      mode = fstatSync(fd).mode;
+      body = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    expect(mode & 0o777).toBe(0o600);
+    expect(JSON.parse(body)).toMatchObject({ project: w.project, session_id: w.sessionId, source: "claude", pending: ["Run the full suite"] });
     expect(logText(w)).not.toContain(SECRET_VALUE);
   }, 30_000);
 
