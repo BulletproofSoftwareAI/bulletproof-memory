@@ -4,6 +4,8 @@ The memory system runs fully without Claude Code. If you *do* use
 [Claude Code](https://claude.com/claude-code), these hooks add automatic
 memory recall and project-memory loading at session start. They are on by default:
 `install.sh` registers them when Claude Code is installed (see [Install](#install)).
+An opt-in [session pipeline](#session-pipeline-opt-in) adds capture at session end and a
+warm start in the next session; nothing registers it for you.
 
 ## MCP server (no build)
 
@@ -163,3 +165,108 @@ Known limits:
   from their environment, so a project whose settings set those variables can point them (and
   the key) elsewhere. A project trusted to set environment variables can register its own hooks
   anyway.
+
+## Session pipeline (opt-in)
+
+Two more hooks carry a session's outcome into memory and into the next session:
+
+- **`hooks/session-end.sh`** (`SessionEnd`) — hands the hook input to a detached worker
+  (`hooks/session-pipeline.py`, its own process session) and returns at once, so session end
+  never waits for it. The worker reads the transcript Claude Code names in `transcript_path` and
+  builds a digest: the user's messages, the assistant's text and the *names* of the tools it
+  called (never tool input or output, never subagent turns). The digest is masked with a Python
+  copy of the server's masker (`packages/mcp-server/src/past-sessions/mask.ts`: keys, tokens,
+  passwords, connection strings, e-mail addresses, phone and card numbers become `[CATEGORY]`;
+  the tests hold it to the same corpus). Sessions with fewer than `BPM_SESSION_MIN_REPLIES`
+  assistant replies (default 3) are skipped. Then it:
+  - **summarises**: one `claude -p` call returns a short summary plus where the session left
+    off (what it was doing, what is pending, open questions);
+  - **stores** the summary with `memory_store` through the governance bridge (`POST /tools/call`,
+    the same `GOVERNANCE_API_KEY` and `BPM_GOVERNANCE_URL` as the recall hooks): `type: "context"`,
+    the session's project, tags `["session-summary", <project>]`, `provenance_status:
+    "generated"` (evidence, never instruction-grade). The server's write screen applies;
+  - **snapshots** where the session left off to a local file (mode 600) for the next session;
+  - **remembers**, only with `BPM_SESSION_REMEMBER=1`: a second, headless `claude -p` gets the
+    digest and reconciles it with memory (recall before every store, one topic per memory,
+    `supersedes` for what the session proved wrong, `source: "session-remember-auto"`).
+- **`hooks/session-warm-start.sh`** (`SessionStart`) — prints the project's latest snapshot
+  inside the same nonce fence `render-recall.py` uses, marked as untrusted data. It prints
+  nothing when there is no snapshot, when it is older than `BPM_WARM_START_MAX_AGE_DAYS`
+  (default 7), or when it came from the session being resumed. It reads one local file and
+  makes no network call.
+
+**`claude -p` only, and optional.** Every model call runs the `claude` CLI, so it uses the
+Claude Code login you already have; the pipeline never calls a model API itself and needs no API
+key. The prompt goes on stdin, not the command line. The child gets `--tools ""` (no built-in
+tools), `--strict-mcp-config`, `--no-session-persistence` and `--disable-slash-commands`, and
+`BPM_SESSION_PIPELINE_CHILD=1` in its environment: both session hooks exit at once when that is
+set, so the child's own `SessionEnd` cannot start another pass. Without `claude` on `PATH` (or
+with `BPM_SESSION_LLM=0`), nothing is summarised or stored and no remember pass runs; the snapshot
+then holds the session's last request (masked), and the log says `claude=unavailable`.
+
+**The remember pass holds two tools.** Its child sees exactly one MCP server: the memory
+server's entry from `BPM_SESSION_MCP_CONFIG` (a JSON file with `mcpServers`, for example a copy of
+the entry `claude mcp add` wrote), or, unset, `mcp-stdio.sh` in this checkout, written to a
+per-run file (mode 600, deleted when the child exits). `--allowedTools` does not hide an MCP
+server's other tools, so the worker first asks the server for its tool list (`tools/list` over
+stdio) and denies every tool except `memory_recall` and `memory_store` by name. When the list
+cannot be read, or lacks either tool, nothing is dispatched (fail closed). The child runs with
+`CLAUDE_PROJECT` set to the session's project, so its recall and stores are scoped there.
+
+To register them, add these entries to the `hooks` object of your Claude Code `settings.json`
+next to the ones above (`install-hooks.sh` does not add or remove them):
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      { "hooks": [{ "type": "command",
+        "command": "bash -p /path/to/bulletproof-memory/integrations/claude-code/hooks/session-end.sh", "timeout": 10 }] }
+    ],
+    "SessionStart": [
+      { "hooks": [{ "type": "command",
+        "command": "bash -p /path/to/bulletproof-memory/integrations/claude-code/hooks/session-warm-start.sh", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+Settings (environment variables; the key and bridge address come from the same env file as the
+recall hooks):
+
+| Variable | Default | Effect |
+|---|---|---|
+| `BPM_SESSION_SUMMARY` | `1` | Store a session summary (needs `claude`) |
+| `BPM_SESSION_SNAPSHOT` | `1` | Write the snapshot, and print it at the next start |
+| `BPM_SESSION_REMEMBER` | `0` | Run the remember pass (needs `claude` and the MCP server) |
+| `BPM_SESSION_LLM` | `1` | `0`: never run `claude` |
+| `BPM_SESSION_CLAUDE_BIN` | `claude` | The CLI to run (a name on `PATH` or a path) |
+| `BPM_SESSION_MODEL` | unset | Passed as `--model`; unset uses the CLI's default |
+| `BPM_SESSION_LLM_TIMEOUT` | `180` | Seconds before the summary call is killed |
+| `BPM_SESSION_REMEMBER_TIMEOUT` | `900` | Seconds before the remember pass is killed |
+| `BPM_SESSION_MCP_CONFIG` | unset | MCP config holding the memory server; unset: `mcp-stdio.sh` |
+| `BPM_SESSION_MCP_SERVER` | `bulletproof-memory` | That server's name (tools become `mcp__<name>__…`) |
+| `BPM_SESSION_MCP_TIMEOUT` | `20` | Seconds to wait for the server's tool list |
+| `BPM_SESSION_MIN_REPLIES` | `3` | Shorter sessions are skipped |
+| `BPM_SESSION_MAX_DIGEST_CHARS` | `60000` | Digest cap; both ends are kept |
+| `BPM_SESSION_MAX_TRANSCRIPT_BYTES` | `16777216` | Past this, only the end of the transcript is read |
+| `BPM_WARM_START_MAX_AGE_DAYS` | `7` | Older snapshots are not shown |
+| `BPM_SESSION_RETENTION_DAYS` | `30` | One-pass markers older than this are removed |
+| `BPM_SESSION_STATE_DIR` | `$XDG_STATE_HOME/bulletproof-memory/session-pipeline` (else `~/.local/state/…`) | Snapshots, markers, log |
+
+The state directory (mode 700) holds `snapshots/<project>-<hash>.json` (the latest per project),
+`done/` (one empty marker per session id, so a session is processed once) and
+`session-pipeline.log`: one line per step with outcomes and counts (`summary=ok`,
+`remember=tools-unknown`), never session text or keys, except the remember child's last line,
+masked and cut at 300 characters. `packages/mcp-server/tests/claude-code-session-pipeline.test.ts`
+covers both hooks in CI with a fake `claude`, bridge and MCP server.
+
+Known limits:
+- The snapshot is a local file, not a memory: it stays on the machine that ran the session.
+- Masking is pattern-based. A secret in a shape the masker does not know reaches the summary
+  call and the snapshot; the server's write screen masks credentials again before storing.
+- The child `claude -p` still loads your user settings, so your other hooks run in it (the
+  recall hooks add context to its prompt). Only the two session hooks know to skip it.
+- The default remember config runs `mcp-stdio.sh`, which needs the compose stack running.
+- Verbatim transcripts are not copied anywhere: the past-session tools read Claude Code's own
+  session files (`docker-compose.sessions.yml`).

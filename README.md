@@ -21,7 +21,7 @@ One clone, one command, and it runs.
 | [`packages/dashboard/`](packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
 | [`workflows/`](workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
 | [`init/`](init/) | Qdrant/Postgres initialization scripts |
-| [`integrations/claude-code/`](integrations/claude-code/) | Claude Code hooks (prompt-time recall and project-memory loading; no capture hooks ship yet), registered by `install.sh` when Claude Code is installed |
+| [`integrations/claude-code/`](integrations/claude-code/) | Claude Code hooks (prompt-time recall and project-memory loading), registered by `install.sh` when Claude Code is installed; an opt-in session pipeline (summary and snapshot at session end, warm start) you register yourself |
 | `docker-compose.yml`, `install.sh` | The turnkey stack |
 | `docker-compose.sessions.yml` | Opt-in overlay: mounts Claude Code's session folder read-only for `sessions_search` / `sessions_list` / `sessions_read` |
 

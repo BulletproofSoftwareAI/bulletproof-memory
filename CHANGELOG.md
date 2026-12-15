@@ -9,6 +9,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- **Opt-in Claude Code session pipeline: capture at session end, remember, warm start** (`integrations/claude-code/hooks/session-end.sh`, `session-warm-start.sh`, `session-pipeline.py`). Not registered by `install.sh` or `install-hooks.sh`; the settings snippet is in `integrations/claude-code/README.md#session-pipeline-opt-in`.
+  - `session-end.sh` (`SessionEnd`) starts a detached worker and returns at once. The worker builds a digest of the transcript (user and assistant text, tool names only), masked by a Python copy of `src/past-sessions/mask.ts` held to the same corpus. One `claude -p` call (no built-in tools, no MCP servers, no session file, prompt on stdin) returns a summary and where the session left off. The summary is stored with `memory_store` through the governance bridge as `type: "context"`, `provenance_status: "generated"`, tags `["session-summary", <project>]`; the snapshot is written to a local state file (mode 600). Each session id is processed once.
+  - `BPM_SESSION_REMEMBER=1` adds a headless reconciliation pass: a `claude -p` that sees only the memory server (`BPM_SESSION_MCP_CONFIG`, else `mcp-stdio.sh`) with every tool but `memory_recall` and `memory_store` denied by name from the server's own `tools/list`. It is not dispatched when that list cannot be read (fail closed).
+  - `session-warm-start.sh` (`SessionStart`) prints the project's latest snapshot, up to `BPM_WARM_START_MAX_AGE_DAYS` (default 7) old, inside the `render-recall.py` nonce fence as untrusted data.
+  - Model calls go only through the `claude` CLI and are optional: without it (or with `BPM_SESSION_LLM=0`) nothing is summarised or stored, and the snapshot keeps the last request. `claude -p` children carry `BPM_SESSION_PIPELINE_CHILD=1`, which both hooks honour, so a child's own `SessionEnd` never recurses. Every step fails open; the log records outcomes, never session text or keys.
+  - `tests/claude-code-session-pipeline.test.ts` (in `test:ci`): both hooks with a fake `claude`, bridge and MCP server, a positive control and negative controls each (short session, no CLI, CLI disabled, child guard, hung CLI killed at its timeout, bridge down or wrong key, remember off by default and failing closed, stale, foreign or resumed snapshot), the masker against the corpus, and `install-hooks.sh --print` not registering them.
+
 ## 3.0.2 — 2026-12-13 Each release attaches a compose file pinned to its own images
 
 ### Fixed
