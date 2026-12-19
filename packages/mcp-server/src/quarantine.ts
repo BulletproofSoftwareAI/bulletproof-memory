@@ -58,6 +58,8 @@ export interface QuarantineDeps {
   listQuarantined(limit: number): Promise<Array<{ id: string; payload: Record<string, unknown> }>>;
   /** Every copy of `id` in the memory collections that is quarantined in place (pre-collection records). */
   legacyCopies(id: string): Promise<LegacyCopy[]>;
+  /** Copies of `id` in the memory collections that are NOT quarantined (live, recallable). */
+  liveCopies(id: string): Promise<LegacyCopy[]>;
   /** Up to `limit` in-place quarantined memories across the memory collections. */
   listLegacy(limit: number): Promise<Array<{ id: string; collection: string; payload: Record<string, unknown> }>>;
   /** The write screen with the current rules (applyWriteGuard in enforce mode). */
@@ -90,9 +92,12 @@ function row(id: string, storedIn: string, p: Record<string, unknown>, withPrevi
     quarantined_from: storedIn === QUARANTINE_COLLECTION ? p.quarantined_from ?? null : storedIn,
     quarantined_at: p.quarantined_at ?? (p.guard as Partial<GuardRecord> | undefined)?.screened_at ?? null,
     rules: g.rules,
-    source: p.source ?? null,
+    // Over MCP (no preview) the caller-controlled text fields are digests: an injection
+    // placed in `source` or `project` must not be handed to the next model.
+    ...(withPreview
+      ? { source: p.source ?? null, project: p.project ?? null }
+      : { source_sha256: p.source == null ? null : contentSha256(p.source), project_sha256: p.project == null ? null : contentSha256(p.project) }),
     provenance_status: p.provenance_status ?? null,
-    project: p.project ?? null,
     created_at: p.created_at ?? null,
     content_sha256: contentSha256(p.content),
     ...(withPreview ? { preview: maskCredentials(String(p.content ?? "")).text.slice(0, PREVIEW_CHARS) } : {}),
@@ -155,6 +160,11 @@ export async function releaseQuarantined(
     if (landed === QUARANTINE_COLLECTION) {
       throw new QuarantineError("Conflict", `the write screen kept memory ${req.id} in quarantine; nothing was released`);
     }
+    // A reject or an erasure that ran while this release was storing wins: take the copy back.
+    if (!(await deps.getQuarantined(req.id))) {
+      await deps.removeCopies(req.id, [{ collection: landed, payload: {} }]);
+      throw new QuarantineError("Conflict", `memory ${req.id} was rejected or erased while it was being released; nothing was released`);
+    }
     await deps.removeQuarantined(req.id);
     await deps.audit("quarantine_release", {
       memory_id: req.id, actor: req.actor, via: req.via, collection: landed,
@@ -191,23 +201,22 @@ export async function rejectQuarantined(
   deps: QuarantineDeps,
   req: { id: string; actor: string; reason: string; via: string },
 ): Promise<Record<string, unknown>> {
+  // A reject removes every copy of the id: a live copy elsewhere (one that skipped the
+  // screen, or an older tier copy) must not keep serving what the operator rejected.
   const q = await deps.getQuarantined(req.id);
-  if (q) {
-    await deps.removeQuarantined(req.id);
-    await deps.audit("quarantine_reject", {
-      memory_id: req.id, actor: req.actor, via: req.via, reason: req.reason,
-      quarantined_from: q.payload.quarantined_from ?? null, rules: guardSummary(q.payload).rules, content_sha256: contentSha256(q.payload.content),
-    });
-    return { id: req.id, rejected: true, removed_from: [QUARANTINE_COLLECTION] };
-  }
-  const copies = await deps.legacyCopies(req.id);
-  if (copies.length === 0) throw new QuarantineError("NotFound", `no quarantined memory with id ${req.id}`);
-  await deps.removeCopies(req.id, copies);
+  const copies = q ? [] : await deps.legacyCopies(req.id);
+  if (!q && copies.length === 0) throw new QuarantineError("NotFound", `no quarantined memory with id ${req.id}`);
+  const live = await deps.liveCopies(req.id);
+  if (q) await deps.removeQuarantined(req.id);
+  await deps.removeCopies(req.id, [...copies, ...live]);
+  const first = q ? q.payload : copies[0].payload;
+  const removedFrom = [...(q ? [QUARANTINE_COLLECTION] : []), ...copies.map((c) => c.collection), ...live.map((c) => c.collection)];
   await deps.audit("quarantine_reject", {
     memory_id: req.id, actor: req.actor, via: req.via, reason: req.reason,
-    quarantined_from: copies.map((c) => c.collection).join(","), rules: guardSummary(copies[0].payload).rules, content_sha256: contentSha256(copies[0].payload.content),
+    quarantined_from: q ? q.payload.quarantined_from ?? null : copies.map((c) => c.collection).join(","),
+    rules: guardSummary(first).rules, content_sha256: contentSha256(first.content), removed_from: removedFrom,
   });
-  return { id: req.id, rejected: true, removed_from: copies.map((c) => c.collection) };
+  return { id: req.id, rejected: true, removed_from: removedFrom };
 }
 
 /**
@@ -222,7 +231,7 @@ export async function handleQuarantine(
   if (req.operation === "list") return { success: true, ...(await listQuarantine(deps, req.limit, { withPreview: ctx.operator })) };
   if (!ctx.operator) {
     throw new QuarantineError("OperatorOnly",
-      `${req.operation} is an operator action: a tool call cannot ${req.operation} a quarantined memory. ` +
+      `${req.operation} is an operator action and is refused over MCP. ` +
       "Use POST /memory/quarantine on the governance bridge (GOVERNANCE_API_KEY), naming the actor.");
   }
   if (req.operation === "release") return { success: true, ...(await releaseQuarantined(deps, { ...req, via: ctx.via })) };

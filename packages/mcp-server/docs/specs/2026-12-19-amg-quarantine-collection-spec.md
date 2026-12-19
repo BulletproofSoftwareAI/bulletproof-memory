@@ -17,13 +17,15 @@ Before this change, a write the guard quarantined was stored in its target colle
 - `memory_store` answers `stored_in: "memory_quarantine"` and `quarantined: true`. It skips supersession and causal edges for the write: a quarantined write must not retire the memories it names. It says so in `supersession_note`.
 - In monitor mode the finding is recorded and the write is not diverted. That is the operator's opt-out, unchanged.
 
-No read path searches `memory_quarantine`. `memory_recall`, the graph tools and the n8n gateway read only the memory collections, so a quarantined write is absent by construction rather than by filter. The in-place `isQuarantined` filters stay, for memories quarantined before this change.
+No read path searches `memory_quarantine`. `memory_recall`, the graph tools and the n8n gateway read only the memory collections, so a quarantined write is absent by construction rather than by filter. Tools that take a collection name (`data_sovereignty`, `memory_verify`, `contradiction_check`, `memory_prune` and the rest) are refused before they run when any argument whose name contains `collection` names `memory_quarantine` in any spelling (case, URL encoding, inside a path). The check sits in the one wrapper every tool registration passes through, so a new tool gets it too.
+
+A diverted write keeps no supersession lineage (`supersedes`, `previously`, `supersession_pending`), and the `store` audit row for it carries no text preview. The in-place `isQuarantined` filters stay, for memories quarantined before this change.
 
 ### Review: `memory_quarantine`
 
 | Operation | MCP tool | Governance bridge `POST /memory/quarantine` |
 |---|---|---|
-| `list` (`limit` ≤ 500) | ids, `stored_in`, `quarantined_from`, rules, source, provenance, project, `created_at`, `content_sha256`; **no text** | the same plus a credential-masked `preview` |
+| `list` (`limit` ≤ 500) | ids, `stored_in`, `quarantined_from`, rules, provenance, `created_at`, `content_sha256`, and `source_sha256` / `project_sha256` in place of the caller-written `source` and `project`; **no text the caller wrote** | the same with `source` and `project` as written, plus a credential-masked `preview` |
 | `release` (`id`, `actor`, `note?`) | refused: "is an operator action" | runs |
 | `reject` (`id`, `actor`, `reason`) | refused | runs |
 
@@ -40,11 +42,11 @@ The MCP caller has no principal, and the model is the party a poisoned write tar
    - an optional `release_note`;
    - `can_use_as_instruction: false`.
 3. Re-embeds if the screen changed the content, and stores the memory to its `quarantined_from` collection. The release uses the release fields so the screen does not divert it again; the re-screen result is still recorded. If the store would land it back in quarantine, the release is refused and the memory stays.
-4. Removes it from `memory_quarantine` and audits `quarantine_release` with the actor and the rules.
+4. Checks the memory is still in quarantine. If a reject or an erasure removed it while the release was storing, the stored copy is taken back and the release answers 409. Otherwise it removes it from `memory_quarantine` and audits `quarantine_release` with the actor and the rules.
 
 A release never grants trust. The memory comes back as evidence (`can_use_as_instruction: false`), and only the existing operator Confirm makes it instruction-grade.
 
-**Reject** removes the memory and audits `quarantine_reject` with the actor, the reason, the rules and the content's sha256. The text is never recorded.
+**Reject** removes every copy of the id: the quarantined one, and any live copy in a memory collection (one that skipped the screen, such as a direct workflow write, or an older tier copy). It audits `quarantine_reject` with the actor, the reason, the rules, the collections it removed from and the content's sha256; the text is never recorded.
 
 **Legacy in-place quarantines** (`quarantine_status: "quarantined"` in a memory collection) are listed alongside. A release sets the same release fields on every copy, re-screened; a reject removes every copy.
 
@@ -69,5 +71,9 @@ A release never grants trust. The memory comes back as evidence (`can_use_as_ins
 
 - The `memory_quarantine` collection uses the same vector size as the memory collections and is searched by nothing. Its points keep their embedding, so a release that does not change the content needs no re-embed.
 - Release is one memory at a time. A bulk review UI is not part of this item.
-- `actor` is asserted by the key holder. The bridge key is an admin credential; per-agent principals are P2 item 16.
+- `actor` is asserted by the key holder. The bridge key is the shared `GOVERNANCE_API_KEY`, which the Claude Code hooks, n8n workflows and the dashboard also hold, so "operator" means "holds that key". A separate operator key, or per-agent principals (P2 item 16), would narrow it.
+- Erasure is not a review: `memory_forget` and `data_sovereignty cascading_delete` over MCP can erase a quarantined memory (erasure must reach every copy). They write their own erasure audit records.
+- The dashboard's edit path still quarantines in place, and its Release still relabels an in-place quarantine without re-screening. Routing both through `POST /memory/quarantine` is follow-up work.
+- `list` returns at most 500 rows with no paging.
+- Release under `BPM_MEMORY_GUARD=off` is recorded as `release_screen.outcome: not_screened`. A legacy in-place release masks `content` only and keeps the existing vector.
 - Writes the n8n workflows make with their own PUTs do not go through `storePoint`, so they are not screened or diverted. That was already true of the in-place quarantine. The gateway's `memory_store` webhook goes through the server and is diverted.

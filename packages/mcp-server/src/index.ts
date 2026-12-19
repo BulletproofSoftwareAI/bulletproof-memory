@@ -1169,8 +1169,11 @@ async function storePointLanded(
   // searches, naming where it was bound; an operator releases or rejects it
   // (src/quarantine.ts). Returns the collection the point landed in.
   if (GUARDED_COLLECTIONS.has(collection) && isQuarantined(guarded)) {
+    // Lineage the write claimed is not kept: a released memory must not claim to
+    // supersede memories its quarantined write never retired.
+    const { supersedes: _s, previously: _p, supersession_pending: _sp, ...held } = guarded as Record<string, unknown>;
     const q = canonicalizeIdFields(COLLECTIONS.QUARANTINE, {
-      ...guarded,
+      ...held,
       quarantined_from: collection,
       quarantined_at: new Date().toISOString(),
     });
@@ -1525,6 +1528,16 @@ function quarantineDeps(): QuarantineDeps {
         let pt: Pt = null;
         try { pt = await getPoint(collection, id) as Pt; } catch (err) { if (missingCollection(err)) continue; throw err; }
         if (pt?.payload && isQuarantined(pt.payload)) copies.push({ collection, payload: pt.payload });
+      }
+      return copies;
+    },
+    async liveCopies(id) {
+      const copies: LegacyCopy[] = [];
+      for (const collection of GUARDED_COLLECTIONS) {
+        type Pt = { payload?: Record<string, unknown> } | null;
+        let pt: Pt = null;
+        try { pt = await getPoint(collection, id) as Pt; } catch (err) { if (missingCollection(err)) continue; throw err; }
+        if (pt?.payload && !isQuarantined(pt.payload)) copies.push({ collection, payload: pt.payload });
       }
       return copies;
     },
@@ -1994,9 +2007,35 @@ export function strictToolInputSchema(shape: unknown): z.ZodObject | undefined {
   return z.strictObject(shape as z.ZodRawShape);
 }
 
+/**
+ * AMG P2 item 5: the quarantine collection is reached only through memory_quarantine
+ * (list over MCP without content; release/reject on the governance bridge) and erasure.
+ * A tool argument naming a collection (`collection`, `collections`, `trajectory_collection`,
+ * ...) that names it is refused before the handler runs, for every tool.
+ */
+export function namesQuarantineCollection(args: unknown): boolean {
+  if (!args || typeof args !== "object") return false;
+  const hit = (v: unknown): boolean => {
+    if (typeof v === "string") {
+      let s = v;
+      try { s = decodeURIComponent(v); } catch { /* keep the raw value */ }
+      return s.toLowerCase().includes(COLLECTIONS.QUARANTINE);
+    }
+    return Array.isArray(v) && v.some(hit);
+  };
+  return Object.entries(args as Record<string, unknown>).some(([k, v]) => /collection/i.test(k) && hit(v));
+}
+const QUARANTINE_ARG_REFUSAL = {
+  isError: true,
+  content: [{ type: "text" as const, text: `Error: ${COLLECTIONS.QUARANTINE} is not readable or writable by tools; use memory_quarantine (list) — release and reject are operator actions on the governance bridge.` }],
+};
+const refuseQuarantineArgs = (handler: (...a: any[]) => any) =>
+  (args: unknown, ...more: any[]) => (namesQuarantineCollection(args) ? QUARANTINE_ARG_REFUSAL : handler(args, ...more));
+
 {
   const originalTool = server.tool.bind(server);
   (server as any).tool = (name: string, ...rest: any[]) => {
+    if (rest.length >= 1 && typeof rest[rest.length - 1] === "function") rest[rest.length - 1] = refuseQuarantineArgs(rest[rest.length - 1]);
     if (HTTP_TOOL_ALLOWLIST.has(name) && rest.length >= 2) {
       const handler = rest[rest.length - 1];
       const shape = rest[rest.length - 2];
@@ -2741,7 +2780,8 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       memory_id: id,
       sensitivity,
       classifier,
-      content_preview: args.content.slice(0, 80),
+      // A quarantined write's text stays out of the audit log (only its digest, via the guard record).
+      ...(quarantined ? {} : { content_preview: args.content.slice(0, 80) }),
       project,
       tags: args.tags || [],
       // ASI06 P0: who claimed what, and what the screen decided.
