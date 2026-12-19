@@ -1103,6 +1103,12 @@ async function qdrantRequest(
   if (path.includes("#") || (seg && !COLLECTION_NAME.test(seg[1]))) {
     throw new Error("refused: not a valid collection name");
   }
+  // Nor any path syntax the URL parser would rewrite: a backslash (read as '/'), a
+  // percent escape, or a '.'/'..' segment (e.g. a point id "..\\..\\memory_quarantine\\points\\x").
+  const pathOnly = path.split("?")[0];
+  if (/[\\%]/.test(pathOnly) || /(^|\/)\.{1,2}(\/|$)/.test(pathOnly)) {
+    throw new Error("refused: path syntax in a Qdrant request");
+  }
   const response = await fetch(`${QDRANT_URL}${path}`, {
     method,
     headers: {
@@ -2029,7 +2035,7 @@ export function namesQuarantineCollection(args: unknown): boolean {
   // Allowlist: a collection argument must be a plain name, and not the quarantine collection.
   // Anything with path syntax (/, %, ?, #) is refused too, so no encoding trick reaches it.
   const hit = (v: unknown): boolean => {
-    if (typeof v === "string") return !COLLECTION_NAME.test(v) || v.toLowerCase() === COLLECTIONS.QUARANTINE;
+    if (typeof v === "string") return v !== "" && (!COLLECTION_NAME.test(v) || v.toLowerCase() === COLLECTIONS.QUARANTINE);
     return Array.isArray(v) && v.some(hit);
   };
   return Object.entries(args as Record<string, unknown>).some(([k, v]) => /collection/i.test(k) && hit(v));
@@ -12324,6 +12330,9 @@ server.tool(
         };
       }
       // Direct point UUID path
+      if (args.point_id && !QDRANT_POINT_ID_PATTERN.test(normalizePointId(args.point_id))) {
+        return { isError: true, content: [{ type: "text" as const, text: "process_lookup: point_id is not a point id (a UUID or an unsigned integer)." }] };
+      }
       if (args.point_id) {
         const pt = (await qdrantRequest(
           "GET",
