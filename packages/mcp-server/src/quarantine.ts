@@ -206,9 +206,16 @@ export async function rejectQuarantined(
   const q = await deps.getQuarantined(req.id);
   const copies = q ? [] : await deps.legacyCopies(req.id);
   if (!q && copies.length === 0) throw new QuarantineError("NotFound", `no quarantined memory with id ${req.id}`);
+  // Order: live and legacy copies first, so a failure part-way leaves the quarantined copy
+  // for a retry to find; then the quarantined copy; then live copies again, in case a release
+  // stored one in between (a release that stores after that finds the quarantined copy gone
+  // and takes its copy back).
   const live = await deps.liveCopies(req.id);
-  if (q) await deps.removeQuarantined(req.id);
   await deps.removeCopies(req.id, [...copies, ...live]);
+  if (q) await deps.removeQuarantined(req.id);
+  const lateLive = await deps.liveCopies(req.id);
+  if (lateLive.length) await deps.removeCopies(req.id, lateLive);
+  for (const c of lateLive) if (!live.some((l) => l.collection === c.collection)) live.push(c);
   const first = q ? q.payload : copies[0].payload;
   const removedFrom = [...(q ? [QUARANTINE_COLLECTION] : []), ...copies.map((c) => c.collection), ...live.map((c) => c.collection)];
   await deps.audit("quarantine_reject", {

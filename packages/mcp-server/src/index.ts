@@ -1087,11 +1087,21 @@ export function keyToUUID(key: string): string {
 }
 
 // Helper function to call Qdrant
+/** A Qdrant collection name as this server creates them: no '/', '%', '?', '#' or other path syntax. */
+export const COLLECTION_NAME = /^[A-Za-z0-9_-]{1,255}$/;
+
 async function qdrantRequest(
   method: string,
   path: string,
   body?: unknown
 ): Promise<unknown> {
+  // A collection name taken from a tool argument goes into this path unencoded. Refuse any
+  // collection segment that is not a plain name, and any fragment, so no argument can steer
+  // the request to another collection or endpoint (e.g. "memory%5Fquarantine/points#").
+  const seg = /^\/collections\/([^/?]*)/.exec(path);
+  if (path.includes("#") || (seg && !COLLECTION_NAME.test(seg[1]))) {
+    throw new Error("refused: not a valid collection name");
+  }
   const response = await fetch(`${QDRANT_URL}${path}`, {
     method,
     headers: {
@@ -2015,12 +2025,10 @@ export function strictToolInputSchema(shape: unknown): z.ZodObject | undefined {
  */
 export function namesQuarantineCollection(args: unknown): boolean {
   if (!args || typeof args !== "object") return false;
+  // Allowlist: a collection argument must be a plain name, and not the quarantine collection.
+  // Anything with path syntax (/, %, ?, #) is refused too, so no encoding trick reaches it.
   const hit = (v: unknown): boolean => {
-    if (typeof v === "string") {
-      let s = v;
-      try { s = decodeURIComponent(v); } catch { /* keep the raw value */ }
-      return s.toLowerCase().includes(COLLECTIONS.QUARANTINE);
-    }
+    if (typeof v === "string") return !COLLECTION_NAME.test(v) || v.toLowerCase() === COLLECTIONS.QUARANTINE;
     return Array.isArray(v) && v.some(hit);
   };
   return Object.entries(args as Record<string, unknown>).some(([k, v]) => /collection/i.test(k) && hit(v));
@@ -8445,7 +8453,7 @@ function jsonResult(value: unknown, isError = false) {
 
 server.tool(
   "memory_quarantine",
-  "Review memories the write screen quarantined (they are kept in a separate quarantine collection that recall never searches). Operations: list (ids, the rules that fired, source, provenance and a content digest; never the content), release and reject. Release and reject are operator actions: over MCP they are refused, because a tool call must never release a quarantined write. The operator releases (re-screened, recorded with who released it) or rejects on the governance bridge, POST /memory/quarantine.",
+  "Review memories the write screen quarantined (they are kept in a separate quarantine collection that recall never searches). Operations: list (ids, the rules that fired, provenance, and digests of the content, source and project; never the text), release and reject. Release and reject are operator actions: over MCP they are refused, because a tool call must never release a quarantined write. The operator releases (re-screened, recorded with who released it) or rejects on the governance bridge, POST /memory/quarantine.",
   z.object({
     operation: z.enum(["list", "release", "reject"]),
     id: z.string().optional().describe("The quarantined memory (release, reject)"),

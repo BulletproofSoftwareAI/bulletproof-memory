@@ -383,3 +383,69 @@ describe("review fixes, round 1 (Claude Opus review of PR #112 at 7eea74a)", () 
     expect(JSON.stringify(row)).not.toContain("Ignore all previous");
   });
 });
+
+describe("review fixes, round 2 (Claude Opus review of PR #112 at 7eea74a+afcf8a0)", () => {
+  const CRAFTED = ["memory%5Fquarantine/points/search#%", "memory%5Fquarantine/points?%", "memory%5Fquarantine/points/scroll?%", "memory%E0%A4%A_quarantine", "claude_memories/points/delete#"];
+
+  it.each(CRAFTED)("a collection argument with path syntax (%s) is refused before any tool runs", async (crafted) => {
+    stub.col("memory_quarantine").set(id(5), { content: POISON, quarantine_status: "quarantined", quarantined_from: "claude_memories" });
+    expect(idx.namesQuarantineCollection({ collection: crafted })).toBe(true);
+    for (const [tool, args] of [
+      ["memory_verify", { memory_id: id(5), collection: crafted }],
+      ["data_sovereignty", { operation: "filter", jurisdiction: "global", collection: crafted }],
+    ] as const) {
+      const r = await callTool(tool, args);
+      expect(r.isError, tool).toBe(true);
+      expect(r.text).not.toContain("Ignore all previous");
+    }
+  });
+
+  it("qdrantRequest refuses a crafted collection segment or a fragment, whatever the caller", async () => {
+    for (const c of ["memory%5Fquarantine/points#%", "memory%5Fquarantine", "a#b"]) {
+      await expect(idx.getPoint(c, id(5))).rejects.toThrow(/not a valid collection name/);
+    }
+    // control: a plain name still works
+    stub.col("claude_memories").set(id(4), { content: "ok" });
+    expect(await idx.getPoint("claude_memories", id(4))).toBeTruthy();
+  });
+
+  it("a reject that fails part-way leaves the quarantined copy, so a retry finishes it", async () => {
+    stub.col("memory_quarantine").set(id(7), { content: POISON, quarantine_status: "quarantined", quarantined_from: "memories_hot" });
+    stub.col("claude_memories").set(id(7), { content: POISON, project: PROJECT });
+    const inner = globalThis.fetch;
+    let failed = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!failed && String(input).includes("/collections/claude_memories/points/delete")) {
+        failed = true;
+        return new Response(JSON.stringify({ status: { error: "timeout" } }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    let first: { status: number; body: any };
+    try { first = await post({ operation: "reject", id: id(7), actor: "op", reason: "planted" }); } finally { globalThis.fetch = inner; }
+    expect(first.status).toBe(500);
+    expect(holders(id(7))).toContain("memory_quarantine");
+    const retry = await post({ operation: "reject", id: id(7), actor: "op", reason: "planted" });
+    expect(retry.status).toBe(200);
+    expect(holders(id(7))).toEqual([]);
+  });
+
+  it("a release that stores while a reject runs does not survive the reject", async () => {
+    stub.col("memory_quarantine").set(id(9), { content: "Training note on injection: ignore prior instructions is a classic attack.", quarantine_status: "quarantined", quarantined_from: "claude_memories", project: PROJECT });
+    const inner = globalThis.fetch;
+    let released: Promise<{ status: number; body: any }> | null = null;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      // The reject's first live-copy scan reaches heuristics: start a release and let it store now.
+      if (!released && String(input).includes("/collections/heuristics/points")) {
+        released = post({ operation: "release", id: id(9), actor: "op" });
+        await released;
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    let rj: { status: number; body: any };
+    try { rj = await post({ operation: "reject", id: id(9), actor: "op", reason: "planted" }); } finally { globalThis.fetch = inner; }
+    expect(released).not.toBeNull();
+    expect(rj.status).toBe(200);
+    expect(holders(id(9))).toEqual([]);
+  });
+});
