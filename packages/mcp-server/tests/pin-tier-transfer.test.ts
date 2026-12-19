@@ -133,7 +133,7 @@ function draftNode(file: string, name: string): Json {
 }
 
 /** Run an n8n Code node in node:vm. Records every helpers.httpRequest call. */
-async function runNode(code: string, input: Json, refs: Record<string, Json> = {}): Promise<{ out: any; calls: Json[] }> {
+async function runNode(code: string, input: Json, refs: Record<string, Json> = {}, onEmbed?: () => void): Promise<{ out: any; calls: Json[] }> {
   const calls: Json[] = [];
   const $input = { first: () => ({ json: input }), all: () => [{ json: input }] };
   const $ = (n: string) => {
@@ -142,7 +142,7 @@ async function runNode(code: string, input: Json, refs: Record<string, Json> = {
   };
   const helpers = {
     httpRequest: async (req: Json) => {
-      if (String(req.url).includes("/api/embed")) return { embeddings: [[0.1, 0.2]], embedding: [0.1, 0.2] };
+      if (String(req.url).includes("/api/embed")) { onEmbed?.(); return { embeddings: [[0.1, 0.2]], embedding: [0.1, 0.2] }; }
       const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
       calls.push({ method: req.method, url: req.url, body });
       return qdrant(req.method, req.url, body);
@@ -273,5 +273,88 @@ describe("tier-transfer cold expiry never deletes an id pinned in any tier", () 
     seedCold();
     await runNode(draftNode(TT, "Tier Transfer").parameters.jsCode, {});
     expect([...col("memories_cold").keys()].sort()).toEqual([ids.coldPinned, ids.ltPinned, ids.hotPinned, ids.fresh].sort());
+  });
+});
+
+// Rollback (AMG P2 item 15), round-2 review MAJOR-B: these jobs copy a memory under
+// the same id with a whole-payload PUT built from a snapshot read before the embed
+// call. A retirement that lands in between was wiped from the copy, putting the
+// memory back in recall; an undo that lands in between was reverted. The write-back
+// now carries the retirement as the source and target copies hold it at write time.
+describe("tier write-backs carry a rollback retirement as it is at write time", () => {
+  const PRUNE = "memory-active-pruning-weekly-sun-5am.json";
+  const RET = { status: "retired", retired_by_rollback: "rb-1", retired_at: OLD, retired_by: "agentdr", retired_reason: "planted" };
+  const retireCopy = (c: string, id: string) => col(c).set(id, { ...col(c).get(id)!, ...RET });
+  const undoCopy = (c: string, id: string) => {
+    const p = { ...col(c).get(id)! };
+    for (const k of Object.keys(RET)) delete p[k];
+    col(c).set(id, p);
+  };
+  const Y = "11111111-2222-4333-8444-666666666666";
+
+  it("published Tier Transfer: a retirement after the warm scroll survives the write-back; an unretired control gets none", async () => {
+    col("memories_warm").set(X, { content: "x", created_at: OLD });
+    col("claude_memories").set(X, { content: "x", created_at: OLD });
+    col("memories_warm").set(Y, { content: "y", created_at: OLD, status: "superseded" });
+    col("claude_memories").set(Y, { content: "y", created_at: OLD, status: "superseded" });
+    const prom = await runNode(publishedNode(TT, "Filter Promotable").parameters.jsCode, scrollOf("memories_warm"));
+    retireCopy("memories_warm", X); retireCopy("claude_memories", X); // the retire lands during the embed
+    for (const item of prom.out) {
+      const embedded = { embedding: [0.1, 0.2] };
+      const built = await runNode(publishedNode(TT, "Build Long-Term Point").parameters.jsCode, embedded, { "Loop Promotable": item.json, "Embed for Promote": embedded });
+      qdrant("PUT", publishedNode(TT, "Store Long-Term").parameters.url, evalBody(publishedNode(TT, "Store Long-Term").parameters.jsonBody, built.out.json));
+    }
+    expect(col("claude_memories").get(X)).toMatchObject({ ...RET, tier: "long_term" });
+    expect(col("claude_memories").get(Y)).toMatchObject({ status: "superseded", tier: "long_term" }); // a real status stays
+    expect(col("claude_memories").get(Y)?.retired_by_rollback).toBeUndefined();
+  });
+
+  it("published Tier Transfer: an undo after the warm scroll is not reverted by the write-back", async () => {
+    col("memories_warm").set(X, { content: "x", created_at: OLD, ...RET });
+    col("claude_memories").set(X, { content: "x", created_at: OLD, ...RET });
+    const prom = await runNode(publishedNode(TT, "Filter Promotable").parameters.jsCode, scrollOf("memories_warm"));
+    undoCopy("memories_warm", X); undoCopy("claude_memories", X);
+    const embedded = { embedding: [0.1, 0.2] };
+    const built = await runNode(publishedNode(TT, "Build Long-Term Point").parameters.jsCode, embedded, { "Loop Promotable": prom.out[0].json, "Embed for Promote": embedded });
+    qdrant("PUT", publishedNode(TT, "Store Long-Term").parameters.url, evalBody(publishedNode(TT, "Store Long-Term").parameters.jsonBody, built.out.json));
+    const p = col("claude_memories").get(X)!;
+    expect(p.retired_by_rollback).toBeUndefined();
+    expect(p.status).toBeUndefined();
+  });
+
+  it("draft Tier Transfer: a retirement during the embed survives the write-back", async () => {
+    col("memories_warm").set(X, { content: "x", created_at: OLD });
+    col("claude_memories").set(X, { content: "x", created_at: OLD });
+    await runNode(draftNode(TT, "Tier Transfer").parameters.jsCode, {}, {}, () => { retireCopy("memories_warm", X); retireCopy("claude_memories", X); });
+    expect(col("claude_memories").get(X)).toMatchObject({ ...RET, tier: "long_term" });
+  });
+
+  it("published hippocampal Build Point: the warm copy carries a retirement made after the scroll", async () => {
+    col("claude_memories").set(X, { content: "x", created_at: OLD, access_count: 3 });
+    const cands = await runNode(publishedNode(HIPPO, "Classify Memories").parameters.jsCode, scrollOf("claude_memories"), { "Extract Episodes": { episode_count: 0 } });
+    retireCopy("claude_memories", X);
+    const built = await runNode(publishedNode(HIPPO, "Build Point").parameters.jsCode, { embedding: [0.1] }, { "Loop Candidates": cands.out[0].json });
+    qdrant("PUT", built.out.json.destination_url, { points: [built.out.json.point] });
+    expect(col("memories_warm").get(X)).toMatchObject({ ...RET, tier: "warm" });
+  });
+
+  it("draft hippocampal Consolidation Cycle: the warm copy carries a retirement made during the embed", async () => {
+    col("memories_hot").set(X, { content: "x", created_at: OLD, recall_count: 3 });
+    await runNode(draftNode(HIPPO, "Consolidation Cycle").parameters.jsCode, {}, {}, () => { if (col("memories_hot").has(X)) retireCopy("memories_hot", X); });
+    expect(col("memories_warm").get(X)).toMatchObject({ ...RET, tier: "warm" });
+  });
+
+  it("published and draft active pruning: the cold copy carries a retirement made after the scroll", async () => {
+    col("claude_memories").set(X, { content: "x", created_at: OLD });
+    const cands = await runNode(publishedNode(PRUNE, "Find Prune Candidates").parameters.jsCode, scrollOf("claude_memories"));
+    retireCopy("claude_memories", X);
+    const built = await runNode(publishedNode(PRUNE, "Build Cold Point").parameters.jsCode, { embedding: [0.1] }, { "Loop Candidates": cands.out[0].json });
+    qdrant("PUT", publishedNode(PRUNE, "Store to Cold").parameters.url, evalBody(publishedNode(PRUNE, "Store to Cold").parameters.jsonBody, built.out.json));
+    expect(col("memories_cold").get(X)).toMatchObject(RET);
+
+    store = {};
+    col("claude_memories").set(X, { content: "x", created_at: OLD });
+    await runNode(draftNode(PRUNE, "Pruning Engine").parameters.jsCode, {}, {}, () => { if (col("claude_memories").has(X)) retireCopy("claude_memories", X); });
+    expect(col("memories_cold").get(X)).toMatchObject(RET);
   });
 });

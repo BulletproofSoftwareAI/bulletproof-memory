@@ -11574,7 +11574,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
           res.end(JSON.stringify(out));
         } catch (err) {
           if (err instanceof RollbackError) {
-            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" ? 409 : err.code === "Partial" ? 500 : 400;
+            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" ? 409 : err.code === "Partial" ? 500 : 400;
             res.writeHead(status);
             res.end(JSON.stringify({ success: false, error: err.message, ...err.detail }));
             return;

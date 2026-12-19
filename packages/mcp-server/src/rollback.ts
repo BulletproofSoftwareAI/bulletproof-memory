@@ -24,6 +24,7 @@
  * retired copy and in the audit log. Operations are serialised in-process.
  */
 
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { maskCredentials } from "./memory-guard.js";
 
@@ -35,7 +36,7 @@ export const MAX_IDS = 1_000;
 /** Most points one selection reads from a store; a predicate needing more is refused (ScanIncomplete). */
 export const SCAN_LIMIT = 50_000;
 /** Payload keys a retirement writes; undo removes them (`status` only while it is still "retired"). */
-export const RETIRE_KEYS = ["status", "retired_by_rollback", "retired_at", "retired_by", "retired_reason", "retired_request_id"] as const;
+export const RETIRE_KEYS = ["status", "retired_by_rollback", "retired_at", "retired_by", "retired_reason", "retired_request_id", "retired_request_sha256"] as const;
 const RETIRE_KEYS_BUT_STATUS = RETIRE_KEYS.filter((k) => k !== "status");
 /** Statuses a retirement never overwrites (and undo therefore never revives). */
 const NOT_RETIRABLE = ["superseded", RETIRED_STATUS];
@@ -48,7 +49,11 @@ export function canonicalId(id: string): string {
 const memoryId = z.string().regex(POINT_ID, "not a memory id")
   .refine((s) => !/^\d+$/.test(s) || Number.isSafeInteger(Number(s)), "integer id out of range")
   .transform(canonicalId);
-const isoInstant = z.string().max(64).refine((s) => !Number.isNaN(Date.parse(s)), "not an ISO 8601 date-time");
+// Strict ISO 8601 with a zone, so JavaScript (Date.parse) and Postgres (::timestamptz)
+// read the same instant: no date-only form, no zone-less local time.
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const isoInstant = z.string().max(64)
+  .refine((s) => ISO_INSTANT.test(s) && !Number.isNaN(Date.parse(s)), "not an ISO 8601 date-time with a zone (e.g. 2026-12-19T10:00:00Z)");
 const label = z.string().trim().min(1).max(200);
 
 export const RetirePredicateSchema = z.strictObject({
@@ -79,7 +84,7 @@ export const RollbackRequestSchema = z.discriminatedUnion("operation", [
 ]);
 export type RollbackRequest = z.infer<typeof RollbackRequestSchema>;
 
-export type RollbackErrorCode = "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "ScanIncomplete" | "NotFound" | "Partial";
+export type RollbackErrorCode = "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "ScanIncomplete" | "NotFound" | "Partial" | "RequestConflict";
 export class RollbackError extends Error {
   constructor(readonly code: RollbackErrorCode, message: string, readonly detail: Record<string, unknown> = {}) {
     super(`${code}: ${message}`);
@@ -230,7 +235,12 @@ export interface RetireResult {
   still_superseded?: string[];
   previews?: Array<{ id: string; preview: string }>;
   audit_recorded?: boolean;
+  /** A repeat of an earlier request_id: the rollback it continues. */
   replayed?: boolean;
+  /** On a replay: the ids this call retired (still live from the earlier attempt). */
+  resumed?: string[];
+  /** Ids with a copy that is still live after the re-checks (a concurrent writer kept restoring it). */
+  incomplete?: string[];
 }
 
 async function retiredState(deps: RollbackDeps, rollbackId: string): Promise<Map<string, string[]>> {
@@ -248,25 +258,55 @@ function copyCounts(state: Map<string, string[]>): Record<string, number> {
   return out;
 }
 
-async function findByRequestId(deps: RollbackDeps, requestId: string): Promise<string | null> {
-  const filter = { must: [{ key: "retired_request_id", match: { value: requestId } }] };
+/** sha256 of the predicate in one key order, with set-valued arrays sorted: what a request_id is bound to. */
+export function predicateSha256(p: RetirePredicate): string {
+  const norm: Record<string, unknown> = {};
+  for (const k of Object.keys(p).sort() as Array<keyof RetirePredicate>) {
+    const v = p[k];
+    if (v === undefined) continue;
+    norm[k] = Array.isArray(v) ? [...v].sort() : k === "created_after" || k === "created_before" ? new Date(String(v)).toISOString() : v;
+  }
+  return createHash("sha256").update(JSON.stringify(norm)).digest("hex");
+}
+
+async function findByRequestId(deps: RollbackDeps, requestId: string): Promise<{ rollbackId: string; sha256: unknown } | null> {
+  const filter = { must: [{ key: "retired_request_id", match: { value: requestId } }, CARRIES_ROLLBACK] };
   for (const c of deps.collections) {
     const hit = (await deps.scroll(c, filter, 1)).points[0];
-    if (hit && typeof hit.payload.retired_by_rollback === "string") return hit.payload.retired_by_rollback;
+    if (hit && typeof hit.payload.retired_by_rollback === "string") {
+      return { rollbackId: hit.payload.retired_by_rollback, sha256: hit.payload.retired_request_sha256 };
+    }
   }
   return null;
 }
+
+/** Ids with a copy in a Qdrant tier that `target` still selects (not yet retired). */
+async function stragglers(deps: RollbackDeps, target: QdrantFilter, n: number): Promise<string[]> {
+  const out = new Set<string>();
+  for (const c of deps.collections) for (const pt of (await deps.scroll(c, target, n + 1)).points) out.add(canonicalId(pt.id));
+  return sorted(out);
+}
+
+/** How many times a retire or undo re-checks and re-applies its write (a concurrent whole-payload write can undo it). */
+const VERIFY_PASSES = 3;
 
 export async function retireByPredicate(
   deps: RollbackDeps,
   req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number; request_id?: string },
 ): Promise<RetireResult> {
   assertSelective(req.predicate);
+  const sha = predicateSha256(req.predicate);
+  // A repeated request_id continues the rollback it started: a retry after a part-way
+  // failure retires what is still live under the same rollback id, and a retry after
+  // success finds nothing left and answers the same rollback.
+  let prior: string | null = null;
   if (req.request_id && !req.dry_run) {
-    const prior = await findByRequestId(deps, req.request_id);
-    if (prior) {
-      const state = await retiredState(deps, prior);
-      return { rollback_id: prior, dry_run: false, matched: state.size, retired: sorted(state.keys()), copies: copyCounts(state), replayed: true };
+    const hit = await findByRequestId(deps, req.request_id);
+    if (hit) {
+      if (hit.sha256 !== sha) {
+        throw new RollbackError("RequestConflict", `request_id ${JSON.stringify(req.request_id)} was used for rollback ${hit.rollbackId} with a different predicate; nothing was retired. Use a new request_id.`, { rollback_id: hit.rollbackId });
+      }
+      prior = hit.rollbackId;
     }
   }
   const max = Math.min(req.max ?? DEFAULT_MAX, HARD_MAX);
@@ -279,12 +319,17 @@ export async function retireByPredicate(
   if (req.dry_run) {
     return { rollback_id: null, dry_run: true, matched: ids.length, retired: ids, copies: {}, still_superseded: stillSuperseded, previews: ids.map((id) => ({ id, preview: found.get(id)!.preview })) };
   }
-  if (ids.length === 0) return { rollback_id: null, dry_run: false, matched: 0, retired: [], copies: {} };
+  if (ids.length === 0) {
+    if (!prior) return { rollback_id: null, dry_run: false, matched: 0, retired: [], copies: {} };
+    const state = await retiredState(deps, prior);
+    return { rollback_id: prior, dry_run: false, matched: state.size, retired: sorted(state.keys()), copies: copyCounts(state), replayed: true, resumed: [] };
+  }
 
-  const rollbackId = deps.newId();
+  const rollbackId = prior ?? deps.newId();
   // Recorded before the first write, so a retire that fails part-way still leaves its id in the audit log.
   const started = await deps.audit("rollback_retire_started", {
     rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate, memory_ids: ids, count: ids.length,
+    ...(req.request_id ? { request_id: req.request_id, resumed: prior !== null } : {}),
   });
   const fields = {
     status: RETIRED_STATUS,
@@ -292,36 +337,57 @@ export async function retireByPredicate(
     retired_at: deps.now(),
     retired_by: req.actor,
     retired_reason: req.reason,
-    ...(req.request_id ? { retired_request_id: req.request_id } : {}),
+    ...(req.request_id ? { retired_request_id: req.request_id, retired_request_sha256: sha } : {}),
   };
   // Every copy of each id, not only the copy that matched, so no tier keeps serving it.
   const target: QdrantFilter = {
     must: [{ has_id: ids.map(pointId) }],
     must_not: [{ key: "status", match: { any: NOT_RETIRABLE } }, CARRIES_ROLLBACK],
   };
-  try {
-    for (const c of deps.collections) await deps.setPayload(c, target, fields);
-    if (deps.cold) await deps.cold.retire(ids, fields);
-  } catch (err) {
+  const fail = async (err: unknown, what: string): Promise<never> => {
     const partial = await retiredState(deps, rollbackId).catch(() => new Map<string, string[]>());
     deps.journal(sorted(partial.keys()));
     await deps.audit("rollback_retire_failed", { rollback_id: rollbackId, actor: req.actor, retired_so_far: sorted(partial.keys()) });
     throw new RollbackError("Partial",
-      `the retire failed part-way (${err instanceof Error ? err.message : "store error"}); undo rollback ${rollbackId} to restore what was retired, then retry`,
+      `${what} (${err instanceof Error ? err.message : "store error"}); retry with the same request_id to finish it, or undo rollback ${rollbackId} to restore what was retired`,
       { rollback_id: rollbackId, retired_so_far: sorted(partial.keys()), copies: copyCounts(partial) });
+  };
+
+  let incomplete: string[] = [];
+  try {
+    for (const c of deps.collections) await deps.setPayload(c, target, fields);
+    if (deps.cold) await deps.cold.retire(ids, fields);
+    // A whole-payload write that read the memory before this retire (a tier job's
+    // write-back, say) can land after it and drop the fields; re-check and re-apply.
+    for (let pass = 0; pass < VERIFY_PASSES; pass++) {
+      incomplete = await stragglers(deps, target, ids.length);
+      if (incomplete.length === 0) break;
+      for (const c of deps.collections) await deps.setPayload(c, target, fields);
+    }
+    if (incomplete.length) incomplete = await stragglers(deps, target, ids.length);
+  } catch (err) {
+    return fail(err, "the retire failed part-way");
   }
 
   // Report what the store now holds under this rollback, not what was asked for.
-  const state = await retiredState(deps, rollbackId);
+  let state: Map<string, string[]>;
+  try {
+    state = await retiredState(deps, rollbackId);
+  } catch (err) {
+    return fail(err, "the retire was written but could not be read back");
+  }
   const retired = sorted(state.keys());
   deps.journal(retired);
   const done = await deps.audit("rollback_retire", {
     rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate,
-    memory_ids: retired, count: retired.length,
+    memory_ids: retired, count: retired.length, ...(incomplete.length ? { incomplete } : {}),
+    ...(req.request_id ? { request_id: req.request_id, resumed: prior !== null } : {}),
   });
   return {
-    rollback_id: rollbackId, dry_run: false, matched: ids.length, retired, copies: copyCounts(state),
+    rollback_id: rollbackId, dry_run: false, matched: prior ? retired.length : ids.length, retired, copies: copyCounts(state),
     still_superseded: stillSuperseded, audit_recorded: started && done,
+    ...(incomplete.length ? { incomplete } : {}),
+    ...(prior ? { replayed: true, resumed: ids } : {}),
   };
 }
 
@@ -334,13 +400,21 @@ export async function undoRollback(deps: RollbackDeps, req: { rollback_id: strin
   const byRollback = retiredByFilter(req.rollback_id);
   const restoredFields = { restored_at: deps.now(), restored_by: req.actor, restored_from_rollback: req.rollback_id };
   const stillRetired = { must: [...(byRollback.must as unknown[]), { key: "status", match: { value: RETIRED_STATUS } }] };
-  for (const c of deps.collections) {
-    await deps.setPayload(c, byRollback, restoredFields);
-    // The status goes only while it is still ours: a status another writer set stays.
-    await deps.deleteKeys(c, stillRetired, ["status"]);
-    await deps.deleteKeys(c, byRollback, RETIRE_KEYS_BUT_STATUS);
-  }
+  const restoreQdrant = async () => {
+    for (const c of deps.collections) {
+      await deps.setPayload(c, byRollback, restoredFields);
+      // The status goes only while it is still ours: a status another writer set stays.
+      await deps.deleteKeys(c, stillRetired, ["status"]);
+      await deps.deleteKeys(c, byRollback, RETIRE_KEYS_BUT_STATUS);
+    }
+  };
+  await restoreQdrant();
   if (deps.cold) await deps.cold.restore(req.rollback_id, restoredFields);
+  // A whole-payload write from a snapshot taken before the undo can put the fields back; re-check.
+  for (let pass = 0; pass < VERIFY_PASSES; pass++) {
+    if ((await stragglers(deps, byRollback, 0)).length === 0) break;
+    await restoreQdrant();
+  }
   deps.journal(ids);
   const audited = await deps.audit("rollback_undo", { rollback_id: req.rollback_id, actor: req.actor, memory_ids: ids, count: ids.length });
   return { rollback_id: req.rollback_id, restored: ids, audit_recorded: audited };

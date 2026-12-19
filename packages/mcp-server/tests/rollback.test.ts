@@ -375,6 +375,130 @@ describe("review fixes (Claude Opus review of PR #111)", () => {
   });
 });
 
+describe("review fixes, round 2 (Claude Opus review of PR #111 at cccd8ce)", () => {
+  /** Fail the first `retired` payload write to memories_hot, as a store timeout would. */
+  async function withHotWriteFailingOnce<T>(fn: () => Promise<T>): Promise<T> {
+    const inner = globalThis.fetch;
+    let failed = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!failed && url.includes("/collections/memories_hot/points/payload") && !url.includes("/delete") && String(init?.body ?? "").includes("\"retired\"")) {
+        failed = true;
+        return new Response(JSON.stringify({ status: { error: "timeout" } }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    try { return await fn(); } finally { globalThis.fetch = inner; }
+  }
+
+  // MAJOR-A: a retry after a part-way failure must finish the job, not report success over live copies.
+  it("a retry with the same request_id after a part-way failure retires what is still live, under the same rollback", async () => {
+    const first = await withHotWriteFailingOnce(() => retire({ request_id: "case-7" }));
+    expect(first.status).toBe(500);
+    expect(first.body.retired_so_far).toEqual([id(1), id(2)]);
+    expect(stub.col("memories_hot").get(id(2))!.status).toBeUndefined(); // the failure left this copy live
+
+    const retry = await retire({ request_id: "case-7" });
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({ replayed: true, rollback_id: first.body.rollback_id, resumed: [id(2), id(6)], retired: [id(1), id(2), id(6)], matched: 3 });
+    for (const [c, n] of [["claude_memories", 1], ["claude_memories", 2], ["memories_hot", 2], ["short_term_memory", 6]] as const) {
+      expect(stub.col(c).get(id(n)), `${c} ${n}`).toMatchObject({ status: "retired", retired_by_rollback: first.body.rollback_id });
+    }
+    stub.searchHits = { claude_memories: [id(1), id(2), id(3)], memories_hot: [id(2)], short_term_memory: [id(6)] };
+    const rec: any = await idx.handleMemoryRecall({ query: "memory", limit: 10, project: PROJECT } as any);
+    const got = JSON.parse(rec.content[0].text).memories.map((m: any) => String(m.id));
+    for (const n of [1, 2, 6]) expect(got).not.toContain(id(n));
+    expect(got).toContain(id(3)); // control: recall still answers
+    const u = await call({ operation: "undo", rollback_id: first.body.rollback_id, actor: "op" });
+    expect(u.body.restored).toEqual([id(1), id(2), id(6)]);
+  });
+
+  it("a request_id reused with a different predicate is refused (409 RequestConflict), retiring nothing", async () => {
+    const a = await retire({ request_id: "case-8" });
+    const before = snapshot();
+    const b = await call({ operation: "retire", predicate: { ids: [id(4)] }, actor: "a", reason: "r", request_id: "case-8" });
+    expect(b.status).toBe(409);
+    expect(b.body.error).toMatch(/RequestConflict/);
+    expect(snapshot()).toBe(before);
+    // the same predicate spelled differently (key order, array order, instant format) is the same request
+    const c = await call({ operation: "retire", predicate: { created_after: "2026-12-18T00:00:00.000+00:00", source: "tool:web" }, actor: "agentdr", reason: "planted", request_id: "case-8" });
+    expect(c.status).toBe(200);
+    expect(c.body).toMatchObject({ replayed: true, rollback_id: a.body.rollback_id });
+  });
+
+  // MAJOR-B (rollback side): a whole-payload write from an older snapshot that lands after the retire.
+  it("a stale whole-payload write that drops the retirement during the retire is re-checked and re-retired", async () => {
+    const inner = globalThis.fetch;
+    let raced = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      const url = String(input);
+      if (!raced && url.includes("/collections/memories_hot/points/payload") && String(init?.body ?? "").includes("\"retired\"")) {
+        raced = true; // a tier job's PUT of a snapshot read before the retire
+        const p = { ...stub.col("claude_memories").get(id(1))! };
+        for (const k of ["status", "retired_by_rollback", "retired_at", "retired_by", "retired_reason"]) delete p[k];
+        stub.col("claude_memories").set(id(1), p);
+      }
+      return res;
+    }) as typeof fetch;
+    let r: { status: number; body: any };
+    try { r = await retire(); } finally { globalThis.fetch = inner; }
+    expect(raced).toBe(true);
+    expect(r.status).toBe(200);
+    expect(r.body.incomplete).toBeUndefined();
+    expect(stub.col("claude_memories").get(id(1))).toMatchObject({ status: "retired", retired_by_rollback: r.body.rollback_id });
+  });
+
+  it("a stale write that puts the retirement back during the undo is re-checked and undone", async () => {
+    const r = await retire();
+    const stale = { ...stub.col("claude_memories").get(id(1))! };
+    const inner = globalThis.fetch;
+    let raced = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      if (!raced && String(input).includes("/collections/short_term_memory/points/payload/delete")) {
+        raced = true;
+        stub.col("claude_memories").set(id(1), stale);
+      }
+      return res;
+    }) as typeof fetch;
+    try { expect((await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "op" })).status).toBe(200); } finally { globalThis.fetch = inner; }
+    expect(raced).toBe(true);
+    expect(stub.col("claude_memories").get(id(1))!.retired_by_rollback).toBeUndefined();
+    expect(stub.col("claude_memories").get(id(1))!.status).toBeUndefined();
+  });
+
+  it("a read-back failure after the writes still answers the rollback id (500 Partial)", async () => {
+    const rb = await import("../src/rollback.js");
+    const deps = {
+      collections: ["c"],
+      scroll: async (_c: string, filter: unknown) => {
+        const f = JSON.stringify(filter);
+        if (f.includes("\"key\":\"retired_by_rollback\",\"match\"")) throw new Error("read timeout");
+        if (f.includes("has_id")) return { points: [], truncated: false }; // the re-check: nothing live
+        return { points: [{ id: id(1), payload: { source: "s" } }], truncated: false };
+      },
+      setPayload: async () => {}, deleteKeys: async () => {},
+      cold: null, audit: async () => true, journal: () => {}, now: () => IN_WINDOW, newId: () => id(97),
+    };
+    const err = await rb.retireByPredicate(deps, { predicate: { source: "s" }, actor: "a", reason: "r" }).catch((e) => e);
+    expect(err).toBeInstanceOf(rb.RollbackError);
+    expect(err.code).toBe("Partial");
+    expect(err.detail.rollback_id).toBe(id(97));
+  });
+
+  it("time bounds must be ISO 8601 date-times with a zone", async () => {
+    for (const bad of ["2026-12-18", "2026-12-18T00:00:00", "Dec 18 2026", "2026-12-18 00:00:00Z"]) {
+      const r = await call({ operation: "retire", predicate: { source: "tool:web", created_after: bad }, actor: "a", reason: "r", dry_run: true });
+      expect(r.status, bad).toBe(400);
+    }
+    for (const good of ["2026-12-18T00:00:00Z", "2026-12-18T00:00Z", "2026-12-18T00:00:00.123+05:30"]) {
+      const r = await call({ operation: "retire", predicate: { source: "tool:web", created_after: good }, actor: "a", reason: "r", dry_run: true });
+      expect(r.status, good).toBe(200);
+    }
+  });
+});
+
 describe("rollback module: the Postgres cold tier", () => {
   it("retires and restores cold rows, and counts them in the id set", async () => {
     const rb = await import("../src/rollback.js");
