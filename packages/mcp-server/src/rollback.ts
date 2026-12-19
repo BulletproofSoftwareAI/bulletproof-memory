@@ -10,36 +10,49 @@
  * deleted. Recall and the graph tools drop retired memories.
  *
  * The record IS the payload: `retired_by_rollback` on each retired copy. Undo
- * selects exactly the copies still carrying that id and status "retired", so
- * undo restores the same id set the retire wrote, and never touches a memory a
- * different rollback retired. A memory already retired or superseded is not
- * retired again, so undoing this rollback never revives it.
+ * selects exactly the copies carrying that id, so undo restores the same id set
+ * the retire wrote, and never touches a memory a different rollback retired. A
+ * memory already retired or superseded is not retired again, so undoing this
+ * rollback never revives it. Supersession refuses a retired memory as target or
+ * successor (supersession.ts), and every read path keys on `retired_by_rollback`
+ * as well as the status, so no later status write brings a retired memory back.
  *
  * Who may call it: the operation is admin-only and bulk, so it is not an MCP
  * tool (MCP callers carry no principal, and a model acting on poisoned input
  * could retire good memories). It is served on the governance bridge, behind
  * GOVERNANCE_API_KEY, and every call names an actor that is recorded on each
- * retired copy and in the audit log.
+ * retired copy and in the audit log. Operations are serialised in-process.
  */
 
 import { z } from "zod";
+import { maskCredentials } from "./memory-guard.js";
 
 export const RETIRED_STATUS = "retired";
 /** Hard ceiling on one retirement; `max` (default DEFAULT_MAX) may raise it up to this. */
 export const HARD_MAX = 10_000;
 export const DEFAULT_MAX = 1_000;
 export const MAX_IDS = 1_000;
-/** Payload keys a retirement writes; undo removes them. */
-export const RETIRE_KEYS = ["status", "retired_by_rollback", "retired_at", "retired_by", "retired_reason"] as const;
+/** Most points one selection reads from a store; a predicate needing more is refused (ScanIncomplete). */
+export const SCAN_LIMIT = 50_000;
+/** Payload keys a retirement writes; undo removes them (`status` only while it is still "retired"). */
+export const RETIRE_KEYS = ["status", "retired_by_rollback", "retired_at", "retired_by", "retired_reason", "retired_request_id"] as const;
+const RETIRE_KEYS_BUT_STATUS = RETIRE_KEYS.filter((k) => k !== "status");
 /** Statuses a retirement never overwrites (and undo therefore never revives). */
 const NOT_RETIRABLE = ["superseded", RETIRED_STATUS];
 
 const POINT_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
+/** The one spelling of an id in filters, SQL and responses: a lower-case UUID, or a decimal integer without leading zeros. */
+export function canonicalId(id: string): string {
+  return /^\d+$/.test(id) ? String(Number(id)) : id.toLowerCase();
+}
+const memoryId = z.string().regex(POINT_ID, "not a memory id")
+  .refine((s) => !/^\d+$/.test(s) || Number.isSafeInteger(Number(s)), "integer id out of range")
+  .transform(canonicalId);
 const isoInstant = z.string().max(64).refine((s) => !Number.isNaN(Date.parse(s)), "not an ISO 8601 date-time");
 const label = z.string().trim().min(1).max(200);
 
 export const RetirePredicateSchema = z.strictObject({
-  ids: z.array(z.string().regex(POINT_ID, "not a memory id")).min(1).max(MAX_IDS).optional(),
+  ids: z.array(memoryId).min(1).max(MAX_IDS).optional(),
   source: label.optional(),
   provenance_status: z.array(z.enum(["observed", "inferred", "user_confirmed", "imported", "generated"])).min(1).max(5).optional(),
   project: label.optional(),
@@ -57,6 +70,8 @@ export const RollbackRequestSchema = z.discriminatedUnion("operation", [
     reason: z.string().trim().min(1).max(1000),
     dry_run: z.boolean().optional().default(false),
     max: z.number().int().min(1).max(HARD_MAX).optional().default(DEFAULT_MAX),
+    /** Idempotency key: a retire repeated with the same request_id answers the rollback it made. */
+    request_id: label.optional(),
   }),
   z.strictObject({ operation: z.literal("undo"), rollback_id: z.string().uuid(), actor: label }),
   z.strictObject({ operation: z.literal("get"), rollback_id: z.string().uuid() }),
@@ -64,27 +79,31 @@ export const RollbackRequestSchema = z.discriminatedUnion("operation", [
 ]);
 export type RollbackRequest = z.infer<typeof RollbackRequestSchema>;
 
+export type RollbackErrorCode = "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "ScanIncomplete" | "NotFound" | "Partial";
 export class RollbackError extends Error {
-  constructor(readonly code: "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "NotFound", message: string, readonly detail: Record<string, unknown> = {}) {
+  constructor(readonly code: RollbackErrorCode, message: string, readonly detail: Record<string, unknown> = {}) {
     super(`${code}: ${message}`);
   }
 }
 
 export interface PointRef { id: string; payload: Record<string, unknown> }
+/** A selection: the points read, and whether the read stopped at its cap with more left. */
+export interface Scan { points: PointRef[]; truncated: boolean }
 export type QdrantFilter = Record<string, unknown>;
 
 export interface RollbackDeps {
   /** The Qdrant collections holding memory copies. */
   collections: readonly string[];
-  /** Every point in `collection` matching `filter`, up to `cap` (payload only). A missing collection yields []. */
-  scroll(collection: string, filter: QdrantFilter, cap: number): Promise<PointRef[]>;
+  /** Points in `collection` matching `filter`, up to `cap` (payload only); truncated when more remain. A missing collection yields none. */
+  scroll(collection: string, filter: QdrantFilter, cap: number): Promise<Scan>;
   /** Merge `fields` into the points of `collection` that match `filter`. */
   setPayload(collection: string, filter: QdrantFilter, fields: Record<string, unknown>): Promise<void>;
   /** Remove `keys` from the points of `collection` that match `filter`. */
   deleteKeys(collection: string, filter: QdrantFilter, keys: readonly string[]): Promise<void>;
   /** The Postgres cold tier, when configured. */
   cold: ColdRollbackStore | null;
-  audit(action: string, details: Record<string, unknown>): Promise<void>;
+  /** Write an audit event; false when it was not recorded. */
+  audit(action: string, details: Record<string, unknown>): Promise<boolean>;
   /** Tell the memory journal these ids changed. */
   journal(ids: string[]): void;
   now(): string;
@@ -92,20 +111,29 @@ export interface RollbackDeps {
 }
 
 export interface ColdRollbackStore {
-  /** Retirable rows (not superseded or retired) matching the predicate's exact-match fields, up to `cap`. */
-  select(predicate: RetirePredicate, cap: number): Promise<PointRef[]>;
+  /** Retirable rows (not superseded or retired) matching the predicate (time bounds on the created_at column), up to `cap`. */
+  select(predicate: RetirePredicate, cap: number): Promise<Scan>;
   /** Merge `fields` into the retirable rows with these ids; returns the ids changed. */
   retire(ids: string[], fields: Record<string, unknown>): Promise<string[]>;
-  /** Rows currently retired by `rollbackId`, up to `cap`. */
+  /** Rows carrying `retired_by_rollback = rollbackId`, up to `cap`. */
   retiredBy(rollbackId: string, cap: number): Promise<PointRef[]>;
-  /** Remove RETIRE_KEYS and merge `fields` into the rows retired by `rollbackId`; returns the ids restored. */
+  /** Remove RETIRE_KEYS (status only while "retired") and merge `fields` into the rows retired by `rollbackId`; returns the ids restored. */
   restore(rollbackId: string, fields: Record<string, unknown>): Promise<string[]>;
 }
 
-/** True when a read path must not return this payload (it was rolled back). */
+/**
+ * True when a read path must not return this payload (it was rolled back). Keyed on
+ * `retired_by_rollback` as well as the status, so a later writer that overwrites
+ * `status` (a contradiction resolution, say) cannot bring a rolled-back memory back.
+ */
 export function isRetired(payload: unknown): boolean {
-  return !!payload && typeof payload === "object" && (payload as Record<string, unknown>).status === RETIRED_STATUS;
+  if (!payload || typeof payload !== "object") return false;
+  const p = payload as Record<string, unknown>;
+  return p.status === RETIRED_STATUS || typeof p.retired_by_rollback === "string";
 }
+
+/** Qdrant condition: the point carries a rollback id (a nested filter: NOT is_empty). */
+export const CARRIES_ROLLBACK: QdrantFilter = { must_not: [{ is_empty: { key: "retired_by_rollback" } }] };
 
 const SELECTORS = ["ids", "source", "provenance_status", "project", "tags_any", "created_after"] as const;
 
@@ -119,7 +147,7 @@ export function assertSelective(p: RetirePredicate): void {
   }
 }
 
-const pointId = (id: string): string | number => (/^\d+$/.test(id) && Number.isSafeInteger(Number(id)) ? Number(id) : id.toLowerCase());
+const pointId = (id: string): string | number => (/^\d+$/.test(id) ? Number(id) : id);
 
 /** The Qdrant filter for the predicate's exact-match fields. Time bounds are applied by `inWindow`. */
 export function retirableFilter(p: RetirePredicate): QdrantFilter {
@@ -129,7 +157,7 @@ export function retirableFilter(p: RetirePredicate): QdrantFilter {
   if (p.provenance_status) must.push({ key: "provenance_status", match: { any: p.provenance_status } });
   if (p.project) must.push({ key: "project", match: { value: p.project } });
   if (p.tags_any) must.push({ key: "tags", match: { any: p.tags_any } });
-  return { must, must_not: [{ key: "status", match: { any: NOT_RETIRABLE } }] };
+  return { must, must_not: [{ key: "status", match: { any: NOT_RETIRABLE } }, CARRIES_ROLLBACK] };
 }
 
 /**
@@ -147,30 +175,48 @@ export function inWindow(payload: Record<string, unknown>, p: RetirePredicate): 
 }
 
 const retiredByFilter = (rollbackId: string): QdrantFilter => ({
-  must: [
-    { key: "status", match: { value: RETIRED_STATUS } },
-    { key: "retired_by_rollback", match: { value: rollbackId } },
-  ],
+  must: [{ key: "retired_by_rollback", match: { value: rollbackId } }],
 });
 
 const sorted = (ids: Iterable<string>): string[] => [...new Set(ids)].sort();
 
-async function matchingIds(deps: RollbackDeps, p: RetirePredicate, cap: number): Promise<Map<string, string>> {
-  const found = new Map<string, string>(); // id -> content preview
+// One rollback operation at a time in this process: two overlapping retires could
+// otherwise split one memory's copies between two rollback ids.
+let queue: Promise<unknown> = Promise.resolve();
+function serialised<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+interface Match { preview: string; supersedes: string[] }
+
+async function matching(deps: RollbackDeps, p: RetirePredicate, max: number): Promise<Map<string, Match>> {
+  const found = new Map<string, Match>();
   const filter = retirableFilter(p);
-  const add = (pts: PointRef[]) => {
-    for (const pt of pts) {
+  const timed = Boolean(p.created_after || p.created_before);
+  // Without a time bound every point read matches, so max + 1 reads are enough to refuse.
+  // With one, the window is checked here, so the read must reach the end of the selection.
+  const cap = timed ? SCAN_LIMIT : max + 1;
+  const take = (scan: Scan, where: string) => {
+    if (scan.truncated && timed) {
+      throw new RollbackError("ScanIncomplete", `the predicate selects more than ${SCAN_LIMIT} memories in ${where} before the time window is applied; nothing was retired. Add source, project, provenance_status, tags_any or ids.`, { store: where, scan_limit: SCAN_LIMIT });
+    }
+    for (const pt of scan.points) {
       if (!inWindow(pt.payload, p)) continue;
-      if (!found.has(pt.id)) found.set(pt.id, String(pt.payload.content ?? "").slice(0, 120));
+      const id = canonicalId(pt.id);
+      if (found.has(id)) continue;
+      found.set(id, {
+        preview: maskCredentials(String(pt.payload.content ?? "")).text.slice(0, 120),
+        supersedes: Array.isArray(pt.payload.supersedes) ? pt.payload.supersedes.map(String) : [],
+      });
     }
   };
-  // Scan past `cap` so a time-filtered page does not undercount; `cap + 1` hits are enough to refuse.
-  const scanCap = p.created_after || p.created_before ? HARD_MAX * 5 : cap + 1;
   for (const c of deps.collections) {
-    add(await deps.scroll(c, filter, scanCap));
-    if (found.size > cap) return found;
+    take(await deps.scroll(c, filter, cap), c);
+    if (found.size > max) return found;
   }
-  if (deps.cold) add(await deps.cold.select(p, scanCap));
+  if (deps.cold) take(await deps.cold.select(p, cap), "postgres_cold");
   return found;
 }
 
@@ -180,61 +226,19 @@ export interface RetireResult {
   matched: number;
   retired: string[];
   copies: Record<string, number>;
+  /** Memories the retired ones had superseded: still hidden; restore each with memory_supersede undo if it was good. */
+  still_superseded?: string[];
   previews?: Array<{ id: string; preview: string }>;
-}
-
-export async function retireByPredicate(
-  deps: RollbackDeps,
-  req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number },
-): Promise<RetireResult> {
-  assertSelective(req.predicate);
-  const max = Math.min(req.max ?? DEFAULT_MAX, HARD_MAX);
-  const found = await matchingIds(deps, req.predicate, max);
-  if (found.size > max) {
-    throw new RollbackError("TooMany", `the predicate matches more than ${max} memories; nothing was retired. Narrow it or raise max (up to ${HARD_MAX}).`, { matched_at_least: found.size, max });
-  }
-  const ids = sorted(found.keys());
-  if (req.dry_run) {
-    return { rollback_id: null, dry_run: true, matched: ids.length, retired: ids, copies: {}, previews: ids.map((id) => ({ id, preview: found.get(id)! })) };
-  }
-  if (ids.length === 0) return { rollback_id: null, dry_run: false, matched: 0, retired: [], copies: {} };
-
-  const rollbackId = deps.newId();
-  const fields = {
-    status: RETIRED_STATUS,
-    retired_by_rollback: rollbackId,
-    retired_at: deps.now(),
-    retired_by: req.actor,
-    retired_reason: req.reason,
-  };
-  // Every copy of each id, not only the copy that matched, so no tier keeps serving it.
-  const target: QdrantFilter = {
-    must: [{ has_id: ids.map(pointId) }],
-    must_not: [{ key: "status", match: { any: NOT_RETIRABLE } }],
-  };
-  for (const c of deps.collections) await deps.setPayload(c, target, fields);
-  if (deps.cold) await deps.cold.retire(ids, fields);
-
-  // Report what the store now holds under this rollback, not what was asked for.
-  const state = await retiredState(deps, rollbackId);
-  const retired = sorted(state.keys());
-  deps.journal(retired);
-  await deps.audit("rollback_retire", {
-    rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate,
-    memory_ids: retired, count: retired.length,
-  });
-  return { rollback_id: rollbackId, dry_run: false, matched: ids.length, retired, copies: copyCounts(state) };
+  audit_recorded?: boolean;
+  replayed?: boolean;
 }
 
 async function retiredState(deps: RollbackDeps, rollbackId: string): Promise<Map<string, string[]>> {
-  const where = new Map<string, string[]>(); // id -> stores holding a retired copy
+  const where = new Map<string, string[]>(); // id -> stores holding a copy under this rollback
   const filter = retiredByFilter(rollbackId);
-  for (const c of deps.collections) {
-    for (const pt of await deps.scroll(c, filter, HARD_MAX)) where.set(pt.id, [...(where.get(pt.id) ?? []), c]);
-  }
-  if (deps.cold) {
-    for (const pt of await deps.cold.retiredBy(rollbackId, HARD_MAX)) where.set(pt.id, [...(where.get(pt.id) ?? []), "postgres_cold"]);
-  }
+  const add = (id: string, store: string) => { const k = canonicalId(id); where.set(k, [...(where.get(k) ?? []), store]); };
+  for (const c of deps.collections) for (const pt of (await deps.scroll(c, filter, HARD_MAX)).points) add(pt.id, c);
+  if (deps.cold) for (const pt of await deps.cold.retiredBy(rollbackId, HARD_MAX)) add(pt.id, "postgres_cold");
   return where;
 }
 
@@ -244,30 +248,109 @@ function copyCounts(state: Map<string, string[]>): Record<string, number> {
   return out;
 }
 
-export async function undoRollback(deps: RollbackDeps, req: { rollback_id: string; actor: string }): Promise<{ rollback_id: string; restored: string[] }> {
+async function findByRequestId(deps: RollbackDeps, requestId: string): Promise<string | null> {
+  const filter = { must: [{ key: "retired_request_id", match: { value: requestId } }] };
+  for (const c of deps.collections) {
+    const hit = (await deps.scroll(c, filter, 1)).points[0];
+    if (hit && typeof hit.payload.retired_by_rollback === "string") return hit.payload.retired_by_rollback;
+  }
+  return null;
+}
+
+export async function retireByPredicate(
+  deps: RollbackDeps,
+  req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number; request_id?: string },
+): Promise<RetireResult> {
+  assertSelective(req.predicate);
+  if (req.request_id && !req.dry_run) {
+    const prior = await findByRequestId(deps, req.request_id);
+    if (prior) {
+      const state = await retiredState(deps, prior);
+      return { rollback_id: prior, dry_run: false, matched: state.size, retired: sorted(state.keys()), copies: copyCounts(state), replayed: true };
+    }
+  }
+  const max = Math.min(req.max ?? DEFAULT_MAX, HARD_MAX);
+  const found = await matching(deps, req.predicate, max);
+  if (found.size > max) {
+    throw new RollbackError("TooMany", `the predicate matches more than ${max} memories; nothing was retired. Narrow it or raise max (up to ${HARD_MAX}).`, { matched_at_least: found.size, max });
+  }
+  const ids = sorted(found.keys());
+  const stillSuperseded = sorted([...found.values()].flatMap((m) => m.supersedes).map(canonicalId).filter((x) => !found.has(x)));
+  if (req.dry_run) {
+    return { rollback_id: null, dry_run: true, matched: ids.length, retired: ids, copies: {}, still_superseded: stillSuperseded, previews: ids.map((id) => ({ id, preview: found.get(id)!.preview })) };
+  }
+  if (ids.length === 0) return { rollback_id: null, dry_run: false, matched: 0, retired: [], copies: {} };
+
+  const rollbackId = deps.newId();
+  // Recorded before the first write, so a retire that fails part-way still leaves its id in the audit log.
+  const started = await deps.audit("rollback_retire_started", {
+    rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate, memory_ids: ids, count: ids.length,
+  });
+  const fields = {
+    status: RETIRED_STATUS,
+    retired_by_rollback: rollbackId,
+    retired_at: deps.now(),
+    retired_by: req.actor,
+    retired_reason: req.reason,
+    ...(req.request_id ? { retired_request_id: req.request_id } : {}),
+  };
+  // Every copy of each id, not only the copy that matched, so no tier keeps serving it.
+  const target: QdrantFilter = {
+    must: [{ has_id: ids.map(pointId) }],
+    must_not: [{ key: "status", match: { any: NOT_RETIRABLE } }, CARRIES_ROLLBACK],
+  };
+  try {
+    for (const c of deps.collections) await deps.setPayload(c, target, fields);
+    if (deps.cold) await deps.cold.retire(ids, fields);
+  } catch (err) {
+    const partial = await retiredState(deps, rollbackId).catch(() => new Map<string, string[]>());
+    deps.journal(sorted(partial.keys()));
+    await deps.audit("rollback_retire_failed", { rollback_id: rollbackId, actor: req.actor, retired_so_far: sorted(partial.keys()) });
+    throw new RollbackError("Partial",
+      `the retire failed part-way (${err instanceof Error ? err.message : "store error"}); undo rollback ${rollbackId} to restore what was retired, then retry`,
+      { rollback_id: rollbackId, retired_so_far: sorted(partial.keys()), copies: copyCounts(partial) });
+  }
+
+  // Report what the store now holds under this rollback, not what was asked for.
+  const state = await retiredState(deps, rollbackId);
+  const retired = sorted(state.keys());
+  deps.journal(retired);
+  const done = await deps.audit("rollback_retire", {
+    rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate,
+    memory_ids: retired, count: retired.length,
+  });
+  return {
+    rollback_id: rollbackId, dry_run: false, matched: ids.length, retired, copies: copyCounts(state),
+    still_superseded: stillSuperseded, audit_recorded: started && done,
+  };
+}
+
+export async function undoRollback(deps: RollbackDeps, req: { rollback_id: string; actor: string }): Promise<{ rollback_id: string; restored: string[]; audit_recorded: boolean }> {
   const state = await retiredState(deps, req.rollback_id);
   if (state.size === 0) {
     throw new RollbackError("NotFound", `no memory is retired by rollback ${req.rollback_id} (unknown id, or already undone)`);
   }
   const ids = sorted(state.keys());
-  const filter = retiredByFilter(req.rollback_id);
+  const byRollback = retiredByFilter(req.rollback_id);
   const restoredFields = { restored_at: deps.now(), restored_by: req.actor, restored_from_rollback: req.rollback_id };
+  const stillRetired = { must: [...(byRollback.must as unknown[]), { key: "status", match: { value: RETIRED_STATUS } }] };
   for (const c of deps.collections) {
-    // Stamp first, then clear: the stamp's filter still sees status "retired".
-    await deps.setPayload(c, filter, restoredFields);
-    await deps.deleteKeys(c, { must: [{ has_id: ids.map(pointId) }, { key: "restored_from_rollback", match: { value: req.rollback_id } }, ...((filter.must as unknown[]))] }, RETIRE_KEYS);
+    await deps.setPayload(c, byRollback, restoredFields);
+    // The status goes only while it is still ours: a status another writer set stays.
+    await deps.deleteKeys(c, stillRetired, ["status"]);
+    await deps.deleteKeys(c, byRollback, RETIRE_KEYS_BUT_STATUS);
   }
   if (deps.cold) await deps.cold.restore(req.rollback_id, restoredFields);
   deps.journal(ids);
-  await deps.audit("rollback_undo", { rollback_id: req.rollback_id, actor: req.actor, memory_ids: ids, count: ids.length });
-  return { rollback_id: req.rollback_id, restored: ids };
+  const audited = await deps.audit("rollback_undo", { rollback_id: req.rollback_id, actor: req.actor, memory_ids: ids, count: ids.length });
+  return { rollback_id: req.rollback_id, restored: ids, audit_recorded: audited };
 }
 
 export async function getRollback(deps: RollbackDeps, rollbackId: string): Promise<Record<string, unknown>> {
   const filter = retiredByFilter(rollbackId);
   let sample: Record<string, unknown> | null = null;
   for (const c of deps.collections) {
-    const pts = await deps.scroll(c, filter, 1);
+    const pts = (await deps.scroll(c, filter, 1)).points;
     if (pts.length) { sample = pts[0].payload; break; }
   }
   if (!sample && deps.cold) sample = (await deps.cold.retiredBy(rollbackId, 1))[0]?.payload ?? null;
@@ -280,31 +363,36 @@ export async function getRollback(deps: RollbackDeps, rollbackId: string): Promi
   };
 }
 
-export async function listRollbacks(deps: RollbackDeps, limit: number): Promise<Array<Record<string, unknown>>> {
+export async function listRollbacks(deps: RollbackDeps, limit: number): Promise<{ rollbacks: Array<Record<string, unknown>>; truncated: boolean }> {
   const groups = new Map<string, { retired_at: unknown; retired_by: unknown; retired_reason: unknown; ids: Set<string> }>();
+  let truncated = false;
   const take = (pts: PointRef[]) => {
     for (const pt of pts) {
       const rid = pt.payload.retired_by_rollback;
       if (typeof rid !== "string") continue;
       const g = groups.get(rid) ?? { retired_at: pt.payload.retired_at, retired_by: pt.payload.retired_by, retired_reason: pt.payload.retired_reason, ids: new Set<string>() };
-      g.ids.add(pt.id);
+      g.ids.add(canonicalId(pt.id));
       groups.set(rid, g);
     }
   };
-  const filter = { must: [{ key: "status", match: { value: RETIRED_STATUS } }] };
-  for (const c of deps.collections) take(await deps.scroll(c, filter, HARD_MAX));
-  return [...groups.entries()]
+  for (const c of deps.collections) {
+    const scan = await deps.scroll(c, CARRIES_ROLLBACK, HARD_MAX);
+    truncated ||= scan.truncated;
+    take(scan.points);
+  }
+  const rollbacks = [...groups.entries()]
     .map(([rollback_id, g]) => ({ rollback_id, retired_at: g.retired_at, retired_by: g.retired_by, retired_reason: g.retired_reason, count: g.ids.size }))
     .sort((a, b) => String(b.retired_at ?? "").localeCompare(String(a.retired_at ?? "")))
     .slice(0, limit);
+  return { rollbacks, truncated };
 }
 
-/** Dispatch one validated request. Throws RollbackError for refusals the caller maps to 4xx. */
+/** Dispatch one validated request. Throws RollbackError for refusals the caller maps to 4xx (Partial to 500). */
 export async function handleRollback(deps: RollbackDeps, req: RollbackRequest): Promise<Record<string, unknown>> {
   switch (req.operation) {
-    case "retire": return { success: true, ...(await retireByPredicate(deps, req)) };
-    case "undo": return { success: true, ...(await undoRollback(deps, req)) };
+    case "retire": return serialised(async () => ({ success: true, ...(await retireByPredicate(deps, req)) }));
+    case "undo": return serialised(async () => ({ success: true, ...(await undoRollback(deps, req)) }));
     case "get": return { success: true, ...(await getRollback(deps, req.rollback_id)) };
-    case "list": return { success: true, rollbacks: await listRollbacks(deps, req.limit) };
+    case "list": return { success: true, ...(await listRollbacks(deps, req.limit)) };
   }
 }

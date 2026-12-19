@@ -41,6 +41,7 @@ const PAST = new Date(Date.now() - 86_400_000).toISOString();
 const X = "11111111-2222-4333-8444-555555555555";
 const Y = "11111111-2222-4333-8444-666666666666";
 const Z = "11111111-2222-4333-8444-777777777777";
+const W = "11111111-2222-4333-8444-888888888888";
 
 type Json = Record<string, any>;
 let store: Record<string, Map<string, Json>>;
@@ -52,6 +53,9 @@ const col = (c: string): Map<string, Json> => (store[c] ??= new Map());
 function select(filter: Json, c: string): string[] {
   const holds = (id: string, p: Json, cond: Json): boolean => {
     if ("has_id" in cond) return cond.has_id.includes(id);
+    // A nested filter, as Qdrant allows: here only must_not.
+    if ("must_not" in cond && !("key" in cond)) return !cond.must_not.some((x: Json) => holds(id, p, x));
+    if ("is_empty" in cond) { const v = p?.[cond.is_empty.key]; return v === undefined || v === null || (Array.isArray(v) && v.length === 0); }
     if (typeof cond.key === "string" && cond.match && "value" in cond.match) return p?.[cond.key] === cond.match.value;
     throw new Error(`unsupported condition ${JSON.stringify(cond)}`);
   };
@@ -334,6 +338,7 @@ describe("claude-memory-gateway store never overwrites an existing memory", () =
       col("claude_memories").set(X, { content: "quarantined", quarantine_status: "quarantined" });
       col("claude_memories").set(Y, { content: "ordinary" });
       col("claude_memories").set(Z, { content: "rolled back", status: "retired", retired_by_rollback: X }); // AMG P2 item 15
+      col("claude_memories").set(W, { content: "rolled back, status since overwritten", status: "superseded", retired_by_rollback: X });
       const q = vm.runInContext(search.jsonBody.slice(3, -2), vm.createContext({
         $json: { embedding: [0.1] }, JSON, $: () => ({ item: { json: { body: {} } } }) }));
       expect(select(JSON.parse(q).filter, "claude_memories")).toEqual([Y]);

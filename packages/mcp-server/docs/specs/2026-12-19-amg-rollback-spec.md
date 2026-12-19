@@ -43,9 +43,11 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 | `tags_any` | a memory carrying any of these tags |
 | `created_after` / `created_before` | `created_at` in `[after, before)`, compared as instants. A memory with no parseable `created_at` never matches a time bound. |
 
-- `dry_run: true` returns the ids and a preview of each, and changes nothing.
+- `dry_run: true` returns the ids and a credential-masked preview of each, and changes nothing.
 - More matches than `max` (default 1000, ceiling 10000) answers **409** `TooMany`, with nothing retired.
+- A time-bounded predicate is checked against `created_at` after the exact-match fields select the candidates. A selection that cannot be read to its end (more than 50,000 candidates in one store) answers **409** `ScanIncomplete`, with nothing retired, rather than retiring part of the window.
 - A memory that is already retired or superseded is not matched, so undoing this rollback never revives it.
+- `request_id` (optional) makes a retire idempotent. A retire repeated with the same `request_id` answers the rollback the first one made, with `replayed: true`, instead of an empty result. A playbook that times out and retries should send one.
 
 **200:**
 
@@ -56,13 +58,20 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
   "dry_run": false,
   "matched": 3,
   "retired": ["<id>"],
-  "copies": {"claude_memories": 2, "memories_hot": 1}
+  "copies": {"claude_memories": 2, "memories_hot": 1},
+  "still_superseded": ["<id>"],
+  "audit_recorded": true
 }
 ```
 
 - `retired` is read back from the store after the write. It lists what the store now holds under this `rollback_id`.
 - `copies` counts the retired copies in each store.
+- `still_superseded` lists the memories the retired ones had superseded. A planted memory often supersedes a correct one; that one stays hidden until it is restored with `memory_supersede undo`.
+- `audit_recorded` is false when an audit record could not be written. The retirement itself is on the payloads either way.
 - With no matches, `rollback_id` is null.
+- Ids are answered in one spelling: lower-case UUIDs, decimal integers without leading zeros.
+
+**A retire that fails part-way** (a store error after some copies were written) answers **500** `Partial` with `rollback_id`, `retired_so_far` and `copies`. An audit record, `rollback_retire_started`, was written with the rollback id before the first write, and `rollback_retire_failed` after. Undo that `rollback_id` to restore what was retired, then retry.
 
 ### undo
 
@@ -70,24 +79,26 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 {"operation": "undo", "rollback_id": "<uuid>", "actor": "operator:alice"}
 ```
 
-**200:** `{"success": true, "rollback_id": "<uuid>", "restored": ["<id>"]}`. `restored` is the same id set that `retire` returned.
+**200:** `{"success": true, "rollback_id": "<uuid>", "restored": ["<id>"], "audit_recorded": true}`. `restored` is the same id set that `retire` returned.
 
 **404** means no memory is retired by that id: it is unknown, or it was already undone.
 
 ### get and list
 
 - `{"operation": "get", "rollback_id": "<uuid>"}` returns `retired_at`, `retired_by`, `retired_reason`, the ids still retired, and `copies`. An unknown id answers 404.
-- `{"operation": "list", "limit": 50}` returns the rollbacks that still hold retired memories, newest first.
+- `{"operation": "list", "limit": 50}` returns the rollbacks that still hold retired memories, newest first. It reads up to 10,000 retired copies per tier; `truncated: true` says it stopped there.
 
 ### Errors
 
 | Status | Meaning |
 |---|---|
-| 400 | Invalid body |
+| 400 | Invalid body (also `PredicateEmpty`, `PredicateInvalid`) |
 | 401 | Missing or wrong key |
 | 404 | Not found |
-| 409 | Too many matches |
-| 500 | Store failure; the message is sanitised |
+| 409 | `TooMany` or `ScanIncomplete`; nothing was retired |
+| 500 | `Partial` (see above), or a store failure; the message is sanitised |
+
+Retire and undo run one at a time in the serving process, so two overlapping retires never split one memory's copies between two rollbacks.
 
 ## What a retirement writes
 
@@ -98,16 +109,28 @@ On every copy of each id (each Qdrant memory tier holding it, plus the Postgres 
 - `retired_at`
 - `retired_by`
 - `retired_reason`
+- `retired_request_id`, when the retire named one
 
 Nothing is deleted.
 
-Undo selects exactly the copies that still carry `status: "retired"` and that `retired_by_rollback`. It removes those five keys and stamps `restored_at`, `restored_by` and `restored_from_rollback`.
+Undo selects exactly the copies carrying that `retired_by_rollback`. It removes the keys above, and removes `status` only while it is still `"retired"`, so a status another writer set since is kept. It stamps `restored_at`, `restored_by` and `restored_from_rollback`.
 
-The record is on the payload, so no second store can drift from it. The audit log gets `rollback_retire` and `rollback_undo` events with the actor, the reason, the predicate and the ids. The memory journal is told which ids changed.
+The record is on the payload, so no second store can drift from it. The audit log gets these events, each with the actor and the ids:
+
+- `rollback_retire_started`, before the first write;
+- `rollback_retire`, which also carries the reason and the predicate;
+- `rollback_retire_failed`;
+- `rollback_undo`.
+
+The memory journal is told which ids changed.
+
+## Supersession
+
+A retired memory is neither a target nor a successor of supersession, and `memory_supersede undo` refuses it. That covers `memory_supersede link`, `memory_store` with `supersedes`, and `memory_supersede undo`. Without this, superseding a retired memory would overwrite its status, and a supersession undo would put it back in recall. Its rollback's undo restores it.
 
 ## Read paths
 
-These read paths drop a retired memory:
+A memory is hidden while it carries `retired_by_rollback` or `status: "retired"`. Keying on the rollback id means a later write of `status` cannot bring it back; a contradiction resolution, for example, writes `superseded`. These read paths drop it:
 
 - `memory_recall`, even with `include_superseded: true`;
 - the `graph_*` tools, which treat it like a quarantined memory: never returned, never a waypoint, refused as a `graph_store` endpoint;
@@ -119,14 +142,18 @@ The Claude Code hooks recall through `memory_recall`, so they drop it too.
 
 | # | Check | Command |
 |---|---|---|
-| R1 | Retire then undo returns the same id set across tiers; recall excludes a retired memory and returns it after undo; negative controls; 400/401/404/409; audit records; not an MCP tool | `npx vitest run tests/rollback.test.ts` |
+| R1 | Retire then undo returns the same id set across tiers; recall excludes a retired memory and returns it after undo. Also: negative controls; 400/401/404/409; audit records; not an MCP tool; supersession refuses retired memories; a status overwrite keeps it hidden; `ScanIncomplete`; `Partial` with undo; `request_id` replay; serialised overlap; masked previews; canonical ids | `npx vitest run tests/rollback.test.ts` |
 | R2 | Graph tools hide a retired memory (negative control: the same memory without the fields is visible) | `npx vitest run tests/graph-links.test.ts` |
-| R3 | The gateway's recall search excludes retired memories | `npx vitest run tests/pin-moves-and-overwrites.test.ts` |
+| R3 | The gateway's recall search excludes retired memories, including one whose status was overwritten | `npx vitest run tests/pin-moves-and-overwrites.test.ts` |
 | R4 | Full suite green | `npm run test:ci` |
 | R5 | Live: the same retire/undo/recall round trip against a throwaway Qdrant | `scripts/amg-rollback-smoke.sh` |
 
 ## Known limits
 
-- `memory_supersede link` does not refuse a retired target. Superseding one replaces its status, so the rollback's undo no longer restores it.
+- `tier_transfer` and `memory_promote` copy a payload under a new id. A retired memory copied that way stays hidden, because the copy carries the retirement fields, but undo then restores the new id rather than the old one.
+- Some id-addressed inspection tools still show a retired memory's text: `memory_supersede history` previews, `memory_provenance` and `memory_journal`. Recall, the graph tools and the gateway do not.
+- Retired memories are filtered after the vector search, so they can take result slots before recall drops them.
 - `list` reads the Qdrant tiers. A rollback whose memories now live only in the Postgres cold tier shows up in `get`, not in `list`.
+- Serialisation is per process. Run one governance bridge per store.
 - `actor` is asserted by the key holder. The bridge key is an admin credential; per-agent principals are P2 item 16.
+- The cold-tier SQL is exercised with a fake in the unit tests and has not run against a live Postgres in this change.

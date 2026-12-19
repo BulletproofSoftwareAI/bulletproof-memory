@@ -11,7 +11,13 @@
  * Trust rule (G4): a memory that is not user_confirmed or imported cannot retire a memory
  * that is instruction-grade (can_use_as_instruction: true). It is stored, and the link is
  * recorded as supersession_pending until a trusted write confirms it.
+ *
+ * A memory retired by a rollback (rollback.ts) is neither a target nor a successor,
+ * and its supersession is not undone here: its rollback's undo restores it. Otherwise
+ * superseding it would overwrite its status and a supersession undo would revive it.
  */
+
+import { isRetired } from "./rollback.js";
 
 export const MAX_SUPERSEDES = 10;
 export const PREVIEW_CHARS = 200;
@@ -73,6 +79,8 @@ export async function planSupersession(
   const current = await deps.readCurrent(targets);
   const missing = targets.filter((t) => !current.get(t));
   if (missing.length) throw new SupersessionError("SupersedesNotFound", `no memory with id ${missing.join(", ")}`);
+  const retired = targets.filter((t) => isRetired(current.get(t)));
+  if (retired.length) throw new SupersessionError("SupersedesInvalid", `retired by a rollback (undo the rollback first): ${retired.join(", ")}`);
 
   const trusted = isTrustedProvenance(newProvenance);
   const retire: string[] = [];
@@ -118,6 +126,7 @@ export async function linkExisting(deps: SupersessionDeps, newId: string, oldIds
   const succ = (await deps.readCurrent([newId])).get(newId);
   if (!succ) throw new SupersessionError("SupersedesNotFound", `no memory with id ${newId}`);
   if (succ.status === "superseded") throw new SupersessionError("SupersedesInvalid", `${newId} is itself superseded`);
+  if (isRetired(succ)) throw new SupersessionError("SupersedesInvalid", `${newId} is retired by a rollback (undo the rollback first)`);
   const plan = await planSupersession(deps, oldIds, String(succ.provenance_status ?? ""), newId);
   if (!plan) return { retired: [], pending: [], copies_updated: 0 };
 
@@ -144,6 +153,7 @@ export async function linkExisting(deps: SupersessionDeps, newId: string, oldIds
 export async function undoSupersession(deps: SupersessionDeps, oldId: string): Promise<{ restored: string; successor: string | null; copies_updated: number }> {
   const cur = (await deps.readCurrent([oldId])).get(oldId);
   if (!cur) throw new SupersessionError("SupersedesNotFound", `no memory with id ${oldId}`);
+  if (isRetired(cur)) throw new SupersessionError("SupersedesInvalid", `${oldId} is retired by a rollback: undo that rollback instead`);
   if (cur.status !== "superseded") throw new SupersessionError("SupersedesInvalid", `${oldId} is not superseded`);
   const successor = typeof cur.superseded_by === "string" ? cur.superseded_by : null;
   let copies = await deps.deleteKeysEverywhere(oldId, ["status", "superseded_by", "superseded_at"]);

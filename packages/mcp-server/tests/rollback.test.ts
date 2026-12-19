@@ -261,6 +261,120 @@ describe("POST /memory/rollback: retire by predicate, then undo (ledger D6.1)", 
   });
 });
 
+describe("review fixes (Claude Opus review of PR #111)", () => {
+  // BLOCKER-1: supersession must not be a way to revive a rolled-back memory.
+  it("memory_supersede link and undo refuse a retired memory, and memory_store cannot supersede one", async () => {
+    const { callTool } = await import("./helpers/qdrant-erasure-stub.js");
+    const r = await call({ operation: "retire", predicate: { ids: [id(1)] }, actor: "agentdr", reason: "planted" });
+    expect(r.status).toBe(200);
+    const link = await callTool("memory_supersede", { operation: "link", new_id: id(4), old_ids: [id(1)] });
+    expect(link.isError).toBe(true);
+    expect(link.text).toMatch(/retired by a rollback/);
+    const asSuccessor = await callTool("memory_supersede", { operation: "link", new_id: id(1), old_ids: [id(4)] });
+    expect(asSuccessor.isError).toBe(true);
+    expect(stub.col("claude_memories").get(id(4))!.status).toBeUndefined(); // the good memory is not hidden
+    const undo = await callTool("memory_supersede", { operation: "undo", id: id(1) });
+    expect(undo.isError).toBe(true);
+    const stored = await callTool("memory_store", { content: "replacement", supersedes: [id(1)], project: PROJECT });
+    expect(stored.isError).toBe(true);
+    expect(stub.col("claude_memories").get(id(1))).toMatchObject({ status: "retired", retired_by_rollback: r.body.rollback_id });
+    // and the rollback still owns it: undo works
+    const u = await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "op" });
+    expect(u.body.restored).toEqual([id(1)]);
+  });
+
+  it("a retired memory whose status another writer overwrote stays hidden, and undo leaves that status alone", async () => {
+    stub.searchHits = { claude_memories: [id(1), id(3)] };
+    const r = await call({ operation: "retire", predicate: { ids: [id(1)] }, actor: "agentdr", reason: "planted" });
+    // e.g. a contradiction resolution writes status "superseded" over "retired"
+    stub.col("claude_memories").set(id(1), { ...stub.col("claude_memories").get(id(1))!, status: "superseded", superseded_by: id(3) });
+    const rec: any = await idx.handleMemoryRecall({ query: "memory", limit: 10, project: PROJECT, include_superseded: true } as any);
+    expect(JSON.parse(rec.content[0].text).memories.map((m: any) => String(m.id))).not.toContain(id(1));
+    expect((await call({ operation: "get", rollback_id: r.body.rollback_id })).body.retired).toEqual([id(1)]);
+    const u = await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "op" });
+    expect(u.body.restored).toEqual([id(1)]);
+    const p = stub.col("claude_memories").get(id(1))!;
+    expect(p.status).toBe("superseded");
+    expect(p.retired_by_rollback).toBeUndefined();
+  });
+
+  // MAJOR-1: a time-bounded selection that cannot be read to its end is refused, not half-done.
+  it("a time-bounded predicate whose scan is cut off is refused (ScanIncomplete) with nothing written", async () => {
+    const rb = await import("../src/rollback.js");
+    const writes: string[] = [];
+    const deps = {
+      collections: ["claude_memories"],
+      scroll: async () => ({ points: [{ id: id(1), payload: { created_at: IN_WINDOW } }], truncated: true }),
+      setPayload: async (c: string) => { writes.push(c); }, deleteKeys: async () => {},
+      cold: null, audit: async () => true, journal: () => {}, now: () => IN_WINDOW, newId: () => id(98),
+    };
+    const err = await rb.retireByPredicate(deps, { predicate: { created_after: "2026-12-18T00:00:00Z" }, actor: "a", reason: "r" }).catch((e) => e);
+    expect(err).toBeInstanceOf(rb.RollbackError);
+    expect(err.code).toBe("ScanIncomplete");
+    expect(writes).toEqual([]);
+  });
+
+  // MAJOR-2: a retire that fails part-way answers its rollback id and what it retired, audited, and undo restores it.
+  it("a retire that fails part-way answers 500 with the rollback id and the partial set, and undo restores it", async () => {
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/collections/memories_hot/points/payload") && !url.includes("/delete") && String(init?.body ?? "").includes("\"retired\"")) {
+        return new Response(JSON.stringify({ status: { error: "timeout" } }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    let r: { status: number; body: any };
+    try { r = await retire(); } finally { globalThis.fetch = inner; }
+    expect(r.status).toBe(500);
+    expect(r.body.error).toMatch(/Partial/);
+    expect(r.body.rollback_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(r.body.retired_so_far).toEqual([id(1), id(2)]); // claude_memories was written before memories_hot failed
+    expect(auditRows("rollback_retire_started")[0].details).toMatchObject({ rollback_id: r.body.rollback_id, memory_ids: [id(1), id(2), id(6)] });
+    expect(auditRows("rollback_retire_failed")[0].details).toMatchObject({ rollback_id: r.body.rollback_id });
+    const u = await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "op" });
+    expect(u.body.restored).toEqual([id(1), id(2)]);
+    for (const n of [1, 2]) expect(stub.col("claude_memories").get(id(n))!.status).toBeUndefined();
+  });
+
+  it("a successful retire reports that its audit records were written", async () => {
+    expect((await retire()).body.audit_recorded).toBe(true);
+  });
+
+  // MAJOR-3: retries and overlap.
+  it("a retire repeated with the same request_id answers the same rollback instead of an empty one", async () => {
+    const a = await retire({ request_id: "case-42/step-3" });
+    const b = await retire({ request_id: "case-42/step-3" });
+    expect(b.status).toBe(200);
+    expect(b.body.replayed).toBe(true);
+    expect(b.body.rollback_id).toBe(a.body.rollback_id);
+    expect(b.body.retired).toEqual(a.body.retired);
+    const u = await call({ operation: "undo", rollback_id: a.body.rollback_id, actor: "op" });
+    expect(u.body.restored).toEqual(a.body.retired);
+    for (const [c, n] of [["claude_memories", 1], ["memories_hot", 2]] as const) expect(stub.col(c).get(id(n))!.retired_request_id).toBeUndefined();
+  });
+
+  it("overlapping retires are serialised: no memory's copies are split between two rollbacks", async () => {
+    const [a, b] = await Promise.all([retire(), call({ operation: "retire", predicate: { ids: [id(2), id(4)] }, actor: "b", reason: "b" })]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const owners = (n: number) => new Set(["claude_memories", "memories_hot"].map((c) => stub.col(c).get(id(n))?.retired_by_rollback).filter(Boolean));
+    expect(owners(2).size).toBe(1);
+    expect(new Set([...a.body.retired, ...b.body.retired]).size).toBe(a.body.retired.length + b.body.retired.length);
+  });
+
+  // Minor findings
+  it("dry-run previews are credential-masked, ids are canonical, and memories the retired ones superseded are reported", async () => {
+    const token = ["ghp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdef12345"].join("");
+    stub.col("claude_memories").set(id(10), { content: `token ${token}`, source: "tool:web", created_at: IN_WINDOW, supersedes: [id(4)] });
+    const dry = await retire({ dry_run: true });
+    expect(JSON.stringify(dry.body)).not.toContain(token);
+    expect(dry.body.still_superseded).toEqual([id(4)]);
+    const upper = await call({ operation: "retire", predicate: { ids: [id(1).toUpperCase()] }, actor: "a", reason: "r" });
+    expect(upper.body.retired).toEqual([id(1)]);
+    expect((await call({ operation: "retire", predicate: { ids: ["9007199254740993"] }, actor: "a", reason: "r" })).status).toBe(400);
+  });
+});
+
 describe("rollback module: the Postgres cold tier", () => {
   it("retires and restores cold rows, and counts them in the id set", async () => {
     const rb = await import("../src/rollback.js");
@@ -269,12 +383,12 @@ describe("rollback module: the Postgres cold tier", () => {
       [id(21), { content: "cold other", source: "user", created_at: IN_WINDOW }],
     ]);
     const cold = {
-      async select(p: any) { return [...rows].filter(([, v]) => v.source === p.source && v.status === undefined).map(([k, v]) => ({ id: k, payload: v })); },
+      async select(p: any) { return { points: [...rows].filter(([, v]) => v.source === p.source && v.status === undefined).map(([k, v]) => ({ id: k, payload: v })), truncated: false }; },
       async retire(ids: string[], f: Record<string, unknown>) { for (const i of ids) if (rows.has(i) && !rows.get(i)!.status) rows.set(i, { ...rows.get(i)!, ...f }); return ids; },
-      async retiredBy(rid: string) { return [...rows].filter(([, v]) => v.retired_by_rollback === rid && v.status === "retired").map(([k, v]) => ({ id: k, payload: v })); },
+      async retiredBy(rid: string) { return [...rows].filter(([, v]) => v.retired_by_rollback === rid).map(([k, v]) => ({ id: k, payload: v })); },
       async restore(rid: string, f: Record<string, unknown>) {
         const out: string[] = [];
-        for (const [k, v] of rows) if (v.retired_by_rollback === rid && v.status === "retired") {
+        for (const [k, v] of rows) if (v.retired_by_rollback === rid) {
           const n = { ...v, ...f }; for (const key of rb.RETIRE_KEYS) delete (n as any)[key]; rows.set(k, n); out.push(k);
         }
         return out;
@@ -282,8 +396,8 @@ describe("rollback module: the Postgres cold tier", () => {
     };
     const deps = {
       collections: [] as string[],
-      scroll: async () => [], setPayload: async () => {}, deleteKeys: async () => {},
-      cold, audit: async () => {}, journal: () => {}, now: () => "2026-12-19T00:00:00Z", newId: () => id(99),
+      scroll: async () => ({ points: [], truncated: false }), setPayload: async () => {}, deleteKeys: async () => {},
+      cold, audit: async () => true, journal: () => {}, now: () => "2026-12-19T00:00:00Z", newId: () => id(99),
     };
     const r = await rb.retireByPredicate(deps, { predicate: { source: "tool:web" }, actor: "a", reason: "r" });
     expect(r.retired).toEqual([id(20)]);
