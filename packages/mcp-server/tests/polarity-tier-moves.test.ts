@@ -342,6 +342,41 @@ describe("recall tier moves (default writes)", () => {
     expect(hot).toMatchObject({ tier: "hot", promoted_from: "long_term" });
   });
 
+  // Rollback (AMG P2 item 15), round-3 review MAJOR-1: the cold row is read before the
+  // embed, and the warm write is a whole-payload PUT. A retire (or an undo) that lands
+  // during the embed must not be lost: the copy carries the retirement as it is now.
+  describe("COLD to WARM carries a rollback retirement as it is at write time", () => {
+    const RET = { status: "retired", retired_by_rollback: "rb-1", retired_at: FIXED_ISO, retired_by: "agentdr", retired_reason: "planted" };
+    function duringEmbedOf(content: string, act: () => void): void {
+      const inner = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/api/embed") && String(init?.body ?? "").includes(content)) act();
+        return inner(input, init);
+      }) as typeof fetch;
+    }
+
+    it("a retire during the embed: the warm copy is written retired", async () => {
+      const payload = base("cold poisoned");
+      const rows: Payload[] = [{ id: uid(407), score: 0.75, content: "cold poisoned", payload }];
+      duringEmbedOf("cold poisoned", () => { rows[0].payload = { ...payload, ...RET }; });
+      await recallWith(rows);
+      const [warm] = putsTo("memories_warm");
+      expect(warm).toMatchObject({ ...RET, tier: "warm", promoted_from: "cold" });
+    });
+
+    it("control: with no retirement anywhere, the warm copy carries none", async () => {
+      // (A retired row is dropped by the recall itself, so an undo during the embed cannot
+      // be staged here; carryRetirement's undo case is unit-tested in rollback.test.ts.)
+      const payload = base("cold restored");
+      const rows: Payload[] = [{ id: uid(408), score: 0.75, content: "cold restored", payload: { ...payload } }];
+      stub.points.memories_warm = { [uid(408)]: { payload: { ...payload } } };
+      await recallWith(rows);
+      const [warm] = putsTo("memories_warm");
+      expect(warm.retired_by_rollback).toBeUndefined();
+      expect(warm.status).toBeUndefined();
+    });
+  });
+
   it("COLD to WARM on recall copies the Postgres row's payload fields (getColdRow)", async () => {
     const payload = base("cold one", { ...POL, polarity: "directive", polarity_source: "regex" });
     const { cold } = await recallWith([{ id: uid(406), score: 0.75, content: "cold one", payload }]);

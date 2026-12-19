@@ -9,7 +9,9 @@
 //   reads a nested field, and `range` compares gt/gte/lt/lte;
 // - `match.value` on an array field matches when any element equals the value,
 //   and `match.any` matches when the field (or any element) is one of the values;
-// - scroll returns points in id order, honours `limit`, and `offset` is inclusive.
+// - scroll returns points in id order, honours `limit`, `offset` is inclusive, and
+//   next_page_offset names the first point of the next page (null on the last);
+// - payload set and payload delete select points by id list or by filter.
 // The fetch stub also answers Ollama embedding requests.
 import { vi } from "vitest";
 
@@ -141,7 +143,7 @@ export function createQdrantStub(): QdrantStub {
     const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
     s.calls.push(`${method} ${path}`);
     s.urls.push(`${method} ${url.replace(/^https?:\/\/[^/]+/, "")}`);
-    const m = path.match(/^\/collections\/([^/]+)\/points(?:\/(scroll|delete|payload|search))?$/);
+    const m = path.match(/^\/collections\/([^/]+)\/points(?:\/(scroll|delete|payload|search|payload\/delete))?$/);
     if (!m) return { result: [] };
     const c = decodeURIComponent(m[1]);
     const op = m[2] ?? "";
@@ -162,7 +164,9 @@ export function createQdrantStub(): QdrantStub {
         const off = canon(body.offset);
         pts = pts.filter(([id]) => id >= off);
       }
-      return { result: { points: pts.slice(0, body?.limit ?? 10).map(([id, payload]) => ({ id: outId(id), payload: structuredClone(payload) })) } };
+      const limit = body?.limit ?? 10;
+      const next = pts[limit] ? outId(pts[limit][0]) : null;
+      return { result: { points: pts.slice(0, limit).map(([id, payload]) => ({ id: outId(id), payload: structuredClone(payload) })), next_page_offset: next } };
     }
     if (op === "delete") {
       const del: string[] = Array.isArray(body.points) ? ids(body.points)
@@ -171,8 +175,18 @@ export function createQdrantStub(): QdrantStub {
       s.onDelete?.(c, del);
       return { result: { status: "completed" } };
     }
+    // Points are selected by id list or, as Qdrant also allows, by filter.
+    const selected = (): string[] => Array.isArray(body.points) ? ids(body.points)
+      : [...col(c)].filter(([id, p]) => matches(id, p, body.filter)).map(([id]) => id);
     if (op === "payload") {
-      for (const id of ids(body.points)) { const p = col(c).get(id); if (p) col(c).set(id, { ...p, ...body.payload }); }
+      for (const id of selected()) { const p = col(c).get(id); if (p) col(c).set(id, { ...p, ...body.payload }); }
+      return { result: { status: "completed" } };
+    }
+    if (op === "payload/delete") {
+      for (const id of selected()) {
+        const p = col(c).get(id);
+        if (p) col(c).set(id, Object.fromEntries(Object.entries(p).filter(([k]) => !body.keys.includes(k))));
+      }
       return { result: { status: "completed" } };
     }
     if (method === "PUT") {

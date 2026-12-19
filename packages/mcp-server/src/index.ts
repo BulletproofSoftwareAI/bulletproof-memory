@@ -305,6 +305,10 @@ import {
   undoSupersession, type SupersessionDeps,
 } from "./supersession.js";
 import {
+  RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired,
+  type PointRef, type RetirePredicate, type RollbackDeps, type Scan,
+} from "./rollback.js";
+import {
   SessionsSearchShape, SessionsListShape, SessionsReadShape,
   SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, SESSIONS_READ_DESCRIPTION,
   handleSessionsSearch, handleSessionsList, handleSessionsRead,
@@ -1340,6 +1344,104 @@ function supersessionDeps(): SupersessionDeps {
       });
     },
     now: () => new Date().toISOString(),
+  };
+}
+
+// ── Rollback (AMG P2 item 15; spec 2026-12-19-amg-rollback-spec.md) ───────
+// Paged scroll for a rollback selection: matching points up to `cap`, and whether
+// more remained. A collection that does not exist (404) holds nothing to roll back.
+async function scrollAll(collection: string, filter: Record<string, unknown>, cap: number): Promise<Scan> {
+  const out: PointRef[] = [];
+  let offset: unknown = undefined;
+  for (;;) {
+    let res: { result?: { points?: Array<{ id: string | number; payload?: Record<string, unknown> }>; next_page_offset?: unknown } };
+    try {
+      res = await qdrantRequest("POST", `/collections/${collection}/points/scroll`, {
+        filter, limit: Math.min(256, cap - out.length), with_payload: true, with_vector: false,
+        ...(offset !== undefined && offset !== null ? { offset } : {}),
+      }) as typeof res;
+    } catch (err) {
+      if (err instanceof BackendError && err.status === 404) return { points: out, truncated: false };
+      throw err;
+    }
+    const page = res.result?.points ?? [];
+    for (const p of page) out.push({ id: String(p.id), payload: p.payload ?? {} });
+    offset = res.result?.next_page_offset;
+    const more = offset !== undefined && offset !== null && page.length > 0;
+    if (!more) return { points: out, truncated: false };
+    if (out.length >= cap) return { points: out, truncated: true };
+  }
+}
+
+async function rollbackPayloadWrite(path: "payload" | "payload/delete", collection: string, body: Record<string, unknown>): Promise<void> {
+  try {
+    await qdrantRequest("POST", `/collections/${collection}/points/${path}?wait=true`, body);
+  } catch (err) {
+    if (err instanceof BackendError && err.status === 404) return; // no such collection: no copies
+    throw err;
+  }
+}
+
+function coldRollbackStore(): RollbackDeps["cold"] {
+  if (!journalEnabled()) return null;
+  const pool = getJournalPool();
+  const NOT_RETIRABLE = "coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')";
+  const rows = (r: { rows: Array<{ qdrant_id: string; payload: Record<string, unknown> }> }): PointRef[] =>
+    r.rows.map((x) => ({ id: String(x.qdrant_id), payload: x.payload ?? {} }));
+  return {
+    async select(p: RetirePredicate, cap: number) {
+      const where: string[] = [NOT_RETIRABLE];
+      const params: unknown[] = [];
+      const add = (sql: string, v: unknown) => { params.push(v); where.push(sql.replace("$?", `$${params.length}`)); };
+      if (p.ids) add("qdrant_id = ANY($?::text[])", p.ids);
+      if (p.source) add("payload->>'source' = $?", p.source);
+      if (p.provenance_status) add("payload->>'provenance_status' = ANY($?::text[])", p.provenance_status);
+      if (p.project) add("payload->>'project' = $?", p.project);
+      if (p.tags_any) add("jsonb_typeof(payload->'tags') = 'array' AND payload->'tags' ?| $?::text[]", p.tags_any);
+      if (p.created_after) add("created_at >= $?::timestamptz", p.created_after);
+      if (p.created_before) add("created_at < $?::timestamptz", p.created_before);
+      params.push(cap + 1);
+      const got = rows(await pool.query(
+        `SELECT qdrant_id, payload FROM memory.memories_cold WHERE ${where.join(" AND ")} ORDER BY qdrant_id LIMIT $${params.length}`,
+        params,
+      ));
+      return { points: got.slice(0, cap), truncated: got.length > cap };
+    },
+    async retire(ids: string[], fields: Record<string, unknown>) {
+      const r = await pool.query(
+        `UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = ANY($1::text[]) AND ${NOT_RETIRABLE} RETURNING qdrant_id`,
+        [ids, JSON.stringify(fields)],
+      );
+      return r.rows.map((x: { qdrant_id: string }) => String(x.qdrant_id));
+    },
+    async retiredBy(rollbackId: string, cap: number) {
+      return rows(await pool.query(
+        "SELECT qdrant_id, payload FROM memory.memories_cold WHERE payload->>'retired_by_rollback' = $1 ORDER BY qdrant_id LIMIT $2",
+        [rollbackId, cap],
+      ));
+    },
+    async restore(rollbackId: string, fields: Record<string, unknown>) {
+      // status goes only while it is still "retired": a status another writer set stays.
+      const r = await pool.query(
+        "UPDATE memory.memories_cold SET payload = ((CASE WHEN payload->>'status' = 'retired' THEN payload - 'status' ELSE payload END) - $2::text[]) || $3::jsonb WHERE payload->>'retired_by_rollback' = $1 RETURNING qdrant_id",
+        [rollbackId, RETIRE_KEYS.filter((k) => k !== "status"), JSON.stringify(fields)],
+      );
+      return r.rows.map((x: { qdrant_id: string }) => String(x.qdrant_id));
+    },
+  };
+}
+
+function rollbackDeps(): RollbackDeps {
+  return {
+    collections: MEMORY_COLLECTIONS,
+    scroll: scrollAll,
+    setPayload: (collection, filter, fields) => rollbackPayloadWrite("payload", collection, { payload: fields, filter }),
+    deleteKeys: (collection, filter, keys) => rollbackPayloadWrite("payload/delete", collection, { keys: [...keys], filter }),
+    cold: coldRollbackStore(),
+    audit: async (action, details) => (await logAudit(action, details)) !== null,
+    journal: (ids) => scheduleJournalSync(ids),
+    now: () => new Date().toISOString(),
+    newId: () => generateUUID(),
   };
 }
 
@@ -3633,8 +3735,12 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
     if (!row || !row.content) return;
     const emb = await generateEmbedding(row.content);
     if (!emb) return;
+    // Rollback (AMG P2 item 15): the row was read before the embed and this PUT replaces the
+    // whole warm payload, so carry the retirement as the cold row and the warm copy hold it now.
+    const [fresh, warm] = await Promise.all([getColdRow(id), getPoint(COLLECTIONS.WARM, id, false) as Promise<{ payload?: Record<string, unknown> } | null>]);
+    if (!fresh) return; // erased meanwhile
     const warmPayload = {
-      ...row.payload,
+      ...carryRetirement(row.payload, [fresh.payload, warm?.payload ?? null]),
       tier: "warm",
       promoted_from: "cold",
       promoted_at,
@@ -3916,6 +4022,9 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       })
       // Spec 2026-11-23 §4.2: a superseded memory is retired; it returns only on request.
       .filter((r: any) => args.include_superseded === true || r.payload?.status !== "superseded")
+      // AMG P2 item 15: a rolled-back memory never returns, include_superseded or not;
+      // the rollback's undo restores it.
+      .filter((r: any) => !isRetired(r.payload))
       // ASI06 P0 (C3): a quarantined memory never returns; the operator releases it.
       .filter((r: any) => !isQuarantined(r.payload))
       // Deduplicate by content (same memory might exist in multiple tiers)
@@ -11446,6 +11555,37 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
         const screened = applyWriteGuard(params.collection, params.payload);
         res.writeHead(200);
         res.end(JSON.stringify({ payload: screened.payload, guard: screened.guard, max_chars: MAX_MEMORY_CHARS }));
+      });
+      return;
+    }
+
+    // AMG P2 item 15: rollback. Retire memories by predicate, undo, inspect. Admin-only
+    // and bulk, so it is served here behind GOVERNANCE_API_KEY and is not an MCP tool.
+    // Every retire and undo names the actor; spec docs/specs/2026-12-19-amg-rollback-spec.md.
+    if (req.method === "POST" && req.url === "/memory/rollback") {
+      readBoundedRequestBody(req, res, async (body) => {
+        let raw: unknown;
+        try { raw = body ? JSON.parse(body) : {}; } catch { raw = undefined; }
+        const parsed = RollbackRequestSchema.safeParse(raw);
+        if (!parsed.success) {
+          res.writeHead(400);
+          res.end(JSON.stringify({ success: false, error: `Invalid rollback request: ${parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ")}` }));
+          return;
+        }
+        try {
+          const out = await handleRollback(rollbackDeps(), parsed.data);
+          res.writeHead(200);
+          res.end(JSON.stringify(out));
+        } catch (err) {
+          if (err instanceof RollbackError) {
+            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" ? 409 : err.code === "Partial" ? 500 : 400;
+            res.writeHead(status);
+            res.end(JSON.stringify({ success: false, error: err.message, ...err.detail }));
+            return;
+          }
+          res.writeHead(500);
+          res.end(JSON.stringify({ success: false, error: safeToolError(err) }));
+        }
       });
       return;
     }

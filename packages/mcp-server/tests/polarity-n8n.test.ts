@@ -530,8 +530,9 @@ describe("spread-copy workflows keep polarity, polarity_source and gov_approval_
     });
 
     it("static: the payload spread is present", () => {
-      expect(codeOf(nodeIn(av, "Build Long-Term Point"))).toContain("...mem.payload");
-      expect(codeOf(nodeIn(wf.nodes, "Tier Transfer"))).toContain("...m.payload");
+      // The snapshot is spread through withRetirement (rollback: the retirement as it is at write time).
+      expect(codeOf(nodeIn(av, "Build Long-Term Point"))).toContain("...withRetirement(mem.payload, retired)");
+      expect(codeOf(nodeIn(wf.nodes, "Tier Transfer"))).toContain("...withRetirement(m.payload, retired)");
     });
   });
 
@@ -574,9 +575,11 @@ describe("spread-copy workflows keep polarity, polarity_source and gov_approval_
         })) as Array<{ json: Json }>;
         expect(classified[0].json.action).toBe(tier);
         expectPolFields(classified[0].json.payload, "Classify Memories");
+        // Build Point reads the retirement fields of the source and target copies (rollback); none exist here.
         const built = (await runCode(codeOf(nodeIn(av, "Build Point")), {
           json: { embedding: [0.1] },
           nodes: { "Loop Candidates": classified[0].json },
+          helpers: fakeHelpers({}).helpers,
         })) as { json: { point: { payload: Json } } };
         expectPolFields(built.json.point.payload, `Build Point ${label}`);
         expect(built.json.point.payload.tier).toBe(tier);
@@ -601,8 +604,8 @@ describe("spread-copy workflows keep polarity, polarity_source and gov_approval_
     });
 
     it("static: the payload spread is present", () => {
-      expect(codeOf(nodeIn(av, "Build Point"))).toContain("...mem.payload");
-      expect(codeOf(nodeIn(wf.nodes, "Consolidation Cycle"))).toContain("...m.payload");
+      expect(codeOf(nodeIn(av, "Build Point"))).toContain("...withRetirement(mem.payload, retired)");
+      expect(codeOf(nodeIn(wf.nodes, "Consolidation Cycle"))).toContain("...withRetirement(m.payload, retired)");
     });
   });
 });

@@ -11,6 +11,14 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Rollback: retire memories by predicate, with undo** (OWASP Agent Memory Guard P2 item 15; spec `packages/mcp-server/docs/specs/2026-12-19-amg-rollback-spec.md`). `POST /memory/rollback` on the governance bridge (`x-api-key: GOVERNANCE_API_KEY`), operations `retire`, `undo`, `get` and `list`. It is not an MCP tool, because a model must not drive a bulk retirement.
+  - A predicate (`ids`, `source`, `provenance_status`, `project`, `tags_any`, `created_after`/`created_before`, ANDed) retires every copy of each matching memory across the Qdrant tiers and the Postgres cold row: `status: "retired"` plus the rollback id, actor and reason. Nothing is deleted.
+  - `undo` restores exactly the id set the retire wrote. A memory already retired or superseded is never matched, so undo never revives it.
+  - Every retire and undo names an `actor` and is audited (`rollback_retire`, `rollback_undo`).
+  - `dry_run` previews; more matches than `max` (default 1000, ceiling 10000) is refused with nothing retired.
+  - `memory_recall` (even with `include_superseded`), the `graph_*` tools and the n8n gateway's recall drop retired memories.
+  - Tests: `tests/rollback.test.ts`; a live round trip against a throwaway Qdrant in `scripts/amg-rollback-smoke.sh`.
+
 - **Opt-in Claude Code session pipeline: capture at session end, remember, warm start** (`integrations/claude-code/hooks/session-end.sh`, `session-warm-start.sh`, `session-pipeline.py`). Not registered by `install.sh` or `install-hooks.sh`; the settings snippet is in `integrations/claude-code/README.md#session-pipeline-opt-in`.
   - `session-end.sh` (`SessionEnd`) starts a detached worker and returns at once. The worker builds a digest of the transcript (user and assistant text, tool names only), masked by a Python copy of `src/past-sessions/mask.ts` held to the same corpus. One `claude -p` call (no built-in tools, no MCP servers, no session file, prompt on stdin) returns a summary and where the session left off. The summary is stored with `memory_store` through the governance bridge as `type: "context"`, `provenance_status: "generated"`, tags `["session-summary", <project>]`; the snapshot is written to a local state file (mode 600). Each session id is processed once.
   - `BPM_SESSION_REMEMBER=1` adds a headless reconciliation pass: a `claude -p` that sees only the memory server (`BPM_SESSION_MCP_CONFIG`, else `mcp-stdio.sh`) with every tool but `memory_recall` and `memory_store` denied by name from the server's own `tools/list`. It is not dispatched when that list cannot be read (fail closed).

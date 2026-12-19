@@ -41,7 +41,13 @@
  * src/index.ts wires the real Qdrant helpers.
  */
 import { canonicalMemoryId, linkEmbeddingText, mapRelationship, uuid5Id } from "./memgraph-link-import.js";
-import { isQuarantined as guardIsQuarantined, maskCredentials, recallUse } from "./memory-guard.js";
+import { isQuarantined as quarantinedPayload, maskCredentials, recallUse } from "./memory-guard.js";
+import { isRetired } from "./rollback.js";
+
+/** Hidden from every graph read, as from recall: quarantined, or retired by a rollback (AMG P2 item 15). */
+function guardIsQuarantined(payload: unknown): boolean {
+  return quarantinedPayload(payload) || isRetired(payload);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Dependencies
@@ -77,7 +83,7 @@ export interface GraphDeps {
   hydrate(ids: string[]): Promise<Map<string, HydratedMemory>>;
   /** Project scope applied at hydration: a node whose payload fails it is not returned. Absent: no scope. */
   inScope?: (payload: Record<string, unknown>) => boolean;
-  /** The quarantine predicate. Defaults to memory-guard's isQuarantined; a test seam only. */
+  /** The hide predicate. Defaults to quarantined-or-retired (memory-guard isQuarantined, rollback isRetired); a test seam only. */
   isQuarantined?: (payload: unknown) => boolean;
   /** Where the read-failure warning goes. Defaults to console.warn. */
   warn?: (message: string) => void;

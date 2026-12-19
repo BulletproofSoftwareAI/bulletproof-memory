@@ -727,6 +727,26 @@ describe("read hygiene: quarantine and credential masking in every tool's output
     expect((await graphPath({ from_id: A, to_id: C }, f.deps)).nodes.map((n) => n.id)).toEqual([A, Q, C]);
   });
 
+  it("a memory retired by a rollback is hidden like a quarantined one, and an undone one is back (AMG P2 item 15)", async () => {
+    const RETIRED = { status: "retired", retired_by_rollback: mid(99) };
+    const f = fake({
+      memories: { [A]: mem("start"), [Q]: mem("rolled back", RETIRED), [C]: mem("behind") },
+      links: [["aq", link(A, Q, "related")], ["qc", link(Q, C, "related")]],
+    });
+    const text = JSON.stringify([
+      await graphNeighbors({ node_id: A }, f.deps),
+      await graphTraverse({ start_id: A, direction: "both", max_depth: 5 }, f.deps),
+      await graphPath({ from_id: A, to_id: C }, f.deps),
+    ]);
+    expect(text).not.toContain(Q);
+    expect(text).not.toContain("rolled back");
+    const r = await graphStore({ node_type: "M", node_id: A, edges: [{ target_id: Q, relationship: "r" }] }, f.deps);
+    expect(r.rejected).toEqual([{ target_id: Q, relationship: "r", reason: "target_id is not an existing memory id" }]);
+    // control: the same memory without the retirement fields is visible
+    const g = fake({ memories: { [A]: mem("start"), [Q]: mem("restored") }, links: [["aq", link(A, Q, "related")]] });
+    expect((await graphNeighbors({ node_id: A }, g.deps)).map((n) => n.node.id)).toEqual([Q]);
+  });
+
   it("a project scope from the wiring is applied at hydration", async () => {
     const f = fake({
       memories: { [A]: mem("a", { project: "p1" }), [C]: mem("c", { project: "p2" }), [S]: mem("s", { project: "global" }) },
