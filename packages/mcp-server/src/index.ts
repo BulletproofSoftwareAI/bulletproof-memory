@@ -308,6 +308,7 @@ import {
   RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired,
   type PointRef, type RetirePredicate, type RollbackDeps, type Scan,
 } from "./rollback.js";
+import {
   QUARANTINE_COLLECTION, QuarantineError, QuarantineRequestSchema, handleQuarantine,
   type LegacyCopy, type QuarantineDeps,
 } from "./quarantine.js";
