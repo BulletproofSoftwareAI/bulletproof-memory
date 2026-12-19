@@ -305,7 +305,7 @@ import {
   undoSupersession, type SupersessionDeps,
 } from "./supersession.js";
 import {
-  RETIRE_KEYS, RollbackError, RollbackRequestSchema, handleRollback, isRetired,
+  RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired,
   type PointRef, type RetirePredicate, type RollbackDeps, type Scan,
 } from "./rollback.js";
 import {
@@ -3735,8 +3735,12 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
     if (!row || !row.content) return;
     const emb = await generateEmbedding(row.content);
     if (!emb) return;
+    // Rollback (AMG P2 item 15): the row was read before the embed and this PUT replaces the
+    // whole warm payload, so carry the retirement as the cold row and the warm copy hold it now.
+    const [fresh, warm] = await Promise.all([getColdRow(id), getPoint(COLLECTIONS.WARM, id, false) as Promise<{ payload?: Record<string, unknown> } | null>]);
+    if (!fresh) return; // erased meanwhile
     const warmPayload = {
-      ...row.payload,
+      ...carryRetirement(row.payload, [fresh.payload, warm?.payload ?? null]),
       tier: "warm",
       promoted_from: "cold",
       promoted_at,

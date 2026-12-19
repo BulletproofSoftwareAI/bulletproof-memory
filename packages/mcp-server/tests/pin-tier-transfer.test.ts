@@ -322,6 +322,21 @@ describe("tier write-backs carry a rollback retirement as it is at write time", 
     expect(p.status).toBeUndefined();
   });
 
+  it("published Tier Transfer: with neither copy found at write time, the snapshot's retirement is kept; a newer rollback replaces an older one whole", async () => {
+    col("memories_warm").set(X, { content: "x", created_at: OLD, ...RET, retired_request_id: "case-1", retired_request_sha256: "h1" });
+    const prom = await runNode(publishedNode(TT, "Filter Promotable").parameters.jsCode, scrollOf("memories_warm"));
+    col("memories_warm").delete(X); // gone (moved or erased) before the write-back
+    const embedded = { embedding: [0.1, 0.2] };
+    let built = await runNode(publishedNode(TT, "Build Long-Term Point").parameters.jsCode, embedded, { "Loop Promotable": prom.out[0].json, "Embed for Promote": embedded });
+    expect(built.out.json.point.payload).toMatchObject({ ...RET, retired_request_id: "case-1" });
+
+    const RET2 = { status: "retired", retired_by_rollback: "rb-2", retired_at: OLD, retired_by: "b", retired_reason: "r2" };
+    col("claude_memories").set(X, { content: "x", created_at: OLD, ...RET2 });
+    built = await runNode(publishedNode(TT, "Build Long-Term Point").parameters.jsCode, embedded, { "Loop Promotable": prom.out[0].json, "Embed for Promote": embedded });
+    expect(built.out.json.point.payload).toMatchObject(RET2);
+    expect(built.out.json.point.payload.retired_request_id).toBeUndefined();
+  });
+
   it("draft Tier Transfer: a retirement during the embed survives the write-back", async () => {
     col("memories_warm").set(X, { content: "x", created_at: OLD });
     col("claude_memories").set(X, { content: "x", created_at: OLD });

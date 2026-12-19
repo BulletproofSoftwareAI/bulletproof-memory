@@ -499,6 +499,79 @@ describe("review fixes, round 2 (Claude Opus review of PR #111 at cccd8ce)", () 
   });
 });
 
+describe("review fixes, round 3 (Claude Opus review of PR #111 at e2720a2)", () => {
+  it("MINOR-1: a retry also retires copies of the rollback's ids that the predicate no longer selects", async () => {
+    // Copies can differ: id 2's hot copy lacks `source`, so the predicate never selects it.
+    const hot = { ...stub.col("memories_hot").get(id(2))! };
+    delete hot.source;
+    stub.col("memories_hot").set(id(2), hot);
+    const inner = globalThis.fetch;
+    let failed = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!failed && url.includes("/collections/memories_hot/points/payload") && !url.includes("/delete") && String(init?.body ?? "").includes("\"retired\"")) {
+        failed = true;
+        return new Response(JSON.stringify({ status: { error: "timeout" } }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    let first: { status: number; body: any };
+    try { first = await retire({ request_id: "case-r3-1" }); } finally { globalThis.fetch = inner; }
+    expect(first.status).toBe(500);
+    const retry = await retire({ request_id: "case-r3-1" });
+    expect(retry.status).toBe(200);
+    expect(retry.body.resumed).toContain(id(2));
+    expect(stub.col("memories_hot").get(id(2))).toMatchObject({ status: "retired", retired_by_rollback: first.body.rollback_id });
+  });
+
+  it("MINOR-2: a retry of a request that succeeded does not reach memories written since", async () => {
+    const a = await retire({ request_id: "case-r3-2" });
+    stub.col("claude_memories").set(id(9), { content: "new web note", source: "tool:web", created_at: "2099-01-01T00:00:00.000Z", project: PROJECT });
+    const b = await retire({ request_id: "case-r3-2" });
+    expect(b.status).toBe(200);
+    expect(b.body).toMatchObject({ replayed: true, rollback_id: a.body.rollback_id, resumed: [] });
+    expect(stub.col("claude_memories").get(id(9))!.status).toBeUndefined();
+  });
+
+  it("MINOR-4: an undo that cannot win its re-checks says which ids are still hidden", async () => {
+    const r = await retire();
+    const stale = { ...stub.col("claude_memories").get(id(1))! };
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      if (String(input).includes("/collections/short_term_memory/points/payload/delete")) stub.col("claude_memories").set(id(1), stale);
+      return res;
+    }) as typeof fetch;
+    let u: { status: number; body: any };
+    try { u = await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "op" }); } finally { globalThis.fetch = inner; }
+    expect(u.status).toBe(200);
+    expect(u.body.incomplete).toEqual([id(1)]);
+    expect(auditRows("rollback_undo")[0].details).toMatchObject({ incomplete: [id(1)] });
+  });
+
+  it("carryRetirement: current copies decide; no copy keeps the snapshot; two rollbacks' keys never mix", async () => {
+    const rb = await import("../src/rollback.js");
+    const old = { content: "x", status: "retired", retired_by_rollback: "rb-1", retired_request_id: "case-1", retired_request_sha256: "h1" };
+    expect(rb.carryRetirement(old, [null, null])).toEqual(old); // a missing copy is no proof of an undo
+    expect(rb.carryRetirement(old, [{ content: "x" }, null])).toEqual({ content: "x" }); // undone since
+    expect(rb.carryRetirement({ content: "x", status: "superseded" }, [{}])).toEqual({ content: "x", status: "superseded" });
+    const now = { status: "retired", retired_by_rollback: "rb-2", retired_at: "t2", retired_by: "b", retired_reason: "r2" };
+    expect(rb.carryRetirement(old, [null, now])).toEqual({ content: "x", ...now }); // no case-1 request id under rb-2
+  });
+
+  it("NITs: duplicate array entries hash alike; impossible dates and sub-millisecond fractions are refused", async () => {
+    const a = await call({ operation: "retire", predicate: { ids: [id(1), id(1)] }, actor: "a", reason: "r", request_id: "case-r3-5" });
+    const b = await call({ operation: "retire", predicate: { ids: [id(1)] }, actor: "a", reason: "r", request_id: "case-r3-5" });
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(b.body.replayed).toBe(true);
+    for (const bad of ["2026-02-30T00:00:00Z", "2026-12-18T00:00:00.123456Z"]) {
+      const r = await call({ operation: "retire", predicate: { source: "tool:web", created_after: bad }, actor: "a", reason: "r", dry_run: true });
+      expect(r.status, bad).toBe(400);
+    }
+  });
+});
+
 describe("rollback module: the Postgres cold tier", () => {
   it("retires and restores cold rows, and counts them in the id set", async () => {
     const rb = await import("../src/rollback.js");
