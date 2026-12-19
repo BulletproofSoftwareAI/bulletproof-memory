@@ -610,6 +610,36 @@ describe("follow-up: a retry after a part-way failure retires undated memories t
   });
 });
 
+
+describe("follow-up review fix: a retry reads its whole selection (Opus review of #113 at bd6fb16)", () => {
+  it("new matching memories after the first attempt do not crowd out older matches the retry must retire", async () => {
+    stub.col("short_term_memory").set(id(8), { content: "poison, no created_at", source: "tool:web", project: PROJECT });
+    const inner = globalThis.fetch;
+    let failed = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!failed && url.includes("/collections/memories_hot/points/payload") && !url.includes("/delete") && String(init?.body ?? "").includes("\"retired\"")) {
+        failed = true;
+        return new Response(JSON.stringify({ status: { error: "timeout" } }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    const req = { operation: "retire", predicate: { source: "tool:web", project: PROJECT }, actor: "agentdr", reason: "planted", max: 10, request_id: "case-crowd" };
+    let first: { status: number; body: any };
+    try { first = await call(req); } finally { globalThis.fetch = inner; }
+    expect(first.status).toBe(500);
+    // Poison keeps arriving: dated after the first attempt, in the first store the retry reads.
+    for (const n of [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]) stub.col("claude_memories").set(id(n), { content: `new ${n}`, source: "tool:web", project: PROJECT, created_at: "2099-01-01T00:00:00.000Z" });
+    const retry = await call(req);
+    expect(retry.status).toBe(200);
+    expect(retry.body.replayed).toBe(true);
+    expect(stub.col("memories_hot").get(id(2))).toMatchObject({ status: "retired", retired_by_rollback: first.body.rollback_id });
+    expect(stub.col("short_term_memory").get(id(6))).toMatchObject({ status: "retired" });
+    expect(stub.col("short_term_memory").get(id(8))).toMatchObject({ status: "retired" });
+    for (const n of [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]) expect(stub.col("claude_memories").get(id(n))!.status).toBeUndefined();
+  });
+});
+
 describe("rollback module: the Postgres cold tier", () => {
   it("retires and restores cold rows, and counts them in the id set", async () => {
     const rb = await import("../src/rollback.js");

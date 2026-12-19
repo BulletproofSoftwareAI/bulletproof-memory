@@ -221,10 +221,12 @@ function serialised<T>(fn: () => Promise<T>): Promise<T> {
 
 interface Match { preview: string; supersedes: string[]; createdAt: number }
 
-async function matching(deps: RollbackDeps, p: RetirePredicate, max: number): Promise<Map<string, Match>> {
+async function matching(deps: RollbackDeps, p: RetirePredicate, max: number, before?: number): Promise<Map<string, Match>> {
   const found = new Map<string, Match>();
   const filter = retirableFilter(p);
-  const timed = Boolean(p.created_after || p.created_before);
+  // `before` (a replay): matches dated at or after it are skipped, so the read must reach
+  // the end of the selection like a time-bounded one; undated matches are kept.
+  const timed = Boolean(p.created_after || p.created_before) || before !== undefined;
   // Without a time bound every point read matches, so max + 1 reads are enough to refuse.
   // With one, the window is checked here, so the read must reach the end of the selection.
   const cap = timed ? SCAN_LIMIT : max + 1;
@@ -234,6 +236,7 @@ async function matching(deps: RollbackDeps, p: RetirePredicate, max: number): Pr
     }
     for (const pt of scan.points) {
       if (!inWindow(pt.payload, p)) continue;
+      if (before !== undefined) { const t = Date.parse(String(pt.payload.created_at ?? "")); if (!Number.isNaN(t) && t >= before) continue; }
       const id = canonicalId(pt.id);
       if (found.has(id)) continue;
       found.set(id, {
@@ -338,16 +341,12 @@ export async function retireByPredicate(
     }
   }
   const max = Math.min(req.max ?? DEFAULT_MAX, HARD_MAX);
-  const found = await matching(deps, req.predicate, max);
-  // A replay never reaches memories written after the first attempt: a match whose
+  // A replay never reaches memories dated after the first attempt: a match whose
   // created_at is at or after that attempt's retired_at (every copy of one rollback
-  // carries the same retired_at) is dropped. A memory with no parseable created_at
-  // (legacy or imported) is kept: it was selectable by the first attempt too, and a
-  // time bound on the selection itself would leave it live after a part-way failure.
-  if (prior && priorAt) {
-    const bound = Date.parse(priorAt);
-    for (const [mid, m] of [...found]) if (!Number.isNaN(m.createdAt) && m.createdAt >= bound) found.delete(mid);
-  }
+  // carries the same retired_at) is skipped while reading, and the read goes to the end
+  // of the selection. A memory with no parseable created_at (legacy or imported) is kept:
+  // the first attempt could select it too, and must not be left live by a retry.
+  const found = await matching(deps, req.predicate, max, prior && priorAt ? Date.parse(priorAt) : undefined);
   if (found.size > max) {
     throw new RollbackError("TooMany", `the predicate matches more than ${max} memories; nothing was retired. Narrow it or raise max (up to ${HARD_MAX}).`, { matched_at_least: found.size, max });
   }
