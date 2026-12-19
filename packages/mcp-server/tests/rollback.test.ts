@@ -572,6 +572,44 @@ describe("review fixes, round 3 (Claude Opus review of PR #111 at e2720a2)", () 
   });
 });
 
+
+describe("follow-up: a retry after a part-way failure retires undated memories too (round-4 minor)", () => {
+  it("a memory with no created_at named by the predicate is retired by the retry", async () => {
+    // id 8: no created_at (legacy or imported), only copy in short_term_memory.
+    stub.col("short_term_memory").set(id(8), { content: "poison, no created_at", source: "tool:web", project: PROJECT });
+    const inner = globalThis.fetch;
+    let failed = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!failed && url.includes("/collections/memories_hot/points/payload") && !url.includes("/delete") && String(init?.body ?? "").includes("\"retired\"")) {
+        failed = true;
+        return new Response(JSON.stringify({ status: { error: "timeout" } }), { status: 500, headers: { "Content-Type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    const pred = { ids: [id(1), id(8)] };
+    let first: { status: number; body: any };
+    try { first = await call({ operation: "retire", predicate: pred, actor: "agentdr", reason: "planted", request_id: "case-undated" }); } finally { globalThis.fetch = inner; }
+    expect(first.status).toBe(500);
+    expect(stub.col("short_term_memory").get(id(8))!.status).toBeUndefined();
+
+    const retry = await call({ operation: "retire", predicate: pred, actor: "agentdr", reason: "planted", request_id: "case-undated" });
+    expect(retry.status).toBe(200);
+    expect(retry.body.resumed).toContain(id(8));
+    expect(stub.col("short_term_memory").get(id(8))).toMatchObject({ status: "retired", retired_by_rollback: first.body.rollback_id });
+  });
+
+  it("control: a dated memory written after the first attempt is still not reached by the retry", async () => {
+    const a = await retire({ request_id: "case-undated-2" });
+    stub.col("claude_memories").set(id(9), { content: "new web note", source: "tool:web", created_at: "2099-01-01T00:00:00.000Z", project: PROJECT });
+    stub.col("claude_memories").set(id(10), { content: "undated web note", source: "tool:web", project: PROJECT }); // no created_at: the time-bounded predicate never selects it
+    const b = await retire({ request_id: "case-undated-2" });
+    expect(b.body).toMatchObject({ replayed: true, rollback_id: a.body.rollback_id, resumed: [] });
+    expect(stub.col("claude_memories").get(id(9))!.status).toBeUndefined();
+    expect(stub.col("claude_memories").get(id(10))!.status).toBeUndefined();
+  });
+});
+
 describe("rollback module: the Postgres cold tier", () => {
   it("retires and restores cold rows, and counts them in the id set", async () => {
     const rb = await import("../src/rollback.js");

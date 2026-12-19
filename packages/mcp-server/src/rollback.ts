@@ -219,7 +219,7 @@ function serialised<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-interface Match { preview: string; supersedes: string[] }
+interface Match { preview: string; supersedes: string[]; createdAt: number }
 
 async function matching(deps: RollbackDeps, p: RetirePredicate, max: number): Promise<Map<string, Match>> {
   const found = new Map<string, Match>();
@@ -239,6 +239,7 @@ async function matching(deps: RollbackDeps, p: RetirePredicate, max: number): Pr
       found.set(id, {
         preview: maskCredentials(String(pt.payload.content ?? "")).text.slice(0, 120),
         supersedes: Array.isArray(pt.payload.supersedes) ? pt.payload.supersedes.map(String) : [],
+        createdAt: Date.parse(String(pt.payload.created_at ?? "")),
       });
     }
   };
@@ -337,13 +338,16 @@ export async function retireByPredicate(
     }
   }
   const max = Math.min(req.max ?? DEFAULT_MAX, HARD_MAX);
-  // A replay never reaches memories written after the first attempt: it is bounded by
-  // that attempt's retired_at (every copy of one rollback carries the same retired_at).
-  let selection = req.predicate;
-  if (prior && priorAt && (!selection.created_before || Date.parse(priorAt) < Date.parse(selection.created_before))) {
-    selection = { ...selection, created_before: priorAt };
+  const found = await matching(deps, req.predicate, max);
+  // A replay never reaches memories written after the first attempt: a match whose
+  // created_at is at or after that attempt's retired_at (every copy of one rollback
+  // carries the same retired_at) is dropped. A memory with no parseable created_at
+  // (legacy or imported) is kept: it was selectable by the first attempt too, and a
+  // time bound on the selection itself would leave it live after a part-way failure.
+  if (prior && priorAt) {
+    const bound = Date.parse(priorAt);
+    for (const [mid, m] of [...found]) if (!Number.isNaN(m.createdAt) && m.createdAt >= bound) found.delete(mid);
   }
-  const found = await matching(deps, selection, max);
   if (found.size > max) {
     throw new RollbackError("TooMany", `the predicate matches more than ${max} memories; nothing was retired. Narrow it or raise max (up to ${HARD_MAX}).`, { matched_at_least: found.size, max });
   }
