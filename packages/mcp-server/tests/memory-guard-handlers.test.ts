@@ -59,6 +59,7 @@ function installStub(): void {
     const search = path.match(/^\/collections\/([^/]+)\/points\/search$/);
     if (search) return json({ result: searchHits[decodeURIComponent(search[1])] ?? [] });
     if (/\/points\/scroll$/.test(path)) return json({ result: { points: [] } });
+    if (/\/points\/delete$/.test(path)) return json({ result: { operation_id: 1, status: "completed" } });
     if (method === "GET" && /^\/collections\/[^/]+$/.test(path)) return json({ result: { points_count: 10 } });
     return json({ result: [] });
   }) as typeof fetch;
@@ -164,8 +165,12 @@ describe("D4 memory_store — write screen (C2)", () => {
     expect(b.can_use_as_instruction).toBe(false);
     expect(b.guard.rules).toContain("persistence.canary");
     expect(b.message).toMatch(/quarantined/);
-    const p = memoryPuts()[0].payload;
+    // AMG P2 item 5: it lands in the quarantine collection, never in claude_memories.
+    expect(b.stored_in).toBe("memory_quarantine");
+    expect(memoryPuts()).toHaveLength(0);
+    const p = puts.filter((x) => x.collection === "memory_quarantine")[0].payload;
     expect(p.quarantine_status).toBe("quarantined");
+    expect(p.quarantined_from).toBe("claude_memories");
     expect(p.can_use_as_instruction).toBe(false);
     expect((p.guard as Payload).outcome).toBe("quarantine");
   });

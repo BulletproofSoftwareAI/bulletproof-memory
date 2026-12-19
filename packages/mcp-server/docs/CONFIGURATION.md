@@ -142,7 +142,7 @@ on stderr and recorded as `edges_excluded_by_label` in the report.
 `--links-collection NAME` (default `memory_links`; refused: `claude_memories`,
 `short_term_memory`, `working_memory`, `memories_hot`, `memories_warm`, `memories_cold`,
 `episodes`, `learnings`, `benchmarks`, `procedures`, `trajectories`, `obsidian_docs`,
-`audit_log` and `heuristics` (the server's core collections apart from `memory_links`, and
+`audit_log`, `heuristics` and `memory_quarantine` (the server's core collections apart from `memory_links`, and
 every collection erasure reaches), and any collection named in `--memory-collections`; the
 other collections the server creates, such as `sovereignty_zones` and the other
 advanced-feature collections, are not on the list); `--memory-collections A,B,…` (default the

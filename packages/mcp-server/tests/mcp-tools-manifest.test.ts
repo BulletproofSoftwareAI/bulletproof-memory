@@ -78,7 +78,7 @@ describe("the committed manifest", () => {
   it("names the server and lists the tools consumers grant", () => {
     expect(registry.server).toBe("bulletproof-memory");
     const names = registry.tools.map((t) => t.name);
-    expect(names.length).toBe(79); // same count tests/mcp-tools-doc-parity.test.ts pins
+    expect(names.length).toBe(80); // same count tests/mcp-tools-doc-parity.test.ts pins
     for (const n of ["memory_recall", "memory_store", "memory_forget", "rag_search", "procedure", "trajectory"]) {
       expect(names).toContain(n);
     }

@@ -2030,9 +2030,15 @@ def _content_sha256(payload: dict) -> str:
 
 
 async def _memory_copies(root: str) -> list[tuple[str, dict]]:
-    """Every (collection, payload) holding point `root` across the memory collections."""
+    """Every (collection, payload) holding point `root` across the memory collections.
+
+    The quarantine collection is left out: a memory held there is reviewed (released or
+    rejected) on the MCP server's governance bridge, POST /memory/quarantine, which moves
+    it back to its collection re-screened; Confirm and Release here act in place."""
     copies = []
     for coll in ERASURE_COLLECTIONS:
+        if coll == QUARANTINE_COLLECTION:
+            continue
         resp = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [root], "with_payload": True})
         if _qdrant_error(resp):
             continue  # a collection that does not exist holds no copy
@@ -2108,9 +2114,12 @@ async def api_release_memory(memory_id: str, request: Request):
 # pinned or not, and the summaries built from it lose its section. This mirrors
 # packages/mcp-server/src/erasure.ts (the collections, the link fields and the
 # summary formats); keep the two in step.
+QUARANTINE_COLLECTION = "memory_quarantine"
 ERASURE_COLLECTIONS = [
     "claude_memories", "short_term_memory", "working_memory", "memories_hot", "memories_warm",
     "memories_cold", "learnings", "procedures", "trajectories", "episodes", "heuristics",
+    # Writes the memory guard quarantined (AMG P2 item 5): erased with the rest.
+    QUARANTINE_COLLECTION,
 ]
 # A point id in canonical form (what _normalize_id returns for a valid id).
 _POINT_ID_RE = re.compile(r"[0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

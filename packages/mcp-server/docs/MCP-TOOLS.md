@@ -315,6 +315,32 @@ memory_verify(args: {
 **Returns:** an MCP text result (JSON).
 
 ---
+### memory_quarantine
+Review the writes the memory guard quarantined (OWASP Agent Memory Guard P2 item 5). A quarantined write is stored in the `memory_quarantine` collection, which no read path searches, with `quarantined_from` naming the collection it was bound for. Memories quarantined in place before this collection existed (`quarantine_status: "quarantined"` in a memory collection) are listed and reviewed the same way.
+
+**Signature:**
+```typescript
+memory_quarantine(args: {
+  operation: "list" | "release" | "reject";
+  id?: string;      // release, reject
+  actor?: string;   // release, reject
+  reason?: string;  // reject
+  note?: string;    // release
+  limit?: number;   // list (default 50, max 500)
+}) => {
+  success: boolean;
+  count?: number;   // list
+  items?: Array<{ id: string; stored_in: string; quarantined_from: string | null; quarantined_at: string | null;
+                  rules: string[]; source: string | null; provenance_status: string | null; project: string | null;
+                  created_at: string | null; content_sha256: string }>;  // list
+}
+```
+
+- `list` over MCP returns no content, only ids, the rules that fired, provenance and a sha256 of the content. It never puts quarantined text back in front of a model.
+- `release` and `reject` are operator actions and are refused over MCP: a tool call must never release a quarantined write. The operator calls them on the governance bridge, `POST /memory/quarantine` (`x-api-key: GOVERNANCE_API_KEY`), with the same body plus `actor`. There, `list` also returns a credential-masked `preview`.
+  - `release` re-runs the write screen with the current rules and records the result as `release_screen`. It records `released_by` (the actor), `released_at` and `released_via`, and moves the memory to its target collection. A release never grants trust: the memory is evidence until the operator also confirms it.
+  - `reject` removes the memory. The audit record (`quarantine_reject`) keeps the actor, the reason, the rules and the content's sha256, never the text.
+
 ### memory_supersede (NEW in v1.2)
 Retire memories that a newer memory replaces, without deleting them. A retired memory gets `status: "superseded"`, `superseded_by` and `superseded_at` on every copy (each Qdrant tier and the Postgres cold row). `memory_recall` stops returning it unless `include_superseded: true`, and the successor carries `supersedes` and a `previously` preview. `memory_store` does the same through its `supersedes` argument.
 

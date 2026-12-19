@@ -58,6 +58,8 @@ export const ERASURE_COLLECTIONS: Readonly<Record<string, string>> = Object.free
   episodes: "episodes",
   // Consolidation writes heuristics here, each naming its principles in source_principle_ids.
   heuristics: "heuristics",
+  // AMG P2 item 5: writes the screen quarantined, held for operator review.
+  quarantine: "memory_quarantine",
 });
 
 export interface ErasureCollection { label: string; name: string }

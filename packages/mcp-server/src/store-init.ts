@@ -123,6 +123,7 @@ export const QDRANT_COLLECTIONS: readonly string[] = Object.freeze([
   "memories_hot", "memories_warm", "memories_cold",
   "episodes", "learnings", "benchmarks",
   "procedures", "trajectories", "memory_links",
+  "memory_quarantine",
   // init-session-transcripts.sh
   "session_transcripts",
 ]);
