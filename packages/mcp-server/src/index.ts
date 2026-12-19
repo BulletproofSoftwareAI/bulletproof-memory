@@ -309,6 +309,10 @@ import {
   type PointRef, type RetirePredicate, type RollbackDeps, type Scan,
 } from "./rollback.js";
 import {
+  QUARANTINE_COLLECTION, QuarantineError, QuarantineRequestSchema, handleQuarantine,
+  type LegacyCopy, type QuarantineDeps,
+} from "./quarantine.js";
+import {
   SessionsSearchShape, SessionsListShape, SessionsReadShape,
   SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, SESSIONS_READ_DESCRIPTION,
   handleSessionsSearch, handleSessionsList, handleSessionsRead,
@@ -576,6 +580,8 @@ const COLLECTIONS = {
   LINKS: "memory_links",        // NEW: Memory relationships
   OBSIDIAN: "obsidian_docs",
   AUDIT_LOG: "audit_log",
+  // AMG P2 item 5: where storePoint puts a write the screen quarantines. No read path searches it.
+  QUARANTINE: QUARANTINE_COLLECTION,
 };
 
 // TTL constants (in milliseconds)
@@ -1082,11 +1088,41 @@ export function keyToUUID(key: string): string {
 }
 
 // Helper function to call Qdrant
+/** A Qdrant collection name as this server creates them: no '/', '%', '?', '#' or other path syntax. */
+export const COLLECTION_NAME = /^[A-Za-z0-9_-]{1,255}$/;
+
+/** The pathname `fetch` would request for QDRANT_URL + path, after URL parsing. */
+function qdrantUrlPath(path: string): string {
+  try {
+    return new URL(`${QDRANT_URL}${path}`).pathname;
+  } catch {
+    return "\u0000unparseable";
+  }
+}
+
 async function qdrantRequest(
   method: string,
   path: string,
   body?: unknown
 ): Promise<unknown> {
+  // A collection name taken from a tool argument goes into this path unencoded. Refuse any
+  // collection segment that is not a plain name, and any fragment, so no argument can steer
+  // the request to another collection or endpoint (e.g. "memory%5Fquarantine/points#").
+  const seg = /^\/collections\/([^/?]*)/.exec(path);
+  if (path.includes("#") || (seg && !COLLECTION_NAME.test(seg[1]))) {
+    throw new Error("refused: not a valid collection name");
+  }
+  // Nor any path syntax the URL parser would rewrite: a backslash (read as '/'), a
+  // percent escape, or a '.'/'..' segment (e.g. a point id "..\\..\\memory_quarantine\\points\\x").
+  const pathOnly = path.split("?")[0];
+  if (/[\\%]/.test(pathOnly) || /(^|\/)\.{1,2}(\/|$)/.test(pathOnly) || /[\x00-\x20\x7f]/.test(path)) {
+    throw new Error("refused: path syntax in a Qdrant request");
+  }
+  // And whatever else the parser would rewrite (it drops tab/LF/CR anywhere, so ".\t."
+  // would become ".."): the path the request goes to must be exactly the path written.
+  if (qdrantUrlPath(path) !== qdrantUrlPath("/x").slice(0, -2) + pathOnly) {
+    throw new Error("refused: path syntax in a Qdrant request");
+  }
   const response = await fetch(`${QDRANT_URL}${path}`, {
     method,
     headers: {
@@ -1141,6 +1177,16 @@ async function storePoint(
   vector: number[],
   payload: Record<string, unknown>
 ): Promise<void> {
+  await storePointLanded(collection, id, vector, payload);
+}
+
+/** storePoint, answering the collection the point landed in (the quarantine collection when the screen quarantined it). */
+async function storePointLanded(
+  collection: string,
+  id: string | number,
+  vector: number[],
+  payload: Record<string, unknown>
+): Promise<string> {
   // Every id the payload stores is written in canonical form (erasure.ts
   // canonicalizeIdFields), so an erasure matches it whatever spelling the
   // caller used. wait=true: Qdrant answers once the write is applied, so a
@@ -1149,10 +1195,55 @@ async function storePoint(
   // through here, so a memory collection never receives unscreened content
   // (memory-guard.ts: quarantine / restrict / credential masking).
   const guarded = applyWriteGuard(collection, payload).payload;
+  // AMG P2 item 5: a write the screen quarantines never lands in a memory
+  // collection. It goes to the quarantine collection, which no read path
+  // searches, naming where it was bound; an operator releases or rejects it
+  // (src/quarantine.ts). Returns the collection the point landed in.
+  if (GUARDED_COLLECTIONS.has(collection) && isQuarantined(guarded)) {
+    // Lineage the write claimed is not kept: a released memory must not claim to
+    // supersede memories its quarantined write never retired.
+    const { supersedes: _s, previously: _p, supersession_pending: _sp, ...held } = guarded as Record<string, unknown>;
+    const q = canonicalizeIdFields(COLLECTIONS.QUARANTINE, {
+      ...held,
+      quarantined_from: collection,
+      quarantined_at: new Date().toISOString(),
+    });
+    await putQuarantinePoint(id, vector, q);
+    // An earlier copy of this id in the target must not keep serving: the new
+    // content replaces it, as the upsert would have.
+    await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
+      points: [qdrantPointId(normalizePointId(id))],
+    }).catch((err: unknown) => {
+      if (!(err instanceof BackendError && err.status === 404)) throw err;
+    });
+    if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync([String(id)]);
+    return COLLECTIONS.QUARANTINE;
+  }
   await qdrantRequest("PUT", `/collections/${collection}/points?wait=true`, {
     points: [{ id, vector, payload: canonicalizeIdFields(collection, guarded) }],
   });
   if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync([String(id)]);
+  return collection;
+}
+
+/** Test seam: storePoint as every server writer calls it. */
+export const _storePointForTests = storePointLanded;
+/** For tests: the one Qdrant request helper, to prove its path checks directly. */
+export const _qdrantRequestForTests = qdrantRequest;
+
+// The quarantine collection is created by store-init; a deployment initialised
+// before it existed gets it on the first quarantined write.
+async function putQuarantinePoint(id: string | number, vector: number[], payload: Record<string, unknown>): Promise<void> {
+  const put = () => qdrantRequest("PUT", `/collections/${COLLECTIONS.QUARANTINE}/points?wait=true`, {
+    points: [{ id, vector, payload }],
+  });
+  try {
+    await put();
+  } catch (err) {
+    if (!(err instanceof BackendError && err.status === 404)) throw err;
+    await ensureCollection(COLLECTIONS.QUARANTINE, vector.length || 768);
+    await put();
+  }
 }
 
 // Helper to search Qdrant
@@ -1442,6 +1533,74 @@ function rollbackDeps(): RollbackDeps {
     journal: (ids) => scheduleJournalSync(ids),
     now: () => new Date().toISOString(),
     newId: () => generateUUID(),
+  };
+}
+
+// ── Quarantine review (AMG P2 item 5; spec 2026-12-19-amg-quarantine-collection-spec.md) ──
+function quarantineDeps(): QuarantineDeps {
+  const pid = (id: string) => qdrantPointId(normalizePointId(id));
+  const missingCollection = (err: unknown) => err instanceof BackendError && err.status === 404;
+  return {
+    async getQuarantined(id) {
+      type Pt = { id?: unknown; payload?: Record<string, unknown>; vector?: unknown } | null;
+      let pt: Pt = null;
+      try { pt = await getPoint(COLLECTIONS.QUARANTINE, id, true) as Pt; } catch (err) { if (missingCollection(err)) return null; throw err; }
+      if (!pt?.payload) return null;
+      return { id, payload: pt.payload, vector: Array.isArray(pt.vector) ? pt.vector as number[] : null };
+    },
+    async listQuarantined(limit) {
+      try {
+        const pts = await scrollPoints(COLLECTIONS.QUARANTINE, undefined, limit) as Array<{ id: unknown; payload?: Record<string, unknown> }>;
+        return pts.map((p) => ({ id: String(p.id), payload: p.payload ?? {} }));
+      } catch (err) { if (missingCollection(err)) return []; throw err; }
+    },
+    async legacyCopies(id) {
+      const copies: LegacyCopy[] = [];
+      for (const collection of GUARDED_COLLECTIONS) {
+        type Pt = { payload?: Record<string, unknown> } | null;
+        let pt: Pt = null;
+        try { pt = await getPoint(collection, id) as Pt; } catch (err) { if (missingCollection(err)) continue; throw err; }
+        if (pt?.payload && isQuarantined(pt.payload)) copies.push({ collection, payload: pt.payload });
+      }
+      return copies;
+    },
+    async liveCopies(id) {
+      const copies: LegacyCopy[] = [];
+      for (const collection of GUARDED_COLLECTIONS) {
+        type Pt = { payload?: Record<string, unknown> } | null;
+        let pt: Pt = null;
+        try { pt = await getPoint(collection, id) as Pt; } catch (err) { if (missingCollection(err)) continue; throw err; }
+        if (pt?.payload && !isQuarantined(pt.payload)) copies.push({ collection, payload: pt.payload });
+      }
+      return copies;
+    },
+    async listLegacy(limit) {
+      const out: Array<{ id: string; collection: string; payload: Record<string, unknown> }> = [];
+      for (const collection of GUARDED_COLLECTIONS) {
+        if (out.length >= limit) break;
+        try {
+          const pts = await scrollPoints(collection, { must: [{ key: "quarantine_status", match: { value: "quarantined" } }] }, limit - out.length) as Array<{ id: unknown; payload?: Record<string, unknown> }>;
+          for (const p of pts) out.push({ id: String(p.id), collection, payload: p.payload ?? {} });
+        } catch (err) { if (!missingCollection(err)) throw err; }
+      }
+      return out;
+    },
+    screen: (collection, payload) => applyWriteGuard(collection, payload),
+    embed: (text) => generateEmbedding(text),
+    store: (collection, id, vector, payload) => storePointLanded(collection, pid(id), vector, payload),
+    removeQuarantined: (id) => deletePoints(COLLECTIONS.QUARANTINE, [pid(id)]),
+    async setOnCopies(id, copies, fields) {
+      // Raw payload set: the caller screened the content; a second screen would re-quarantine.
+      for (const c of copies) {
+        await qdrantRequest("POST", `/collections/${c.collection}/points/payload?wait=true`, { payload: fields, points: [pid(id)] });
+      }
+      if (copies.some((c) => JOURNALED_COLLECTIONS.has(c.collection))) scheduleJournalSync([id]);
+    },
+    async removeCopies(id, copies) {
+      for (const c of copies) await deletePoints(c.collection, [pid(id)]);
+    },
+    audit: async (action, details) => { await logAudit(action, details); },
+    now: () => new Date().toISOString(),
   };
 }
 
@@ -1881,9 +2040,33 @@ export function strictToolInputSchema(shape: unknown): z.ZodObject | undefined {
   return z.strictObject(shape as z.ZodRawShape);
 }
 
+/**
+ * AMG P2 item 5: the quarantine collection is reached only through memory_quarantine
+ * (list over MCP without content; release/reject on the governance bridge) and erasure.
+ * A tool argument naming a collection (`collection`, `collections`, `trajectory_collection`,
+ * ...) that names it is refused before the handler runs, for every tool.
+ */
+export function namesQuarantineCollection(args: unknown): boolean {
+  if (!args || typeof args !== "object") return false;
+  // Allowlist: a collection argument must be a plain name, and not the quarantine collection.
+  // Anything with path syntax (/, %, ?, #) is refused too, so no encoding trick reaches it.
+  const hit = (v: unknown): boolean => {
+    if (typeof v === "string") return v !== "" && (!COLLECTION_NAME.test(v) || v.toLowerCase() === COLLECTIONS.QUARANTINE);
+    return Array.isArray(v) && v.some(hit);
+  };
+  return Object.entries(args as Record<string, unknown>).some(([k, v]) => /collection/i.test(k) && hit(v));
+}
+const QUARANTINE_ARG_REFUSAL = {
+  isError: true,
+  content: [{ type: "text" as const, text: `Error: ${COLLECTIONS.QUARANTINE} is not readable or writable by tools; use memory_quarantine (list) — release and reject are operator actions on the governance bridge.` }],
+};
+const refuseQuarantineArgs = (handler: (...a: any[]) => any) =>
+  (args: unknown, ...more: any[]) => (namesQuarantineCollection(args) ? QUARANTINE_ARG_REFUSAL : handler(args, ...more));
+
 {
   const originalTool = server.tool.bind(server);
   (server as any).tool = (name: string, ...rest: any[]) => {
+    if (rest.length >= 1 && typeof rest[rest.length - 1] === "function") rest[rest.length - 1] = refuseQuarantineArgs(rest[rest.length - 1]);
     if (HTTP_TOOL_ALLOWLIST.has(name) && rest.length >= 2) {
       const handler = rest[rest.length - 1];
       const shape = rest[rest.length - 2];
@@ -2603,12 +2786,14 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       (payload as Record<string, unknown>).requested_provenance_status = capped.requested_provenance_status;
     }
 
-    await storePoint(COLLECTIONS.LONG_TERM, id, embedding, payload);
-    const quarantined = guard?.mode === "enforce" && guard.outcome === "quarantine";
+    const storedIn = await storePointLanded(COLLECTIONS.LONG_TERM, id, embedding, payload);
+    // AMG P2 item 5: a quarantined write was diverted to the quarantine collection.
+    const quarantined = storedIn === COLLECTIONS.QUARANTINE;
 
     // Spec §4.1 step 3: retire the targets this write may retire (never deletes).
+    // A quarantined write retires nothing: it is not a memory until an operator releases it.
     let supersessionResult: { retired: string[]; copies_updated: number; link_failures: number } | null = null;
-    if (supersession && supersession.retire.length > 0) {
+    if (!quarantined && supersession && supersession.retire.length > 0) {
       supersessionResult = await applySupersession(supersessionDeps(), id, supersession);
       await logAudit("supersede", {
         memory_id: id,
@@ -2618,15 +2803,16 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       }, sensitivity, project);
     }
 
-    // REQ-EVO-001: Fire-and-forget causal edge detection
-    createCausalEdgesAsync(id, args.content, embedding).catch(() => {});
+    // REQ-EVO-001: Fire-and-forget causal edge detection (never from a quarantined write)
+    if (!quarantined) createCausalEdgesAsync(id, args.content, embedding).catch(() => {});
 
     await logAudit("store", {
-      collection: COLLECTIONS.LONG_TERM,
+      collection: storedIn,
       memory_id: id,
       sensitivity,
       classifier,
-      content_preview: args.content.slice(0, 80),
+      // A quarantined write's text stays out of the audit log (only its digest, via the guard record).
+      ...(quarantined ? {} : { content_preview: args.content.slice(0, 80) }),
       project,
       tags: args.tags || [],
       // ASI06 P0: who claimed what, and what the screen decided.
@@ -2673,6 +2859,9 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           ...(pol ? { polarity: pol.polarity, polarity_source: pol.polarity_source } : {}),
           ...(args.gov_approval_status ? { gov_approval_status: "pending_review" as const } : {}),
           ...(supersessionResult ? { superseded: supersessionResult.retired } : {}),
+          ...(quarantined && supersession && supersession.retire.length > 0
+            ? { supersession_note: "Not retired: a quarantined write retires nothing. Release it, then link with memory_supersede." }
+            : {}),
           ...(supersession && supersession.pending.length > 0
             ? {
               supersession_pending: supersession.pending,
@@ -2683,6 +2872,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           ...(guard && guard.outcome !== "allow" ? { guard: { outcome: guard.outcome, rules: guard.rules, mode: guard.mode } } : {}),
           ...(guard && guard.redacted.length > 0 ? { redacted: guard.redacted } : {}),
           ...(quarantined ? { quarantined: true } : {}),
+          stored_in: storedIn,
           ...(capped.requested_provenance_status
             ? {
               requested_provenance_status: capped.requested_provenance_status,
@@ -8285,6 +8475,32 @@ function jsonResult(value: unknown, isError = false) {
 }
 
 server.tool(
+  "memory_quarantine",
+  "Review memories the write screen quarantined (they are kept in a separate quarantine collection that recall never searches). Operations: list (ids, the rules that fired, provenance, and digests of the content, source and project; never the text), release and reject. Release and reject are operator actions: over MCP they are refused, because a tool call must never release a quarantined write. The operator releases (re-screened, recorded with who released it) or rejects on the governance bridge, POST /memory/quarantine.",
+  z.object({
+    operation: z.enum(["list", "release", "reject"]),
+    id: z.string().optional().describe("The quarantined memory (release, reject)"),
+    actor: z.string().optional().describe("Who is acting (release, reject)"),
+    reason: z.string().optional().describe("Why it is rejected (reject)"),
+    note: z.string().optional().describe("Review note (release)"),
+    limit: z.number().int().min(1).max(500).optional().describe("Max rows (list, default 50)"),
+  }).shape,
+  async (args) => {
+    const raw = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
+    const parsed = QuarantineRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      return jsonResult({ success: false, error: parsed.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ") }, true);
+    }
+    try {
+      return jsonResult(await handleQuarantine(quarantineDeps(), parsed.data, { operator: false, via: "mcp" }));
+    } catch (err) {
+      if (err instanceof QuarantineError) return jsonResult({ success: false, error: err.message }, true);
+      return jsonResult({ success: false, error: safeToolError(err) }, true);
+    }
+  }
+);
+
+server.tool(
   "memory_supersede",
   "Retire memories that a newer memory replaces, without deleting them. Operations: link (new_id retires old_ids; the trust rule applies: only a user_confirmed/imported memory can retire an instruction-grade one), undo (restore a retired memory), history (what a memory replaced, what replaced it, and its journal entries), candidates (heuristic 'supersedes' edges whose target is still active, for review; changes nothing).",
   z.object({
@@ -11590,6 +11806,36 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
       return;
     }
 
+    // AMG P2 item 5: the operator's quarantine review. list (with a masked preview),
+    // release (re-screened, recorded with the actor) and reject. Behind
+    // GOVERNANCE_API_KEY; over MCP only list runs. Spec 2026-12-19-amg-quarantine-collection-spec.md.
+    if (req.method === "POST" && req.url === "/memory/quarantine") {
+      readBoundedRequestBody(req, res, async (body) => {
+        let raw: unknown;
+        try { raw = body ? JSON.parse(body) : {}; } catch { raw = undefined; }
+        const parsed = QuarantineRequestSchema.safeParse(raw);
+        if (!parsed.success) {
+          res.writeHead(400);
+          res.end(JSON.stringify({ success: false, error: `Invalid quarantine request: ${parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ")}` }));
+          return;
+        }
+        try {
+          const out = await handleQuarantine(quarantineDeps(), parsed.data, { operator: true, via: "governance-bridge" });
+          res.writeHead(200);
+          res.end(JSON.stringify(out));
+        } catch (err) {
+          if (err instanceof QuarantineError) {
+            res.writeHead(err.code === "NotFound" ? 404 : 409);
+            res.end(JSON.stringify({ success: false, error: err.message }));
+            return;
+          }
+          res.writeHead(500);
+          res.end(JSON.stringify({ success: false, error: safeToolError(err) }));
+        }
+      });
+      return;
+    }
+
     if (req.method === "POST" && req.url === "/tools/call") {
       readBoundedRequestBody(req, res, async (body) => {
         try {
@@ -12100,6 +12346,9 @@ server.tool(
         };
       }
       // Direct point UUID path
+      if (args.point_id && !QDRANT_POINT_ID_PATTERN.test(normalizePointId(args.point_id))) {
+        return { isError: true, content: [{ type: "text" as const, text: "process_lookup: point_id is not a point id (a UUID or an unsigned integer)." }] };
+      }
       if (args.point_id) {
         const pt = (await qdrantRequest(
           "GET",

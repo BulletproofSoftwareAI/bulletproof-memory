@@ -60,6 +60,7 @@ echo "=== New Specialized Collections ==="
 create_collection "procedures" "Procedural memory - reusable task patterns"
 create_collection "trajectories" "Successful execution traces for few-shot learning"
 create_collection "memory_links" "Memory relationship graph edges"
+create_collection "memory_quarantine" "Writes the memory guard quarantined, held for operator review (never recalled)"
 
 echo "=== Creating payload indexes for efficient filtering ==="
 

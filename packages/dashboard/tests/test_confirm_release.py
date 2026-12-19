@@ -129,6 +129,22 @@ def test_release_refuses_a_memory_that_is_not_quarantined(env):
     assert env["writes"] == []
 
 
+def test_a_memory_in_the_quarantine_collection_is_not_released_in_place(env):
+    # AMG P2 item 5: the MCP server's governance bridge releases it (re-screened, moved
+    # back to its collection); a Release here would only relabel it inside the quarantine.
+    env["store"]["memory_quarantine"] = {MID: {"content": "x", "quarantine_status": "quarantined", "quarantined_from": "claude_memories"}}
+    assert env["post"]("release").status_code == 404
+    assert env["post"]("confirm").status_code == 404
+    assert env["writes"] == []
+    assert env["store"]["memory_quarantine"][MID]["quarantine_status"] == "quarantined"
+
+
+def test_the_quarantine_collection_is_an_erasure_collection():
+    import importlib
+    main = importlib.import_module("main")
+    assert "memory_quarantine" in main.ERASURE_COLLECTIONS
+
+
 @pytest.mark.parametrize("action", ["confirm", "release"])
 def test_unknown_or_malformed_ids_are_404(env, action):
     assert env["post"](action).status_code == 404

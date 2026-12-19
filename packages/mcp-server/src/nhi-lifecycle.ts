@@ -18,6 +18,9 @@ import {
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorNhiLifecycle, mirrorNhiTransitions } from "./postgres-mirror.js";
 
+/** The point-id shapes Qdrant accepts: a UUID or an unsigned integer. */
+const POINT_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -547,6 +550,8 @@ export class NHILifecycleManager {
    * Get NHI record for a specific agent.
    */
   async getNHIRecord(agentId: string): Promise<NHIRecord | null> {
+    // A point id only (a UUID or an unsigned integer): the id goes into a Qdrant path.
+    if (!POINT_ID.test(agentId)) return null;
     try {
       const result = await this.deps.qdrantRequest(
         "GET",
