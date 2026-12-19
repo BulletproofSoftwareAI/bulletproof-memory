@@ -1091,6 +1091,15 @@ export function keyToUUID(key: string): string {
 /** A Qdrant collection name as this server creates them: no '/', '%', '?', '#' or other path syntax. */
 export const COLLECTION_NAME = /^[A-Za-z0-9_-]{1,255}$/;
 
+/** The pathname `fetch` would request for QDRANT_URL + path, after URL parsing. */
+function qdrantUrlPath(path: string): string {
+  try {
+    return new URL(`${QDRANT_URL}${path}`).pathname;
+  } catch {
+    return "\u0000unparseable";
+  }
+}
+
 async function qdrantRequest(
   method: string,
   path: string,
@@ -1106,7 +1115,12 @@ async function qdrantRequest(
   // Nor any path syntax the URL parser would rewrite: a backslash (read as '/'), a
   // percent escape, or a '.'/'..' segment (e.g. a point id "..\\..\\memory_quarantine\\points\\x").
   const pathOnly = path.split("?")[0];
-  if (/[\\%]/.test(pathOnly) || /(^|\/)\.{1,2}(\/|$)/.test(pathOnly)) {
+  if (/[\\%]/.test(pathOnly) || /(^|\/)\.{1,2}(\/|$)/.test(pathOnly) || /[\x00-\x20\x7f]/.test(path)) {
+    throw new Error("refused: path syntax in a Qdrant request");
+  }
+  // And whatever else the parser would rewrite (it drops tab/LF/CR anywhere, so ".\t."
+  // would become ".."): the path the request goes to must be exactly the path written.
+  if (qdrantUrlPath(path) !== qdrantUrlPath("/x").slice(0, -2) + pathOnly) {
     throw new Error("refused: path syntax in a Qdrant request");
   }
   const response = await fetch(`${QDRANT_URL}${path}`, {
@@ -1214,6 +1228,8 @@ async function storePointLanded(
 
 /** Test seam: storePoint as every server writer calls it. */
 export const _storePointForTests = storePointLanded;
+/** For tests: the one Qdrant request helper, to prove its path checks directly. */
+export const _qdrantRequestForTests = qdrantRequest;
 
 // The quarantine collection is created by store-init; a deployment initialised
 // before it existed gets it on the first quarantined write.

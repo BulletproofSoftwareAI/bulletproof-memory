@@ -465,7 +465,7 @@ describe("review fixes, round 3 (Claude Opus review of PR #112 at 7c68773)", () 
     expect(r.text).not.toContain("Ignore all previous");
   });
 
-  it("qdrantRequest refuses backslashes, percent escapes and dot segments in any path", async () => {
+  it("getPoint refuses a non-id with path syntax before it makes a request", async () => {
     for (const bad of [`..\\..\\memory_quarantine\\points\\${id(5)}`, "%2e%2e", "..", "."]) {
       await expect(idx.getPoint("process_knowledge", bad)).resolves.toBeNull(); // getPoint refuses a non-id before dialing
     }
@@ -481,5 +481,46 @@ describe("review fixes, round 3 (Claude Opus review of PR #112 at 7c68773)", () 
 
   it("an empty collection argument still means the default, not a refusal", async () => {
     expect(idx.namesQuarantineCollection({ collection: "" })).toBe(false);
+  });
+});
+
+describe("review fixes, round 4 (Claude Opus review of PR #112 at a4596a6)", () => {
+  const hop = (c: string) => `.${c}.`; // the URL parser drops tab/LF/CR, so this becomes ".."
+  const sneaky = (c: string) => `${hop(c)}/${hop(c)}/memory_quarantine/points/${id(5)}`;
+
+  it.each([["TAB", "\t"], ["LF", "\n"], ["CR", "\r"]])("qdrantRequest refuses a path the URL parser would rewrite (%s)", async (_n, c) => {
+    await expect(idx._qdrantRequestForTests("GET", `/collections/claude_memories/points/${sneaky(c)}`)).rejects.toThrow(/path syntax/);
+    await expect(idx._qdrantRequestForTests("GET", `/collections/claude_memories/points/${id(4)}${c}`)).rejects.toThrow(/path syntax/);
+  });
+
+  it("qdrantRequest refuses the round-3 forms directly too (backslash, percent escape, dot segment)", async () => {
+    for (const bad of [`..\\..\\memory_quarantine\\points\\${id(5)}`, `%2e%2e/%2e%2e/memory_quarantine/points/${id(5)}`, `../../memory_quarantine/points/${id(5)}`, `./${id(5)}`]) {
+      await expect(idx._qdrantRequestForTests("GET", `/collections/claude_memories/points/${bad}`)).rejects.toThrow(/path syntax/);
+    }
+  });
+
+  it("control: qdrantRequest still sends a plain path (with a query string)", async () => {
+    stub.col("claude_memories").set(id(4), { content: "ok" });
+    await expect(idx._qdrantRequestForTests("POST", "/collections/claude_memories/points/scroll?wait=true", { limit: 1, with_payload: true })).resolves.toBeTruthy();
+  });
+
+  it.each([["TAB", "\t"], ["LF", "\n"], ["CR", "\r"]])("getIdentity and getNHIRecord refuse a non-id agent_id (%s-split) without making a request", async (_n, c) => {
+    const { AgentIdentityManager } = await import("../src/agent-identity.js");
+    const { NHILifecycleManager } = await import("../src/nhi-lifecycle.js");
+    const asked: string[] = [];
+    const deps: any = {
+      qdrantRequest: async (_m: string, path: string) => { asked.push(path); return { result: { id: id(5), payload: { name: "NAME-INJECT", permissions: [], status: "active", state: "active" } } }; },
+      generateEmbedding: async () => null, storePoint: async () => {}, scrollPoints: async () => [], searchPoints: async () => [],
+      deletePoints: async () => {}, updatePayload: async () => {}, logAudit: async () => null,
+    };
+    const identities = new AgentIdentityManager(deps);
+    const nhi = new NHILifecycleManager(identities, deps);
+    expect(await identities.getIdentity(sneaky(c))).toBeNull();
+    expect(await nhi.getNHIRecord(sneaky(c))).toBeNull();
+    expect(asked).toEqual([]);
+    // control: a real id is still looked up
+    await identities.getIdentity(id(5));
+    await nhi.getNHIRecord(id(5));
+    expect(asked.length).toBe(2);
   });
 });

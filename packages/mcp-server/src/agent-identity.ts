@@ -10,6 +10,9 @@ import crypto from "node:crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorDelegationTokens } from "./postgres-mirror.js";
 
+/** The point-id shapes Qdrant accepts: a UUID or an unsigned integer. */
+const POINT_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -171,6 +174,8 @@ export class AgentIdentityManager {
    * Get an agent identity by ID.
    */
   async getIdentity(agentId: string): Promise<AgentIdentity | null> {
+    // A point id only (a UUID or an unsigned integer): the id goes into a Qdrant path.
+    if (!POINT_ID.test(agentId)) return null;
     try {
       const result = await this.deps.qdrantRequest(
         "GET",
