@@ -1,0 +1,296 @@
+// Rollback: retire memories by predicate, with undo (OWASP AMG P2 item 15; spec
+// docs/specs/2026-12-19-amg-rollback-spec.md). Ledger done check (D6.1):
+//   "retire-by-predicate then undo returns the same id set; recall excludes retired memories"
+//
+// Drives the real governance bridge handler (POST /memory/rollback) over a loopback
+// socket against the stateful in-memory Qdrant stub, then memory_recall against the
+// same store. Postgres env is cleared, so the cold tier is off here; the cold branch is
+// covered with a fake cold store at the bottom.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createServer, request as httpRequest, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { randomBytes } from "node:crypto";
+import { createQdrantStub, OLLAMA_URL, QDRANT_URL, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
+
+type Index = typeof import("../src/index.js");
+const KEY = `test-governance-${randomBytes(12).toString("hex")}`;
+const ENV_KEYS = [
+  "GOVERNANCE_API_KEY", "QDRANT_URL", "OLLAMA_URL", "RERANK_ENABLED", "CLAUDE_PROJECT",
+  "CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD", "CLAUDE_MEMORY_PG_HOST",
+  "STAGE_8_DUAL_WRITE", "CLAUDE_MEMORY_POLARITY_MODE",
+] as const;
+const saved: Record<string, string | undefined> = {};
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const PROJECT = "rollback-test";
+const IN_WINDOW = "2026-12-18T10:00:00.000Z";
+
+let stub: QdrantStub;
+let idx: Index;
+let server: Server;
+let base = "";
+
+function seed(): void {
+  const mem = (n: number, extra: Record<string, unknown>) => ({
+    content: `memory ${n}`, project: PROJECT, type: "fact", created_at: IN_WINDOW, source: "tool:web", ...extra,
+  });
+  stub.col("claude_memories").set(id(1), mem(1, {}));
+  stub.col("claude_memories").set(id(2), mem(2, { created_at: "2026-12-18T11:00:00Z" }));
+  stub.col("memories_hot").set(id(2), mem(2, { created_at: "2026-12-18T11:00:00Z", tier: "hot" }));  // a second copy
+  stub.col("claude_memories").set(id(3), mem(3, { created_at: "2026-12-01T00:00:00Z" }));            // before the window
+  stub.col("claude_memories").set(id(4), mem(4, { source: "user" }));                                // another source
+  stub.col("claude_memories").set(id(5), mem(5, { status: "superseded", superseded_by: id(4) }));   // already retired by supersession
+  stub.col("short_term_memory").set(id(6), mem(6, { created_at: "2026-12-18T12:30:00+00:00" }));    // another tier, other ISO spelling
+  stub.col("claude_memories").set(id(7), mem(7, { created_at: "not a date" }));                      // unparseable: never time-matched
+}
+
+// node:http, not fetch: the Qdrant stub replaces globalThis.fetch.
+const post = (body: unknown, key: string | null = KEY): Promise<{ status: number; body: any }> =>
+  new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = httpRequest(`${base}/memory/rollback`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(data), ...(key === null ? {} : { "x-api-key": key }) },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let parsed: any = text;
+        try { parsed = JSON.parse(text); } catch { /* keep text */ }
+        resolve({ status: res.statusCode ?? 0, body: parsed });
+      });
+    });
+    req.on("error", reject);
+    req.end(data);
+  });
+const call = post;
+
+const PRED = { source: "tool:web", created_after: "2026-12-18T00:00:00Z" };
+const retire = (extra: Record<string, unknown> = {}) =>
+  call({ operation: "retire", predicate: PRED, actor: "agentdr:playbook-7", reason: "poisoned web tool output", ...extra });
+
+const auditRows = (action: string) => [...stub.col("audit_log").values()].filter((p) => p.action === action);
+const snapshot = () => JSON.stringify(Object.fromEntries(
+  ["claude_memories", "memories_hot", "short_term_memory"].map((c) => [c, [...stub.col(c)].sort()]),
+));
+
+beforeAll(async () => {
+  for (const k of ENV_KEYS) saved[k] = process.env[k];
+  for (const k of ENV_KEYS) delete process.env[k];
+  process.env.GOVERNANCE_API_KEY = KEY;
+  process.env.QDRANT_URL = QDRANT_URL;
+  process.env.OLLAMA_URL = OLLAMA_URL;
+  process.env.RERANK_ENABLED = "false";
+  process.env.CLAUDE_PROJECT = PROJECT;
+  stub = createQdrantStub();
+  stub.install();
+  vi.resetModules();
+  idx = await import("../src/index.js");
+  server = createServer((req, res) => { void idx.governanceRequestHandler(req, res); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  stub.restore();
+  for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  vi.resetModules();
+});
+
+beforeEach(() => { for (const c of Object.keys(stub.store)) stub.store[c].clear(); seed(); });
+afterEach(() => { stub.searchHits = {}; });
+
+describe("POST /memory/rollback: retire by predicate, then undo (ledger D6.1)", () => {
+  it("retire then undo returns the same id set, across tiers, and undo restores every copy", async () => {
+    const before = snapshot();
+    const r = await retire();
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
+    expect(r.body.retired).toEqual([id(1), id(2), id(6)]);
+    expect(r.body.rollback_id).toMatch(/^[0-9a-f-]{36}$/);
+    // every copy is retired, including the hot copy of id 2
+    for (const [c, n] of [["claude_memories", 1], ["claude_memories", 2], ["memories_hot", 2], ["short_term_memory", 6]] as const) {
+      const p = stub.col(c).get(id(n))!;
+      expect(p.status, `${c}/${n}`).toBe("retired");
+      expect(p.retired_by_rollback).toBe(r.body.rollback_id);
+      expect(p.retired_by).toBe("agentdr:playbook-7");
+      expect(p.retired_reason).toBe("poisoned web tool output");
+    }
+    expect(r.body.copies).toEqual({ claude_memories: 2, memories_hot: 1, short_term_memory: 1 });
+
+    const u = await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "operator:alice" });
+    expect(u.status).toBe(200);
+    expect(u.body.restored).toEqual(r.body.retired);       // the done check: same id set
+    for (const [c, n] of [["claude_memories", 1], ["claude_memories", 2], ["memories_hot", 2], ["short_term_memory", 6]] as const) {
+      const p = stub.col(c).get(id(n))!;
+      for (const k of ["status", "retired_by_rollback", "retired_at", "retired_by", "retired_reason"]) expect(p[k], `${c}/${n} ${k}`).toBeUndefined();
+      expect(p.restored_by).toBe("operator:alice");
+      expect(p.restored_from_rollback).toBe(r.body.rollback_id);
+    }
+    // apart from the restored_* stamps, the store is back where it started
+    const strip = (s: string) => JSON.stringify(JSON.parse(s), (k, v) => (k.startsWith("restored_") ? undefined : v));
+    expect(strip(snapshot())).toBe(strip(before));
+  });
+
+  it("negative controls: other sources, memories before the window, superseded and undated memories are untouched", async () => {
+    const r = await retire();
+    for (const n of [3, 4, 7]) expect(stub.col("claude_memories").get(id(n))!.status, `id ${n}`).toBeUndefined();
+    const sup = stub.col("claude_memories").get(id(5))!;
+    expect(sup.status).toBe("superseded");
+    expect(sup.retired_by_rollback).toBeUndefined();
+    await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "operator:alice" });
+    expect(stub.col("claude_memories").get(id(5))!.status).toBe("superseded"); // undo never revives a superseded memory
+  });
+
+  it("recall excludes a retired memory and returns it again after undo", async () => {
+    stub.searchHits = { claude_memories: [id(1), id(3)] };
+    const recallIds = async () => {
+      const res: any = await idx.handleMemoryRecall({ query: "memory", limit: 10, project: PROJECT } as any);
+      const body = JSON.parse(res.content[0].text);
+      return (body.memories ?? []).map((m: any) => String(m.id));
+    };
+    expect(await recallIds()).toEqual(expect.arrayContaining([id(1), id(3)]));
+    const r = await retire();
+    const during = await recallIds();
+    expect(during).not.toContain(id(1));
+    expect(during).toContain(id(3));                       // control: an unretired hit still returns
+    // include_superseded does not bring a rolled-back memory back
+    const withSup: any = await idx.handleMemoryRecall({ query: "memory", limit: 10, project: PROJECT, include_superseded: true } as any);
+    expect(JSON.parse(withSup.content[0].text).memories.map((m: any) => String(m.id))).not.toContain(id(1));
+    await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "operator:alice" });
+    expect(await recallIds()).toContain(id(1));
+  });
+
+  it("dry_run lists what would be retired and changes nothing", async () => {
+    const before = snapshot();
+    const r = await retire({ dry_run: true });
+    expect(r.status).toBe(200);
+    expect(r.body.dry_run).toBe(true);
+    expect(r.body.rollback_id).toBeNull();
+    expect(r.body.retired).toEqual([id(1), id(2), id(6)]);
+    expect(snapshot()).toBe(before);
+  });
+
+  it("more matches than max is refused with nothing retired (409)", async () => {
+    const before = snapshot();
+    const r = await retire({ max: 2 });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(/TooMany/);
+    expect(snapshot()).toBe(before);
+  });
+
+  it("an explicit id list retires exactly those ids", async () => {
+    const r = await call({ operation: "retire", predicate: { ids: [id(4), id(3)] }, actor: "agentdr", reason: "planted memory" });
+    expect(r.status).toBe(200);
+    expect(r.body.retired).toEqual([id(3), id(4)]);
+    expect(stub.col("claude_memories").get(id(1))!.status).toBeUndefined();
+  });
+
+  it("a second rollback never re-retires a memory, and undoing one leaves the other's retirements in place", async () => {
+    const a = await call({ operation: "retire", predicate: { ids: [id(1)] }, actor: "agentdr", reason: "a" });
+    const b = await retire();
+    expect(b.body.retired).toEqual([id(2), id(6)]);       // id 1 is already retired by a
+    expect(stub.col("claude_memories").get(id(1))!.retired_by_rollback).toBe(a.body.rollback_id);
+    const ub = await call({ operation: "undo", rollback_id: b.body.rollback_id, actor: "op" });
+    expect(ub.body.restored).toEqual([id(2), id(6)]);
+    expect(stub.col("claude_memories").get(id(1))!.status).toBe("retired");
+  });
+
+  it("get and list report a rollback; undo twice is 404 the second time", async () => {
+    const r = await retire();
+    const g = await call({ operation: "get", rollback_id: r.body.rollback_id });
+    expect(g.status).toBe(200);
+    expect(g.body.retired).toEqual(r.body.retired);
+    expect(g.body.retired_by).toBe("agentdr:playbook-7");
+    const l = await call({ operation: "list" });
+    expect(l.body.rollbacks.map((x: any) => x.rollback_id)).toContain(r.body.rollback_id);
+    expect((await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "op" })).status).toBe(200);
+    const again = await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "op" });
+    expect(again.status).toBe(404);
+    expect((await call({ operation: "get", rollback_id: r.body.rollback_id })).status).toBe(404);
+  });
+
+  it("writes an audit record naming the actor, the predicate and the ids, for retire and for undo", async () => {
+    const r = await retire();
+    await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "operator:alice" });
+    const [ret] = auditRows("rollback_retire");
+    expect(ret.details).toMatchObject({ rollback_id: r.body.rollback_id, actor: "agentdr:playbook-7", memory_ids: r.body.retired, count: 3 });
+    expect(ret.details.predicate).toEqual(PRED);
+    const [und] = auditRows("rollback_undo");
+    expect(und.details).toMatchObject({ rollback_id: r.body.rollback_id, actor: "operator:alice", memory_ids: r.body.retired });
+  });
+
+  it.each([
+    ["an empty predicate", { operation: "retire", predicate: {}, actor: "a", reason: "r" }],
+    ["only an upper time bound", { operation: "retire", predicate: { created_before: "2026-12-18T00:00:00Z" }, actor: "a", reason: "r" }],
+    ["a reversed window", { operation: "retire", predicate: { source: "x", created_after: "2026-12-19T00:00:00Z", created_before: "2026-12-18T00:00:00Z" }, actor: "a", reason: "r" }],
+    ["no actor", { operation: "retire", predicate: PRED, reason: "r" }],
+    ["a blank actor", { operation: "retire", predicate: PRED, actor: "  ", reason: "r" }],
+    ["no reason", { operation: "retire", predicate: PRED, actor: "a" }],
+    ["an unknown predicate key", { operation: "retire", predicate: { ...PRED, content: "x" }, actor: "a", reason: "r" }],
+    ["a malformed id", { operation: "retire", predicate: { ids: ["not-an-id"] }, actor: "a", reason: "r" }],
+    ["a bad date", { operation: "retire", predicate: { source: "x", created_after: "yesterday" }, actor: "a", reason: "r" }],
+    ["max over the hard ceiling", { operation: "retire", predicate: PRED, actor: "a", reason: "r", max: 10_001 }],
+    ["an unknown operation", { operation: "purge" }],
+    ["undo without an actor", { operation: "undo", rollback_id: id(9) }],
+    ["undo with a non-uuid id", { operation: "undo", rollback_id: "x", actor: "a" }],
+  ])("refuses %s with 400 and changes nothing", async (_name, body) => {
+    const before = snapshot();
+    const r = await call(body);
+    expect(r.status).toBe(400);
+    expect(snapshot()).toBe(before);
+  });
+
+  it("refuses a request without the governance key (401) and changes nothing", async () => {
+    const before = snapshot();
+    for (const key of [null, "wrong"]) {
+      const r = await post({ operation: "retire", predicate: PRED, actor: "a", reason: "r" }, key);
+      expect(r.status).toBe(401);
+    }
+    expect(snapshot()).toBe(before);
+  });
+
+  it("is not an MCP tool: a model cannot drive a bulk retirement", async () => {
+    const { callTool } = await import("./helpers/qdrant-erasure-stub.js");
+    // The SDK answers an unregistered tool with an error result (or a thrown McpError).
+    const r = await callTool("memory_rollback", { operation: "list" }).catch((e: Error) => ({ isError: true, text: e.message }));
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/memory_rollback/);
+  });
+});
+
+describe("rollback module: the Postgres cold tier", () => {
+  it("retires and restores cold rows, and counts them in the id set", async () => {
+    const rb = await import("../src/rollback.js");
+    const rows = new Map<string, Record<string, unknown>>([
+      [id(20), { content: "cold poison", source: "tool:web", created_at: IN_WINDOW }],
+      [id(21), { content: "cold other", source: "user", created_at: IN_WINDOW }],
+    ]);
+    const cold = {
+      async select(p: any) { return [...rows].filter(([, v]) => v.source === p.source && v.status === undefined).map(([k, v]) => ({ id: k, payload: v })); },
+      async retire(ids: string[], f: Record<string, unknown>) { for (const i of ids) if (rows.has(i) && !rows.get(i)!.status) rows.set(i, { ...rows.get(i)!, ...f }); return ids; },
+      async retiredBy(rid: string) { return [...rows].filter(([, v]) => v.retired_by_rollback === rid && v.status === "retired").map(([k, v]) => ({ id: k, payload: v })); },
+      async restore(rid: string, f: Record<string, unknown>) {
+        const out: string[] = [];
+        for (const [k, v] of rows) if (v.retired_by_rollback === rid && v.status === "retired") {
+          const n = { ...v, ...f }; for (const key of rb.RETIRE_KEYS) delete (n as any)[key]; rows.set(k, n); out.push(k);
+        }
+        return out;
+      },
+    };
+    const deps = {
+      collections: [] as string[],
+      scroll: async () => [], setPayload: async () => {}, deleteKeys: async () => {},
+      cold, audit: async () => {}, journal: () => {}, now: () => "2026-12-19T00:00:00Z", newId: () => id(99),
+    };
+    const r = await rb.retireByPredicate(deps, { predicate: { source: "tool:web" }, actor: "a", reason: "r" });
+    expect(r.retired).toEqual([id(20)]);
+    expect(r.copies).toEqual({ postgres_cold: 1 });
+    expect(rows.get(id(21))!.status).toBeUndefined();
+    const u = await rb.undoRollback(deps, { rollback_id: id(99), actor: "b" });
+    expect(u.restored).toEqual([id(20)]);
+    expect(rows.get(id(20))!.status).toBeUndefined();
+  });
+});

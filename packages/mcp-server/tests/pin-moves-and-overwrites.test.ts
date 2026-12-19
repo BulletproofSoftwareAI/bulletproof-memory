@@ -40,6 +40,7 @@ const OLD = new Date(Date.now() - 400 * 86_400_000).toISOString();
 const PAST = new Date(Date.now() - 86_400_000).toISOString();
 const X = "11111111-2222-4333-8444-555555555555";
 const Y = "11111111-2222-4333-8444-666666666666";
+const Z = "11111111-2222-4333-8444-777777777777";
 
 type Json = Record<string, any>;
 let store: Record<string, Map<string, Json>>;
@@ -322,7 +323,7 @@ describe("claude-memory-gateway store never overwrites an existing memory", () =
         .rejects.toThrow(/refused the write: Error storing memory/);
     });
 
-    it(`${copy}: no gateway node writes to Qdrant any more; recall excludes quarantined memories`, () => {
+    it(`${copy}: no gateway node writes to Qdrant any more; recall excludes quarantined and rolled-back memories`, () => {
       const wf = workflow(GW);
       const nodes = copy === "published" ? wf.activeVersion.nodes : wf.nodes;
       const writers = nodes.filter((n: Json) => /qdrant:6333/.test(String(n.parameters?.url ?? "")) && n.parameters?.method !== "POST");
@@ -332,6 +333,7 @@ describe("claude-memory-gateway store never overwrites an existing memory", () =
       expect(search.url).toMatch(/\/points\/search$/);
       col("claude_memories").set(X, { content: "quarantined", quarantine_status: "quarantined" });
       col("claude_memories").set(Y, { content: "ordinary" });
+      col("claude_memories").set(Z, { content: "rolled back", status: "retired", retired_by_rollback: X }); // AMG P2 item 15
       const q = vm.runInContext(search.jsonBody.slice(3, -2), vm.createContext({
         $json: { embedding: [0.1] }, JSON, $: () => ({ item: { json: { body: {} } } }) }));
       expect(select(JSON.parse(q).filter, "claude_memories")).toEqual([Y]);

@@ -422,7 +422,7 @@
               }
             ]
           },
-          "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7, filter: { must_not: [{ key: 'quarantine_status', match: { value: 'quarantined' } }] } }) }}",
+          "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7, filter: { must_not: [{ key: 'quarantine_status', match: { value: 'quarantined' } }, { key: 'status', match: { value: 'retired' } }] } }) }}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -966,7 +966,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7, filter: { must_not: [{ key: 'quarantine_status', match: { value: 'quarantined' } }] } }) }}",
+        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: $('Memory Webhook').item.json.body.limit || 5, with_payload: true, score_threshold: $('Memory Webhook').item.json.body.threshold || 0.7, filter: { must_not: [{ key: 'quarantine_status', match: { value: 'quarantined' } }, { key: 'status', match: { value: 'retired' } }] } }) }}",
         "options": {}
       },
       "id": "search-qdrant",
