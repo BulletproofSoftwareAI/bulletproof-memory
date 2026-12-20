@@ -5,8 +5,8 @@
 #
 # Services: Qdrant (vectors), Postgres + pgvector (relational tiers), Ollama
 # (embeddings + local LLM), n8n (runs the 33 scheduled memory workflows), the MCP
-# server (governance HTTP + stdio), and the dashboard. Memgraph is opt-in (profile
-# "graph", see the service below).
+# server (governance HTTP + stdio), the memory journal cycle, and the dashboard. Memgraph
+# is opt-in (profile "graph", see the service below).
 #
 # NETWORK AND SECRETS: every published port binds BIND_ADDR (default 127.0.0.1), so
 # nothing is reachable from other hosts unless you set BIND_ADDR in .env. No secret
@@ -23,6 +23,19 @@
 # /docker-entrypoint-initdb.d, so a FRESH postgres volume gets the audit / memory /
 # operational schemas automatically. For an existing volume run
 # `bash packages/mcp-server/db/apply-schema.sh --compose` (idempotent).
+#
+# SEPARATE CREDENTIALS (install.sh sets them up): Postgres roles from init/init-pg-roles.sh
+# (MEMPG_APP_USER for mcp-server and dashboard, MEMPG_N8N_USER for n8n, MEMPG_JOURNAL_USER
+# for memory-journal; none can change the schema) and Qdrant tokens from
+# init/ensure-qdrant-tokens.sh (N8N_QDRANT_API_KEY: n8n's collections only, no collection
+# management, no quarantine; MEMORY_JOURNAL_QDRANT_API_KEY: read-only). Each falls back to
+# MEMPG_USER / MEMPG_PASSWORD or QDRANT_API_KEY when it is not set.
+
+# The mcp-server image, shared by the mcp-server and memory-journal services: the published
+# release image, pinned by digest (built from this repo's release tag). One image line, which
+# the release rewrites to that release's own digest (scripts/render-release-compose.sh).
+x-mcp-server-image: &mcp-server-image
+  image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.0.1@sha256:620141935f80ea3e74f7a3583f3260aee5c984f328399c4ba36d614af86e78a9
 
 services:
   qdrant:
@@ -30,6 +43,9 @@ services:
     restart: unless-stopped
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # Accept JWTs signed with QDRANT__SERVICE__API_KEY, scoped per collection and access
+      # level (init/ensure-qdrant-tokens.sh mints them). The API key keeps full access.
+      QDRANT__SERVICE__JWT_RBAC: "true"
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${QDRANT_PORT:-6333}:6333"
     volumes:
@@ -84,8 +100,10 @@ services:
       # The gateway workflow reads $env.WEBHOOK_API_KEY in an expression;
       # n8n 2.x denies $env access in expressions unless this is disabled.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
-      # The gateway's Qdrant store/search nodes authenticate with this key.
-      QDRANT_API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # The workflows' Qdrant calls authenticate with this key: n8n's own token (only the
+      # collections the workflows use, no collection management, no quarantine), else the
+      # admin key.
+      QDRANT_API_KEY: ${N8N_QDRANT_API_KEY:-${QDRANT_API_KEY:?QDRANT_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
       # The governance workflows call mcp-server:5681 with this key (x-api-key).
       # Must equal the mcp-server value below; the bridge does not accept QDRANT_API_KEY.
       GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
@@ -98,8 +116,9 @@ services:
       DB_POSTGRESDB_HOST: postgres
       DB_POSTGRESDB_PORT: 5432
       DB_POSTGRESDB_DATABASE: ${MEMPG_DB:-memory}
-      DB_POSTGRESDB_USER: ${MEMPG_USER:-memory}
-      DB_POSTGRESDB_PASSWORD: ${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # n8n's own role (its tables in public, no access to the memory schemas), else the superuser.
+      DB_POSTGRESDB_USER: ${MEMPG_N8N_USER:-${MEMPG_USER:-memory}}
+      DB_POSTGRESDB_PASSWORD: ${MEMPG_N8N_PASSWORD:-${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${N8N_PORT:-5679}:5678"
     volumes:
@@ -110,8 +129,7 @@ services:
         condition: service_healthy
 
   mcp-server:
-    # The published release image, pinned by digest (built from this repo's release tag).
-    image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.0.1@sha256:620141935f80ea3e74f7a3583f3260aee5c984f328399c4ba36d614af86e78a9
+    <<: *mcp-server-image
     restart: unless-stopped
     environment:
       QDRANT_URL: http://qdrant:6333
@@ -119,8 +137,9 @@ services:
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       CLAUDE_MEMORY_PG_HOST: postgres
       CLAUDE_MEMORY_PG_PORT: "5432"
-      CLAUDE_MEMORY_PG_USER: ${MEMPG_USER:-memory}
-      CLAUDE_MEMORY_PG_PASSWORD: ${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # The app role (rows only, no DDL; the journal is append-only to it), else the superuser.
+      CLAUDE_MEMORY_PG_USER: ${MEMPG_APP_USER:-${MEMPG_USER:-memory}}
+      CLAUDE_MEMORY_PG_PASSWORD: ${MEMPG_APP_PASSWORD:-${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
       CLAUDE_MEMORY_PG_DB: ${MEMPG_DB:-memory}
       GOVERNANCE_HTTP_PORT: "5681"
       GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
@@ -147,6 +166,54 @@ services:
       postgres:
         condition: service_healthy
 
+  memory-journal:
+    # The scheduled journal cycle (packages/mcp-server/src/memory-journal-cycle.ts): every
+    # MEMORY_JOURNAL_INTERVAL_SECONDS (default 3600) it checks the journal's append-only guard,
+    # verifies the chain against its last anchor, journals what changed outside the server and
+    # anchors the head. It raises an alert for a memory created outside the server with
+    # instruction-grade trust, a memory changed outside it, a restored guard or a tampered
+    # journal: one JSON line on stderr per alert (docker compose logs memory-journal), a POST
+    # to MEMORY_JOURNAL_ALERT_URL when set, and an unhealthy container until a clean cycle.
+    # Runs as the journal role (owns the journal, no DDL elsewhere) with a read-only Qdrant
+    # token. The anchor file lives in the memory_journal_state volume, outside the database.
+    <<: *mcp-server-image
+    restart: unless-stopped
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        state=/home/node/.local/state/memory-journal
+        mkdir -p "$$state"
+        while :; do
+          node dist/memory-journal-cli.js cycle
+          printf '%s %s\n' "$$?" "$$(date +%s)" > "$$state/last-cycle"
+          sleep "$${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600}"
+        done
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${MEMORY_JOURNAL_QDRANT_API_KEY:-${QDRANT_API_KEY:?QDRANT_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
+      CLAUDE_MEMORY_PG_HOST: postgres
+      CLAUDE_MEMORY_PG_PORT: "5432"
+      CLAUDE_MEMORY_PG_USER: ${MEMPG_JOURNAL_USER:-${MEMPG_USER:-memory}}
+      CLAUDE_MEMORY_PG_PASSWORD: ${MEMPG_JOURNAL_PASSWORD:-${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
+      CLAUDE_MEMORY_PG_DB: ${MEMPG_DB:-memory}
+      MEMORY_JOURNAL_INTERVAL_SECONDS: ${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600}
+      MEMORY_JOURNAL_ALERT_URL: ${MEMORY_JOURNAL_ALERT_URL:-}
+      MEMORY_JOURNAL_ALERT_API_KEY: ${MEMORY_JOURNAL_ALERT_API_KEY:-}
+    volumes:
+      # Mounted on the image's home directory (owned by the node user), so the volume is too.
+      - memory_journal_state:/home/node
+    healthcheck:
+      # Healthy while the last cycle exited 0 and is no older than two intervals plus 10 minutes.
+      test: ["CMD-SHELL", "read rc ts < /home/node/.local/state/memory-journal/last-cycle && [ \"$$rc\" = 0 ] && [ $$(( $$(date +%s) - ts )) -lt $$(( 2 * $${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600} + 600 )) ]"]
+      interval: 60s
+      timeout: 5s
+      start_period: 120s
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   dashboard:
     # The published release image, pinned by digest (built from this repo's release tag).
     image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.0.1@sha256:c9eb62b221cad53de9d428aad3d0abd874f06ce3f252f31f5f121ec0e3a7b196
@@ -155,16 +222,16 @@ services:
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      # Same credentials as the postgres service; the dashboard defaults do not match it.
+      # The app role, like mcp-server (else the superuser); the dashboard defaults do not match it.
       MEMPG_HOST: postgres
       MEMPG_PORT: "5432"
-      MEMPG_USER: ${MEMPG_USER:-memory}
-      MEMPG_PASSWORD: ${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      MEMPG_USER: ${MEMPG_APP_USER:-${MEMPG_USER:-memory}}
+      MEMPG_PASSWORD: ${MEMPG_APP_PASSWORD:-${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
       MEMPG_DB: ${MEMPG_DB:-memory}
       DECISIONS_PG_HOST: postgres
       DECISIONS_PG_PORT: "5432"
-      DECISIONS_PG_USER: ${MEMPG_USER:-memory}
-      DECISIONS_PG_PASSWORD: ${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      DECISIONS_PG_USER: ${MEMPG_APP_USER:-${MEMPG_USER:-memory}}
+      DECISIONS_PG_PASSWORD: ${MEMPG_APP_PASSWORD:-${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
       DECISIONS_PG_DB: ${MEMPG_DB:-memory}
       DASHBOARD_USER: ${DASHBOARD_USER:-admin}
       DASHBOARD_PASS_HASH: ${DASHBOARD_PASS_HASH:-}
@@ -209,3 +276,4 @@ volumes:
   ollama_data:
   n8n_data:
   memgraph_data:
+  memory_journal_state:

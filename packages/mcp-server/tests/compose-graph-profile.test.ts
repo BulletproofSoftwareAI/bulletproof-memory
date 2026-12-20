@@ -80,12 +80,12 @@ describe.skipIf(!composeAvailable())("docker-compose.yml, as docker compose reso
   it("leaves memgraph out without --profile graph", () => {
     const s = services(compose(["config", "--services"]));
     expect(s).not.toContain("memgraph");
-    expect(s).toEqual(["dashboard", "mcp-server", "n8n", "ollama", "postgres", "qdrant"]);
+    expect(s).toEqual(["dashboard", "mcp-server", "memory-journal", "n8n", "ollama", "postgres", "qdrant"]);
   });
 
   it("includes memgraph with --profile graph", () => {
     const s = services(compose(["--profile", "graph", "config", "--services"]));
-    expect(s).toEqual(["dashboard", "mcp-server", "memgraph", "n8n", "ollama", "postgres", "qdrant"]);
+    expect(s).toEqual(["dashboard", "mcp-server", "memgraph", "memory-journal", "n8n", "ollama", "postgres", "qdrant"]);
   });
 
   it("resolves the dashboard probe to false by default and honours an override", () => {

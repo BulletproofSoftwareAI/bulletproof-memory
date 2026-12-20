@@ -136,15 +136,15 @@ describe("Ollama endpoint and embedding model follow the stack settings", () => 
 });
 
 describe("dashboard Postgres credentials match the postgres service", () => {
-  it("MEMPG_* and DECISIONS_PG_* use the stack user/password/db", () => {
+  it("MEMPG_* and DECISIONS_PG_* use the app role, falling back to the stack user/password, and the stack db", () => {
     const pg = serviceEnv("postgres");
     const dash = serviceEnv("dashboard");
     const val = (block: string, key: string) => block.match(new RegExp(`^\\s+${key}:\\s*(.+)$`, "m"))?.[1].trim();
     for (const prefix of ["MEMPG", "DECISIONS_PG"]) {
       expect(val(dash, `${prefix}_HOST`), prefix).toBe("postgres");
       expect(val(dash, `${prefix}_PORT`), prefix).toBe('"5432"');
-      expect(val(dash, `${prefix}_USER`), prefix).toBe(val(pg, "POSTGRES_USER"));
-      expect(val(dash, `${prefix}_PASSWORD`), prefix).toBe(val(pg, "POSTGRES_PASSWORD"));
+      expect(val(dash, `${prefix}_USER`), prefix).toBe(`\${MEMPG_APP_USER:-${val(pg, "POSTGRES_USER")}}`);
+      expect(val(dash, `${prefix}_PASSWORD`), prefix).toBe(`\${MEMPG_APP_PASSWORD:-${val(pg, "POSTGRES_PASSWORD")}}`);
       expect(val(dash, `${prefix}_DB`), prefix).toBe(val(pg, "POSTGRES_DB"));
     }
   });

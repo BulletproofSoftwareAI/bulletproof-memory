@@ -27,10 +27,12 @@ fi
 # each that is missing or empty; values that are already set are left alone.
 bash init/ensure-secrets.sh .env
 bash init/ensure-session-secret.sh .env
+# Scoped Qdrant tokens for n8n and the journal service (compose falls back to the admin key).
+bash init/ensure-qdrant-tokens.sh .env
 
-# 3. Bring up the stack
-say "Starting containers (docker compose up -d)"
-$DOCKER compose up -d
+# 3. Bring up the backends first, so the Postgres roles exist before any service uses them
+say "Starting Qdrant + Postgres"
+$DOCKER compose up -d qdrant postgres
 
 # 4. Wait for core backends to be healthy
 say "Waiting for Qdrant + Postgres to be healthy"
@@ -41,6 +43,17 @@ for i in $(seq 1 60); do
   [ "$q" = "healthy" ] && [ "$p" = "healthy" ] && break
   sleep 5
 done
+
+# 4b. Separate Postgres roles: the app, n8n and the journal service stop sharing the
+# superuser, and none of them can change the schema (BPM_PG_ROLES=0 skips; compose then
+# keeps every service on MEMPG_USER).
+if [ "${BPM_PG_ROLES:-1}" != "0" ]; then
+  say "Creating the Postgres roles (init/init-pg-roles.sh)"
+  bash init/init-pg-roles.sh --compose .env
+fi
+
+say "Starting the rest of the stack (docker compose up -d)"
+$DOCKER compose up -d
 
 # 5. Initialize collections / schema / indexes
 say "Initializing Qdrant collections and indexes"
@@ -104,7 +117,7 @@ cat <<EOF
   the local Ollama (EMBED_MODEL and MEMORY_LLM_MODEL in .env). The workflows
   read their keys from the n8n container environment. One n8n credential is
   needed: a Postgres credential for the DRM canary's "Insert memory_health Row"
-  node (host postgres, port 5432, MEMPG_DB / MEMPG_USER / MEMPG_PASSWORD from
-  .env); see docs/INSTALL.md, post-install step 1.
+  node (host postgres, port 5432, MEMPG_DB / MEMPG_APP_USER / MEMPG_APP_PASSWORD
+  from .env); see docs/INSTALL.md, post-install step 1.
 
 EOF

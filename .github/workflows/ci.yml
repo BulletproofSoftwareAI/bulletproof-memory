@@ -168,6 +168,23 @@ jobs:
             console.log("store-init tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
             if (r.numFailedTests !== 0 || r.numPassedTests < 12) process.exit(1);
           '
+      # init/init-pg-roles.sh (AMG P2 item 8) on the same cluster, through this job's psql:
+      # the app and n8n roles have no DDL rights, the journal is append-only to the app, and
+      # the journal role restores a dropped trigger. Its own database and roles. A skip fails.
+      - name: Postgres roles (app and n8n without DDL rights)
+        working-directory: packages/mcp-server
+        env:
+          BPM_INIT_IT_PG_HOST: 127.0.0.1
+          BPM_INIT_IT_PG_PORT: "5432"
+          BPM_INIT_IT_PG_SUPERUSER: memory
+          BPM_INIT_IT_PG_SUPERPASS: memory
+        run: |
+          npx vitest run tests/memory-migration/pg-roles --reporter=default --reporter=json --outputFile.json=pg-roles.json
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("pg-roles.json", "utf8"));
+            console.log("pg-roles tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
+            if (r.numFailedTests !== 0 || r.numPassedTests < 8) process.exit(1);
+          '
 
   graph-integration:
     # neo4j-driver against a live Memgraph: the Bolt round trip in

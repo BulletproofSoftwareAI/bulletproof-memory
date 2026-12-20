@@ -7,14 +7,20 @@
  *   node dist/memory-journal-cli.js verify [--json]    model-free check; exit 0 clean, 1 drift, 2 tampered
  *   node dist/memory-journal-cli.js anchor             record the head in the anchor table and anchor file
  *   node dist/memory-journal-cli.js status             counts and head
- *   node dist/memory-journal-cli.js cycle              sweep, anchor, verify (the scheduled job)
+ *   node dist/memory-journal-cli.js cycle [--json]     guard check, verify, sweep, anchor, verify, with
+ *                                                      alerts (the scheduled job; src/memory-journal-cycle.ts)
  *
  * Options: --table <schema.table> (default memory.journal; a scratch table for tests)
  *          --anchor-file <path>   (default $MEMORY_JOURNAL_ANCHOR_FILE or ~/.local/state/memory-journal/anchors.jsonl)
  *
  * Environment: QDRANT_URL, QDRANT_API_KEY, CLAUDE_MEMORY_PG_HOST/PORT/USER/DB/PASSWORD
- * (the same settings the MCP server uses). Prints no secret.
+ * (the same settings the MCP server uses; the cycle needs only read access to Qdrant).
+ * cycle also reads MEMORY_JOURNAL_ALERT_URL (optional webhook the alerts are POSTed to),
+ * MEMORY_JOURNAL_ALERT_API_KEY (sent as x-api-key) and MEMORY_JOURNAL_ALERT_GRACE_MS (default
+ * 5000). Each alert is also written to stderr as one JSON line. Prints no secret and no
+ * memory text.
  */
+import { DEFAULT_ALERT_GRACE_MS, describeAlert, runCycle, sendAlertWebhook } from "./memory-journal-cycle.js";
 import {
   PgJournal, closeJournalPool, createStoreReader, defaultAnchorFile, getJournalPool,
   journalEnabled, sweep, verifyJournal, type JournalDeps, type VerifyReport,
@@ -37,6 +43,14 @@ function qdrantRequestFactory() {
     if (!res.ok) throw new Error(`Qdrant error: ${res.status} - ${(await res.text()).slice(0, 300)}`);
     return res.json();
   };
+}
+
+/** MEMORY_JOURNAL_ALERT_GRACE_MS: a non-negative integer, else the default. */
+function graceMs(): number {
+  const raw = process.env.MEMORY_JOURNAL_ALERT_GRACE_MS;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_ALERT_GRACE_MS;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_ALERT_GRACE_MS;
 }
 
 function summarize(r: VerifyReport): string {
@@ -72,10 +86,11 @@ async function main(): Promise<number> {
 
   try {
     switch (cmd) {
-      case "migrate":
-        await journal.ensureSchema();
-        console.log(`schema ready: ${journal.table}, ${journal.anchorTable}`);
+      case "migrate": {
+        const created = await journal.ensureSchema();
+        console.log(`schema ready: ${journal.table}, ${journal.anchorTable}${created.length ? ` (created: ${created.join(", ")})` : ""}`);
         return 0;
+      }
       case "status":
         console.log(JSON.stringify({ table: journal.table, ...(await journal.stats()), head: await journal.head() }, null, 2));
         return 0;
@@ -97,23 +112,26 @@ async function main(): Promise<number> {
         return r.exit_code;
       }
       case "cycle": {
-        // Idempotent: tables shipped by db/init get the append-only guard here too.
-        await journal.ensureSchema();
-        // Verify FIRST against the previous anchor, so tampering since the last run is
-        // reported before the sweep folds later changes into the chain; then sweep and anchor.
-        const before = await verifyJournal(deps, { anchorFile });
-        if (before.exit_code === 2) { console.log(summarize(before)); return 2; }
-        const s = await sweep(deps);
-        const h = await journal.anchor(anchorFile);
-        const after = await verifyJournal(deps, { anchorFile });
-        // Creations and disappearances outside the MCP are routine (n8n compaction, tiering,
-        // TTL); a CHANGE to an existing memory's content or trust fields outside it is not,
-        // so it raises the exit code even though the sweep has now recorded it.
-        console.log(`pre-sweep drift: created=${before.drift.counts.created} changed=${before.drift.counts.changed} gone=${before.drift.counts.gone}`);
-        for (const id of before.drift.changed.slice(0, 20)) console.log(`         changed outside the MCP: ${id}`);
-        console.log(`sweep (${s.origin}): live=${s.live} written=${s.written}; anchored seq ${h?.seq ?? 0}`);
-        console.log(summarize(after));
-        return Math.max(after.exit_code, before.drift.counts.changed > 0 ? 1 : 0);
+        // Verify runs FIRST against the previous anchor, so tampering since the last run is
+        // reported before the sweep folds later changes into the chain (runCycle).
+        const r = await runCycle(deps, { anchorFile, graceMs: graceMs() });
+        for (const a of r.alerts) {
+          process.stderr.write(`${JSON.stringify({ event: "memory_journal_alert", table: journal.table, ...a })}\n`);
+        }
+        const hook = await sendAlertWebhook(r.alerts, { table: journal.table, exit_code: r.exit_code });
+        if (hook) process.stderr.write(`memory-journal: ${hook}\n`);
+        if (json) {
+          console.log(JSON.stringify(r, null, 2));
+        } else {
+          for (const a of r.alerts) console.log(describeAlert(a));
+          if (r.before) {
+            console.log(`pre-sweep drift: created=${r.before.drift.counts.created} changed=${r.before.drift.counts.changed} gone=${r.before.drift.counts.gone}`);
+            if (r.before.exit_code === 2) console.log(summarize(r.before));
+          }
+          if (r.sweep) console.log(`sweep (${r.sweep.origin}): live=${r.sweep.live} written=${r.sweep.written}; anchored seq ${r.anchored_seq ?? 0}`);
+          if (r.after) console.log(summarize(r.after));
+        }
+        return r.exit_code;
       }
     }
     return 64;

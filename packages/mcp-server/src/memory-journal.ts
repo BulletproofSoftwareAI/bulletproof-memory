@@ -329,18 +329,21 @@ CREATE TABLE IF NOT EXISTS ${anchor} (
 `;
 }
 
-/**
- * The append-only guard: a function and triggers refusing UPDATE, DELETE and TRUNCATE.
- * Idempotent (CREATE OR REPLACE, Postgres 14+). Applied by ensureSchema(), which the CLI
- * runs on migrate, sweep and cycle, so an install whose tables came from db/init gets it too.
- */
-export function journalGuardSql(table = "memory.journal"): string {
-  const { anchor, fn, trg } = checkedTable(table);
+/** The guard function. Creating or replacing it needs CREATE on the schema. */
+export function journalGuardFunctionSql(table = "memory.journal"): string {
+  const { fn } = checkedTable(table);
   return `
 CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'memory journal is append-only: % refused on %', TG_OP, TG_TABLE_NAME;
 END $$;
+`;
+}
+
+/** The guard triggers. The tables' owner can (re)create them without CREATE on the schema. */
+export function journalGuardTriggersSql(table = "memory.journal"): string {
+  const { anchor, fn, trg } = checkedTable(table);
+  return `
 CREATE OR REPLACE TRIGGER ${trg}_no_update_delete BEFORE UPDATE OR DELETE ON ${table}
   FOR EACH ROW EXECUTE FUNCTION ${fn}();
 CREATE OR REPLACE TRIGGER ${trg}_no_truncate BEFORE TRUNCATE ON ${table}
@@ -350,9 +353,50 @@ CREATE OR REPLACE TRIGGER ${trg}_anchor_no_update_delete BEFORE UPDATE OR DELETE
 `;
 }
 
+/**
+ * The append-only guard: a function and triggers refusing UPDATE, DELETE and TRUNCATE.
+ * Idempotent (CREATE OR REPLACE, Postgres 14+). db/init/006_memory_journal.sql ships it with
+ * the tables; ensureSchema() restores whatever part of it is missing.
+ */
+export function journalGuardSql(table = "memory.journal"): string {
+  return journalGuardFunctionSql(table) + journalGuardTriggersSql(table);
+}
+
 /** Full schema: tables, then the append-only guard. */
 export function journalSchemaSql(table = "memory.journal"): string {
   return journalTablesSql(table) + journalGuardSql(table);
+}
+
+/**
+ * pg_trigger.tgtype of each guard trigger: ROW(1) | BEFORE(2) | DELETE(8) | UPDATE(16) = 27,
+ * and BEFORE(2) | TRUNCATE(32) = 34 for the statement-level truncate guard.
+ */
+export function journalGuardTriggers(table = "memory.journal"): Array<{ table: string; name: string; tgtype: number }> {
+  const { anchor, trg } = checkedTable(table);
+  return [
+    { table, name: `${trg}_no_update_delete`, tgtype: 27 },
+    { table, name: `${trg}_no_truncate`, tgtype: 34 },
+    { table: anchor, name: `${trg}_anchor_no_update_delete`, tgtype: 27 },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Trust of a memory record (for the out-of-band creation alert)
+// ---------------------------------------------------------------------------
+
+/** Provenance values that make a memory instruction-grade once confirmed (provenance.ts). */
+export const HIGH_TRUST_PROVENANCE: ReadonlySet<string> = new Set(["user_confirmed", "imported"]);
+
+/**
+ * True when a record carries trust a writer outside the server should never be able to grant:
+ * instruction use, or a confirmed or imported provenance. The server caps what a model asks
+ * for (AMG P0 C1) and journals its own writes inline, so a record like this that appears
+ * without a journal entry was made around the server.
+ */
+export function isHighTrustRecord(payload: Record<string, unknown> | null | undefined): boolean {
+  if (!payload) return false;
+  if (payload.can_use_as_instruction === true) return true;
+  return typeof payload.provenance_status === "string" && HIGH_TRUST_PROVENANCE.has(payload.provenance_status);
 }
 
 export interface PendingEvent {
@@ -385,8 +429,57 @@ export class PgJournal {
     this.anchorTable = `${table}_anchor`;
   }
 
-  async ensureSchema(): Promise<void> {
-    await this.pool.query(journalSchemaSql(this.table));
+  /**
+   * The parts of the schema and append-only guard that are missing: a table, the function,
+   * or a trigger that is absent, disabled, of another kind, or executing another function.
+   * Catalog reads only, so any role that can connect can run it.
+   */
+  async guardStatus(): Promise<string[]> {
+    const { fn } = checkedTable(this.table);
+    const res = await this.pool.query(
+      `SELECT to_regclass($1) IS NOT NULL AS has_table, to_regclass($2) IS NOT NULL AS has_anchor,
+              to_regprocedure($3) IS NOT NULL AS has_fn`,
+      [this.table, this.anchorTable, `${fn}()`]);
+    const row = res.rows[0] as { has_table: boolean; has_anchor: boolean; has_fn: boolean };
+    const missing: string[] = [];
+    if (!row.has_table) missing.push(`table ${this.table}`);
+    if (!row.has_anchor) missing.push(`table ${this.anchorTable}`);
+    if (!row.has_fn) missing.push(`function ${fn}()`);
+    const wanted = journalGuardTriggers(this.table);
+    const present = new Set<string>();
+    if (row.has_table && row.has_anchor && row.has_fn) {
+      const t = await this.pool.query(
+        `SELECT n.nspname || '.' || c.relname AS tbl, t.tgname, t.tgtype
+           FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE t.tgrelid IN (to_regclass($1), to_regclass($2)) AND NOT t.tgisinternal
+            AND t.tgenabled <> 'D' AND t.tgfoid = to_regprocedure($3)`,
+        [this.table, this.anchorTable, `${fn}()`]);
+      for (const r of t.rows as Array<{ tbl: string; tgname: string; tgtype: number }>) {
+        present.add(`${r.tbl}|${r.tgname}|${Number(r.tgtype)}`);
+      }
+    }
+    for (const w of wanted) {
+      if (!present.has(`${w.table}|${w.name}|${w.tgtype}`)) missing.push(`trigger ${w.name} on ${w.table}`);
+    }
+    return missing;
+  }
+
+  /**
+   * Create whatever part of the schema and guard is missing, and only that, so the journal's
+   * owner can restore a dropped or disabled trigger without CREATE on the schema. Returns what
+   * was missing (empty when nothing was). Throws when this role cannot restore it.
+   */
+  async ensureSchema(): Promise<string[]> {
+    const missing = await this.guardStatus();
+    if (missing.length === 0) return [];
+    if (missing.some((m) => m.startsWith("table "))) await this.pool.query(journalTablesSql(this.table));
+    if (missing.some((m) => m.startsWith("function "))) await this.pool.query(journalGuardFunctionSql(this.table));
+    if (missing.some((m) => m.startsWith("trigger ") || m.startsWith("table ") || m.startsWith("function "))) {
+      await this.pool.query(journalGuardTriggersSql(this.table));
+    }
+    const still = await this.guardStatus();
+    if (still.length > 0) throw new Error(`memory-journal: append-only guard still incomplete: ${still.join(", ")}`);
+    return missing;
   }
 
   /** Latest content hash per memory id (null when the latest op is 'gone'). All ids when none given. */

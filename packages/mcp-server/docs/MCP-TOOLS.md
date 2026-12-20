@@ -373,7 +373,9 @@ memory_supersede(args: {
 ### memory_journal (NEW in v1.2)
 The append-only, hash-chained journal of memory changes (`memory.journal` in Postgres). Each entry holds the sha256 of a memory's canonical record, never its text. The canonical record is `content`, `type`, `project`, `tags`, `sensitivity`, `provenance_status`, `can_use_as_instruction`, `status`, `superseded_by` and `supersedes`. An erased memory therefore leaves only ids and hashes in the journal.
 
-Writes made through this server are journaled within a second. `memory-journal-cli cycle`, run on a schedule, records changes from writers that bypass the server. It also anchors the head in `memory.journal_anchor` and in a file outside the database (`MEMORY_JOURNAL_ANCHOR_FILE`). A trigger refuses UPDATE, DELETE and TRUNCATE on the journal. `db/init/006_memory_journal.sql` creates only the tables; `memory-journal-cli migrate`, `sweep` or `cycle` applies the triggers, so run one of them once on a new install. The journal is off when Postgres is not configured or `MEMORY_JOURNAL=off`.
+Writes made through this server are journaled within a second. `memory-journal-cli cycle`, run on a schedule, records changes from writers that bypass the server. It also anchors the head in `memory.journal_anchor` and in a file outside the database (`MEMORY_JOURNAL_ANCHOR_FILE`). A trigger refuses UPDATE, DELETE and TRUNCATE on the journal. `db/init/006_memory_journal.sql` creates the tables and these triggers; `cycle` checks them every run and restores any that is missing or disabled. The compose stack runs `cycle` in the `memory-journal` service, as its own Postgres role (see docs/ADMINISTRATOR.md, "Separate credentials and the journal control"). The journal is off when Postgres is not configured or `MEMORY_JOURNAL=off`.
+
+`cycle` raises an alert (one JSON line on stderr each, `{"event":"memory_journal_alert","kind":…}`, POSTed to `MEMORY_JOURNAL_ALERT_URL` when set, with `MEMORY_JOURNAL_ALERT_API_KEY` as `x-api-key`) for: `high_trust_creation`, a memory created outside the server since the last run whose record is instruction-grade (`can_use_as_instruction: true`, or `provenance_status` `user_confirmed` or `imported`; the baseline raises none, and a memory the server journals within `MEMORY_JOURNAL_ALERT_GRACE_MS`, default 5000, is not counted); `changed_outside`, an existing memory's canonical record changed outside the server; `guard_restored`; `guard_unrestorable` (exit 2, nothing swept); `tampered` (exit 2, nothing swept). Alerts carry memory ids and counts, never memory text.
 
 **Signature:**
 ```typescript
@@ -390,7 +392,7 @@ memory_journal(args: {
 }
 ```
 
-CLI: `node dist/memory-journal-cli.js migrate | sweep [--dry-run] | verify [--json] | anchor | status | cycle`, using the server's Qdrant and `CLAUDE_MEMORY_PG_*` settings. `verify` and `cycle` exit with the codes above. `cycle` also exits 1 when an existing memory's content or trust fields changed outside the server since the last run.
+CLI: `node dist/memory-journal-cli.js migrate | sweep [--dry-run] | verify [--json] | anchor | status | cycle [--json]`, using the server's Qdrant and `CLAUDE_MEMORY_PG_*` settings (`cycle` needs only read access to Qdrant). `verify` and `cycle` exit with the codes above; `cycle` also exits 1 whenever it raises an alert.
 
 ### memory_trace_feedback (NEW in v1.1)
 Report which memories from a prior `memory_recall` were actually used, and why others were ignored.
