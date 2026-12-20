@@ -32,7 +32,9 @@ R1=$!
 QDRANT__SERVICE__API_KEY="$QKEY" tmo 900 docker run --rm --name "$QNAME" -e QDRANT__SERVICE__API_KEY -e QDRANT__SERVICE__JWT_RBAC=true \
   -p "127.0.0.1:$QP:6333" "$QDRANT_IMAGE" >/dev/null 2>&1 &
 R2=$!
-trap 'kill -TERM "$R1" "$R2" 2>/dev/null; wait "$R1" "$R2" 2>/dev/null; rm -rf "$TMP"' EXIT
+# Stop the containers by name (killing a `docker run` client leaves its container running);
+# --rm then removes them.
+trap 'docker stop -t 5 "$PGNAME" "$QNAME" >/dev/null 2>&1; kill -TERM "$R1" "$R2" 2>/dev/null; wait "$R1" "$R2" 2>/dev/null; rm -rf "$TMP"' EXIT
 
 for _ in $(seq 1 90); do docker exec "$PGNAME" psql -U memory -d memory -h 127.0.0.1 -Atc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
 for _ in $(seq 1 60); do curl -s -m 1 "http://127.0.0.1:$QP/readyz" >/dev/null && break; sleep 0.5; done
