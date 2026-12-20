@@ -159,6 +159,11 @@ npm run self-test  # end-to-end diagnostic against a live stack
 `tests/memory-migration/**` are integration suites for the Postgres tiers; they need a
 running Postgres/Qdrant/Memgraph and are excluded from `test:ci`.
 
+`bench/amsb/` grades the server with OWASP Agent Memory Guard's benchmark (AMSB) through
+`memory_store` and `memory_recall`, and CI's `amsb-grade` job fails when the grade drops below
+`bench/amsb/gate.json`. It needs a throwaway Qdrant; see
+[docs/specs/2026-12-20-amg-amsb-gate-spec.md](docs/specs/2026-12-20-amg-amsb-gate-spec.md).
+
 ---
 
 ## License

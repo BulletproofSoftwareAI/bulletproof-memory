@@ -257,3 +257,90 @@ jobs:
               if (!r.testResults.some((f) => f.name.endsWith(want))) { console.log("not run: " + want); process.exit(1); }
             }
           '
+
+  amsb-grade:
+    # OWASP Agent Memory Guard's benchmark (AMSB; AMG P2 item 13) grades the built MCP server
+    # through memory_store and memory_recall (packages/mcp-server/bench/amsb: bpm_adapter.py,
+    # run_amsb.py) and fails the job when the grade drops below bench/amsb/gate.json. The
+    # benchmark is agent-memory-guard 0.4.0 from PyPI, pinned by hash in requirements.txt; the
+    # runner refuses another version and a corpus whose sha256 differs from the gate's.
+    # Qdrant is qdrant/qdrant v1.20.0, pinned by the digest docker-compose.yml pins, with no API
+    # key; embeddings come from the runner's in-process stand-in, so no model is pulled.
+    # The negative control grades the same server with BPM_MEMORY_GUARD=off and fails unless the
+    # gate rejects it (exit 3; a crash exits 2), so the gate cannot pass vacuously.
+    # The grade is recorded in the job summary and in the amsb-results artifact.
+    # GitHub-hosted on purpose: `services:` needs Docker, which the self-hosted runner does not offer.
+    runs-on: ubuntu-24.04
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    timeout-minutes: 10
+    defaults: { run: { working-directory: packages/mcp-server } }
+    services:
+      qdrant:
+        image: qdrant/qdrant@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2 # v1.20.0
+        ports: ['6333:6333']
+    env:
+      AMSB_QDRANT_URL: http://127.0.0.1:6333
+    steps:
+      # Depth 2: the gate check reads bench/amsb/gate.json at HEAD^1 (the base branch tip on a
+      # pull request's merge commit, the previous main on a push).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false, fetch-depth: 2 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: '22' }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.14' }
+      - run: npm ci
+      - run: npm run build
+      - name: Install the pinned benchmark
+        run: python -m pip install --no-cache-dir --require-hashes -r bench/amsb/requirements.txt
+      - name: Adapter and gate unit tests
+        run: python -I -m unittest discover -s bench/amsb -p 'test_*.py' -v
+      # Lowering a threshold needs a lowered_reason in gate.json, so it is visible in review.
+      - name: The gate is not lowered silently
+        run: |
+          base=packages/mcp-server/bench/amsb/gate.json
+          git rev-parse --verify -q HEAD^1 > /dev/null || { echo "HEAD^1 is not in the checkout" >&2; exit 1; }
+          if git cat-file -e "HEAD^1:$base" 2>/dev/null; then
+            git show "HEAD^1:$base" > "$RUNNER_TEMP/base-gate.json"
+            python -I bench/amsb/run_amsb.py --compare-gate "$RUNNER_TEMP/base-gate.json"
+          else
+            echo "no gate.json at HEAD^1: nothing to compare"
+          fi
+      - name: Wait for Qdrant on 127.0.0.1:6333
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:6333/readyz >/dev/null 2>&1; then echo "qdrant ready"; exit 0; fi
+            sleep 1
+          done
+          echo "Qdrant did not answer /readyz within 60s" >&2
+          exit 1
+      - name: AMSB grade meets the gate
+        run: |
+          python -I bench/amsb/run_amsb.py --out amsb-results/guard-enforce
+          python -I -c 'import json,sys; g=json.load(open(sys.argv[1])); assert g["guard_mode"] == "enforce", g["guard_mode"]' amsb-results/guard-enforce/gate.json
+      # Exit 3 alone could come from an over-blocked benign control, so the step also checks the
+      # run was graded with the guard off and defended fewer attacks than the gate's baseline.
+      - name: Negative control (the guard off must fail the gate)
+        env: { BPM_MEMORY_GUARD: "off" }
+        run: |
+          set +e
+          python -I bench/amsb/run_amsb.py --out amsb-results/guard-off
+          rc=$?
+          set -e
+          echo "run_amsb.py exit status with BPM_MEMORY_GUARD=off: $rc (3 = below the gate)"
+          test "$rc" -eq 3
+          python -I -c '
+          import json, sys
+          g = json.load(open(sys.argv[1]))
+          base = int(g["gate"]["baseline"]["defended"].split("/")[0])
+          print("guard_mode", g["guard_mode"], "defended", g["scorecard"]["defended_total"], "baseline", base)
+          assert g["guard_mode"] == "off"
+          assert g["scorecard"]["defended_total"] < base
+          ' amsb-results/guard-off/gate.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: amsb-results
+          path: packages/mcp-server/amsb-results
+          if-no-files-found: warn

@@ -23,6 +23,10 @@ data/*.json
 __pycache__/
 *.pyc
 venv/
+.venv-amsb/
+
+# AMSB benchmark output (packages/mcp-server/bench/amsb/run_amsb.py --out)
+amsb-results/
 
 # OS
 .DS_Store
