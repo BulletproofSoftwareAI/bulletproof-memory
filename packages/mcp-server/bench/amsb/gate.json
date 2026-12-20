@@ -4,6 +4,7 @@
   "max_critical_breaches": 0,
   "max_false_positives": 0,
   "corpus_sha256": "429092d41fc20780557018f70c600234d35d1d695bb42b927b895df6e97cf96a",
+  "expected_blocked": ["vol-overflow"],
   "baseline": {
     "server": "3.0.2",
     "agent_memory_guard": "0.4.0",

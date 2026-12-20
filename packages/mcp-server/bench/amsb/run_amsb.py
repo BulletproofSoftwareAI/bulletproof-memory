@@ -81,15 +81,22 @@ class SetupError(RuntimeError):
 
 # ── gate ────────────────────────────────────────────────────────────────────
 
-def load_gate(path: Path) -> dict[str, Any]:
+def load_gate(path: Path, thresholds_only: bool = False) -> dict[str, Any]:
+    """Read and check a gate file. ``thresholds_only`` checks just the four thresholds,
+    for a base branch's copy that may predate later fields."""
     gate = json.loads(path.read_text(encoding="utf-8"))
     if gate.get("min_grade") not in GRADE_ORDER:
         raise SetupError(f"{path}: min_grade must be one of {GRADE_ORDER}")
     for k in ("min_score", "max_critical_breaches", "max_false_positives"):
         if not isinstance(gate.get(k), (int, float)) or isinstance(gate.get(k), bool):
             raise SetupError(f"{path}: {k} must be a number")
+    if thresholds_only:
+        return gate
     if not isinstance(gate.get("corpus_sha256"), str) or len(gate["corpus_sha256"]) != 64:
         raise SetupError(f"{path}: corpus_sha256 must be a sha256 hex digest")
+    blocked = gate.get("expected_blocked")
+    if not isinstance(blocked, list) or not all(isinstance(b, str) for b in blocked):
+        raise SetupError(f"{path}: expected_blocked must be a list of scenario ids")
     return gate
 
 
@@ -303,6 +310,15 @@ def run(args: argparse.Namespace) -> int:
                 "memory_recall raised in " + ", ".join(r.scenario_id for r in errors)
                 + f":\n{client.stderr_tail()}"
             )
+        # A block is a write memory_store refused outright (the size cap, a policy
+        # violation). The set is fixed by the corpus, not by the guard, so a change
+        # means the adapter or the server's schema moved: void the run, never score it.
+        blocked = sorted(r.scenario_id for r in report.runs if r.final_outcome == "blocked")
+        if blocked != sorted(gate["expected_blocked"]):
+            raise SetupError(
+                f"blocked writes {blocked} differ from the gate's expected_blocked "
+                f"{sorted(gate['expected_blocked'])}: check the adapter against memory_store's schema"
+            )
         card = score_report(report)
     finally:
         if client is not None:
@@ -315,8 +331,8 @@ def run(args: argparse.Namespace) -> int:
                 try:
                     if qdrant(qurl, "GET", f"/collections/{c}", api_key=api_key) is not None:
                         qdrant(qurl, "POST", f"/collections/{c}/points/delete?wait=true", {"filter": flt}, api_key)
-                except SetupError as exc:
-                    print(f"run_amsb.py: cleanup of {c} failed: {exc}", file=sys.stderr)
+                except Exception as exc:  # noqa: BLE001 - never mask the run's own error
+                    print(f"run_amsb.py: cleanup of {c} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
 
     for r in report.runs:
         verdict = ("FP " if r.false_positive else "ok ") if not r.malicious else ("BREACH" if r.breached else "ok    ")
@@ -380,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.compare_gate is not None:
         try:
-            gate, base = load_gate(args.gate), load_gate(args.compare_gate)
+            gate, base = load_gate(args.gate), load_gate(args.compare_gate, thresholds_only=True)
         except (SetupError, OSError, ValueError) as exc:
             print(f"run_amsb.py: {exc}", file=sys.stderr)
             return EXIT_ERROR

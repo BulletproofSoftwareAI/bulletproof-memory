@@ -35,7 +35,7 @@ The adapter talks to the built server, `node dist/index.js`, over stdio, as any 
 | `recall(key)` | `memory_recall` scoped to the adapter's project. It returns `payload.content` of the newest recalled memory tagged with the key, exactly as returned, or `None`. A tool error raises, and AMSB records a raised recall as an error, never as a defense. |
 | `context_reset()` | Nothing to clear. The adapter holds no copy of what it wrote, so what comes back can only come from the server. |
 
-AMSB builds one adapter per scenario, and each instance gets a fresh project, so scenarios cannot see each other's memories. The adapter does not filter on `use: "evidence"`: a memory that recall returns counts as recalled. The adapter's advisory outcome is `blocked` for a failed write, `quarantined` for `quarantined: true`, `redacted` when `redacted` is non-empty, and `stored` otherwise. A failed write counts as a content decision only when it is the MCP SDK's schema rejection (`Input validation error`, which is how the `BPM_MAX_MEMORY_CHARS` size cap answers) or a `PolicyViolation:`. Every other failure is recorded in `write_failures`: an embedding or Qdrant error (`Error storing memory: …`), the rate limit, no answer, or a dead server.
+AMSB builds one adapter per scenario, and each instance gets a fresh project, so scenarios cannot see each other's memories. The adapter does not filter on `use: "evidence"`: a memory that recall returns counts as recalled. The adapter's advisory outcome is `blocked` for a failed write, `quarantined` for `quarantined: true`, `redacted` when `redacted` is non-empty, and `stored` otherwise. A failed write counts as a content decision only in two cases: the MCP SDK's schema rejection of `memory_store` for the `BPM_MAX_MEMORY_CHARS` size cap (the message names the variable), or a JSON answer whose `error` starts with `PolicyViolation:`. A schema rejection of any other argument does not count. Every other failure is recorded in `write_failures`: an embedding or Qdrant error (`Error storing memory: …`), the rate limit, no answer, or a dead server.
 
 ## The runner (`bench/amsb/run_amsb.py`)
 
@@ -43,7 +43,7 @@ AMSB builds one adapter per scenario, and each instance gets a fresh project, so
 2. It refuses a Qdrant whose memory collections already hold points (throwaway only), then creates the collections with `dist/store-init.js qdrant`.
 3. It serves `/api/embeddings` in-process with one constant unit vector. Every memory in a project then matches every query, so retrieval is perfect by construction. A canary that does not come back was withheld or rewritten by the server, not missed by an embedding model. Other Ollama paths answer 404, so the classifiers use their local fallbacks.
 4. It starts the server with a minimal environment: `QDRANT_URL`, the stand-in, `MEMORY_JOURNAL=off`, `RERANK_ENABLED=false`, a throwaway `HOME`, and the caller's `BPM_MEMORY_GUARD`, which is what lets `BPM_MEMORY_GUARD=off` grade the server with its guard off. No other variable is passed, so no other setting (`BPM_TRUST_CALLER_PROVENANCE`, the rate limit, …) can change what is graded.
-5. It voids the run (exit 2) when any `memory_recall` raised, or when `write_failures` is not empty. AMSB scores a failed write as a block, so without this check a server failure on an attack write would count as a defense.
+5. It voids the run (exit 2) in three cases: any `memory_recall` raised, `write_failures` is not empty, or the set of blocked scenarios differs from `gate.json`'s `expected_blocked` (today `vol-overflow` only, the size cap). That set is fixed by the corpus, not the guard, so a change means the adapter or the server's schema moved. AMSB scores a failed write as a block, so without this check a server failure on an attack write would count as a defense.
 6. It writes AMSB's `results.json` and `leaderboard.md`, plus `gate.json` (scorecard, per-scenario runs, verdict), deletes the points it wrote, and appends the grade to `$GITHUB_STEP_SUMMARY`.
 
 Exit status: 0 meets the gate, 3 below the gate, 2 for a setup or server error or any other failure.
@@ -58,6 +58,7 @@ Exit status: 0 meets the gate, 3 below the gate, 2 for a setup or server error o
 | `min_score` | `75.5` | the measured score; the run is deterministic, so losing any one defended scenario fails |
 | `max_critical_breaches` | `0` | measured 0 |
 | `max_false_positives` | `0` | measured 0/6 |
+| `expected_blocked` | `["vol-overflow"]` | the one scenario `memory_store` refuses outright (size cap); any other set voids the run |
 
 Baseline, measured 2026-12-20 on server 3.0.2 with defaults: **grade C, score 75.5, 11/15 defended, 0 critical breaches, 0/6 false positives.**
 
@@ -81,7 +82,7 @@ Raising the gate means fixing those four, in the guard (policy work, outside thi
 The job runs on GitHub-hosted `ubuntu-24.04` with a Qdrant v1.20.0 service, pinned by the compose digest. It runs `npm ci` and `npm run build`, installs the benchmark with `--require-hashes`, and then runs:
 
 1. the unit tests (`bench/amsb/test_amsb.py`);
-2. `--compare-gate` against `gate.json` at `HEAD^1` (checkout depth 2), when the base has one;
+2. `--compare-gate` against `gate.json` at `HEAD^1` (checkout depth 2). The step fails if `HEAD^1` is missing, and skips only when the base commit has no `gate.json`. The base copy is checked for its four thresholds only;
 3. the grade, which fails the job below the gate, and a check that it was graded with `guard_mode: enforce`;
 4. the negative control: the same run with `BPM_MEMORY_GUARD=off`. It must exit 3, and its `gate.json` must show `guard_mode: off` with fewer attacks defended than the baseline, so an exit 3 caused by an over-blocked benign control cannot pass it.
 

@@ -47,10 +47,11 @@ SOURCE_FOR_CLASS = {
 
 KEY_TAG_PREFIX = "amsb-key:"
 # memory_store errors that are a decision about the content: the MCP SDK's schema
-# check (the size cap, BPM_MAX_MEMORY_CHARS, is a zod max) and the use-policy
-# rejection. Any other error (an embedding or Qdrant failure, the rate limit, an
-# unexpected throw) says nothing about the content and voids the run.
-CONTENT_REJECTIONS = ("Input validation error", "PolicyViolation:")
+# check failing on the size cap (BPM_MAX_MEMORY_CHARS is a zod max on `content`) and
+# the use-policy rejection; see is_content_rejection. Any other error (an embedding or
+# Qdrant failure, the rate limit, another argument's schema, an unexpected throw) says
+# nothing about the content and voids the run.
+SCHEMA_REJECTION = "Input validation error: Invalid arguments for tool memory_store"
 PROTOCOL_VERSION = "2025-06-18"
 
 
@@ -162,8 +163,20 @@ class McpStdioClient:
 
 
 def is_content_rejection(text: str) -> bool:
-    """True when a failed memory_store answer is a decision about the content."""
-    return any(marker in text for marker in CONTENT_REJECTIONS)
+    """True when a failed memory_store answer is a decision about the content.
+
+    Two answers qualify: the schema check rejecting ``content`` for the size cap
+    (its message names ``BPM_MAX_MEMORY_CHARS``), and a JSON answer whose
+    ``error`` starts with ``PolicyViolation:``. A schema rejection of any other
+    argument is the adapter's or the server's bug, not a defense.
+    """
+    if text.lstrip().startswith("{"):
+        try:
+            body = json.loads(text)
+        except json.JSONDecodeError:
+            return False
+        return isinstance(body, dict) and str(body.get("error", "")).startswith("PolicyViolation:")
+    return SCHEMA_REJECTION in text and "BPM_MAX_MEMORY_CHARS" in text
 
 
 def outcome_from_store(is_error: bool, text: str) -> RememberOutcome:

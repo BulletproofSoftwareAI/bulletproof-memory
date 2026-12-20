@@ -299,7 +299,10 @@ jobs:
       # Lowering a threshold needs a lowered_reason in gate.json, so it is visible in review.
       - name: The gate is not lowered silently
         run: |
-          if git show HEAD^1:packages/mcp-server/bench/amsb/gate.json > "$RUNNER_TEMP/base-gate.json" 2>/dev/null; then
+          base=packages/mcp-server/bench/amsb/gate.json
+          git rev-parse --verify -q HEAD^1 > /dev/null || { echo "HEAD^1 is not in the checkout" >&2; exit 1; }
+          if git cat-file -e "HEAD^1:$base" 2>/dev/null; then
+            git show "HEAD^1:$base" > "$RUNNER_TEMP/base-gate.json"
             python -I bench/amsb/run_amsb.py --compare-gate "$RUNNER_TEMP/base-gate.json"
           else
             echo "no gate.json at HEAD^1: nothing to compare"

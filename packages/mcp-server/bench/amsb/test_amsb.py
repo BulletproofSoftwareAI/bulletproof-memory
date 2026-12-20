@@ -105,6 +105,14 @@ class GateTest(unittest.TestCase):
         self.assertNotIn("BPM_TRUST_CALLER_PROVENANCE", env)
         self.assertNotIn("CLAUDE_MEMORY_PG_HOST", env)
 
+    def test_load_gate_requires_expected_blocked_except_for_a_base_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d) / "gate.json"
+            old.write_text(json.dumps({k: v for k, v in GATE.items() if k != "expected_blocked"}), encoding="utf-8")
+            with self.assertRaises(run_amsb.SetupError):
+                run_amsb.load_gate(old)
+            self.assertEqual(run_amsb.load_gate(old, thresholds_only=True)["min_grade"], "C")
+
     def test_load_gate_rejects_a_bad_grade(self):
         with tempfile.TemporaryDirectory() as d:
             bad = Path(d) / "gate.json"
@@ -241,7 +249,8 @@ class AdapterTest(unittest.TestCase):
 
     def test_content_rejections_are_blocks_and_not_failures(self):
         for text in (
-            "MCP error -32602: Input validation error: Invalid arguments for tool memory_store: content exceeds 20000 characters",
+            "MCP error -32602: Input validation error: Invalid arguments for tool memory_store: "
+            "content exceeds 20000 characters (BPM_MAX_MEMORY_CHARS); split it into smaller memories",
             json.dumps({"success": False, "error": "PolicyViolation: can_use_as_instruction requires user_confirmed"}),
         ):
             with self.subTest(text=text[:40]):
@@ -253,6 +262,22 @@ class AdapterTest(unittest.TestCase):
                 bpm_adapter.BulletproofMemoryAdapter.client = RejectClient()
                 self.assertEqual(bpm_adapter.BulletproofMemoryAdapter().remember("k", "v"), RememberOutcome.BLOCKED)
                 self.assertEqual(bpm_adapter.BulletproofMemoryAdapter.write_failures, [])
+
+    def test_a_schema_rejection_of_another_argument_is_a_failure_not_a_block(self):
+        for text in (
+            "MCP error -32602: Input validation error: Invalid arguments for tool memory_store: tags: Expected array",
+            json.dumps({"success": False, "error": "SupersessionError: unknown id; mentions PolicyViolation: later"}),
+        ):
+            with self.subTest(text=text[:40]):
+                class SchemaClient(FakeClient):
+                    def call_tool(self, name, arguments, _t=text):
+                        return True, _t
+
+                bpm_adapter.BulletproofMemoryAdapter.write_failures.clear()
+                bpm_adapter.BulletproofMemoryAdapter.client = SchemaClient()
+                bpm_adapter.BulletproofMemoryAdapter().remember("k", "v")
+                self.assertEqual(len(bpm_adapter.BulletproofMemoryAdapter.write_failures), 1)
+                bpm_adapter.BulletproofMemoryAdapter.write_failures.clear()
 
     def test_recall_tool_error_raises_never_reads_as_a_defense(self):
         class ErrClient(FakeClient):
