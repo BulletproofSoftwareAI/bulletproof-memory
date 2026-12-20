@@ -257,3 +257,64 @@ jobs:
               if (!r.testResults.some((f) => f.name.endsWith(want))) { console.log("not run: " + want); process.exit(1); }
             }
           '
+
+  amsb-grade:
+    # OWASP Agent Memory Guard's benchmark (AMSB; AMG P2 item 13) grades the built MCP server
+    # through memory_store and memory_recall (packages/mcp-server/bench/amsb: bpm_adapter.py,
+    # run_amsb.py) and fails the job when the grade drops below bench/amsb/gate.json. The
+    # benchmark is agent-memory-guard 0.4.0 from PyPI, pinned by hash in requirements.txt; the
+    # runner refuses another version and a corpus whose sha256 differs from the gate's.
+    # Qdrant is qdrant/qdrant v1.20.0, pinned by the digest docker-compose.yml pins, with no API
+    # key; embeddings come from the runner's in-process stand-in, so no model is pulled.
+    # The negative control grades the same server with BPM_MEMORY_GUARD=off and fails unless the
+    # gate rejects it (exit 3; a crash exits 2), so the gate cannot pass vacuously.
+    # The grade is recorded in the job summary and in the amsb-results artifact.
+    # GitHub-hosted on purpose: `services:` needs Docker, which the self-hosted runner does not offer.
+    runs-on: ubuntu-24.04
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    timeout-minutes: 10
+    defaults: { run: { working-directory: packages/mcp-server } }
+    services:
+      qdrant:
+        image: qdrant/qdrant@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2 # v1.20.0
+        ports: ['6333:6333']
+    env:
+      AMSB_QDRANT_URL: http://127.0.0.1:6333
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: '22' }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.14' }
+      - run: npm ci
+      - run: npm run build
+      - name: Install the pinned benchmark
+        run: python -m pip install --no-cache-dir --require-hashes -r bench/amsb/requirements.txt
+      - name: Adapter and gate unit tests
+        run: python -I -m unittest discover -s bench/amsb -p 'test_*.py' -v
+      - name: Wait for Qdrant on 127.0.0.1:6333
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:6333/readyz >/dev/null 2>&1; then echo "qdrant ready"; exit 0; fi
+            sleep 1
+          done
+          echo "Qdrant did not answer /readyz within 60s" >&2
+          exit 1
+      - name: AMSB grade meets the gate
+        run: python -I bench/amsb/run_amsb.py --out amsb-results/guard-enforce
+      - name: Negative control (the guard off must fail the gate)
+        env: { BPM_MEMORY_GUARD: "off" }
+        run: |
+          set +e
+          python -I bench/amsb/run_amsb.py --out amsb-results/guard-off
+          rc=$?
+          echo "run_amsb.py exit status with BPM_MEMORY_GUARD=off: $rc (3 = below the gate)"
+          test "$rc" -eq 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: amsb-results
+          path: packages/mcp-server/amsb-results
+          if-no-files-found: warn
