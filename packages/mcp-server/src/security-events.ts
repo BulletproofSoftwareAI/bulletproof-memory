@@ -238,10 +238,13 @@ export async function alert(kind: string, detail: Record<string, string>, env: N
   const url = (env.BPM_SECURITY_ALERT_URL || "").trim();
   if (!url) return null;
   const now = Date.now();
-  const last = lastAlert.get(kind);
+  // Throttled per kind and per subject (the model role, or the failure reason), so an
+  // embedding pin failure does not hide a classifier pin failure in the same minute.
+  const throttleKey = `${kind}\u0000${detail.role ?? detail.reason ?? ""}`;
+  const last = lastAlert.get(throttleKey);
   if (last && now - last.at < ALERT_INTERVAL_MS) { last.suppressed++; return null; }
   const suppressed = last?.suppressed ?? 0;
-  lastAlert.set(kind, { at: now, suppressed: 0 });
+  lastAlert.set(throttleKey, { at: now, suppressed: 0 });
   let u: URL;
   try { u = new URL(url); } catch { return report("BPM_SECURITY_ALERT_URL is not a URL"); }
   if (u.protocol !== "http:" && u.protocol !== "https:") return report("BPM_SECURITY_ALERT_URL must be http:// or https://");

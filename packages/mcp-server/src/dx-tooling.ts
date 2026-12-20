@@ -15,6 +15,7 @@ import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorBenchmarkRuns } from "./postgres-mirror.js";
 import { promptFence } from "./prompt-fence.js";
+import { checkOllamaPin } from "./model-pin.js";
 
 // Upper bound on one Ollama generate request: generous, since a cold model load is slow.
 const OLLAMA_GENERATE_TIMEOUT_MS = 120_000;
@@ -2058,6 +2059,8 @@ Extract structured annotations from the image description. Output JSON:
     try {
       // Try Ollama-based transcription (if Whisper model is available)
       const fence = promptFence("audio path");
+      // AMG P2 item 14: a pinned model that does not verify gets no text.
+      if (!(await checkOllamaPin("http://localhost:11434", whisperModel)).ok) throw new Error("model pin");
       const response = await fetch(`http://localhost:11434/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

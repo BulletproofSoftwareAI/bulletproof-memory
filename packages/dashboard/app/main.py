@@ -1909,7 +1909,7 @@ async def api_edit_memory(memory_id: str, request: Request):
         try:
             screened = await _guard_screen(long_term, screen_in)
         except GuardScreenBlocked:
-            log.warning("Edit of %s refused: the guard policy blocks the new content", root)
+            log.warning("A content edit was refused: the guard policy blocks the new content")
             return JSONResponse({"error": "The MCP server's guard policy blocks this content "
                                           "(BPM_GUARD_POLICY). Nothing was changed."}, status_code=422)
         except GuardScreenUnavailable as e:

@@ -25,7 +25,7 @@
 // fails closed: every screened write is blocked until it is fixed.
 
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 
 export type GuardAction = "allow" | "redact" | "restrict" | "quarantine" | "block";
 export const GUARD_ACTIONS: readonly GuardAction[] = ["allow", "redact", "restrict", "quarantine", "block"];
@@ -182,25 +182,34 @@ let cache: { key: string; policy: GuardPolicy } | null = null;
 const reported = new Set<string>();
 
 /**
- * The policy BPM_GUARD_POLICY selects. Read per call; a file is re-read when its
- * size or modification time changes. `ruleIds` are the screen's rule ids.
+ * The policy BPM_GUARD_POLICY selects. A file is read per call through one open
+ * descriptor (no check-then-read race) and parsed again only when its content
+ * changes (keyed on the sha256 of the bytes, so a same-size edit is seen too).
+ * `ruleIds` are the screen's rule ids.
  */
 export function loadGuardPolicy(ruleIds: ReadonlySet<string>, env: NodeJS.ProcessEnv = process.env): GuardPolicy {
   const raw = (env.BPM_GUARD_POLICY ?? "").trim();
-  if (raw === "" || raw === "default") return DEFAULT_POLICY;
-  if (raw === "strict") return STRICT_POLICY;
-  let key: string;
+  const preset = raw.toLowerCase();
+  if (preset === "" || preset === "default") return DEFAULT_POLICY;
+  if (preset === "strict") return STRICT_POLICY;
+  let text: string;
   try {
-    const st = statSync(raw);
-    if (!st.isFile()) throw new GuardPolicyError("is not a regular file");
-    key = `${raw}\u0000${st.size}\u0000${st.mtimeMs}`;
+    const fd = openSync(raw, "r");
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) throw new GuardPolicyError("is not a regular file");
+      if (st.size > 65_536) throw new GuardPolicyError("is larger than 64 KiB");
+      text = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   } catch (err) {
     return report(failClosed(raw, `BPM_GUARD_POLICY ${JSON.stringify(raw)} cannot be read (${errorCode(err)})`));
   }
+  const key = `${raw}\u0000${createHash("sha256").update(text).digest("hex")}`;
   if (cache && cache.key === key) return cache.policy;
   let policy: GuardPolicy;
   try {
-    const text = readFileSync(raw, "utf8");
     if (text.length > 65_536) throw new GuardPolicyError("is larger than 64 KiB");
     let doc: unknown;
     try { doc = JSON.parse(text); } catch { throw new GuardPolicyError("is not valid JSON"); }

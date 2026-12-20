@@ -1,8 +1,8 @@
 // AMG P2 item 12: the Postgres sinks and the alert webhook (spec
 // docs/specs/2026-12-20-amg-policy-events-pinning-spec.md, checks S1-S4).
 //
-// S1 the audit log is mirrored to Postgres by default whenever Postgres is configured,
-//    content-free (free text as sha256), and in full only under STAGE_8_DUAL_WRITE.
+// S1 the audit log is mirrored to Postgres whenever Postgres is configured, always
+//    content-free (free text as sha256), STAGE_8_DUAL_WRITE included: the table is append-only.
 // S2 a security event is inserted into audit.security_events; a failing sink is counted.
 // S3 the alert webhook is POSTed once per kind per minute, never with a credential in the URL.
 // S4 db/init/010 makes both audit tables append-only; pg-roles grants the app SELECT/INSERT only.
@@ -54,15 +54,15 @@ const auditRow = {
 };
 
 describe("S1 the audit mirror", () => {
-  it("is off without Postgres, content-free by default with it, full under STAGE_8, off on request", async () => {
+  it("is off without Postgres, content-free with it (STAGE_8 too), off on request", async () => {
     const m = await import("../src/postgres-mirror.js");
     expect(m.auditMirrorMode()).toBe("off");
     withPg();
     expect(m.auditMirrorMode()).toBe("content_free");
+    process.env.STAGE_8_DUAL_WRITE = "true";
+    expect(m.auditMirrorMode()).toBe("content_free");
     process.env.BPM_AUDIT_MIRROR = "off";
     expect(m.auditMirrorMode()).toBe("off");
-    process.env.STAGE_8_DUAL_WRITE = "true";
-    expect(m.auditMirrorMode()).toBe("full");
   });
 
   it("content-free: free text is hashed, ids, times, vocabulary and the project stay", async () => {
@@ -84,13 +84,24 @@ describe("S1 the audit mirror", () => {
     expect(JSON.stringify(ins.params)).not.toContain("vault path");
   });
 
-  it("full (STAGE_8_DUAL_WRITE): the record as written, as before", async () => {
+  it("STAGE_8_DUAL_WRITE does not put memory text into the append-only table", async () => {
     withPg();
     process.env.STAGE_8_DUAL_WRITE = "true";
     const m = await import("../src/postgres-mirror.js");
     m.setPoolForTests(pool as any);
     await m.mirrorAuditLog("00000000-0000-4000-8000-0000000000ab", auditRow);
-    expect(JSON.stringify(queries.map((q) => q.params))).toContain("vault path");
+    expect(JSON.stringify(queries.map((q) => q.params))).not.toContain("vault path");
+  });
+
+  it("a metadata-shaped key keeps only a label-shaped value; prose under it is hashed", async () => {
+    const m = await import("../src/postgres-mirror.js");
+    const out = m.contentFree({ details: { note_at: "the deploy notes live in vault path x", via: "memory_store",
+      polarity_source: "regex", fallback_reason: "mode_regex", created_at: "2026-12-20T00:00:00.000Z" } }) as any;
+    expect(out.details.note_at).toMatch(/^sha256:/);
+    expect(out.details.via).toBe("memory_store");
+    expect(out.details.polarity_source).toBe("regex");
+    expect(out.details.fallback_reason).toBe("mode_regex");
+    expect(out.details.created_at).toBe("2026-12-20T00:00:00.000Z");
   });
 
   it("a failed mirror insert answers false (logAudit counts it as an audit-write failure)", async () => {

@@ -354,7 +354,9 @@ export function applyWriteGuard(
 
   if (mode === "enforce" && outcome !== "allow") {
     const { released, confirmed } = operatorDecisions(next);
-    if (outcome === "quarantine" && !released) {
+    // A block is never lifted by an earlier operator release: a policy tightened to
+    // block holds the content even if it was released under the old policy.
+    if (outcome === "quarantine" && (!released || action === "block")) {
       next.quarantine_status = "quarantined";
       next.can_use_as_instruction = false;
       next.requires_user_confirmation = true;

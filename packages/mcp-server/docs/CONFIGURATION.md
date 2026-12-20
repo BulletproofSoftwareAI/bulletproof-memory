@@ -174,8 +174,8 @@ only an HTTP status, a Bolt error code (`Neo.ClientError.Security.Unauthorized`,
 
 Off unless set to the exact string `true`. When on, writes to Qdrant are mirrored
 (non-fatally) into the Postgres tables created by `db/init/`. The audit log is the exception:
-with Postgres configured it is mirrored content-free even when `STAGE_8_DUAL_WRITE` is off
-(`BPM_AUDIT_MIRROR`, below).
+with Postgres configured it is always mirrored content-free, whether `STAGE_8_DUAL_WRITE` is on
+or off, because `operational.audit_log` is append-only (`BPM_AUDIT_MIRROR`, below).
 
 | Variable | Mirrors |
 |----------|---------|
@@ -204,7 +204,7 @@ Spec: `docs/specs/2026-12-20-amg-policy-events-pinning-spec.md`.
 | `BPM_GUARD_POLICY` | `default` | `default` (the guard's behaviour before policies), `strict`, or the path of a JSON policy file (example: `guard-policy.example.json` in the package). Re-read when the file changes. A file that cannot be read or does not validate blocks every screened write until it is fixed; the startup log and `bpm_guard_policy_valid` say so. |
 | `BPM_SECURITY_EVENTS_STDERR` | `flagged` | One JSON line per security event on stderr: `flagged` (anything but an allow, pin failures, audit failures), `all`, or `off`. |
 | `BPM_SECURITY_EVENTS_PG` | on | With `CLAUDE_MEMORY_PG_*` set, each event is a row in `audit.security_events` (append-only). `off` disables. |
-| `BPM_AUDIT_MIRROR` | on | With `CLAUDE_MEMORY_PG_*` set, every audit row is mirrored to `operational.audit_log` content-free (free text as `sha256:`). `STAGE_8_DUAL_WRITE=true` mirrors the full record instead; `off` disables. |
+| `BPM_AUDIT_MIRROR` | on | With `CLAUDE_MEMORY_PG_*` set, every audit row is mirrored to `operational.audit_log` content-free (free text as `sha256:`), `STAGE_8_DUAL_WRITE` included: the table is append-only, so it never holds memory text. The full record stays in the Qdrant `audit_log` collection, which erasure strips. `off` disables. |
 | `BPM_SECURITY_ALERT_URL` / `BPM_SECURITY_ALERT_API_KEY` | *(unset)* | POST a JSON alert for a model-pin failure or an audit-write failure, at most one per kind per minute. http/https only, no user name or password in the URL, no redirects; the key goes as `x-api-key`. |
 | `EMBED_MODEL_DIGEST` | *(unset)* | sha256 of `EMBED_MODEL` as Ollama `/api/tags` reports it. A mismatch, a missing model or an unreachable Ollama stops embedding (`memory_store` fails, recall degrades). |
 | `CLASSIFIER_MODEL_DIGEST` | *(unset)* | The same for `CLAUDE_MEMORY_CLASSIFIER_MODEL`; on failure the classifier is not prompted and sensitivity falls back to `internal` with `needs_classification_review`. |

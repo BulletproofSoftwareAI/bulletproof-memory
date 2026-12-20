@@ -42,32 +42,36 @@ export function postgresConfigured(): boolean {
 
 /**
  * How the audit log is mirrored to operational.audit_log (OWASP AMG P2 item 12):
- *   full          STAGE_8_DUAL_WRITE=true: the whole record, as before;
- *   content_free  the default whenever Postgres is configured: every free-text
- *                 string becomes `sha256:<digest>` (ids, times, digests and the
- *                 vocabulary keys stay), so the append-only copy never holds
- *                 memory text that an erasure would have to remove;
+ *   content_free  whenever Postgres is configured (STAGE_8_DUAL_WRITE or not):
+ *                 every free-text string becomes `sha256:<digest>` (ids, times,
+ *                 digests and short vocabulary values stay). The table is
+ *                 append-only for every role (db/init/010), so it must never hold
+ *                 memory text that an erasure would have to remove; the full
+ *                 record stays in the Qdrant audit_log collection, which erasure
+ *                 strips.
  *   off           BPM_AUDIT_MIRROR=off, or no Postgres.
  */
-export function auditMirrorMode(): "full" | "content_free" | "off" {
-  if (dualWriteEnabled()) return "full";
+export function auditMirrorMode(): "content_free" | "off" {
   const v = (process.env.BPM_AUDIT_MIRROR ?? "").trim().toLowerCase();
   if (v === "off" || v === "false" || v === "0" || v === "no") return "off";
-  return postgresConfigured() ? "content_free" : "off";
+  return postgresConfigured() || dualWriteEnabled() ? "content_free" : "off";
 }
 
 // Audit vocabulary kept verbatim in the content-free mirror, beside the erasure
-// metadata keys: the action, and the classifier's and the guard's fixed labels.
+// metadata keys: the action, and the classifier's, polarity's and the guard's fixed labels.
 const AUDIT_VOCABULARY_KEYS = new Set([
   "action", "classifier", "classifier_used", "assigned_level", "guard_outcome", "guard_rules", "guard_redacted",
-  "outcome", "rules", "redacted", "mode", "via",
+  "outcome", "rules", "redacted", "mode", "via", "fallback_reason",
 ]);
+// A kept value must also look like a label, id, time or digest, never prose: a
+// caller cannot smuggle text in by choosing a metadata-shaped key.
+const VOCABULARY_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.:+\-]{0,127}$/;
 
-/** Every free-text string at any depth becomes `sha256:<digest>`; metadata keys keep their values. */
+/** Every free-text string at any depth becomes `sha256:<digest>`; metadata keys keep short label-shaped values. */
 export function contentFree(value: unknown, key: string | null = null, depth = 0): unknown {
   if (depth > 16) return null;
   if (typeof value === "string") {
-    return key !== null && (isErasedTextMetaKey(key) || AUDIT_VOCABULARY_KEYS.has(key))
+    return key !== null && (isErasedTextMetaKey(key) || AUDIT_VOCABULARY_KEYS.has(key)) && VOCABULARY_VALUE.test(value)
       ? value : `sha256:${createHash("sha256").update(value).digest("hex")}`;
   }
   if (Array.isArray(value)) return value.map((v) => contentFree(v, key, depth + 1));
@@ -397,7 +401,7 @@ export interface ComplianceTrendsPayload {
 export async function mirrorAuditLog(id: string, payload: AuditLogPayload): Promise<boolean> {
   const mode = auditMirrorMode();
   if (mode === "off") return true;
-  const row = mode === "full" ? payload : (contentFree(payload) as AuditLogPayload);
+  const row = contentFree(payload) as AuditLogPayload;
   return execInsert(
     "audit_log",
     "operational.audit_log",

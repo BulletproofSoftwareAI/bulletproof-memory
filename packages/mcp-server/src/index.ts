@@ -19,7 +19,7 @@ import {
   emitGuardDecision, recordAuditWriteFailure, registerGauge, renderPrometheus, setPostgresEventSink,
   type GuardApplied,
 } from "./security-events.js";
-import { ModelPin, ollamaTagsLookup, rerankHealthLookup } from "./model-pin.js";
+import { ModelPin, ollamaTagsLookup, rerankHealthLookup, registerOllamaPin } from "./model-pin.js";
 
 // ASI06 P0 (C2): memory_store limits, read once at start (BPM_MAX_MEMORY_CHARS,
 // BPM_MEMORY_WRITE_RATE_PER_MIN).
@@ -482,6 +482,8 @@ export const CLASSIFIER_MODEL =
 // (src/model-pin.ts). Unset: unpinned, as before. Set: a mismatch fails closed.
 export const embedPin = new ModelPin("embedding", EMBED_MODEL, process.env.EMBED_MODEL_DIGEST, ollamaTagsLookup(OLLAMA_URL, EMBED_MODEL));
 export const classifierPin = new ModelPin("classifier", CLASSIFIER_MODEL, process.env.CLASSIFIER_MODEL_DIGEST, ollamaTagsLookup(OLLAMA_URL, CLASSIFIER_MODEL));
+registerOllamaPin(OLLAMA_URL, embedPin);
+registerOllamaPin(OLLAMA_URL, classifierPin);
 
 // AMG P2 item 12: every security event also goes to audit.security_events when
 // Postgres is configured (BPM_SECURITY_EVENTS_PG=off turns that sink off).

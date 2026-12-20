@@ -46,7 +46,8 @@ Presets:
 ```
 
 Validation is strict (unknown keys, unknown rule ids, an action a finding does not accept, a file
-over 64 KiB are errors). The file is re-read when its mtime or size changes. A file that cannot
+over 64 KiB are errors). The file is read through one descriptor on each screen and parsed again when its content
+changes (keyed on its sha256). Preset names are case-insensitive. A file that cannot
 be read or does not validate **fails closed**: every screened write is blocked and the trace
 records `policy_error`; the startup log and `bpm_guard_policy_valid` gauge say so.
 
@@ -79,10 +80,14 @@ The guard record is now version 2: it adds `action`, `trace` (`[{finding, action
   never thrown into the write path.
 - **Audit failures are counted** instead of swallowed: `qdrant_write`, `embedding_unavailable`,
   `postgres_mirror` (`bpm_audit_write_failures_total{reason}`).
-- **Audit mirror on by default, content-free**: with Postgres configured every audit row is
-  mirrored to `operational.audit_log` with free text replaced by `sha256:<hex>` (ids, times,
-  rule ids and other vocabulary kept). `STAGE_8_DUAL_WRITE=true` keeps the full record as
-  before; `BPM_AUDIT_MIRROR=off` disables it.
+- **Audit mirror on by default, always content-free**: with Postgres configured every audit row
+  is mirrored to `operational.audit_log` with free text replaced by `sha256:<hex>`. Ids, times,
+  digests and vocabulary values are kept only when they look like a label (no spaces, at most
+  128 characters), so prose under a metadata-shaped key is hashed too. This holds under
+  `STAGE_8_DUAL_WRITE=true` as well, which used to mirror the full record: the table is now
+  append-only for every role, so it must never hold memory text an erasure would have to
+  remove. The full record stays in the Qdrant `audit_log` collection, which erasure strips.
+  `BPM_AUDIT_MIRROR=off` disables the mirror.
 - **Append-only**: `db/init/010_audit_security_events.sql` creates `audit.security_events` and
   triggers that refuse UPDATE, DELETE and TRUNCATE on it and on `operational.audit_log` (for any
   role, the superuser included). `init/pg-roles.sql` revokes UPDATE, DELETE and TRUNCATE on both
@@ -104,10 +109,19 @@ collector can scrape `/metrics` with its Prometheus receiver.
 | `CLASSIFIER_MODEL_DIGEST` | the same for `CLAUDE_MEMORY_CLASSIFIER_MODEL` | no classifier prompt: sensitivity falls back to `internal` with `needs_classification_review` |
 | `RERANK_MODEL_DIGEST` | the reranker's `GET /health` field `model_digest` | rerank skipped, reason `model_pin_<state>` |
 
+Every caller that sends memory text to an Ollama model checks the same pin
+(`checkOllamaPin(url, model)`; index.ts registers its two pins there so the server shares one
+verdict per model): the server's embedding and classifier calls, stigmergy, the Memgraph link
+importer, the constitutional monitor and the audio tool. A model whose name is `EMBED_MODEL`
+takes `EMBED_MODEL_DIGEST`, one named like the classifier model takes `CLASSIFIER_MODEL_DIGEST`,
+and any other model is unpinned. `tests/model-pin-coverage.test.ts` fails when a new
+`/api/embeddings` or `/api/generate` call appears without a pin check.
+
 Digests are compared as bare lowercase hex (`sha256:` prefix optional); a model name without a
 tag is matched as `:latest`. States: `unpinned`, `verified`, `mismatch`, `absent`, `unavailable`,
 `invalid_pin`. A verdict is cached for `BPM_MODEL_PIN_RECHECK_MS` (default 60000), so a model
-swapped under a running server is caught within a minute. Each change of state is logged and
+swapped under a running server is caught within a minute (that is the window a swap can be
+used in); an `unavailable` verdict is re-asked after 5 s at most. Each change of state is logged and
 emitted as a `model_pin` event. At startup the server logs the policy and each model's observed
 digest; an unpinned model's line says which variable to set.
 
@@ -144,3 +158,9 @@ Each guard has a negative control: with the fix removed its test fails.
 - Read-side recall masking keeps the default credential categories; it does not follow the
   policy.
 - The polarity model's digest check (`src/polarity.ts`) still only logs.
+- A policy `block` refuses the write only at ingress (`memory_store`, `/guard/screen`); other
+  tools that take caller text write through `storePoint`, where a block is held in quarantine.
+- An invalid policy file blocks writes only in `enforce` mode; `monitor` records and `off` does
+  not screen.
+- Hashes in the content-free mirror and in events are plain sha256, so short text can be
+  confirmed by guessing; a keyed hash is a follow-up.

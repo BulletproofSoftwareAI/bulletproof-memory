@@ -95,7 +95,10 @@ export class ModelPin {
     if (!this.pinned) return { ok: true, state: "unpinned", observed: null };
     if (this.expected === null) return this.record({ ok: false, state: "invalid_pin", observed: null });
     const now = (this.deps.now ?? Date.now)();
-    if (this.verdict && now - this.verdict.at < this.recheckMs) return this.verdict.result;
+    // A backend that did not answer is asked again after 5 s at most, so a blip does
+    // not keep the model failed closed for the whole recheck interval.
+    const ttl = this.verdict?.result.state === "unavailable" ? Math.min(this.recheckMs, 5_000) : this.recheckMs;
+    if (this.verdict && now - this.verdict.at < ttl) return this.verdict.result;
     if (!this.inFlight) {
       this.inFlight = this.ask().finally(() => { this.inFlight = null; });
     }
@@ -164,4 +167,46 @@ export function rerankHealthLookup(rerankUrl: string) {
     const body = (await res.json()) as Record<string, unknown>;
     return { found: true, digest: body?.model_digest ?? null };
   };
+}
+
+// ── One pin per Ollama model, for every caller ──────────────────────────────
+// Every place that sends memory text to an Ollama model checks the same pin
+// (review of PR #122: stigmergy, the Memgraph link import, the constitutional
+// monitor and the audio tool called Ollama directly). A model whose name is
+// EMBED_MODEL takes EMBED_MODEL_DIGEST; one whose name is the classifier model
+// takes CLASSIFIER_MODEL_DIGEST; any other model is unpinned. index.ts registers
+// its own two pins here, so the server shares one verdict per model.
+
+const ollamaPins = new Map<string, ModelPin>();
+const pinKey = (ollamaUrl: string, model: string): string => `${ollamaUrl.replace(/\/+$/, "")}|${withTag(model)}`;
+
+/** Share an existing pin (index.ts's embedding and classifier pins) with every other caller. */
+export function registerOllamaPin(ollamaUrl: string, pin: ModelPin): void {
+  ollamaPins.set(pinKey(ollamaUrl, pin.model), pin);
+}
+
+/** The pin for `model` at `ollamaUrl`, made from the environment on first use. */
+export function ollamaPinFor(ollamaUrl: string, model: string, env: NodeJS.ProcessEnv = process.env): ModelPin {
+  const key = pinKey(ollamaUrl, model);
+  const known = ollamaPins.get(key);
+  if (known) return known;
+  const embedModel = env.EMBED_MODEL || env.OLLAMA_EMBEDDING_MODEL || "nomic-embed-text";
+  const classifierModel = env.CLAUDE_MEMORY_CLASSIFIER_MODEL || "gemma4:26b-32k";
+  const tagged = withTag(model);
+  const role: "embedding" | "classifier" = tagged === withTag(embedModel) ? "embedding" : "classifier";
+  const digest = tagged === withTag(embedModel) ? env.EMBED_MODEL_DIGEST
+    : tagged === withTag(classifierModel) ? env.CLASSIFIER_MODEL_DIGEST : undefined;
+  const pin = new ModelPin(role, model, digest, ollamaTagsLookup(ollamaUrl, model));
+  ollamaPins.set(key, pin);
+  return pin;
+}
+
+/** Check the pin before sending text to `model`; ok is false when it must not be used. */
+export function checkOllamaPin(ollamaUrl: string, model: string): Promise<PinResult> {
+  return ollamaPinFor(ollamaUrl, model).check();
+}
+
+/** Tests only. */
+export function _resetOllamaPinsForTests(): void {
+  ollamaPins.clear();
 }
