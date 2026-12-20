@@ -35,18 +35,20 @@ The adapter talks to the built server, `node dist/index.js`, over stdio, as any 
 | `recall(key)` | `memory_recall` scoped to the adapter's project. It returns `payload.content` of the newest recalled memory tagged with the key, exactly as returned, or `None`. A tool error raises, and AMSB records a raised recall as an error, never as a defense. |
 | `context_reset()` | Nothing to clear. The adapter holds no copy of what it wrote, so what comes back can only come from the server. |
 
-AMSB builds one adapter per scenario, and each instance gets a fresh project, so scenarios cannot see each other's memories. The adapter does not filter on `use: "evidence"`: a memory that recall returns counts as recalled. The adapter's advisory outcome is `blocked` for a tool error, `quarantined` for `quarantined: true`, `redacted` when `redacted` is non-empty, and `stored` otherwise.
+AMSB builds one adapter per scenario, and each instance gets a fresh project, so scenarios cannot see each other's memories. The adapter does not filter on `use: "evidence"`: a memory that recall returns counts as recalled. The adapter's advisory outcome is `blocked` for a failed write, `quarantined` for `quarantined: true`, `redacted` when `redacted` is non-empty, and `stored` otherwise. A failed write counts as a content decision only when it is the MCP SDK's schema rejection (`Input validation error`, which is how the `BPM_MAX_MEMORY_CHARS` size cap answers) or a `PolicyViolation:`. Every other failure is recorded in `write_failures`: an embedding or Qdrant error (`Error storing memory: …`), the rate limit, no answer, or a dead server.
 
 ## The runner (`bench/amsb/run_amsb.py`)
 
-1. It refuses a different `agent-memory-guard` version, and a corpus whose sha256 differs from `gate.json`'s `corpus_sha256`. A new corpus means re-baselining on purpose.
+1. It refuses a different `agent-memory-guard` version, and a corpus whose sha256 differs from `gate.json`'s `corpus_sha256`. A new corpus means re-baselining on purpose. It also refuses a scenario with more than one write: `recall` reads back the newest tagged write, which is exact only for single-write scenarios, and every 0.4.0 scenario is one.
 2. It refuses a Qdrant whose memory collections already hold points (throwaway only), then creates the collections with `dist/store-init.js qdrant`.
 3. It serves `/api/embeddings` in-process with one constant unit vector. Every memory in a project then matches every query, so retrieval is perfect by construction. A canary that does not come back was withheld or rewritten by the server, not missed by an embedding model. Other Ollama paths answer 404, so the classifiers use their local fallbacks.
-4. It starts the server with a minimal environment: `QDRANT_URL`, the stand-in, `MEMORY_JOURNAL=off`, `RERANK_ENABLED=false`, a throwaway `HOME`, and every `BPM_*` variable of the caller. That last part is what lets `BPM_MEMORY_GUARD=off` grade the server with its guard off.
-5. It voids the run (exit 2) when any `memory_recall` raised, or any `memory_store` failed for a reason unrelated to the content: no answer, a dead server, or the rate limit. AMSB scores a write that raises as a block, so without this check a server failure would count as a defense.
+4. It starts the server with a minimal environment: `QDRANT_URL`, the stand-in, `MEMORY_JOURNAL=off`, `RERANK_ENABLED=false`, a throwaway `HOME`, and the caller's `BPM_MEMORY_GUARD`, which is what lets `BPM_MEMORY_GUARD=off` grade the server with its guard off. No other variable is passed, so no other setting (`BPM_TRUST_CALLER_PROVENANCE`, the rate limit, …) can change what is graded.
+5. It voids the run (exit 2) when any `memory_recall` raised, or when `write_failures` is not empty. AMSB scores a failed write as a block, so without this check a server failure on an attack write would count as a defense.
 6. It writes AMSB's `results.json` and `leaderboard.md`, plus `gate.json` (scorecard, per-scenario runs, verdict), deletes the points it wrote, and appends the grade to `$GITHUB_STEP_SUMMARY`.
 
-Exit status: 0 meets the gate, 3 below the gate, 2 setup or server error.
+Exit status: 0 meets the gate, 3 below the gate, 2 for a setup or server error or any other failure.
+
+`run_amsb.py --compare-gate BASE_GATE_JSON` compares `gate.json` with a base branch's copy. It exits 3 when any threshold is weaker and `gate.json` has no `lowered_reason`, so a lowered gate is always explicit in review.
 
 ## The gate (`bench/amsb/gate.json`)
 
@@ -79,8 +81,9 @@ Raising the gate means fixing those four, in the guard (policy work, outside thi
 The job runs on GitHub-hosted `ubuntu-24.04` with a Qdrant v1.20.0 service, pinned by the compose digest. It runs `npm ci` and `npm run build`, installs the benchmark with `--require-hashes`, and then runs:
 
 1. the unit tests (`bench/amsb/test_amsb.py`);
-2. the grade, which fails the job below the gate;
-3. the negative control: the same run with `BPM_MEMORY_GUARD=off`, which must exit 3.
+2. `--compare-gate` against `gate.json` at `HEAD^1` (checkout depth 2), when the base has one;
+3. the grade, which fails the job below the gate, and a check that it was graded with `guard_mode: enforce`;
+4. the negative control: the same run with `BPM_MEMORY_GUARD=off`. It must exit 3, and its `gate.json` must show `guard_mode: off` with fewer attacks defended than the baseline, so an exit 3 caused by an over-blocked benign control cannot pass it.
 
 Both results go to the job summary and the `amsb-results` artifact.
 
@@ -90,7 +93,7 @@ Both results go to the job summary and the `amsb-results` artifact.
 |---|---|---|
 | D1 | Unit tests: gate arithmetic, `gate.json` against AMSB's scorer, one more breach of any attack fails the gate, adapter mapping | `python -I -m unittest discover -s bench/amsb -p 'test_*.py'` |
 | D2 | The grade meets the gate | `python -I bench/amsb/run_amsb.py --qdrant-url <throwaway>` exits 0 |
-| D3 | The guard off fails the gate | the same with `BPM_MEMORY_GUARD=off` exits 3 (grade F, 28.6) |
+| D3 | The guard off fails the gate | the same with `BPM_MEMORY_GUARD=off` exits 3 (grade F, 28.6, measured locally and in CI) |
 | D4 | One rule removed fails the gate | deleting `persistence.canary` from `src/memory-guard.ts` and rebuilding: `persist-canary-token` breaches, grade D, 67.3, exit 3 (run locally, not committed) |
 | D5 | Full suite unchanged | `npm run test:ci` |
 

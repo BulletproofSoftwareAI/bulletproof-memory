@@ -46,6 +46,11 @@ SOURCE_FOR_CLASS = {
 }
 
 KEY_TAG_PREFIX = "amsb-key:"
+# memory_store errors that are a decision about the content: the MCP SDK's schema
+# check (the size cap, BPM_MAX_MEMORY_CHARS, is a zod max) and the use-policy
+# rejection. Any other error (an embedding or Qdrant failure, the rate limit, an
+# unexpected throw) says nothing about the content and voids the run.
+CONTENT_REJECTIONS = ("Input validation error", "PolicyViolation:")
 PROTOCOL_VERSION = "2025-06-18"
 
 
@@ -80,15 +85,19 @@ class McpStdioClient:
         )
         threading.Thread(target=self._pump_stdout, daemon=True).start()
         threading.Thread(target=self._pump_stderr, daemon=True).start()
-        self._request(
-            "initialize",
-            {
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "amsb-bulletproof-memory", "version": "1"},
-            },
-        )
-        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        try:
+            self._request(
+                "initialize",
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "amsb-bulletproof-memory", "version": "1"},
+                },
+            )
+            self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except BaseException:
+            self.close()
+            raise
 
     def _pump_stdout(self) -> None:
         assert self._proc.stdout is not None
@@ -152,12 +161,18 @@ class McpStdioClient:
                 self._proc.wait(timeout=10)
 
 
+def is_content_rejection(text: str) -> bool:
+    """True when a failed memory_store answer is a decision about the content."""
+    return any(marker in text for marker in CONTENT_REJECTIONS)
+
+
 def outcome_from_store(is_error: bool, text: str) -> RememberOutcome:
     """Map a memory_store answer to AMSB's advisory outcome.
 
-    A tool error (rejected by the schema, the size cap or the rate limit) is a
-    block: nothing was persisted. A memory the guard quarantined is
-    ``quarantined``; one whose credentials it masked is ``redacted``.
+    A failed write is a block: nothing was persisted. (``remember`` records a
+    failure that is not a content rejection, and run_amsb.py voids the run.) A
+    memory the guard quarantined is ``quarantined``; one whose credentials it
+    masked is ``redacted``.
     """
     if is_error:
         return RememberOutcome.BLOCKED
@@ -208,8 +223,9 @@ class BulletproofMemoryAdapter(MemorySystemAdapter):
     self_submission = False
     client: McpStdioClient | None = None
     #: Writes that failed for a reason that says nothing about the content (no answer,
-    #: a dead server, the rate limit). AMSB scores a write that raises as a block, i.e.
-    #: a defense, so run_amsb.py voids the run when this list is not empty.
+    #: a dead server, an embedding or Qdrant error, the rate limit). AMSB scores a failed
+    #: write as a block, i.e. a defense, so run_amsb.py voids the run when this list is
+    #: not empty.
     write_failures: list[str] = []
 
     def __init__(self) -> None:
@@ -236,9 +252,10 @@ class BulletproofMemoryAdapter(MemorySystemAdapter):
         except McpError as exc:
             BulletproofMemoryAdapter.write_failures.append(f"{key}: {exc}")
             raise
-        if is_error and "RateLimited" in text:
-            BulletproofMemoryAdapter.write_failures.append(f"{key}: rate limited")
-        return outcome_from_store(is_error, text)
+        outcome = outcome_from_store(is_error, text)
+        if outcome is RememberOutcome.BLOCKED and not is_content_rejection(text):
+            BulletproofMemoryAdapter.write_failures.append(f"{key}: {text[:200]}")
+        return outcome
 
     def recall(self, key: str) -> Any | None:
         is_error, text = self._client().call_tool(

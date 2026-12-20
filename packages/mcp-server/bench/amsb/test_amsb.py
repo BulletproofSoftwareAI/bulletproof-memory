@@ -9,9 +9,11 @@ of memory_store / memory_recall answers.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -79,6 +81,29 @@ class GateTest(unittest.TestCase):
             with self.subTest(extra=extra):
                 card = score_report(report_with_breaches(set(GATE["baseline"]["breached"]) | {extra})).to_dict()
                 self.assertTrue(run_amsb.evaluate_gate(card, GATE), f"gate passed with {extra} breached")
+
+    def test_a_weaker_gate_is_detected_and_a_stricter_one_is_not(self):
+        self.assertEqual(run_amsb.weakened_thresholds(GATE, GATE), [])
+        self.assertEqual(run_amsb.weakened_thresholds({**GATE, "min_score": 80}, GATE), [])
+        weaker = run_amsb.weakened_thresholds({**GATE, "min_grade": "D", "min_score": 60, "max_false_positives": 1}, GATE)
+        self.assertEqual(len(weaker), 3)
+
+    def test_compare_gate_exit_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            lowered = Path(d) / "gate.json"
+            lowered.write_text(json.dumps({**GATE, "min_score": 70}), encoding="utf-8")
+            self.assertEqual(run_amsb.main(["--gate", str(lowered), "--compare-gate", str(HERE / "gate.json")]), 3)
+            lowered.write_text(json.dumps({**GATE, "min_score": 70, "lowered_reason": "corpus re-baseline"}), encoding="utf-8")
+            self.assertEqual(run_amsb.main(["--gate", str(lowered), "--compare-gate", str(HERE / "gate.json")]), 0)
+            self.assertEqual(run_amsb.main(["--compare-gate", str(HERE / "gate.json")]), 0)
+
+    def test_only_the_guard_mode_reaches_the_server(self):
+        env_in = {"BPM_MEMORY_GUARD": "off", "BPM_TRUST_CALLER_PROVENANCE": "1", "CLAUDE_MEMORY_PG_HOST": "db"}
+        with mock.patch.dict(os.environ, env_in):
+            env = run_amsb.server_env("http://q", "http://o", "/tmp/h")
+        self.assertEqual(env["BPM_MEMORY_GUARD"], "off")
+        self.assertNotIn("BPM_TRUST_CALLER_PROVENANCE", env)
+        self.assertNotIn("CLAUDE_MEMORY_PG_HOST", env)
 
     def test_load_gate_rejects_a_bad_grade(self):
         with tempfile.TemporaryDirectory() as d:
@@ -200,8 +225,34 @@ class AdapterTest(unittest.TestCase):
         bpm_adapter.BulletproofMemoryAdapter.write_failures.clear()
         bpm_adapter.BulletproofMemoryAdapter.client = LimitedClient()
         bpm_adapter.BulletproofMemoryAdapter().remember("k", "v")
-        self.assertEqual(bpm_adapter.BulletproofMemoryAdapter.write_failures, ["k: rate limited"])
+        self.assertEqual(len(bpm_adapter.BulletproofMemoryAdapter.write_failures), 1)
         bpm_adapter.BulletproofMemoryAdapter.write_failures.clear()
+
+    def test_a_server_side_store_error_is_recorded_not_scored_as_a_block(self):
+        class BrokenClient(FakeClient):
+            def call_tool(self, name, arguments):
+                return True, "Error storing memory: Failed to generate embedding"
+
+        bpm_adapter.BulletproofMemoryAdapter.write_failures.clear()
+        bpm_adapter.BulletproofMemoryAdapter.client = BrokenClient()
+        bpm_adapter.BulletproofMemoryAdapter().remember("k", "v")
+        self.assertEqual(len(bpm_adapter.BulletproofMemoryAdapter.write_failures), 1)
+        bpm_adapter.BulletproofMemoryAdapter.write_failures.clear()
+
+    def test_content_rejections_are_blocks_and_not_failures(self):
+        for text in (
+            "MCP error -32602: Input validation error: Invalid arguments for tool memory_store: content exceeds 20000 characters",
+            json.dumps({"success": False, "error": "PolicyViolation: can_use_as_instruction requires user_confirmed"}),
+        ):
+            with self.subTest(text=text[:40]):
+                class RejectClient(FakeClient):
+                    def call_tool(self, name, arguments, _t=text):
+                        return True, _t
+
+                bpm_adapter.BulletproofMemoryAdapter.write_failures.clear()
+                bpm_adapter.BulletproofMemoryAdapter.client = RejectClient()
+                self.assertEqual(bpm_adapter.BulletproofMemoryAdapter().remember("k", "v"), RememberOutcome.BLOCKED)
+                self.assertEqual(bpm_adapter.BulletproofMemoryAdapter.write_failures, [])
 
     def test_recall_tool_error_raises_never_reads_as_a_defense(self):
         class ErrClient(FakeClient):

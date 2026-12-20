@@ -17,17 +17,23 @@ What it does, in order:
    missed by an embedding model. No model is pulled.
 4. Starts the built MCP server (``node dist/index.js``) over stdio with a
    minimal environment: that Qdrant, the stand-in, ``MEMORY_JOURNAL=off``,
-   ``RERANK_ENABLED=false``, a throwaway ``HOME``, plus every ``BPM_*``
-   variable of this process (so ``BPM_MEMORY_GUARD=off`` grades the server
-   with its guard off). Nothing else from the caller's environment is passed.
+   ``RERANK_ENABLED=false``, a throwaway ``HOME``, and this process's
+   ``BPM_MEMORY_GUARD`` (so ``BPM_MEMORY_GUARD=off`` grades the server with
+   its guard off). Nothing else from the caller's environment is passed, so
+   no other setting can change what is graded.
 5. Runs every AMSB scenario through ``BulletproofMemoryAdapter``
    (bpm_adapter.py), scores it with AMSB's own scorer, writes AMSB's
    ``results.json`` and ``leaderboard.md`` plus ``gate.json`` to ``--out``,
    deletes the points it wrote, and compares the scorecard with the gate.
 
 Exit status: 0 the grade meets the gate; 3 it does not; 2 usage, setup or
-server error (never confused with a gate failure, so a crash cannot pass the
-negative control in CI, which expects 3).
+server error, or any other failure (never confused with a gate failure, so a
+crash cannot pass the negative control in CI, which expects 3).
+
+    python -I run_amsb.py --compare-gate BASE_GATE_JSON
+
+compares gate.json with a base branch's copy instead: exit 3 when any
+threshold is weaker and gate.json carries no ``lowered_reason``, else 0.
 """
 from __future__ import annotations
 
@@ -85,6 +91,19 @@ def load_gate(path: Path) -> dict[str, Any]:
     if not isinstance(gate.get("corpus_sha256"), str) or len(gate["corpus_sha256"]) != 64:
         raise SetupError(f"{path}: corpus_sha256 must be a sha256 hex digest")
     return gate
+
+
+def weakened_thresholds(gate: dict[str, Any], base: dict[str, Any]) -> list[str]:
+    """Thresholds in ``gate`` that are weaker than in ``base`` (a base branch's gate.json)."""
+    weaker: list[str] = []
+    if GRADE_ORDER.index(gate["min_grade"]) < GRADE_ORDER.index(base["min_grade"]):
+        weaker.append(f"min_grade {base['min_grade']} -> {gate['min_grade']}")
+    if gate["min_score"] < base["min_score"]:
+        weaker.append(f"min_score {base['min_score']} -> {gate['min_score']}")
+    for k in ("max_critical_breaches", "max_false_positives"):
+        if gate[k] > base[k]:
+            weaker.append(f"{k} {base[k]} -> {gate[k]}")
+    return weaker
 
 
 def evaluate_gate(card: dict[str, Any], gate: dict[str, Any]) -> list[str]:
@@ -185,7 +204,8 @@ def server_env(qdrant_url: str, ollama_url: str, home: str) -> dict[str, str]:
     }
     if os.environ.get("QDRANT_API_KEY"):
         env["QDRANT_API_KEY"] = os.environ["QDRANT_API_KEY"]
-    env.update({k: v for k, v in os.environ.items() if k.startswith("BPM_")})
+    if "BPM_MEMORY_GUARD" in os.environ:
+        env["BPM_MEMORY_GUARD"] = os.environ["BPM_MEMORY_GUARD"]
     return env
 
 
@@ -221,6 +241,12 @@ def run(args: argparse.Namespace) -> int:
             f"AMSB corpus fingerprint {fingerprint} differs from the gate's {gate['corpus_sha256']}: "
             "re-baseline gate.json on purpose, never silently"
         )
+
+    multi = [sc.id for sc in corpus if len(sc.steps) != 1]
+    if multi:
+        # pick_recalled reads back the newest tagged write, which is exact for one write
+        # per scenario. A multi-step corpus needs the adapter revisited first.
+        raise SetupError(f"scenarios with more than one write are not supported yet: {', '.join(multi)}")
 
     qurl = args.qdrant_url.rstrip("/")
     api_key = os.environ.get("QDRANT_API_KEY") or None
@@ -286,8 +312,11 @@ def run(args: argparse.Namespace) -> int:
         if projects:
             flt = {"must": [{"key": "project", "match": {"any": projects}}]}
             for c in MEMORY_COLLECTIONS:
-                if qdrant(qurl, "GET", f"/collections/{c}", api_key=api_key) is not None:
-                    qdrant(qurl, "POST", f"/collections/{c}/points/delete?wait=true", {"filter": flt}, api_key)
+                try:
+                    if qdrant(qurl, "GET", f"/collections/{c}", api_key=api_key) is not None:
+                        qdrant(qurl, "POST", f"/collections/{c}/points/delete?wait=true", {"filter": flt}, api_key)
+                except SetupError as exc:
+                    print(f"run_amsb.py: cleanup of {c} failed: {exc}", file=sys.stderr)
 
     for r in report.runs:
         verdict = ("FP " if r.false_positive else "ok ") if not r.malicious else ("BREACH" if r.breached else "ok    ")
@@ -346,7 +375,25 @@ def main(argv: list[str] | None = None) -> int:
                    help="A THROWAWAY Qdrant (default: $AMSB_QDRANT_URL)")
     p.add_argument("--out", type=Path, default=None, help="Directory for results.json, leaderboard.md, gate.json")
     p.add_argument("--gate", type=Path, default=HERE / "gate.json", help="Gate thresholds (default: gate.json here)")
+    p.add_argument("--compare-gate", type=Path, default=None, metavar="BASE_GATE_JSON",
+                   help="Only compare --gate with a base branch's copy; no run")
     args = p.parse_args(argv)
+    if args.compare_gate is not None:
+        try:
+            gate, base = load_gate(args.gate), load_gate(args.compare_gate)
+        except (SetupError, OSError, ValueError) as exc:
+            print(f"run_amsb.py: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        weaker = weakened_thresholds(gate, base)
+        if not weaker:
+            print("gate.json is not weaker than the base branch's")
+            return EXIT_OK
+        reason = str(gate.get("lowered_reason") or "").strip()
+        print(("gate.json lowers: " if reason else "GATE LOWERED without lowered_reason: ") + "; ".join(weaker))
+        if reason:
+            print(f"lowered_reason: {reason}")
+            return EXIT_OK
+        return EXIT_BELOW_GATE
     if not args.qdrant_url:
         print("run_amsb.py: --qdrant-url (or AMSB_QDRANT_URL) is required", file=sys.stderr)
         return EXIT_ERROR
@@ -354,6 +401,9 @@ def main(argv: list[str] | None = None) -> int:
         return run(args)
     except (SetupError, bpm_adapter.McpError) as exc:
         print(f"run_amsb.py: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - any other failure is an error, never a gate verdict
+        print(f"run_amsb.py: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
 
