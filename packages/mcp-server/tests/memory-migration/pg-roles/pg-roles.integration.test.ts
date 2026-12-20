@@ -249,6 +249,26 @@ describe.skipIf(!enabled)("init/init-pg-roles.sh against a live PostgreSQL", () 
     }
   });
 
+  it("journal: a guard trigger that exists but never fires (ENABLE REPLICA, WHEN (false)) is reported and repaired", async () => {
+    const su = await as(SUPER, SUPERPASS);
+    await su.query("ALTER TABLE memory.journal ENABLE REPLICA TRIGGER journal_no_truncate");
+    await su.query(`CREATE OR REPLACE TRIGGER journal_no_update_delete BEFORE UPDATE OR DELETE ON memory.journal
+      FOR EACH ROW WHEN (false) EXECUTE FUNCTION memory.journal_append_only()`);
+    await su.end();
+    const pool = new Pool({ host, port, user: JOURNAL, password: pw("MEMPG_JOURNAL_PASSWORD"), database: DB, max: 1 });
+    try {
+      const j = new PgJournal(pool);
+      const altered = ["trigger journal_no_update_delete on memory.journal", "trigger journal_no_truncate on memory.journal"];
+      expect(await j.guardStatus()).toEqual(altered);
+      expect(await j.ensureSchema()).toEqual(altered);
+      expect(await j.guardStatus()).toEqual([]);
+      await expect(pool.query("UPDATE memory.journal SET actor = 'x'")).rejects.toThrow(/append-only: UPDATE refused/);
+      await expect(pool.query("TRUNCATE memory.journal CASCADE")).rejects.toThrow(/append-only: TRUNCATE refused/);
+    } finally {
+      await pool.end();
+    }
+  });
+
   it("a second run is a no-op: passwords kept, exit 0, privileges unchanged", async () => {
     const before = pw("MEMPG_APP_PASSWORD");
     expect(() => { scriptOut = runScript(); }).not.toThrow();

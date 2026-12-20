@@ -12,6 +12,9 @@ cd "$(dirname "$0")/.."
 ROOT="$(cd ../.. && pwd)"
 PG_IMAGE="${PG_IMAGE:-pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f}"
 QDRANT_IMAGE="${QDRANT_IMAGE:-qdrant/qdrant:v1.20.0@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2}"
+# `timeout` caps the containers at 15 minutes where it exists (not on stock macOS); the EXIT trap
+# stops them either way.
+tmo() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
 freeport() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
 rand() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
 PGP=$(freeport); QP=$(freeport)
@@ -23,10 +26,10 @@ chmod 600 "$ENVF"
 
 # Attached `docker run --rm` under `timeout`: the containers stop and are removed when the
 # script ends (or after 15 minutes at most).
-POSTGRES_PASSWORD="$SUPERPW" timeout 900 docker run --rm --name "$PGNAME" -e POSTGRES_USER=memory -e POSTGRES_PASSWORD -e POSTGRES_DB=memory \
+POSTGRES_PASSWORD="$SUPERPW" tmo 900 docker run --rm --name "$PGNAME" -e POSTGRES_USER=memory -e POSTGRES_PASSWORD -e POSTGRES_DB=memory \
   -p "127.0.0.1:$PGP:5432" -v "$PWD/db/init:/docker-entrypoint-initdb.d:ro" "$PG_IMAGE" >/dev/null 2>&1 &
 R1=$!
-QDRANT__SERVICE__API_KEY="$QKEY" timeout 900 docker run --rm --name "$QNAME" -e QDRANT__SERVICE__API_KEY -e QDRANT__SERVICE__JWT_RBAC=true \
+QDRANT__SERVICE__API_KEY="$QKEY" tmo 900 docker run --rm --name "$QNAME" -e QDRANT__SERVICE__API_KEY -e QDRANT__SERVICE__JWT_RBAC=true \
   -p "127.0.0.1:$QP:6333" "$QDRANT_IMAGE" >/dev/null 2>&1 &
 R2=$!
 trap 'kill -TERM "$R1" "$R2" 2>/dev/null; wait "$R1" "$R2" 2>/dev/null; rm -rf "$TMP"' EXIT

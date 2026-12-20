@@ -178,15 +178,26 @@ services:
     # token. The anchor file lives in the memory_journal_state volume, outside the database.
     <<: *mcp-server-image
     restart: unless-stopped
+    init: true
     entrypoint: ["sh", "-c"]
     command:
       - |
         state=/home/node/.local/state/memory-journal
         mkdir -p "$$state"
+        interval="$${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600}"
+        case "$$interval" in ''|*[!0-9]*) echo "memory-journal: MEMORY_JOURNAL_INTERVAL_SECONDS must be a whole number of seconds, got '$$interval'" >&2; exit 64;; esac
+        [ "$$interval" -ge 60 ] || interval=60
+        # An mcp-server image older than this service has a cycle that needs CREATE on the
+        # schema, which the journal role does not hold: say so once instead of failing hourly.
+        if [ ! -f dist/memory-journal-cycle.js ]; then
+          echo "memory-journal: this mcp-server image predates the journal control; pin the image of the release that ships this service (its own docker-compose asset)" >&2
+          printf 'unsupported %s\n' "$$(date +%s)" > "$$state/last-cycle"
+          exec sleep 2147483647
+        fi
         while :; do
           node dist/memory-journal-cli.js cycle
           printf '%s %s\n' "$$?" "$$(date +%s)" > "$$state/last-cycle"
-          sleep "$${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600}"
+          sleep "$$interval"
         done
     environment:
       QDRANT_URL: http://qdrant:6333
@@ -197,6 +208,7 @@ services:
       CLAUDE_MEMORY_PG_PASSWORD: ${MEMPG_JOURNAL_PASSWORD:-${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
       CLAUDE_MEMORY_PG_DB: ${MEMPG_DB:-memory}
       MEMORY_JOURNAL_INTERVAL_SECONDS: ${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600}
+      MEMORY_JOURNAL_ALERT_GRACE_MS: ${MEMORY_JOURNAL_ALERT_GRACE_MS:-5000}
       MEMORY_JOURNAL_ALERT_URL: ${MEMORY_JOURNAL_ALERT_URL:-}
       MEMORY_JOURNAL_ALERT_API_KEY: ${MEMORY_JOURNAL_ALERT_API_KEY:-}
     volumes:
@@ -204,7 +216,7 @@ services:
       - memory_journal_state:/home/node
     healthcheck:
       # Healthy while the last cycle exited 0 and is no older than two intervals plus 10 minutes.
-      test: ["CMD-SHELL", "read rc ts < /home/node/.local/state/memory-journal/last-cycle && [ \"$$rc\" = 0 ] && [ $$(( $$(date +%s) - ts )) -lt $$(( 2 * $${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600} + 600 )) ]"]
+      test: ["CMD-SHELL", "read rc ts < /home/node/.local/state/memory-journal/last-cycle && [ \"$$rc\" = 0 ] && i=$${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600} && [ $$(( $$(date +%s) - ts )) -lt $$(( 2 * i + 600 )) ]"]
       interval: 60s
       timeout: 5s
       start_period: 120s

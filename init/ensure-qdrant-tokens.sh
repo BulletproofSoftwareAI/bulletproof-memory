@@ -62,6 +62,17 @@ def claims_of(token):
     except Exception:
         return None
 
+def minted_shape(name, c):
+    """True for claims this script would have produced (an older collection list included)."""
+    if not isinstance(c, dict) or set(c) != {"access"}:
+        return False
+    if name == "MEMORY_JOURNAL_QDRANT_API_KEY":
+        return c["access"] == "r"
+    a = c["access"]
+    return isinstance(a, list) and len(a) > 0 and all(
+        isinstance(e, dict) and set(e) == {"collection", "access"} and e["access"] == "rw"
+        and isinstance(e["collection"], str) and e["collection"] != "memory_quarantine" for e in a)
+
 env = read_env()
 key = env.get("QDRANT_API_KEY", "")
 if not re.sub(r"[\s\"']", "", key):
@@ -94,7 +105,7 @@ for name, claims in wanted.items():
     if cur == token:
         print(f"   {name} already set in {env_file} (current)")
         continue
-    if cur and claims_of(cur) != claims:
+    if cur and not minted_shape(name, claims_of(cur)):
         print(f"   {name} in {env_file} is not a token this script mints; left unchanged")
         continue
     verb = "Replaced the stale" if cur else "Minted"
@@ -108,12 +119,17 @@ for name, claims in wanted.items():
     print(f"   {verb} {name} in {env_file}")
 
 if changed:
-    d = os.path.dirname(os.path.abspath(env_file))
+    d = os.path.dirname(os.path.realpath(env_file))
     fd, tmp = tempfile.mkstemp(prefix=".env.", dir=d)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
-    # Keep the original file (and its mode and owner): copy the content over it.
-    with open(tmp, encoding="utf-8") as src, open(env_file, "w", encoding="utf-8") as dst:
-        dst.write(src.read())
-    os.unlink(tmp)
+    # Atomic swap onto the real file (a symlinked env file keeps its link), with its mode and owner.
+    target = os.path.realpath(env_file)
+    st = os.stat(target)
+    os.chmod(tmp, st.st_mode & 0o7777)
+    try:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except PermissionError:
+        pass
+    os.replace(tmp, target)
 PY

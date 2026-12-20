@@ -3,7 +3,7 @@
 // and init/ensure-qdrant-tokens.sh must mint HS256 tokens Qdrant verifies with QDRANT_API_KEY.
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,6 +119,24 @@ describe("init/ensure-qdrant-tokens.sh", () => {
     writeFileSync(env, envWith({ QDRANT_API_KEY: SIGNING_FIXTURE, N8N_QDRANT_API_KEY: "changeme-operator-token" }));
     expect(run(env)).toMatch(/N8N_QDRANT_API_KEY .* not a token this script mints; left unchanged/);
     expect(read(env, "N8N_QDRANT_API_KEY")).toBe("changeme-operator-token");
+  });
+
+  it("replaces a token it minted from an older collection list, keeping the file's mode", () => {
+    const env = join(dir, "d.env");
+    const older = (claims: unknown) => {
+      const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+      const p = Buffer.from(JSON.stringify(claims)).toString("base64url");
+      return `${h}.${p}.${createHmac("sha256", SIGNING_FIXTURE).update(`${h}.${p}`).digest("base64url")}`;
+    };
+    const stale = older({ access: [{ collection: "claude_memories", access: "rw" }] });
+    writeFileSync(env, envWith({ QDRANT_API_KEY: SIGNING_FIXTURE, N8N_QDRANT_API_KEY: stale }), { mode: 0o640 });
+    expect(run(env)).toMatch(/Replaced the stale N8N_QDRANT_API_KEY/);
+    expect(b64(read(env, "N8N_QDRANT_API_KEY").split(".")[1]!).access).toHaveLength(listed.length);
+    expect(statSync(env).mode & 0o777).toBe(0o640);
+    // A token granting more than rw on collections (here: the quarantine) is not one of ours.
+    const foreign = older({ access: [{ collection: "memory_quarantine", access: "rw" }] });
+    writeFileSync(env, envWith({ QDRANT_API_KEY: SIGNING_FIXTURE, N8N_QDRANT_API_KEY: foreign }));
+    expect(run(env)).toMatch(/not a token this script mints; left unchanged/);
   });
 
   it("refuses an empty QDRANT_API_KEY", () => {

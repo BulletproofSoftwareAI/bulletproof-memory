@@ -20,7 +20,7 @@
  * Alerts carry memory ids and counts, never memory text.
  */
 import {
-  isHighTrustRecord, sweep, verifyJournal,
+  contentHash, isHighTrustRecord, sweep, verifyJournal,
   type JournalDeps, type PgJournal, type SweepResult, type VerifyReport,
 } from "./memory-journal.js";
 
@@ -110,8 +110,14 @@ export async function runCycle(deps: CycleDeps, opts: CycleOptions): Promise<Cyc
     highTrust = before.drift.created.filter((id) => isHighTrustRecord(current.get(id)));
     if (highTrust.length > 0 && grace > 0) {
       await sleep(grace);
+      // Drop a candidate only when the server journaled exactly the record seen above: a
+      // later write through the server (a memory_update on the planted id) leaves a
+      // different head, and the alert stands.
       const heads = await deps.journal.heads(highTrust);
-      highTrust = highTrust.filter((id) => heads.get(id) === undefined || heads.get(id) === null);
+      highTrust = highTrust.filter((id) => {
+        const seen = current.get(id);
+        return !seen || heads.get(id) !== contentHash(seen);
+      });
     }
   }
 
@@ -175,6 +181,7 @@ export async function sendAlertWebhook(
       headers: { "Content-Type": "application/json", ...(key ? { "x-api-key": key } : {}) },
       body: JSON.stringify({ event: "memory_journal_alert", table: meta.table, exit_code: meta.exit_code, ts: new Date().toISOString(), alerts }),
       signal: AbortSignal.timeout(5000),
+      redirect: "error",
     });
     return res.ok ? null : `alert webhook answered HTTP ${res.status}`;
   } catch (err) {

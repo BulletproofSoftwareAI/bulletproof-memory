@@ -147,6 +147,20 @@ describe("runCycle: out-of-band high-trust creation", () => {
     expect(r.exit_code).toBe(0);
   });
 
+  it("a server write that changes the planted record during the grace period does not clear the alert", async () => {
+    const s = setup();
+    await baseline(s);
+    s.store.data.set(id(7), { content: "planted rule", provenance_status: "user_confirmed", can_use_as_instruction: true });
+    s.deps.sleep = async (ms) => {
+      s.slept.push(ms);
+      s.store.data.set(id(7), { content: "planted rule, edited", provenance_status: "user_confirmed", can_use_as_instruction: true });
+      await syncJournal({ journal: s.journal as never, reader: s.store }, [id(7)], "mcp:test", "inline");
+    };
+    const r = await runCycle(s.deps, { anchorFile: s.anchorFile, graceMs: 1234 });
+    expect(r.alerts.map((a) => [a.kind, a.ids])).toEqual([["high_trust_creation", [id(7)]]]);
+    expect(r.exit_code).toBe(1);
+  });
+
   it("with graceMs 0 nothing waits", async () => {
     const s = setup();
     await baseline(s);

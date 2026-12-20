@@ -34,7 +34,7 @@ for a in "$@"; do
   case "$a" in
     --compose) MODE=compose ;;
     --local) MODE=local ;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     -*) echo "init-pg-roles: unknown option $a" >&2; exit 1 ;;
     *) ENV_FILE="$a" ;;
   esac

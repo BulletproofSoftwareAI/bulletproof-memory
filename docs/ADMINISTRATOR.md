@@ -697,8 +697,12 @@ What the front door and the relay in front MUST do:
 
 ## Separate credentials and the journal control
 
-OWASP Agent Memory Guard P2 items 7 and 8. `install.sh` sets all of this up; on an existing
-install run, from the repository root:
+OWASP Agent Memory Guard P2 items 7 and 8. `install.sh` sets all of this up. The
+`memory-journal` service needs the mcp-server image of the release that ships it, so use that
+release's own compose asset (docs/INSTALL.md): the repository's `docker-compose.yml` can lag
+one release, and on an older image the service logs `this mcp-server image predates the
+journal control` and stays unhealthy instead of running. On an existing install with that
+compose file in place, run from the repository root:
 
 ```bash
 bash init/ensure-qdrant-tokens.sh .env    # n8n and journal Qdrant tokens
@@ -740,9 +744,17 @@ outside the server and anchors the head; the anchor file is in the `memory_journ
 volume. Alerts (`high_trust_creation`, `changed_outside`, `guard_restored`,
 `guard_unrestorable`, `tampered`; packages/mcp-server/docs/MCP-TOOLS.md, `memory_journal`) go
 to `docker compose logs memory-journal` as JSON lines and to `MEMORY_JOURNAL_ALERT_URL` when
-set, and leave the container unhealthy until a cycle exits 0. The service needs the
-mcp-server image of the release that ships it: the repository's `docker-compose.yml` pins the
-previous release (see the 3.0.2 notes), so use the release's own compose asset.
+set, and leave the container unhealthy until a cycle exits 0. `MEMORY_JOURNAL_INTERVAL_SECONDS`
+must be a whole number of seconds (values under 60 count as 60); anything else stops the service with exit 64.
+`MEMORY_JOURNAL_ALERT_GRACE_MS` (default 5000) is how long a new trusted memory has to show up
+in the journal from the server itself before it counts as out-of-band. The webhook does not
+follow redirects; use an `https:` URL unless it stays on the compose network.
+
+Limits: the journal role owns the journal, and the anchor file sits in that service's volume,
+so the chain proves tampering by the app, n8n or anyone without that role, not by the journal
+service itself (keep a copy of the anchor file elsewhere for that). With `MEMORY_JOURNAL=off`
+on the server, every trusted memory it stores reaches the journal only through the cycle and
+raises `high_trust_creation`.
 
 ---
 
