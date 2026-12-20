@@ -11,8 +11,15 @@ import { ProvenanceStatus, deriveProvenance, type ProvenanceStatusT } from "./pr
 import {
   applyWriteGuard, capCallerProvenance, isQuarantined, maskCredentials, positiveIntEnv, recallUse,
   trustCallerProvenance, WriteRateLimiter, DEFAULT_MAX_MEMORY_CHARS, DEFAULT_WRITE_RATE_PER_MIN,
-  RECALL_TRUST_NOTICE, GUARDED_COLLECTIONS, type GuardRecord,
+  RECALL_TRUST_NOTICE, GUARDED_COLLECTIONS, contentSha256, currentGuardPolicy, guardMode,
+  type GuardRecord, type GuardTraceEntry,
 } from "./memory-guard.js";
+import { strongest, type GuardAction } from "./guard-policy.js";
+import {
+  emitGuardDecision, recordAuditWriteFailure, registerGauge, renderPrometheus, setPostgresEventSink,
+  type GuardApplied,
+} from "./security-events.js";
+import { ModelPin, ollamaTagsLookup, rerankHealthLookup } from "./model-pin.js";
 
 // ASI06 P0 (C2): memory_store limits, read once at start (BPM_MAX_MEMORY_CHARS,
 // BPM_MEMORY_WRITE_RATE_PER_MIN).
@@ -271,6 +278,7 @@ import {
 // Stage #8 dual-write mirror (flag-gated; no behavior change when STAGE_8_DUAL_WRITE != 'true')
 import {
   mirrorAuditLog,
+  insertSecurityEvent,
   mirrorBenchmarks,
   mirrorConsolidationCycles,
   mirrorAgentIdentitySessions,
@@ -470,6 +478,14 @@ const EMBED_MODEL = process.env.EMBED_MODEL || process.env.OLLAMA_EMBEDDING_MODE
 // with a different model set does not need a code change to stay classified.
 export const CLASSIFIER_MODEL =
   process.env.CLAUDE_MEMORY_CLASSIFIER_MODEL || "gemma4:26b-32k";
+// AMG P2 item 14: the models memory text runs through, pinned by digest
+// (src/model-pin.ts). Unset: unpinned, as before. Set: a mismatch fails closed.
+export const embedPin = new ModelPin("embedding", EMBED_MODEL, process.env.EMBED_MODEL_DIGEST, ollamaTagsLookup(OLLAMA_URL, EMBED_MODEL));
+export const classifierPin = new ModelPin("classifier", CLASSIFIER_MODEL, process.env.CLASSIFIER_MODEL_DIGEST, ollamaTagsLookup(OLLAMA_URL, CLASSIFIER_MODEL));
+
+// AMG P2 item 12: every security event also goes to audit.security_events when
+// Postgres is configured (BPM_SECURITY_EVENTS_PG=off turns that sink off).
+setPostgresEventSink(insertSecurityEvent);
 const SESSION_ID = `session_${Date.now()}_${randomBytes(4).toString("hex")}`;
 const GOVERNANCE_HTTP_PORT = parseInt(process.env.GOVERNANCE_HTTP_PORT || "5681");
 // Bind address. Defaults to loopback: the previous 0.0.0.0 default published this
@@ -1037,6 +1053,9 @@ const MemoryForgetSchema = z.object({
 
 // Helper function to generate embedding via Ollama
 async function generateEmbedding(text: string): Promise<number[] | null> {
+  // AMG P2 item 14: a pinned embedding model whose digest does not match is not
+  // used: a vector from another model must never be stored or searched with.
+  if (!(await embedPin.check()).ok) return null;
   try {
     const response = await fetch(`${OLLAMA_URL}/api/embeddings`, {
       method: "POST",
@@ -1180,12 +1199,47 @@ async function storePoint(
   await storePointLanded(collection, id, vector, payload);
 }
 
+/** How a writer reached storePoint, for the guard decision it records. */
+export interface StoreContext {
+  /** The path that wrote (store_point when unset). */
+  writer?: string;
+  /**
+   * A writer that takes new content from outside (memory_store): a write the
+   * policy blocks is refused, never stored. Server-internal writers (tier moves,
+   * summaries, erasure rewrites) are not ingress: their block is held in quarantine.
+   */
+  ingress?: boolean;
+  /** Findings the writer decided before the screen (the provenance cap). */
+  trace?: GuardTraceEntry[];
+}
+
+/** A write the guard policy blocks: nothing was stored. The message names findings, never content. */
+export class GuardBlockedError extends Error {
+  constructor(readonly guard: GuardRecord) {
+    super(`GuardBlocked: the guard policy (${guard.policy.name}) blocks this write (${blockingFindings(guard.trace).join(", ")}). Memory NOT stored.`);
+    this.name = "GuardBlockedError";
+  }
+}
+
+function blockingFindings(trace: readonly GuardTraceEntry[]): string[] {
+  const out = trace.filter((t) => t.action === "block").map((t) => t.finding);
+  return out.length > 0 ? out : ["policy"];
+}
+
+/** What a guard decision did to the write, for its event. */
+function appliedFor(guard: GuardRecord, landed: string): GuardApplied {
+  if (guard.mode === "monitor") return "monitored";
+  if (landed === COLLECTIONS.QUARANTINE) return "quarantined";
+  return guard.outcome === "restrict" ? "restricted" : "stored";
+}
+
 /** storePoint, answering the collection the point landed in (the quarantine collection when the screen quarantined it). */
 async function storePointLanded(
   collection: string,
   id: string | number,
   vector: number[],
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  ctx: StoreContext = {},
 ): Promise<string> {
   // Every id the payload stores is written in canonical form (erasure.ts
   // canonicalizeIdFields), so an erasure matches it whatever spelling the
@@ -1194,7 +1248,26 @@ async function storePointLanded(
   // ASI06 P0 (C2): the one write screen. Every server-side writer reaches Qdrant
   // through here, so a memory collection never receives unscreened content
   // (memory-guard.ts: quarantine / restrict / credential masking).
-  const guarded = applyWriteGuard(collection, payload).payload;
+  const screened = applyWriteGuard(collection, payload);
+  const guarded = screened.payload;
+  // AMG P2 items 11-12: one security event per guard decision, with its trace.
+  const decide = (applied: GuardApplied, landedIn?: string): void => {
+    const g = screened.guard;
+    if (!g) return;
+    const trace = [...(ctx.trace ?? []), ...g.trace];
+    emitGuardDecision({
+      writer: ctx.writer ?? "store_point", collection, point_id: String(id),
+      ...(landedIn ? { landed_in: landedIn } : {}),
+      action: strongest(trace.map((t) => t.action)), outcome: g.outcome, applied, mode: g.mode,
+      policy: g.policy, trace, content_sha256: contentSha256(guarded.content),
+    });
+  };
+  // A write the policy blocks: an ingress writer refuses it (nothing is stored);
+  // anything else holds it in quarantine below (applyWriteGuard marked it so).
+  if (screened.blocked && ctx.ingress) {
+    decide("rejected");
+    throw new GuardBlockedError(screened.guard!);
+  }
   // AMG P2 item 5: a write the screen quarantines never lands in a memory
   // collection. It goes to the quarantine collection, which no read path
   // searches, naming where it was bound; an operator releases or rejects it
@@ -1217,14 +1290,47 @@ async function storePointLanded(
       if (!(err instanceof BackendError && err.status === 404)) throw err;
     });
     if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync([String(id)]);
+    decide("quarantined", COLLECTIONS.QUARANTINE);
     return COLLECTIONS.QUARANTINE;
   }
   await qdrantRequest("PUT", `/collections/${collection}/points?wait=true`, {
     points: [{ id, vector, payload: canonicalizeIdFields(collection, guarded) }],
   });
   if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync([String(id)]);
+  if (screened.guard) decide(appliedFor(screened.guard, collection), collection);
   return collection;
 }
+
+/**
+ * Startup record of the guard policy and the model pins (AMG P2 items 11, 14):
+ * which policy decides, and for each model whether it is pinned and what digest
+ * it reports, so an unpinned model can be pinned with the value printed.
+ */
+async function logGuardPolicyAndPins(): Promise<void> {
+  const policy = currentGuardPolicy();
+  console.error(`[memory-guard] policy ${policy.name} (sha256 ${policy.sha256.slice(0, 12)}), mode ${guardMode()}${policy.error ? `, INVALID: ${policy.error}` : ""}`);
+  const pins: Array<[ModelPin, string]> = [[embedPin, "EMBED_MODEL_DIGEST"], [classifierPin, "CLASSIFIER_MODEL_DIGEST"]];
+  if (RERANK_ENABLED) pins.push([rerankPin, "RERANK_MODEL_DIGEST"]);
+  for (const [pin, envName] of pins) {
+    const r = await pin.probe().catch(() => null);
+    if (!r) continue;
+    if (r.state === "unpinned") {
+      console.error(`[model-pin] ${pin.role} model ${pin.model} is not pinned${r.observed ? `; it reports ${r.observed}: set ${envName}=${r.observed} to pin it` : ""}`);
+    } else if (r.ok) {
+      console.error(`[model-pin] ${pin.role} model ${pin.model} verified at ${r.observed}`);
+    }
+  }
+}
+
+registerGauge("bpm_model_pin_ok", "1 when the model may be used (verified or unpinned), 0 when its pin failed, by role.", () =>
+  [embedPin, classifierPin, rerankPin].map((p) => ({
+    labels: { role: p.role, state: p.last?.state ?? "unchecked" },
+    value: p.last ? (p.last.ok ? 1 : 0) : 1,
+  })));
+registerGauge("bpm_guard_policy_valid", "1 when the guard policy loaded, 0 when it is invalid and every screened write is blocked.", () => {
+  const p = currentGuardPolicy();
+  return [{ labels: { policy: p.name, sha256: p.sha256.slice(0, 12) }, value: p.error ? 0 : 1 }];
+});
 
 /** Test seam: storePoint as every server writer calls it. */
 export const _storePointForTests = storePointLanded;
@@ -1625,7 +1731,10 @@ export async function logAudit(
       ? details.content_preview : "";
     const text = `${action} ${project} ${sensitivity} ${contentPreview}`;
     const embedding = await generateEmbedding(text);
-    if (!embedding) return null;
+    if (!embedding) {
+      recordAuditWriteFailure(action, "embedding_unavailable");
+      return null;
+    }
 
     const id = generateUUID();
     const ts = new Date().toISOString();
@@ -1637,8 +1746,9 @@ export async function logAudit(
       sensitivity,
       details,
     });
-    // Stage #8 dual-write mirror (flag-gated, non-fatal — see src/postgres-mirror.ts)
-    await mirrorAuditLog(id, {
+    // The Postgres mirror (append-only; content-free by default whenever Postgres
+    // is configured, the full record under STAGE_8_DUAL_WRITE). Non-fatal, counted.
+    const mirrored = await mirrorAuditLog(id, {
       action,
       timestamp: ts,
       session_id: SESSION_ID,
@@ -1646,6 +1756,7 @@ export async function logAudit(
       sensitivity,
       details,
     });
+    if (!mirrored) recordAuditWriteFailure(action, "postgres_mirror");
 
     // REQ-EVO-013: Generate cryptographic proof for governed actions
     if (proofEngine && GOVERNED_ACTIONS.has(action)) {
@@ -1679,12 +1790,27 @@ export async function logAudit(
 
     return id;
   } catch {
-    // Audit failures are silently swallowed
+    // AMG P2 item 12: an audit failure never fails the operation it records, but it
+    // is no longer silent: counted (bpm_audit_write_failures_total), reported as a
+    // security event on stderr and in Postgres, and alerted (BPM_SECURITY_ALERT_URL).
+    recordAuditWriteFailure(action, "qdrant_write");
     return null;
   }
 }
 
+/** Why no embedding could be made, for a caller's error: the pin, or the generic failure. */
+function embeddingFailureMessage(): string {
+  const last = embedPin.last;
+  return last && !last.ok
+    ? `Failed to generate embedding: the embedding model ${EMBED_MODEL} does not match EMBED_MODEL_DIGEST (${last.state}); refusing to embed`
+    : "Failed to generate embedding";
+}
+
 async function ollamaGenerate(prompt: string): Promise<string | null> {
+  // AMG P2 item 14: no memory text goes to a pinned generation model whose digest
+  // does not match. Callers already treat null as "no answer" (sensitivity
+  // degrades to internal with needs_classification_review).
+  if (!(await classifierPin.check()).ok) return null;
   try {
     const response = await fetch(`${OLLAMA_URL}/api/generate`, {
       method: "POST",
@@ -2639,6 +2765,12 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // text: the embedding, both classifiers and the audit preview all get the
     // masked content. storePoint screens again (idempotent) as the chokepoint.
     if (!storeRateLimiter.allow(rawArgs.source ?? "mcp")) {
+      const policy = currentGuardPolicy();
+      emitGuardDecision({
+        writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: "allow", applied: "rejected",
+        mode: guardMode(), policy: { name: policy.name, sha256: policy.sha256 }, reason: "rate_limit",
+        trace: [{ finding: "rate_limit", action: "block" }],
+      });
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
           success: false,
@@ -2648,6 +2780,22 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       };
     }
     const screened = applyWriteGuard(COLLECTIONS.LONG_TERM, { content: rawArgs.content, tags: rawArgs.tags ?? [] });
+    // AMG P2 item 11: a write the policy blocks is refused before anything sees it.
+    if (screened.blocked && screened.guard) {
+      emitGuardDecision({
+        writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: screened.guard.outcome,
+        applied: "rejected", mode: screened.guard.mode, policy: screened.guard.policy, trace: screened.guard.trace,
+        content_sha256: contentSha256(screened.payload.content),
+      });
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify({
+          success: false,
+          error: new GuardBlockedError(screened.guard).message,
+          guard: { action: "block", rules: screened.guard.rules, findings: blockingFindings(screened.guard.trace), policy: screened.guard.policy.name },
+        }, null, 2) }],
+        isError: true,
+      };
+    }
     const args: StoreMemoryArgs = {
       ...rawArgs,
       content: screened.payload.content as string,
@@ -2672,7 +2820,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       polarity: safeRegexPolarity(args.content), polarity_source: "regex", fallback_reason: "internal_error", latency_ms: 0 }));
 
     const embedding = await generateEmbedding(args.content);
-    if (!embedding) throw new Error("Failed to generate embedding");
+    if (!embedding) throw new Error(embeddingFailureMessage());
 
     let sensitivity: SensitivityLevel;
     let classifier: string;
@@ -2705,10 +2853,34 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // trust. A request for user_confirmed/imported (explicit, or derived from
     // source "user") is stored as observed and remembered as requested; only the
     // operator's dashboard confirm grants it. BPM_TRUST_CALLER_PROVENANCE=1 opts out.
+    // AMG P2 item 11: the policy's `provenance` action decides the same request:
+    // restrict (default: the cap above), allow (trust the caller) or block (refuse
+    // the write; enforce mode only, monitor and off fall back to restrict).
+    const requestedProvenance = args.provenance_status ?? deriveProvenance(source);
+    const asksForTrust = requestedProvenance === "user_confirmed" || requestedProvenance === "imported";
+    const provenancePolicy = currentGuardPolicy();
+    const provenanceAction: GuardAction = trustCallerProvenance() ? "allow"
+      : provenancePolicy.actions.provenance === "block" && guardMode() !== "enforce" ? "restrict"
+      : (provenancePolicy.actions.provenance ?? "restrict");
+    const provenanceTrace: GuardTraceEntry[] = asksForTrust ? [{ finding: "provenance", action: provenanceAction }] : [];
+    if (asksForTrust && provenanceAction === "block") {
+      emitGuardDecision({
+        writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: guard?.outcome ?? "allow",
+        applied: "rejected", mode: guardMode(), policy: { name: provenancePolicy.name, sha256: provenancePolicy.sha256 },
+        reason: "provenance", trace: [...provenanceTrace, ...(guard?.trace ?? [])], content_sha256: contentSha256(args.content),
+      });
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify({
+          success: false,
+          error: `GuardBlocked: the guard policy (${provenancePolicy.name}) refuses a memory_store that asks for ${requestedProvenance}: only the operator grants that (dashboard Confirm). Memory NOT stored.`,
+        }, null, 2) }],
+        isError: true,
+      };
+    }
     const capped = capCallerProvenance(
-      args.provenance_status ?? deriveProvenance(source),
+      requestedProvenance,
       args.can_use_as_instruction,
-      trustCallerProvenance(),
+      provenanceAction === "allow",
     );
     const usePolicy = resolveUsePolicy({
       source,
@@ -2786,7 +2958,8 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       (payload as Record<string, unknown>).requested_provenance_status = capped.requested_provenance_status;
     }
 
-    const storedIn = await storePointLanded(COLLECTIONS.LONG_TERM, id, embedding, payload);
+    const storedIn = await storePointLanded(COLLECTIONS.LONG_TERM, id, embedding, payload,
+      { writer: "memory_store", ingress: true, trace: provenanceTrace });
     // AMG P2 item 5: a quarantined write was diverted to the quarantine collection.
     const quarantined = storedIn === COLLECTIONS.QUARANTINE;
 
@@ -3073,6 +3246,9 @@ export function parseRerankTimeoutMs(raw: string | undefined): number {
 
 const RERANK_ENABLED = process.env.RERANK_ENABLED !== "false";
 const RERANK_URL = process.env.RERANK_URL || "http://127.0.0.1:11435";
+// AMG P2 item 14: the cross-encoder, pinned by the digest its GET /health reports
+// as `model_digest`. A mismatch skips reranking and the recall says so.
+export const rerankPin = new ModelPin("reranker", process.env.RERANK_MODEL || "cross-encoder", process.env.RERANK_MODEL_DIGEST, rerankHealthLookup(RERANK_URL));
 const RERANK_TIMEOUT_MS = parseRerankTimeoutMs(process.env.RERANK_TIMEOUT_MS);
 const RERANK_CANDIDATES = parseInt(process.env.RERANK_CANDIDATES || "50");
 const RERANK_OVERFETCH = parseInt(process.env.RERANK_OVERFETCH || "3");
@@ -3495,6 +3671,8 @@ export async function applyRerank<T extends Record<string, any>>(
     recalibrate?: () => Promise<unknown>; now?: number;
     /** memory-polarity §4.5: false makes the polarity modifier 1 (D1 probe run C). Default true. */
     polarityBoost?: boolean;
+    /** Test seam: the reranker's digest pin (default rerankPin). */
+    pin?: Pick<ModelPin, "pinned" | "check">;
   },
 ): Promise<RerankOutcome<T>> {
   const enabled = opts?.enabled ?? RERANK_ENABLED;
@@ -3507,6 +3685,13 @@ export async function applyRerank<T extends Record<string, any>>(
   if (weight === 0) return done("weight_zero");          // blend is a no-op; skip the network entirely
   if (gate !== "ready") return done(`gate_${gate}`);
   if (candidates.length === 0) return done("no_candidates");
+  // AMG P2 item 14: a pinned cross-encoder that does not report its pinned digest
+  // reranks nothing; the recall reports it as degraded.
+  const pin = opts?.pin ?? rerankPin;
+  if (pin.pinned) {
+    const verdict = await pin.check();
+    if (!verdict.ok) return done(`model_pin_${verdict.state}`);
+  }
 
   const limit = opts?.limit ?? 0;
   if (limit > RERANK_MAX_DOCS) return done("limit_exceeds_cap");
@@ -3830,6 +4015,8 @@ async function runTierSearch(search: Promise<unknown[]>): Promise<TierRun> {
 const RERANK_DEGRADED_REASONS = new Set([
   "gate_unknown", "gate_tripped", "scorer_unavailable", "scorer_empty",
   "partial_budget", "budget_exhausted", "scorer_busy",
+  // AMG P2 item 14: the reranker's digest pin did not verify.
+  "model_pin_mismatch", "model_pin_absent", "model_pin_unavailable", "model_pin_invalid_pin",
 ]);
 
 // `gate_unknown` means the startup health probe has not resolved YET — on a healthy host the
@@ -11743,9 +11930,21 @@ function startGovernanceHttpServer(): void {
 export async function governanceRequestHandler(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader("Content-Type", "application/json");
 
-    if (!isValidGovernanceKey(req.headers["x-api-key"])) {
+    // GET /metrics also takes the key as a bearer token, the form Prometheus scrapers send.
+    const auth = req.headers.authorization;
+    const bearer = typeof auth === "string" && /^Bearer [^\s]+$/i.test(auth) ? auth.slice(7) : undefined;
+    const isMetrics = req.method === "GET" && req.url === "/metrics";
+    if (!isValidGovernanceKey(req.headers["x-api-key"]) && !(isMetrics && isValidGovernanceKey(bearer))) {
       res.writeHead(401);
       res.end(JSON.stringify({ error: "Unauthorized" }));
+      return;
+    }
+
+    // AMG P2 item 12: the guard's counters, Prometheus text format (src/security-events.ts).
+    if (isMetrics) {
+      res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+      res.writeHead(200);
+      res.end(renderPrometheus());
       return;
     }
 
@@ -11769,6 +11968,22 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
           return;
         }
         const screened = applyWriteGuard(params.collection, params.payload);
+        const g = screened.guard;
+        if (g) {
+          emitGuardDecision({
+            writer: "guard_screen", collection: params.collection, action: g.action, outcome: g.outcome,
+            applied: screened.blocked ? "rejected" : g.mode === "monitor" ? "monitored" : "answered",
+            mode: g.mode, policy: g.policy, trace: g.trace, content_sha256: contentSha256(screened.payload.content),
+          });
+        }
+        // AMG P2 item 11: a write the policy blocks gets no payload to store. A 422
+        // makes every caller fail closed (the dashboard and the workflows treat any
+        // answer but 200 as "do not store").
+        if (screened.blocked && g) {
+          res.writeHead(422);
+          res.end(JSON.stringify({ error: new GuardBlockedError(g).message, guard: g }));
+          return;
+        }
         res.writeHead(200);
         res.end(JSON.stringify({ payload: screened.payload, guard: screened.guard, max_chars: MAX_MEMORY_CHARS }));
       });
@@ -12984,6 +13199,8 @@ async function main() {
     `OBS-4: sensitivity classifier model [${CLASSIFIER_MODEL}] via ${OLLAMA_URL}` +
       `${process.env.CLAUDE_MEMORY_CLASSIFIER_MODEL ? " (env override)" : " (default)"}`
   );
+  // AMG P2 items 11 and 14: which policy decides, and each model's pin state.
+  logGuardPolicyAndPins().catch(() => {});
 }
 
 /**

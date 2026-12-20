@@ -158,6 +158,19 @@ services:
       # Optional cross-encoder reranker service (not part of this stack).
       RERANK_ENABLED: ${RERANK_ENABLED:-false}
       RERANK_URL: ${RERANK_URL:-}
+      # Write-guard policy (AMG P2 item 11): default | strict | a JSON policy file path inside
+      # the container (mount it read-only). An unreadable or invalid file blocks every write.
+      BPM_GUARD_POLICY: ${BPM_GUARD_POLICY:-default}
+      # Security events (AMG P2 item 12): GET /metrics on the bridge, stderr lines, the
+      # audit.security_events table, and an optional alert webhook.
+      BPM_SECURITY_EVENTS_STDERR: ${BPM_SECURITY_EVENTS_STDERR:-flagged}
+      BPM_SECURITY_ALERT_URL: ${BPM_SECURITY_ALERT_URL:-}
+      BPM_SECURITY_ALERT_API_KEY: ${BPM_SECURITY_ALERT_API_KEY:-}
+      # Model pins by digest (AMG P2 item 14); empty = not pinned. The server logs each
+      # model's observed digest at startup, to copy here.
+      EMBED_MODEL_DIGEST: ${EMBED_MODEL_DIGEST:-}
+      CLASSIFIER_MODEL_DIGEST: ${CLASSIFIER_MODEL_DIGEST:-}
+      RERANK_MODEL_DIGEST: ${RERANK_MODEL_DIGEST:-}
     ports:
       - "127.0.0.1:${GOVERNANCE_HTTP_PORT:-5681}:5681"
     depends_on:

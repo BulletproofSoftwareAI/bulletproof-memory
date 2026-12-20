@@ -6,7 +6,8 @@
 --   app_user      the MCP server and the dashboard. Reads and writes rows in the memory
 --                 schemas; no DDL anywhere (owns nothing, no CREATE on any schema or on the
 --                 database, no TRUNCATE, TRIGGER or REFERENCES); on the journal it may only
---                 SELECT and INSERT (inline journaling), on the anchor table only SELECT.
+--                 SELECT and INSERT (inline journaling), on the anchor table only SELECT;
+--                 on operational.audit_log and audit.security_events only SELECT and INSERT.
 --   n8n_user      n8n's own store. Owns its tables in the public schema (n8n runs its own
 --                 migrations there) and nothing else: no access to the memory schemas at all.
 --   journal_user  the scheduled journal cycle. Owns memory.journal and memory.journal_anchor,
@@ -91,6 +92,13 @@ SELECT format('REVOKE ALL ON memory.journal, memory.journal_anchor FROM %I', :'a
 SELECT format('GRANT SELECT, INSERT ON memory.journal TO %I', :'app_user') WHERE to_regclass('memory.journal') IS NOT NULL \gexec
 SELECT format('GRANT SELECT ON memory.journal_anchor TO %I', :'app_user') WHERE to_regclass('memory.journal_anchor') IS NOT NULL \gexec
 SELECT format('GRANT SELECT ON memory.memories_cold TO %I', :'journal_user') WHERE to_regclass('memory.memories_cold') IS NOT NULL \gexec
+
+-- The audit mirror and the security events (AMG P2 item 12): append-only for the app. Their
+-- triggers (db/init/010) refuse UPDATE, DELETE and TRUNCATE for every role as well.
+SELECT format('REVOKE UPDATE, DELETE, TRUNCATE ON operational.audit_log FROM %I', :'app_user')
+ WHERE to_regclass('operational.audit_log') IS NOT NULL \gexec
+SELECT format('REVOKE UPDATE, DELETE, TRUNCATE ON audit.security_events FROM %I', :'app_user')
+ WHERE to_regclass('audit.security_events') IS NOT NULL \gexec
 
 COMMIT;
 

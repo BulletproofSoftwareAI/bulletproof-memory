@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "team-strict-credentials",
+  "extends": "default",
+  "actions": {
+    "secret": "block",
+    "secret.EMAIL": "redact",
+    "injection": "block",
+    "privilege.grant": "quarantine",
+    "size": "quarantine",
+    "provenance": "restrict"
+  },
+  "size_max_chars": 12000
+}
