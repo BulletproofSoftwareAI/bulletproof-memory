@@ -185,7 +185,7 @@ services:
         state=/home/node/.local/state/memory-journal
         mkdir -p "$$state"
         interval="$${MEMORY_JOURNAL_INTERVAL_SECONDS:-3600}"
-        case "$$interval" in ''|*[!0-9]*) echo "memory-journal: MEMORY_JOURNAL_INTERVAL_SECONDS must be a whole number of seconds, got '$$interval'" >&2; exit 64;; esac
+        case "$$interval" in ''|*[!0-9]*) echo "memory-journal: MEMORY_JOURNAL_INTERVAL_SECONDS must be a whole number of seconds, got '$$interval'" >&2; printf 'bad-interval %s\n' "$$(date +%s)" > "$$state/last-cycle"; exec sleep 2147483647;; esac
         [ "$$interval" -ge 60 ] || interval=60
         # An mcp-server image older than this service has a cycle that needs CREATE on the
         # schema, which the journal role does not hold: say so once instead of failing hourly.
@@ -194,10 +194,15 @@ services:
           printf 'unsupported %s\n' "$$(date +%s)" > "$$state/last-cycle"
           exec sleep 2147483647
         fi
+        # Forward SIGTERM to a running cycle so it can finish cleanly on docker stop.
+        child=
+        trap '[ -n "$$child" ] && kill -TERM "$$child" 2>/dev/null; [ -n "$$child" ] && wait "$$child"; exit 143' TERM INT
         while :; do
-          node dist/memory-journal-cli.js cycle
-          printf '%s %s\n' "$$?" "$$(date +%s)" > "$$state/last-cycle"
-          sleep "$$interval"
+          node dist/memory-journal-cli.js cycle & child=$$!
+          wait "$$child"; rc=$$?; child=
+          printf '%s %s\n' "$$rc" "$$(date +%s)" > "$$state/last-cycle"
+          sleep "$$interval" & child=$$!
+          wait "$$child"; child=
         done
     environment:
       QDRANT_URL: http://qdrant:6333

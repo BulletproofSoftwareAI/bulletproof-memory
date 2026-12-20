@@ -183,7 +183,7 @@ jobs:
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync("pg-roles.json", "utf8"));
             console.log("pg-roles tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
-            if (r.numFailedTests !== 0 || r.numPassedTests < 9) process.exit(1);
+            if (r.numFailedTests !== 0 || r.numPassedTests < 10) process.exit(1);
           '
 
   graph-integration:

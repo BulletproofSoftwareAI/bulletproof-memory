@@ -452,7 +452,7 @@ export class PgJournal {
         `SELECT n.nspname || '.' || c.relname AS tbl, t.tgname, t.tgtype
            FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE t.tgrelid IN (to_regclass($1), to_regclass($2)) AND NOT t.tgisinternal
-            AND t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL AND t.tgfoid = to_regprocedure($3)`,
+            AND t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgfoid = to_regprocedure($3)`,
         [this.table, this.anchorTable, `${fn}()`]);
       for (const r of t.rows as Array<{ tbl: string; tgname: string; tgtype: number }>) {
         present.add(`${r.tbl}|${r.tgname}|${Number(r.tgtype)}`);

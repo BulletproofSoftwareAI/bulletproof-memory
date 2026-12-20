@@ -249,6 +249,22 @@ describe.skipIf(!enabled)("init/init-pg-roles.sh against a live PostgreSQL", () 
     }
   });
 
+  it("journal: a guard trigger narrowed to UPDATE OF one column is reported and repaired", async () => {
+    const pool = new Pool({ host, port, user: JOURNAL, password: pw("MEMPG_JOURNAL_PASSWORD"), database: DB, max: 1 });
+    try {
+      // The journal role owns the table, so it can narrow its own guard.
+      await pool.query(`CREATE OR REPLACE TRIGGER journal_no_update_delete BEFORE UPDATE OF actor OR DELETE ON memory.journal
+        FOR EACH ROW EXECUTE FUNCTION memory.journal_append_only()`);
+      const j = new PgJournal(pool);
+      expect(await j.guardStatus()).toEqual(["trigger journal_no_update_delete on memory.journal"]);
+      expect(await j.ensureSchema()).toEqual(["trigger journal_no_update_delete on memory.journal"]);
+      expect(await j.guardStatus()).toEqual([]);
+      await expect(pool.query("UPDATE memory.journal SET origin = origin")).rejects.toThrow(/append-only: UPDATE refused/);
+    } finally {
+      await pool.end();
+    }
+  });
+
   it("journal: a guard trigger that exists but never fires (ENABLE REPLICA, WHEN (false)) is reported and repaired", async () => {
     const su = await as(SUPER, SUPERPASS);
     await su.query("ALTER TABLE memory.journal ENABLE REPLICA TRIGGER journal_no_truncate");

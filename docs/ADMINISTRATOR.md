@@ -745,7 +745,7 @@ volume. Alerts (`high_trust_creation`, `changed_outside`, `guard_restored`,
 `guard_unrestorable`, `tampered`; packages/mcp-server/docs/MCP-TOOLS.md, `memory_journal`) go
 to `docker compose logs memory-journal` as JSON lines and to `MEMORY_JOURNAL_ALERT_URL` when
 set, and leave the container unhealthy until a cycle exits 0. `MEMORY_JOURNAL_INTERVAL_SECONDS`
-must be a whole number of seconds (values under 60 count as 60); anything else stops the service with exit 64.
+must be a whole number of seconds (values under 60 count as 60); anything else is logged and the service idles, unhealthy.
 `MEMORY_JOURNAL_ALERT_GRACE_MS` (default 5000) is how long a new trusted memory has to show up
 in the journal from the server itself before it counts as out-of-band. The webhook does not
 follow redirects; use an `https:` URL unless it stays on the compose network.
