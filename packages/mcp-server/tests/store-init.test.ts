@@ -98,8 +98,13 @@ describe("the Postgres plan is read from db/init", () => {
     expect(by("table")).toContain("audit.recall_trace");
     expect(by("index")).toContain("memory.memories_cold_content_trgm_gin");
     expect(by("index")).toContain("operational.audit_log_payload_gin");
-    expect(by("function")).toEqual(["audit.prune_recall_traces", "memory.session_transcripts_state_guard"]);
-    expect(by("trigger")).toEqual(["memory.session_transcripts.session_transcripts_state_guard_trg"]);
+    expect(by("function")).toEqual(["audit.prune_recall_traces", "memory.journal_append_only", "memory.session_transcripts_state_guard"]);
+    expect(by("trigger")).toEqual([
+      "memory.journal.journal_no_update_delete",
+      "memory.journal.journal_no_truncate",
+      "memory.journal_anchor.journal_anchor_no_update_delete",
+      "memory.session_transcripts.session_transcripts_state_guard_trg",
+    ]);
     expect(by("view")).toContain("telemetry.tool_weekly");
     expect(by("column")).toContain("memory.session_transcripts.remediation_rounds");
   });
@@ -199,7 +204,7 @@ class FakePg implements PgLike {
     for (const st of s.split(";")) {
       const t = /ALTER\s+TABLE\s+(\w+\.\w+)/i.exec(st);
       if (t) for (const c of st.matchAll(/ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi)) this.columns.add(`${t[1]}.${c[1]}`.toLowerCase());
-      const g = /CREATE\s+TRIGGER\s+(\w+)[^;]*?\sON\s+(\w+\.\w+)[^;]*?EXECUTE\s+FUNCTION\s+(\w+\.\w+)/i.exec(st);
+      const g = /CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+(\w+)[^;]*?\sON\s+(\w+\.\w+)[^;]*?EXECUTE\s+FUNCTION\s+(\w+\.\w+)/i.exec(st);
       if (g) this.triggers.set(`${g[2]}.${g[1]}`.toLowerCase(), { executes: g[3].toLowerCase(), enabled: "O" });
     }
     for (const m of s.matchAll(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+(\w+\.\w+)\s*\(([^)]*)\)/gi)) {
@@ -419,7 +424,7 @@ describe("--check: kind, table and signature, not the name alone", () => {
 
   it("the plan knows a trigger's table and function, and a column's table", () => {
     const objs = expectedSchemaObjects(files);
-    expect(objs.find((o) => o.kind === "trigger")).toMatchObject({ name: TRIGGER, table: "memory.session_transcripts", executes: "memory.session_transcripts_state_guard" });
+    expect(objs.find((o) => o.kind === "trigger" && o.name === TRIGGER)).toMatchObject({ name: TRIGGER, table: "memory.session_transcripts", executes: "memory.session_transcripts_state_guard" });
     expect(objs.find((o) => o.kind === "column" && o.name === COLUMN)?.table).toBe("memory.session_transcripts");
   });
 

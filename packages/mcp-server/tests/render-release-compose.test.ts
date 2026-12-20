@@ -77,7 +77,9 @@ describe("scripts/render-release-compose.sh", () => {
     const after = r.written!.split("\n");
     expect(after.length).toBe(before.length);
     const changed = after.map((l, i) => (l === before[i] ? null : l)).filter((l) => l !== null);
-    expect(changed).toEqual([`    image: ${MCP_REF}`, `    image: ${DASH_REF}`]);
+    // The mcp-server image line sits in the x-mcp-server-image block (shared with
+    // memory-journal), so it is indented two spaces.
+    expect(changed).toEqual([`  image: ${MCP_REF}`, `    image: ${DASH_REF}`]);
   });
 
   it("fails, writing nothing, when the mcp-server image line is missing", async () => {

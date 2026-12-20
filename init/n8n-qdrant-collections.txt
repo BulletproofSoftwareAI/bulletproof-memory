@@ -1,0 +1,33 @@
+# The Qdrant collections n8n's token may read and write (init/ensure-qdrant-tokens.sh mints
+# N8N_QDRANT_API_KEY from this list). One name per line; # starts a comment.
+#
+# Exactly the collections the workflows in workflows/ use. The token carries no collection
+# management (no create, delete or alias change) and no access to any collection not listed,
+# in particular memory_quarantine, which only the server and the operator's bridge call touch.
+# packages/mcp-server/tests/n8n-qdrant-token.test.ts fails when a workflow uses a collection
+# missing here, or when memory_quarantine is listed.
+agent_identities
+audit_log
+benchmark_runs
+benchmarks
+causal_analysis
+claude_memories
+compliance_trends
+consolidation_cycles
+discovered_skills
+episodes
+learnings
+memories_cold
+memories_hot
+memories_warm
+memory_links
+nhi_lifecycle
+obsidian_docs
+pheromone_trails
+predictive_patterns
+procedures
+session_recordings
+short_term_memory
+trajectories
+working_memory
+world_model

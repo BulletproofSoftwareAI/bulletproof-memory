@@ -107,7 +107,7 @@ The installer prints these; they're required for full functionality:
    `EMBED_MODEL`, default `nomic-embed-text`). The one exception is the DRM canary
    (`memory-drm-canary-weekly-mon-3am`): its `Insert memory_health Row` node is an n8n
    Postgres node and needs a Postgres credential. In the n8n UI create one with host
-   `postgres`, port `5432`, and the `MEMPG_DB` / `MEMPG_USER` / `MEMPG_PASSWORD` values from
+   `postgres`, port `5432`, and the `MEMPG_DB` / `MEMPG_APP_USER` / `MEMPG_APP_PASSWORD` values (`MEMPG_USER` / `MEMPG_PASSWORD` on a stack installed with `BPM_PG_ROLES=0`) from
    `.env`, and select it on that node. Until you do, the canary's recall runs but no
    `audit.memory_health` row is written.
 2. **Set a dashboard password.** Generate a hash and put it in `.env`, then re-apply:

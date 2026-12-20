@@ -695,6 +695,69 @@ What the front door and the relay in front MUST do:
 
 ---
 
+## Separate credentials and the journal control
+
+OWASP Agent Memory Guard P2 items 7 and 8. `install.sh` sets all of this up. The
+`memory-journal` service needs the mcp-server image of the release that ships it, so use that
+release's own compose asset (docs/INSTALL.md): the repository's `docker-compose.yml` can lag
+one release, and on an older image the service logs `this mcp-server image predates the
+journal control` and stays unhealthy instead of running. On an existing install with that
+compose file in place, run from the repository root:
+
+```bash
+bash init/ensure-qdrant-tokens.sh .env    # n8n and journal Qdrant tokens
+bash init/init-pg-roles.sh --compose .env # Postgres roles (the postgres service must be up)
+docker compose up -d                      # services restart under their own credentials
+```
+
+Each credential falls back to the shared one (`MEMPG_USER` / `MEMPG_PASSWORD`,
+`QDRANT_API_KEY`) while it is not set, so an install that skips these steps keeps working as
+before. `BPM_PG_ROLES=0` makes `install.sh` skip the roles.
+
+**Postgres roles** (`init/pg-roles.sql`, applied as `MEMPG_USER`, idempotent):
+
+| Role (`.env`) | Used by | Can | Cannot |
+|---|---|---|---|
+| `MEMPG_APP_USER` (`memory_app`) | mcp-server, dashboard | read and write rows in `audit`, `memory`, `operational`, `telemetry`; INSERT into the journal | any DDL: CREATE, ALTER, DROP, TRUNCATE, TRIGGER, TEMP; UPDATE or DELETE on the journal; write the anchor table |
+| `MEMPG_N8N_USER` (`memory_n8n`) | n8n's own store | its tables in `public` (n8n runs its own migrations there) | reach or change the memory schemas |
+| `MEMPG_JOURNAL_USER` (`memory_journal`) | memory-journal | own `memory.journal` and `memory.journal_anchor` (so it can restore a dropped trigger); read `memory.memories_cold` | create anything; read other tables |
+
+The script also revokes `CONNECT` on the database from `PUBLIC` and hands n8n the tables it
+created while it ran as the superuser. Re-run it after `apply-schema.sh` adds tables or a
+schema, so they get their grants. The n8n Postgres credential the DRM canary uses should be
+the app role. Apply schema upgrades as `MEMPG_USER`, not as one of these roles.
+
+**Qdrant tokens** (`init/ensure-qdrant-tokens.sh`): with `QDRANT__SERVICE__JWT_RBAC` on,
+Qdrant accepts HS256 tokens signed with `QDRANT_API_KEY`. `N8N_QDRANT_API_KEY` reads and
+writes only the collections in `init/n8n-qdrant-collections.txt` (the ones the workflows use;
+a test keeps the two in step), with no collection management and no `memory_quarantine`.
+`MEMORY_JOURNAL_QDRANT_API_KEY` is read-only. The tokens do not expire; rotating
+`QDRANT_API_KEY` invalidates them, and a re-run of the script mints new ones. Limits: a
+collection-scoped token can still snapshot the collections it holds, and n8n can still write
+`claude_memories` directly (the tier, TTL and compaction workflows do); the journal cycle is
+what catches a trusted memory planted that way.
+
+**The journal cycle** (`memory-journal` service): runs `memory-journal-cli cycle` every
+`MEMORY_JOURNAL_INTERVAL_SECONDS` (default 3600). Each run checks the append-only guard and
+restores a missing part, verifies the chain against the last anchor, journals what changed
+outside the server and anchors the head; the anchor file is in the `memory_journal_state`
+volume. Alerts (`high_trust_creation`, `changed_outside`, `guard_restored`,
+`guard_unrestorable`, `tampered`; packages/mcp-server/docs/MCP-TOOLS.md, `memory_journal`) go
+to `docker compose logs memory-journal` as JSON lines and to `MEMORY_JOURNAL_ALERT_URL` when
+set, and leave the container unhealthy until a cycle exits 0. `MEMORY_JOURNAL_INTERVAL_SECONDS`
+must be a whole number of seconds (values under 60 count as 60); anything else is logged and the service idles, unhealthy.
+`MEMORY_JOURNAL_ALERT_GRACE_MS` (default 5000) is how long a new trusted memory has to show up
+in the journal from the server itself before it counts as out-of-band. The webhook does not
+follow redirects; use an `https:` URL unless it stays on the compose network.
+
+Limits: the journal role owns the journal, and the anchor file sits in that service's volume,
+so the chain proves tampering by the app, n8n or anyone without that role, not by the journal
+service itself (keep a copy of the anchor file elsewhere for that). With `MEMORY_JOURNAL=off`
+on the server, every trusted memory it stores reaches the journal only through the cycle and
+raises `high_trust_creation`.
+
+---
+
 ## Security hardening
 
 - **Rotate any published placeholder secret.** There are no default secrets, but an install
