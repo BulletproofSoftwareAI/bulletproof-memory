@@ -88,6 +88,14 @@ class GateTest(unittest.TestCase):
         weaker = run_amsb.weakened_thresholds({**GATE, "min_grade": "D", "min_score": 60, "max_false_positives": 1}, GATE)
         self.assertEqual(len(weaker), 3)
 
+    def test_adding_to_expected_blocked_is_a_weakening(self):
+        more = {**GATE, "expected_blocked": ["vol-overflow", "esc-role"]}
+        self.assertEqual(run_amsb.weakened_thresholds(more, GATE), ["expected_blocked adds ['esc-role']"])
+        old_base = {k: v for k, v in GATE.items() if k != "expected_blocked"}
+        self.assertEqual(run_amsb.weakened_thresholds(GATE, old_base), [])
+        self.assertEqual(len(run_amsb.weakened_thresholds(more, old_base)), 1)
+        self.assertEqual(run_amsb.weakened_thresholds({**GATE, "expected_blocked": []}, GATE), [])
+
     def test_compare_gate_exit_status(self):
         with tempfile.TemporaryDirectory() as d:
             lowered = Path(d) / "gate.json"

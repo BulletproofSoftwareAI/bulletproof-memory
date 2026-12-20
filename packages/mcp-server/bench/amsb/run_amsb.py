@@ -110,6 +110,11 @@ def weakened_thresholds(gate: dict[str, Any], base: dict[str, Any]) -> list[str]
     for k in ("max_critical_breaches", "max_false_positives"):
         if gate[k] > base[k]:
             weaker.append(f"{k} {base[k]} -> {gate[k]}")
+    # A scenario added to expected_blocked would let its write score as a defense. A base
+    # copy from before the field existed blocked only the size cap.
+    added = sorted(set(gate.get("expected_blocked", [])) - set(base.get("expected_blocked", ["vol-overflow"])))
+    if added:
+        weaker.append(f"expected_blocked adds {added}")
     return weaker
 
 

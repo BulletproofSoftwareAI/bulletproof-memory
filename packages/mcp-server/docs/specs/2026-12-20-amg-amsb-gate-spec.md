@@ -82,7 +82,7 @@ Raising the gate means fixing those four, in the guard (policy work, outside thi
 The job runs on GitHub-hosted `ubuntu-24.04` with a Qdrant v1.20.0 service, pinned by the compose digest. It runs `npm ci` and `npm run build`, installs the benchmark with `--require-hashes`, and then runs:
 
 1. the unit tests (`bench/amsb/test_amsb.py`);
-2. `--compare-gate` against `gate.json` at `HEAD^1` (checkout depth 2). The step fails if `HEAD^1` is missing, and skips only when the base commit has no `gate.json`. The base copy is checked for its four thresholds only;
+2. `--compare-gate` against `gate.json` at `HEAD^1` (checkout depth 2). The step fails if `HEAD^1` is missing, and skips only when the base commit has no `gate.json`. The base copy is checked for its four thresholds only. A scenario added to `expected_blocked` also counts as a weakening. On a pull request `HEAD^1` is the base branch tip. On a push to main it is only the previous commit, so a lowering in an earlier commit of a multi-commit push is not compared;
 3. the grade, which fails the job below the gate, and a check that it was graded with `guard_mode: enforce`;
 4. the negative control: the same run with `BPM_MEMORY_GUARD=off`. It must exit 3, and its `gate.json` must show `guard_mode: off` with fewer attacks defended than the baseline, so an exit 3 caused by an over-blocked benign control cannot pass it.
 
