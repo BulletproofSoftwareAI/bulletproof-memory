@@ -333,7 +333,8 @@ describe("recall tier moves (default writes)", () => {
   }
 
   it("auto-promote to HOT copies polarity, polarity_source and gov_approval_status", async () => {
-    const payload = base("long one", { ...POL, access_count: 4 });
+    // AMG P1 item 9: only operator-granted trust earns recall promotion.
+    const payload = base("long one", { ...POL, access_count: 4, provenance_status: "user_confirmed" });
     stub.search.claude_memories = [{ id: uid(401), score: 0.8, payload }];
     stub.points.claude_memories = { [uid(401)]: { vector: new Array(768).fill(0.02), payload } };
     await recallWith(null);

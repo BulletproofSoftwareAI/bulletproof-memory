@@ -456,7 +456,7 @@ describe('D-1: recallFetchLimit on the recall path', () => {
 describe('RecallDeps: recorder writes, scoring knobs, and the MCP surface', () => {
   // 6 results: L1 reaches access_count 5 (auto-promote), L4 is expired, C1 is a COLD hit.
   const scenario = () => {
-    const L1 = hit(401, 0.80, 'long one', { polarity: 'preference', access_count: 4 });
+    const L1 = hit(401, 0.80, 'long one', { polarity: 'preference', access_count: 4, provenance_status: 'user_confirmed' }); // AMG P1 item 9: only operator trust promotes
     const L2 = hit(402, 0.79, 'long two', { polarity: 'constraint' });
     const L3 = hit(403, 0.78, 'long three', { polarity: 'directive' });
     const L4 = hit(404, 0.77, 'long four expired', { expires_at: '2020-01-01T00:00:00.000Z' });

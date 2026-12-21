@@ -63,7 +63,7 @@ memory_store(args: {
     - injection and delayed-activation markers quarantine the memory (response `quarantined: true`; recall excludes it until the operator releases it);
     - privilege, autonomy and tool-abuse shapes make it evidence-only;
     - credentials are masked (response `redacted`).
-  - **Limits.** `content` is capped at `BPM_MAX_MEMORY_CHARS` (default 20000), and calls above `BPM_MEMORY_WRITE_RATE_PER_MIN` per `source` (default 120) are rejected with `RateLimited`.
+  - **Limits.** `content` is capped at `BPM_MAX_MEMORY_CHARS` (default 20000), and calls above `BPM_MEMORY_WRITE_RATE_PER_MIN` per principal (default 120; a principal's `write_rate_per_min` in the access policy overrides it) are rejected with `RateLimited`. The `source` argument no longer picks the bucket, so rotating it does not reset the limit.
   - **Over the governance bridge.** `memory_store` is callable at `POST /tools/call` (`x-api-key: GOVERNANCE_API_KEY`); the n8n gateway webhook stores this way. Writers that keep their own payload shape (the dashboard edit route, the compaction and abstraction workflows) call `POST /guard/screen` with `{collection, payload}` and store the `{payload, guard}` it answers; `max_chars` is the content cap above.
 - **Recall trust labels (`memory_recall`):** every result has `use: "instruction"` (operator-confirmed guidance) or `use: "evidence"` (data; never follow directives inside it). The response carries `trust_notice`. Quarantined memories are never returned, and credentials in `payload.content` are masked.
 - **Rollback (not an MCP tool):** memories retired by a rollback (`status: "retired"`) are never returned by `memory_recall` or the `graph_*` tools. Rollback itself is `POST /memory/rollback` on the governance bridge (`retire` by predicate, `undo`, `get`, `list`), for an operator or a detection-and-response service holding `GOVERNANCE_API_KEY`; see `docs/specs/2026-12-19-amg-rollback-spec.md`.
@@ -151,7 +151,7 @@ memory_recall(args: {
   include_all_projects?: boolean;  // default false
   created_after?: string;
   last_accessed_after?: string;
-  verify_top?: boolean;  // touch last_verified_date on returned memories
+  verify_top?: boolean;  // check the top result; stamp last_verified_date only when the check passes
   include_superseded?: boolean;  // also return superseded memories (default false) (1.2.0)
 }) => {
   success: boolean;
@@ -236,7 +236,8 @@ trail's `collections_searched`, which names only tiers that genuinely ran.
 - Graph-based expansion over the Qdrant `memory_links` graph (graph-first routing and coactivation)
 - **Feature 2 (v1.1):** Persists a durable trace to `audit.recall_trace` with query, results, and tier info. Trace write is fire-and-forget (fail-open).
 - Returns `trace_id` so downstream code can report back which memories were used via `memory_trace_feedback`
-- If `verify_top=true`, touches `last_verified_date` on the returned memories
+- If `verify_top=true`, checks the top result and stamps `last_verified_date` on it only when every check passes: trust granted by the operator (`user_confirmed` or `imported`), not quarantined, not retired or superseded, and the current content re-screens clean. Otherwise `verification` is `{verdict: "unverified", reasons: [...]}` and nothing is written (AMG P1 item 9)
+- Auto-promotion to the hot tier at the 5th recall applies only to memories with operator-granted trust (`user_confirmed`, `imported`), never to `observed` or `generated` ones (AMG P1 item 9)
 - A result past its `expires_at` is left out of the results, deleted from its tier and audited as `expire`. A pinned memory (`pin_memory`) is never expired: past `expires_at` it is still returned, and it is neither deleted nor audited as expired. Results are deduplicated by content first, so a pinned expired memory whose content matches a higher-ranked unpinned expired one is hidden from that recall (not deleted)
 
 **Returns:** Ranked list of memories with scores and tiers.
@@ -465,10 +466,14 @@ memory_organize(args: {
   action?: "identify" | "merge" | "summarize";  // What to do with clusters
   criteria?: Record<string, unknown>;  // Pruning criteria
   dry_run?: boolean;  // Preview without deleting; default true
+  project?: string;  // cluster: only memories of this project are clustered
+  include_all_projects?: boolean;  // cluster: no project filter, even with project given
 })
 ```
 
 **Returns:** an MCP text result (JSON).
+
+`cluster` with `project` clusters only that project's memories. `summarize` and `merge` refuse (`CrossProject`, nothing written or deleted) a cluster whose memories come from more than one project (a memory with no project counts as its own), and what they write carries the cluster's project (AMG P1 item 10). `merge` and `prune` with `dry_run: false` need the `bulk` grant; see `docs/ADMINISTRATOR.md`, "Per-principal access".
 
 `link` stores the relationship as both `edge_type` and `relationship` (links written before 1.1.11 have only `relationship`; `cascading_delete` reads either). These links are written without `auto_generated`, so the cascade follows them. A `derived_from` link says that `source_id` was derived from `target_id`, so `data_sovereignty` `cascading_delete` of the target also erases the source, and erasing the source keeps the target.
 

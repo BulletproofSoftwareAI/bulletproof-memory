@@ -269,6 +269,16 @@ export function configValue(name: string): string | undefined {
   return fromFile !== undefined ? fromFile : process.env[name];
 }
 
+const extraHeldSecrets = new Set<string>();
+
+/**
+ * Hold a credential read outside SERVER_FILE_SETTINGS (a principal's bridge key, the
+ * authz broker's PEP token), so the answer boundary refuses to echo it too.
+ */
+export function registerHeldSecret(value: string): void {
+  if (value !== "") extraHeldSecrets.add(value);
+}
+
 /**
  * Every credential value this process holds right now: for each `secret` setting, the
  * value read from its file (once the files were read) and the environment's value. It
@@ -276,7 +286,7 @@ export function configValue(name: string): string | undefined {
  * ask on every answer.
  */
 export function heldSecretValues(): string[] {
-  const out: string[] = [];
+  const out: string[] = [...extraHeldSecrets];
   for (const setting of SERVER_FILE_SETTINGS) {
     if (!setting.secret) continue;
     const fromFile = loaded?.get(setting.name);

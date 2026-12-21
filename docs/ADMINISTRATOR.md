@@ -756,6 +756,85 @@ service itself (keep a copy of the anchor file elsewhere for that). With `MEMORY
 on the server, every trusted memory it stores reaches the journal only through the cycle and
 raises `high_trust_creation`.
 
+## Per-principal access
+
+OWASP Agent Memory Guard P2 item 16 (spec
+`packages/mcp-server/docs/specs/2026-12-21-amg-access-control-spec.md`; every setting in
+[CONFIGURATION.md](../packages/mcp-server/docs/CONFIGURATION.md#per-principal-access-owasp-amg-p2-item-16-p1-items-9-and-10)).
+Nothing changes until you opt in: without a policy file the stdio session can do everything
+it could before, and on the bridge `GOVERNANCE_API_KEY` is the principal `operator` with
+every grant.
+
+Every tool call and bridge request runs as a **principal**:
+
+- **stdio**: the process that launched the server. `BPM_PRINCIPAL` (or the policy's
+  `stdio_principal`) names it in the launch configuration; a tool argument cannot.
+- **bridge**: whoever holds the key in `x-api-key`. `GOVERNANCE_API_KEY` is `operator`;
+  each principal with a `key_env` has its own key, so n8n, a gateway or another agent no
+  longer needs the operator key.
+
+A principal holds **grants**, one per operation, and may be limited to **projects**:
+
+| Grant | Lets the principal |
+|---|---|
+| `read` | recall and every read-only tool; rollback and quarantine `list` |
+| `write` | `memory_store` and every tool that adds or changes one memory |
+| `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
+| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` |
+| `rollback` | `POST /memory/rollback` retire and undo |
+| `quarantine` | `POST /memory/quarantine` release and reject |
+| `global_write` | write, forget or bulk-edit in the `global` project, which every project recalls |
+| `all_projects` | `include_all_projects: true` |
+| `admin` | identity and federation tools, and any tool the table does not know |
+
+Roles expand to grants: `admin` (all), `agent` (`read`, `write`), `reader` (`read`); `*`
+is all. `projects` takes `*`, exact names and prefixes ending in `*`; a limited principal
+can still read `global`, and is refused tools that have no project scope. A refusal is
+`AccessDenied: ...` (a 403 on the bridge), is written to the audit log as `access`, and
+counts in `bpm_access_decisions_total` on `/metrics`.
+
+**Set it up.** Copy `access-policy.example.json` from the package, edit it, and make it
+readable only by the server user (`chmod 600`; the server refuses a file group or others
+can write):
+
+```bash
+export BPM_ACCESS_POLICY=/etc/bulletproof-memory/access-policy.json
+export BPM_PRINCIPAL=coding-agent                     # the stdio session's principal
+export BPM_N8N_BRIDGE_KEY="$(openssl rand -hex 32)"    # a key_env named in the policy
+```
+
+Give n8n its key in place of the operator key in its governance credential, then restart
+the server. The startup log prints `Access policy <name> (sha256 <digest>): stdio principal
+"<name>", <n> bridge principal(s)` and one `Access policy:` line for each key it ignored.
+
+**Without a policy file**, `BPM_ACCESS_DEFAULT=agent` already takes erasure, bulk edits,
+global writes and all-project recall away from the model-driven stdio session; use a
+separate session with `BPM_ACCESS_DEFAULT=admin` (or the bridge operator key) for those.
+
+**Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
+`AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a
+signed allow from the broker (bulletproof-authz-broker 0.5.0 or later), on top of the
+native grant. The broker sees capability `memory.<grant>` (verbs: forget `delete`, bulk
+`update`, rollback `retire`, quarantine `review`, global_write `create`, all_projects
+`read`, admin `invoke`) on surface `a2a`, and reach `memory:<project>.project` for one
+project or `memory:server` for the rest, so a grant like
+
+```yaml
+memory-curator:
+  mode: enforce
+  identities: [did:key:z6Mk...]          # the key in AAB_AGENT_KEY_FILE
+  grant:
+    capabilities: {memory.forget: [delete], memory.bulk: [update], memory.rollback: [retire]}
+    ceiling: internal
+    reach: ["memory:*.project", "memory:server"]   # or memory:<project>.project for one
+```
+
+lets that agent erase and bulk-edit in any project and roll back. The stdio session
+presents its own identity (`AAB_AGENT_KEY_FILE`, `AAB_AGENT_CLASS`, as for the A2A gateway);
+a bridge caller sends `X-AAB-Principal`. No principal, a broker that does not answer in
+`BPM_AUTHZ_TIMEOUT_MS`, a bad signature or a decision for another request is a refusal.
+`scripts/amg-authz-broker-smoke.sh` runs the round trip against a real broker.
+
 ---
 
 ## Security hardening
@@ -770,8 +849,10 @@ raises `high_trust_creation`.
   (`127.0.0.1`), except the governance HTTP port, which always binds `127.0.0.1`. Reach the stack from elsewhere via SSH tunnel or a reverse proxy with
   TLS; set `BIND_ADDR` to another address only on a firewalled host. Memgraph and Ollama
   have no authentication of their own.
-- **Governance HTTP (`:5681`)** requires `GOVERNANCE_API_KEY` for `/tools/call`. Keep this
-  key secret; it fronts privileged memory operations.
+- **Governance HTTP (`:5681`)** requires `GOVERNANCE_API_KEY` (or a principal's own key,
+  see [Per-principal access](#per-principal-access)) for every route. Keep the operator key
+  secret; it fronts privileged memory operations. Give n8n and other callers their own keys
+  and grants instead of sharing it.
 - **Containers run non-root** and the dashboard is behind a login (`DASHBOARD_PASS_HASH`).
   Put the dashboard behind a reverse proxy with TLS for any non-localhost access.
 - **Outbound calls.** With Ed25519 keys present (`init/init-governance.sh`), the proof

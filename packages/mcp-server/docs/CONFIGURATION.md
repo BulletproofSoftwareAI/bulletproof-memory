@@ -215,6 +215,28 @@ The server logs each model's observed digest at startup, ready to copy into the 
 `GET /metrics` on the governance bridge (`x-api-key` or `Authorization: Bearer` with
 `GOVERNANCE_API_KEY`) returns the security counters in Prometheus text format.
 
+## Per-principal access (OWASP AMG P2 item 16, P1 items 9 and 10)
+
+Spec: `docs/specs/2026-12-21-amg-access-control-spec.md`. How to set it up:
+[Per-principal access](../../../docs/ADMINISTRATOR.md#per-principal-access).
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `BPM_ACCESS_POLICY` | *(unset)* | Path of a JSON access policy (example: `access-policy.example.json` in the package): principals, their grants and projects, and each one's own bridge key. Read once at startup, at most 64 KiB, refused when group or others can write it. A file that cannot be read or does not validate fails closed: every stdio tool call is refused and only `GOVERNANCE_API_KEY` authenticates on the bridge. |
+| `BPM_PRINCIPAL` | *(policy `stdio_principal`, else `local`)* | Which principal in the policy the stdio process is. Set it in the launch configuration; a tool argument can never change it. A name the policy does not define is refused everything. |
+| `BPM_ACCESS_DEFAULT` | `admin` | The stdio principal's grants when there is no policy file. `admin` keeps the behaviour before this setting; `agent` allows only `read` and `write` (no erasure, bulk edits, global writes or all-project recall). Any other value refuses everything. |
+| *(each `key_env`)* | *(unset)* | A principal's own governance-bridge key, sent as `x-api-key`; `<NAME>_FILE` works too. At least 32 characters, not equal to `GOVERNANCE_API_KEY` or to another principal's key; a key that fails these checks is ignored and the startup log names the principal. |
+| `BPM_AUTHZ` | `native` | `broker`: every consequential operation (forget, bulk, rollback, quarantine review, global write, all-project recall, admin tools) also needs an allow from a Bulletproof authz broker, for the operator too. Reads and single writes never ask it. |
+| `AAB_URL` | *(unset)* | The broker, `http(s)://host:port`, no user name or password. Required with `BPM_AUTHZ=broker`. |
+| `AAB_PEP_TOKEN` / `AAB_PEP_TOKEN_FILE` | *(unset)* | The broker token with the `pep` role. Required with `BPM_AUTHZ=broker`. |
+| `AAB_NODE_ID` | *(unset)* | The broker node's `did:key` (its `/.well-known/aab-node.json`). A decision signed by any other key is refused. Required with `BPM_AUTHZ=broker`. |
+| `BPM_AUTHZ_TIMEOUT_MS` | `1000` | Per-decision timeout, 50 to 30000. A timeout, 5xx, 401, 403 or 429 is a refusal. |
+| `BPM_AUTHZ_CLASSIFICATION` | `internal` | The `resource.classification` sent to the broker; must be one of the broker policy's levels. |
+| `BPM_SELF_REINFORCEMENT_SIMILARITY` | `0.92` | A `memory_store` whose embedding is at least this similar to a memory recalled earlier in the same session is flagged `self_reinforcement` and stored below instruction grade. `off` disables the check. |
+
+`BPM_MEMORY_WRITE_RATE_PER_MIN` is now counted per principal, not per caller-supplied
+`source`; a principal's `write_rate_per_min` overrides it for that principal.
+
 ## Optional services
 
 | Variable | Default | Notes |

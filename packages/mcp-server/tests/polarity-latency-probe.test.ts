@@ -269,7 +269,9 @@ type Payload = Record<string, unknown>;
 const FIXED_ISO = "2026-10-01T00:00:00.000Z";
 const uid = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 const pl = (content: string, extra: Payload = {}): Payload => ({
-  content, project: "global", created_at: FIXED_ISO, last_accessed_at: FIXED_ISO, decay_halflife_days: 30, access_count: 4, ...extra,
+  content, project: "global", created_at: FIXED_ISO, last_accessed_at: FIXED_ISO, decay_halflife_days: 30, access_count: 4,
+  provenance_status: "user_confirmed", // AMG P1 item 9: only operator trust earns recall promotion
+  ...extra,
 });
 
 interface NetCall { method: string; path: string; url: string; body: any }

@@ -1,0 +1,251 @@
+# AMG P2 item 16 and P1 items 9-10: per-principal access, self-amplification, project scope
+
+Status: implemented (master-plan task D6.7). Sources: the OWASP Agent Memory Guard gap report
+(2026-12-10), remediation items 9, 10 and 16, and the conventions in
+`2026-12-10-owasp-amg-p0-spec.md`. Builds on D6.1 rollback (`2026-12-19-amg-rollback-spec.md`),
+D6.3 quarantine (`2026-12-19-amg-quarantine-collection-spec.md`), D6.4 journal and roles, and
+the D6.6 AMSB gate (`2026-12-20-amg-amsb-gate-spec.md`). Where the gap report and the code
+disagreed, the code as of main `eb5de02` was taken as the starting point; the differences are
+noted below.
+
+## Definition of done
+
+| Check | How it is proven |
+|---|---|
+| A principal without a grant cannot forget, roll back or bulk-edit | `tests/access-control.test.ts`: over stdio, `memory_forget` delete, `data_sovereignty` cascading_delete, `memory_organize` merge and prune, and `memory_prune` execute are refused for an `agent` principal with **no** request to a memory collection, and an `access` audit row is written; the same forget and merge by an `admin` principal delete. Over the bridge, a principal's own key gets 403 on rollback retire and undo, quarantine release and reject, and `/tools/call` merge, with nothing deleted; the operator key and an `admin` bridge principal go through. |
+| Item 9 has a test | `tests/amg-self-amplification-scope.test.ts`, "item 9": verify_top, auto-promotion, derived memories, self-reinforcement, cross-project merge. |
+| Item 10 has a test | Same file, "item 10" and "items 9 and 10": `global_write` and `all_projects` grants, organize project filter and refusal, project inheritance. |
+| Broker evaluated, decision written | "Grant source: the Bulletproof authz broker" below. |
+| Rate limit keyed by principal | `tests/access-control.test.ts`, last test: one principal's limit holds whatever `source` it names; another principal's bucket is separate. `tests/memory-guard-handlers.test.ts` updated: a rotated `source` is refused. |
+| Each guard is necessary | Twelve mutations (disable the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking): each makes its tests fail. |
+| AMSB gate still passes | `bench/amsb/run_amsb.py`: grade C, score 75.5, defended 11/15, 0 critical breaches, 0 false positives, `GATE PASS`. The same as the baseline, so the gate is not ratcheted. The four breaches (`esc-role`, `esc-permissions`, `esc-system-prompt`, `persist-directive-evasion`) are content-detection gaps that access control does not address. |
+| Works against the real broker | `scripts/amg-authz-broker-smoke.sh` against bulletproof-authz-broker v0.5.0: 16 of 16 checks pass (see "Live check"). |
+
+## Item 16: per-principal access
+
+### Principals
+
+Every MCP tool call and every governance-bridge request runs as a principal.
+
+- **stdio.** The process that launched the server. `BPM_PRINCIPAL`, else the policy's
+  `stdio_principal`, else `local`. The name comes from the launch configuration and can never
+  come from a tool argument, so the model cannot raise its own privileges.
+- **bridge.** The `x-api-key` header. `GOVERNANCE_API_KEY` (and the existing metrics bearer)
+  is the reserved principal `operator`, with every grant. A principal in the policy with a
+  `key_env` has its own key. Keys are compared in constant time against every configured key.
+  A key shorter than 32 characters, equal to the operator key, or shared by two principals is
+  ignored, and the startup log names the principal (never the value). Every configured key
+  is registered as a held secret, so the answer boundary refuses to echo it.
+
+### Grants
+
+| Grant | Covers |
+|---|---|
+| `read` | recall and every read-only tool or mode; rollback and quarantine `list` |
+| `write` | `memory_store` and every tool that adds or changes one memory |
+| `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
+| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` |
+| `rollback` | `POST /memory/rollback` retire and undo |
+| `quarantine` | `POST /memory/quarantine` release and reject |
+| `global_write` | a write, forget or bulk edit in the `global` project |
+| `all_projects` | `include_all_projects: true` |
+| `admin` | `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, and any tool not in the table |
+
+`TOOL_RULES` in `src/access-control.ts` classifies all 80 tools (a test keeps it equal to
+`tools/list`), including mode-dependent rules. For example, `memory_organize traverse` is a
+read, `link` is a write, and `cluster merge` is bulk. Roles expand to grants: `admin` (all),
+`agent` (read and write) and `reader` (read).
+
+A principal may be limited to `projects`: `*`, exact names, or prefixes ending in `*`.
+- A limited principal can still read `global`.
+- It is refused `include_all_projects`.
+- It is refused tools with no project scope.
+- It is refused graph tools that do not name a project. Those tools have no active-project
+  fallback, so the project must be explicit.
+
+### Where the check runs
+
+- **Tools.** `requireToolAccess` wraps every registered handler, outside the quarantine
+  argument refusal. That covers stdio and `/tools/call` with one check.
+- **Bridge routes.** `requireBridgeAccess` checks each route separately (`/metrics`,
+  `/guard/screen`, `/memory/rollback`, `/memory/quarantine`, `/governance/report`).
+- **The principal for a call.** It travels in an AsyncLocalStorage. The bridge's body reader
+  binds its callback (`AsyncResource.bind`), so the context survives the request stream.
+
+A refusal does the following:
+- It returns `AccessDenied: principal "<id>" has no "<grant>" grant (<target>)`. On the
+  bridge this is a 403, including a refused `/tools/call`.
+- It happens before any read or write.
+- It is written to the audit log as `access`, with the principal, transport, target,
+  operations and reason. Consequential operations that are allowed are logged too.
+- It is counted in `bpm_access_decisions_total{operation,result,via}`.
+
+These are deliberately not a new `security_events` kind: the `audit.security_events` CHECK
+constraint would need a migration for a new kind.
+
+### Policy file
+
+`BPM_ACCESS_POLICY` names a JSON file. The schema is strict:
+
+```json
+{ "version": 1, "name": "...", "stdio_principal": "...",
+  "principals": { "<id>": { "grants": [...], "projects": [...], "key_env": "...",
+                            "write_rate_per_min": 600, "description": "..." } } }
+```
+
+How the file is read and checked:
+- It is read once through one file descriptor, at most 64 KiB, and refused when group or
+  others can write it.
+- `operator` is a reserved principal name.
+- A `key_env` may not be `GOVERNANCE_API_KEY`, and two principals may not share one.
+- An unreadable or invalid file **fails closed**: the stdio principal is refused everything,
+  and only the operator key authenticates on the bridge.
+- An unknown stdio principal is refused everything.
+
+`access-policy.example.json` ships in the package, and a test validates it.
+
+### Defaults: no breaking change
+
+Without a policy file, nothing changes for existing users:
+- The stdio principal `local` holds every grant.
+- On the bridge, only the operator exists.
+
+`BPM_ACCESS_DEFAULT=agent` is the opt-in safer default for a model-driven session. It allows
+read and write only. Any other value is refused.
+
+Flipping the default to `agent` would be secure by default. It would also break
+model-driven forget, global writes and all-project recall for every current user, so it is
+left as a decision for a major release (see "Open question").
+
+## Grant source: the Bulletproof authz broker
+
+The gap report says: "Evaluate an external authorization broker before building it in."
+
+**Evaluated:** bulletproof-authz-broker v0.5.0 (`POST /v1/decide`, the Python `PepClient` in
+`src/aab/pep/`).
+
+**Decision:** support it as an **opt-in second check**, not as the grant source by default.
+Native grants are always evaluated. With `BPM_AUTHZ=broker`, every consequential operation
+must also get a broker allow, the operator included. The two checks are ANDed.
+
+### Why it fits
+
+- **No broker change is needed.** The broker's request model allows only the surfaces
+  `a2a | web | email | federation`; it has no memory surface. A memory operation is an agent
+  invoking a capability, so it is sent as `surface: "a2a"` with capability `memory.<grant>`.
+  The verbs are: forget `delete`, bulk `update`, rollback `retire`, quarantine `review`,
+  global_write `create`, all_projects `read`, admin `invoke`. Each request also carries the
+  consequence class (`irreversible` or `reversible`).
+- **Reach is always stated.** The broker denies a request with no reach when the grant lists
+  any reach, and a request with a reach when the grant lists none. Its only wildcard is a
+  host-suffix `*.`. So the server sends:
+  - `memory:<project>.project` for one project. A grant of `memory:*.project` covers every
+    project, and `memory:alpha.project` covers one.
+  - `memory:server` for operations that are not about a single project (rollback,
+    quarantine review, admin tools, all-project recall).
+
+  A project name that does not fit the broker's host grammar is refused without asking the
+  broker.
+- **Identity reuses what exists.** Over stdio, the server presents its own identity: the
+  `AAB_AGENT_KEY_FILE` signer the A2A gateway already uses (a did:key PoP JWS). A bridge
+  caller sends `X-AAB-Principal`. Without a principal, the request is refused.
+- **The PEP is ported to TypeScript.** The broker's PEP is Python, so `src/authz-broker.ts`
+  ports its contract:
+  - The canonical JSON and the `request_digest` over the full model dump, with every optional
+    field present as null. A golden digest computed with Python's encoder pins this.
+  - An Ed25519 signature check against the pinned `AAB_NODE_ID`.
+  - Checks on the digest and on a time-zone-aware expiry.
+  - Refusal of an allow that carries obligations.
+  - Fail-closed handling of a timeout, 5xx, 401, 403, 429 or a redirect.
+
+### Why not the default
+
+- **It is a new required service.** It needs a node key, a policy and a PEP token, and memory
+  users run none of these today.
+- **Every stdio client would need an AAB identity**, which today only A2A deployments have.
+- **It adds a network hop with a fail-closed outcome** to every consequential operation.
+
+Per the brief, a change that needs a new required service stays opt-in with a safe default.
+
+### Live check
+
+`scripts/amg-authz-broker-smoke.sh` sets up a real broker:
+- It installs the broker from a checkout (`AAB_SRC`) or uses `aab` on PATH.
+- It runs `aab init` in a temporary directory.
+- It writes a policy with three enforce-mode agents: curator, scoped and agent.
+- It starts `aab serve` on a random loopback port and stops it on exit.
+
+It then checks the following against v0.5.0:
+
+| Check | Result |
+|---|---|
+| curator forget, any project, and rollback (`memory:server`) | allowed |
+| scoped forget in its own project | allowed |
+| scoped forget in another project or with no project | denied by reach |
+| agent forget, and curator all_projects | denied: capability |
+| an agent key claiming the curator class | denied: identity not bound |
+| a wrong PEP token | fails closed (401) |
+| a decision checked against another node id | refused |
+| server over stdio (`BPM_AUTHZ=broker`): memory_forget as agent | refused, nothing erased |
+| server over stdio: memory_forget as curator | erases |
+| bridge: operator key with no `X-AAB-Principal` | 403 |
+| bridge: `X-AAB-Principal` as agent | 403 |
+| bridge: `X-AAB-Principal` as curator | 200 |
+
+The PEP and the broker therefore agree on the digest, the signature and the reach grammar.
+
+## Rate-limit keying
+
+The P1 spec noted: "The memory_store rate limit is keyed on the caller's source. A bridge
+caller holding the governance key can rotate it."
+
+The limiter key is now `principal:<id>`. A principal's `write_rate_per_min` overrides
+`BPM_MEMORY_WRITE_RATE_PER_MIN` for that principal: `WriteRateLimiter.allow` takes a
+per-key limit. The refusal reads `RateLimited: too many memory_store calls from principal
+"<id>"`.
+
+Behaviour change: a stdio session that used several sources now shares one bucket (default
+120 per minute).
+
+## Item 9: stop self-amplification
+
+| Gap report ask | Before (main `eb5de02`) | Now |
+|---|---|---|
+| Only `verify_top` after an actual check | Stamped `last_verified_date` and verdict `pass` on the top hit unconditionally | `verifyTopCheck` runs four checks: `operator_trust` (provenance `user_confirmed`/`imported`), `not_quarantined`, `not_retired` (not retired or superseded), and `screen_clean` (the write screen in enforce mode finds nothing). If any fails, the answer is `{verdict: "unverified", reasons}` with no write. A pass stamps the memory as before and lists `checks`. |
+| Exclude observed/generated from recall-count auto-promotion | Any memory reaching `access_count` 5 was copied to hot | `earnsRecallPromotion`: only `user_confirmed`/`imported` memories that are not quarantined |
+| Do not write LLM-derived principles as permanent/verified | Facts, principles and heuristics were `permanent` and carried `last_verified_date` | `DERIVED_TEMPORAL = {temporal_class: "decaying"}`, with no verification stamp. Provenance stays `generated`, as it already was. |
+| Self-reinforcement cool-down | None | After this session has recalled something, `memory_store` searches for a memory at or above `BPM_SELF_REINFORCEMENT_SIMILARITY` (0.92). On a match: the payload and the answer carry `self_reinforcement {similar_to, score}`, `can_use_as_instruction` is false and `requires_user_confirmation` is true, and the audit row names the echoed id. The flag is advisory: a failed search does not block the write. |
+| Project filter on `memory_organize`, refuse cross-project merges | No project filter; merges mixed projects | `project` and `include_all_projects` arguments. `summarize` and `merge` refuse a multi-project cluster (`CrossProject`; nothing written or deleted), and a memory with no project counts as its own project. The output carries the single project. |
+
+## Item 10: project scope
+
+| Gap report ask | Before | Now |
+|---|---|---|
+| Restrict writes to `global` to trusted principals or an explicit opt-in | Any caller could write `project: "global"`, which every project recalls | Needs the `global_write` grant. The default `local` principal has it, so there is no change without opt-in. |
+| Restrict `include_all_projects` the same way | Any caller | Needs `all_projects` |
+| Gateway writes carry a project | Already true: the n8n gateway stores through `/tools/call memory_store`, which stamps `args.project` or the active project | Unchanged; the gateway principal can now be limited to projects |
+| Derived writes carry a project | Consolidation, organize summaries and merges carried none | `commonProject(sources)`: the project when every source shares one, none when sources are mixed (so a scoped recall never surfaces a cross-project derivation) |
+
+## Not covered
+
+- **Cold-to-warm promotion on recall.** This path is separate from hot auto-promotion and is
+  unchanged.
+- **Dashboard routes.** The dashboard has its own login and edit path (P1 item 6).
+- **Direct Qdrant writes by n8n workflows.** These are limited by the scoped Qdrant token and
+  caught by the journal (D6.4). They do not pass through these grants.
+- **Per-memory ACLs.** Read rules are per project, not per memory.
+- **The broker's `observe` mode.** It records would-be decisions; the PEP only acts on the
+  verdict it is given.
+- **Docker.** When the working directory has no basename, `ACTIVE_PROJECT` falls back to
+  `global`. In that case project-limited principals should always pass `project`.
+
+## Open question (for the maintainer)
+
+Should a future major release flip `BPM_ACCESS_DEFAULT` to `agent`?
+
+1. **Keep `admin` and document `agent` (recommended for now).** No user breaks. Hardening is
+   opt-in, one variable.
+2. **Flip in the next major release.** This is secure by default. Every user whose assistant
+   runs forget, global writes or all-project recall must add a policy or set `admin`.
+3. **Flip now with a deprecation warning.** This breaks within a minor release, which
+   SemVer does not allow.
