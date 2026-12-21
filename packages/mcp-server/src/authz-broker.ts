@@ -54,6 +54,9 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv, readToken: () => string
   try { parsed = new URL(url); } catch { return { error: "BPM_AUTHZ=broker needs AAB_URL (the broker's base URL)" }; }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { error: "AAB_URL must be http(s)" };
   if (parsed.username || parsed.password) return { error: "AAB_URL must not carry credentials" };
+  // The PEP token is sent to `${url}/v1/decide` and nowhere else: a query or fragment would
+  // turn that path into part of something else.
+  if (parsed.search || parsed.hash || url.includes("?") || url.includes("#")) return { error: "AAB_URL must not carry a query or fragment" };
   if (parsed.protocol === "http:" && !/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(parsed.hostname)) {
     return { error: "AAB_URL must be https unless the broker is on loopback (the PEP token would travel unencrypted)" };
   }
@@ -66,7 +69,8 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv, readToken: () => string
   if (!Number.isInteger(t) || t < 50 || t > 30_000) return { error: "BPM_AUTHZ_TIMEOUT_MS must be an integer from 50 to 30000" };
   const classification = (env.BPM_AUTHZ_CLASSIFICATION ?? "").trim() || "internal";
   if (classification.length > 64) return { error: "BPM_AUTHZ_CLASSIFICATION is longer than 64 characters" };
-  return { url: url.replace(/\/+$/, ""), token, nodeId, timeoutMs: t, classification };
+  // Frozen: the operator's AAB_URL, read once at startup, is the only place the token goes.
+  return Object.freeze({ url: url.replace(/\/+$/, ""), token, nodeId, timeoutMs: t, classification });
 }
 
 export function base58Decode(s: string): Buffer {
@@ -277,7 +281,13 @@ export function verifyDecision(raw: unknown, body: Record<string, unknown>, node
   return { allowed: false, reason: reason || decision, decision, ...(id ? { decision_id: id } : {}) };
 }
 
-/** Ask the broker. Never throws; every failure is a deny (fail closed). */
+/**
+ * Ask the broker. Never throws; every failure is a deny (fail closed).
+ * The PEP token (read from AAB_PEP_TOKEN or AAB_PEP_TOKEN_FILE) goes only to the operator's
+ * AAB_URL + "/v1/decide", validated by loadBrokerConfig (https, or http to loopback). Callers
+ * supply only the principal header, target and project, which go in the body, never in the
+ * URL. Redirects are not followed, so the token cannot be forwarded elsewhere.
+ */
 export async function brokerDecide(
   cfg: BrokerConfig,
   principalHeader: string | undefined,

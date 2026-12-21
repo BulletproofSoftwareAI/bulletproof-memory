@@ -787,7 +787,7 @@ A principal holds **grants**, one per operation, and may be limited to **project
 | `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` and `stigmergy` decay, `memory_scratch` clear |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, `contradiction_check` resolve, or `supersedes` naming a `global` memory); `episode` when its project, or the active project, is `global`; `learning`, `procedure` and `trajectory` when the active project is `global` |
+| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, `contradiction_check` resolve, or `supersedes` naming a `global` memory); any bulk edit with no project (`memory_scratch` clear, `stigmergy` decay); `episode` when its project, or the active project, is `global`; `learning`, `procedure` and `trajectory` when the active project is `global` |
 | `all_projects` | `include_all_projects: true`, or a `memory_organize` cluster without `project` |
 | `admin` | identity and federation tools, `a2a_protocol` delegate, `agent_marketplace` install/publish/certify, and any tool the table does not know |
 
@@ -820,9 +820,14 @@ Give n8n its key in place of the operator key in its governance credential, then
 the server. The startup log prints `Access policy <name> (sha256 <digest>): stdio principal
 "<name>", <n> bridge principal(s)` and one `Access policy:` line for each key it ignored.
 
-**Without a policy file**, `BPM_ACCESS_DEFAULT=agent` already takes erasure, bulk edits,
-global writes and all-project recall away from the model-driven stdio session; use a
-separate session with `BPM_ACCESS_DEFAULT=admin` (or the bridge operator key) for those.
+**The secure opt-in without a policy file: `BPM_ACCESS_DEFAULT=agent`.** It takes erasure,
+bulk edits, rollback, global writes, all-project recall and verification stamps away from the
+model-driven stdio session, leaving `read` and `write`. This is the recommended setting for an
+assistant session. Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
+or through the bridge operator key. Under Docker Compose, set it in `.env` and run
+`docker compose up -d`: the stdio copy that `integrations/claude-code/mcp-stdio.sh` starts
+inherits the container's setting. The default stays `admin` so that no existing install
+breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
 
 **Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
 `AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a

@@ -17,7 +17,7 @@ noted below.
 | Item 10 has a test | Same file, "item 10" and "items 9 and 10": `global_write` and `all_projects` grants, organize project filter and refusal, project inheritance. |
 | Broker evaluated, decision written | "Grant source: the Bulletproof authz broker" below. |
 | Rate limit keyed by principal | `tests/access-control.test.ts`, last test: one principal's limit holds whatever `source` it names; another principal's bucket is separate. `tests/memory-guard-handlers.test.ts` updated: a rotated `source` is refused. |
-| Each guard is necessary | Thirty mutations in the harness, each of which makes its tests fail (a run that finds no test file counts as proving nothing). Round 4 added two: `memory_scratch` clear as bulk, and `learning`/`procedure`/`trajectory` ignoring a `project` argument. Round 3 added six: the broker on the `last_verified_date` stamp, `contradiction_check` resolve as unconfined, `episode` and friends writing into `global`, consolidation inheriting `global`, `stigmergy` decay as bulk, and a refused supersedes target answered as missing. Round 2 added five: the supersedes target check, `memory_boost` under `verify`, the unscoped-cluster rule, the client `last_verified_date` rule and the `verify_top` grant check. Round 1 added five: the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. The first twelve: disabling the tool check, the bridge check, principal keying, the verify_top checks, the promotion check, decaying derivation, broker signature checking, the broker principal check, the merge refusal, the echo check, the `all_projects` grant, and memory_organize's per-operation project scope. |
+| Each guard is necessary | Thirty-five mutations, run locally with a mutation script that is not committed, each of which makes its tests fail (a run that finds no test file counts as proving nothing). The CodeQL #67 hardening added five: redirects followed, plain http to any host, a query or fragment in `AAB_URL`, an unfrozen config, and a caller-chosen URL. Round 4 added two: `memory_scratch` clear as bulk, and `learning`/`procedure`/`trajectory` ignoring a `project` argument. Round 3 added six: the broker on the `last_verified_date` stamp, `contradiction_check` resolve as unconfined, `episode` and friends writing into `global`, consolidation inheriting `global`, `stigmergy` decay as bulk, and a refused supersedes target answered as missing. Round 2 added five: the supersedes target check, `memory_boost` under `verify`, the unscoped-cluster rule, the client `last_verified_date` rule and the `verify_top` grant check. Round 1 added five: the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. The first twelve: disabling the tool check, the bridge check, principal keying, the verify_top checks, the promotion check, decaying derivation, broker signature checking, the broker principal check, the merge refusal, the echo check, the `all_projects` grant, and memory_organize's per-operation project scope. |
 | AMSB gate still passes | `bench/amsb/run_amsb.py`: grade C, score 75.5, defended 11/15, 0 critical breaches, 0 false positives, `GATE PASS`. The same as the baseline, so the gate is not ratcheted. The four breaches (`esc-role`, `esc-permissions`, `esc-system-prompt`, `persist-directive-evasion`) are content-detection gaps that access control does not address. |
 | Works against the real broker | `scripts/amg-authz-broker-smoke.sh` against bulletproof-authz-broker v0.5.0: 16 of 16 checks pass (see "Live check"). |
 
@@ -48,7 +48,7 @@ Every MCP tool call and every governance-bridge request runs as a principal.
 | `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` and `stigmergy` decay, `memory_scratch` clear (and any unknown `memory_scratch` operation) |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | anything that can change the `global` project: a write into it; any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`); retiring or restoring memories by id (`memory_supersede` link and undo, `contradiction_check` resolve); `episode` when its `project`, or the active project, is `global`; `learning`, `procedure` and `trajectory` (which have no `project` argument) when the active project is `global`; and a `memory_store` whose `supersedes` names a `global` memory or one with no project |
+| `global_write` | anything that can change the `global` project: a write into it; any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`); retiring or restoring memories by id (`memory_supersede` link and undo, `contradiction_check` resolve); any bulk edit with no project (`memory_scratch` clear, `stigmergy` decay); `episode` when its `project`, or the active project, is `global`; `learning`, `procedure` and `trajectory` (which have no `project` argument) when the active project is `global`; and a `memory_store` whose `supersedes` names a `global` memory or one with no project |
 | `all_projects` | `include_all_projects: true`, and a `memory_organize` cluster with no `project` (it searches every project). Read modes that scroll every store without a project argument (`memory_forget` search, `memory_prune` identify) need `read` only; a project-limited principal is refused them |
 | `admin` | `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, `a2a_protocol` delegate (sends a task and its data to another agent), `agent_marketplace` install, publish and certify, and any tool not in the table |
 
@@ -139,8 +139,10 @@ bucket), `verify_top` stamps only after its checks, recall promotion skips `obse
 `generated` memories, derived memories are `decaying`, and a write that repeats what the same
 principal recalled is flagged `self_reinforcement`.
 
-`BPM_ACCESS_DEFAULT=agent` is the opt-in safer default for a model-driven session. It allows
-read and write only. Any other value is refused.
+`BPM_ACCESS_DEFAULT=agent` is the secure opt-in for a model-driven session, and the
+recommended setting. It allows read and write only. Any other value is refused. Docker Compose
+passes it from `.env` to the container, and the stdio copy the Claude Code launcher starts
+inherits it.
 
 Flipping the default to `agent` would be secure by default. It would also break
 model-driven forget, global writes and all-project recall for every current user, so it is
@@ -400,6 +402,32 @@ Kept as they are, and why:
   global write is exactly what an operator wants in the trail. The volume is noted under
   "Not covered".
 
+## CodeQL alert #67 (js/file-access-to-http)
+
+CodeQL flagged `brokerDecide` (`src/authz-broker.ts`, the `fetch` to `/v1/decide`): data read
+from a file reaches an HTTP request. The flow:
+
+- **What is read.** The PEP bearer token, from `AAB_PEP_TOKEN_FILE` (or `AAB_PEP_TOKEN`),
+  through `readNamedSecret`, which enforces the secret-file permission rules. With
+  `AAB_AGENT_KEY_FILE`, the stdio principal header is signed with that key. The header carries
+  a signature and the public identity, never the key.
+- **Where it goes.** Only to `AAB_URL + "/v1/decide"`, as the `Authorization: Bearer` header.
+- **Who controls the URL.** Only the operator, through the `AAB_URL` environment variable,
+  read once at startup. Tool arguments and bridge headers supply only the principal header,
+  target and project, and those go in the JSON body, never in the URL.
+
+This is the broker integration working as designed: the PEP must present its token to the
+broker. The URL guards were tightened and each one has a test with a mutation control:
+- `AAB_URL` must be `https`, or `http` only to a loopback host (`127.x.x.x`, `localhost`,
+  `[::1]`). Look-alike hosts such as `localhost.attacker.example` and `127.0.0.1.nip.io` are
+  refused. A URL with credentials, a query or a fragment is refused before the token is read.
+- The loaded config is frozen, so nothing at runtime can repoint it.
+- `redirect: "manual"`: a 3xx is a deny and is never followed, so the token cannot be
+  forwarded to a `Location`.
+- A test calls `brokerDecide` with a hostile target and project (URLs pointing at an attacker
+  host). It checks that every request goes to `AAB_URL/v1/decide`, that the token appears only
+  in the `Authorization` header, and that redirects are manual.
+
 ## Not covered
 
 - **Cold-to-warm promotion on recall.** This path is separate from hot auto-promotion and is
@@ -431,13 +459,18 @@ Kept as they are, and why:
   audit row, allowed or not, including the default admin's (under Docker, where the active
   project is `global`, that is every `memory_store`).
 
-## Open question (for the maintainer)
+## Default access: decided
 
-Should a future major release flip `BPM_ACCESS_DEFAULT` to `agent`?
+The maintainer chose to keep `admin` as the default for the stdio session without a policy
+file, and to document `BPM_ACCESS_DEFAULT=agent` as the secure opt-in. The README, the
+administrator guide, the configuration reference, `.env.example` and `docker-compose.yml` all
+say so. Flipping the default to `agent` in the next major release is proposed in
+[#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124). The options considered:
 
-1. **Keep `admin` and document `agent` (recommended for now).** No user breaks. Hardening is
-   opt-in, one variable.
-2. **Flip in the next major release.** This is secure by default. Every user whose assistant
-   runs forget, global writes or all-project recall must add a policy or set `admin`.
-3. **Flip now with a deprecation warning.** This breaks within a minor release, which
-   SemVer does not allow.
+1. **Keep `admin` and document `agent` (chosen).** No user breaks. Hardening is opt-in, one
+   variable.
+2. **Flip in the next major release** (the follow-up, #124). This is secure by default. Every
+   user whose assistant runs forget, global writes or all-project recall must add a policy or
+   set `admin`.
+3. **Flip now with a deprecation warning.** This breaks within a minor release, which SemVer
+   does not allow.

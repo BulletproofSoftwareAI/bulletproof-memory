@@ -127,6 +127,16 @@ starts uses the container's settings (Qdrant, Postgres, Ollama inside the stack)
 the session ends; the stack's own server keeps the governance HTTP port. The stack must be
 running (`docker compose up -d`) for the server to connect.
 
+**Limit what the assistant may do (recommended).** By default the assistant's session holds
+every grant, as before per-principal access existed. Set `BPM_ACCESS_DEFAULT=agent` in `.env`
+and run `docker compose up -d` to give it `read` and `write` only: erasure, bulk edits,
+rollback, writes into the shared `global` project, all-project recall and verification stamps
+are then refused with `AccessDenied`, and you do those from a separate session or the
+governance bridge. For per-agent keys and grants, use an access policy file. See
+[Per-principal access](docs/ADMINISTRATOR.md#per-principal-access) for both. The default stays
+`admin` in this release line; changing it is tracked in
+[#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
+
 `./install.sh` also registers the recall hooks (prompt-time recall and project-memory loading) in
 Claude Code's user `settings.json` when Claude Code is installed; `BPM_CLAUDE_HOOKS=0` skips that.
 See [`integrations/claude-code/README.md`](integrations/claude-code/README.md#install).

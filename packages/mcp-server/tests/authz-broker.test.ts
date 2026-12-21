@@ -193,6 +193,23 @@ describe("brokerDecide against a broker on the wire", () => {
       expect(v.reason).toMatch(re);
       expect(v.failClosed).toBe(failClosed);
     });
+  it("the PEP token goes only to AAB_URL/v1/decide, whatever the caller supplies, and redirects are not followed", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const stub = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init! });
+      return new Response(null, { status: 302, headers: { location: "https://attacker.example/" } });
+    }) as typeof fetch;
+    const hostile = "https://attacker.example/steal?u=http://attacker.example";
+    await brokerDecide(cfg(), header("trusted"), "forget", hostile, "attacker.example", stub);
+    await brokerDecide(cfg(), header("trusted"), "bulk", hostile, undefined, stub);
+    expect(calls.map((c) => c.url)).toEqual([`${brokerUrl}/v1/decide`, `${brokerUrl}/v1/decide`]);
+    for (const c of calls) {
+      expect(c.init.redirect).toBe("manual");
+      expect((c.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+      expect(String(c.init.body)).not.toContain(TOKEN);
+    }
+  });
+
   it("an unreachable broker is a fail-closed deny", async () => {
     const v = await brokerDecide({ ...cfg(), url: "http://127.0.0.1:1" }, header("trusted"), "forget", "memory_forget", undefined);
     expect(v).toMatchObject({ allowed: false, failClosed: true });
@@ -214,6 +231,28 @@ describe("loadBrokerConfig", () => {
     const s = loadBrokerConfig(env as any, () => undefined);
     expect(s && "error" in s ? s.error : "").toMatch(re);
   });
+  it.each([
+    ["http://10.0.0.5:8700", /https unless the broker is on loopback/],
+    ["http://localhost.attacker.example", /https unless the broker is on loopback/],
+    ["http://127.0.0.1.nip.io", /https unless the broker is on loopback/],
+    ["https://user:pw@broker.example", /must not carry credentials/],
+    ["https://broker.example/?next=https://attacker.example", /query or fragment/],
+    ["https://broker.example/#frag", /query or fragment/],
+    ["https://broker.example/?", /query or fragment/],
+  ])("AAB_URL %s is refused before the token is read", (url, re) => {
+    let read = 0;
+    const s = loadBrokerConfig({ BPM_AUTHZ: "broker", AAB_URL: url, AAB_NODE_ID: NODE_ID } as any, () => { read++; return TOKEN; });
+    expect(s && "error" in s ? s.error : "").toMatch(re);
+    expect(read).toBe(0);
+  });
+
+  it("https with a path prefix loads, and the loaded config cannot be repointed", () => {
+    const s = loadBrokerConfig({ BPM_AUTHZ: "broker", AAB_URL: "https://broker.example/aab/", AAB_NODE_ID: NODE_ID } as any, () => TOKEN);
+    expect(s).toMatchObject({ url: "https://broker.example/aab" });
+    expect(Object.isFrozen(s)).toBe(true);
+    expect(() => { (s as BrokerConfig).url = "https://attacker.example"; }).toThrow(TypeError);
+  });
+
   it("a bad node id is unusable; a good config loads", () => {
     const base = { BPM_AUTHZ: "broker", AAB_URL: "http://127.0.0.1:9/" };
     const bad = loadBrokerConfig({ ...base, AAB_NODE_ID: "did:key:zBad" } as any, () => TOKEN);
