@@ -36,6 +36,26 @@ describe("planSupersession", () => {
     expect(await planSupersession(deps, undefined, "observed")).toBeNull();
   });
 
+  it("a target mayRetire refuses is answered exactly as a missing one, even when it is retired", async () => {
+    const { deps } = fakeDeps({
+      [OLD]: { content: "a", project: "beta", retired_by_rollback: "rb-1" },
+      [OLD2]: { content: "b", project: "alpha" },
+    });
+    const asked: Array<[string, string | null]> = [];
+    const onlyAlpha = async (id: string, project: string | null) => { asked.push([id, project]); return project === "alpha"; };
+    // OLD is retired AND in a refused project: the answer is NotFound, never "retired by a rollback".
+    await expect(planSupersession(deps, OLD, "observed", undefined, onlyAlpha)).rejects.toThrow(`SupersedesNotFound: no memory with id ${OLD}`);
+    // A refused id and a missing one are listed together, in request order, as for two missing ids.
+    await expect(planSupersession(deps, [OLD, NEW], "observed", undefined, onlyAlpha)).rejects.toThrow(`SupersedesNotFound: no memory with id ${OLD}, ${NEW}`);
+    // An allowed target plans as before, and mayRetire saw each existing target's project.
+    const plan = (await planSupersession(deps, OLD2, "observed", undefined, onlyAlpha))!;
+    expect(plan.retire).toEqual([OLD2]);
+    expect(asked).toContainEqual([OLD, "beta"]);
+    expect(asked).toContainEqual([OLD2, "alpha"]);
+    // Control: without mayRetire the retired target gets its own answer.
+    await expect(planSupersession(deps, OLD, "observed")).rejects.toThrow(/retired by a rollback/);
+  });
+
   it("rejects a missing, malformed or self target before anything is written", async () => {
     const { deps } = fakeDeps({ [OLD]: { content: "a" } });
     await expect(planSupersession(deps, OLD2, "observed")).rejects.toThrow(/SupersedesNotFound/);

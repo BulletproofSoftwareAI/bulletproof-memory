@@ -756,6 +756,114 @@ service itself (keep a copy of the anchor file elsewhere for that). With `MEMORY
 on the server, every trusted memory it stores reaches the journal only through the cycle and
 raises `high_trust_creation`.
 
+## Per-principal access
+
+OWASP Agent Memory Guard P2 item 16 (spec
+`packages/mcp-server/docs/specs/2026-12-21-amg-access-control-spec.md`; every setting in
+[CONFIGURATION.md](../packages/mcp-server/docs/CONFIGURATION.md#per-principal-access-owasp-amg-p2-item-16-p1-items-9-and-10)).
+Grants and access policy are unchanged until you opt in: without a policy file the stdio session can do everything
+it could before, and on the bridge `GOVERNANCE_API_KEY` is the principal `operator` with
+every grant. Some behaviour does change for everyone (see the CHANGELOG): the `memory_store`
+rate limit is per principal, `verify_top` stamps only after its checks, recall promotion
+skips agent-generated memories, derived memories decay, and a write that repeats what the
+same principal recalled is flagged `self_reinforcement`.
+
+Every tool call and bridge request runs as a **principal**:
+
+- **stdio**: the process that launched the server. `BPM_PRINCIPAL` (or the policy's
+  `stdio_principal`) names it in the launch configuration; a tool argument cannot.
+- **bridge**: whoever holds the key in `x-api-key`. `GOVERNANCE_API_KEY` is `operator`;
+  each principal with a `key_env` has its own key, so n8n, a gateway or another agent no
+  longer needs the operator key.
+
+A principal holds **grants**, one per operation, and may be limited to **projects**:
+
+| Grant | Lets the principal |
+|---|---|
+| `read` | recall and every read-only tool; rollback and quarantine `list` |
+| `write` | `memory_store` and every tool that adds or changes one memory |
+| `verify` | stamp a memory verified: `memory_verify`, `memory_boost`, a chosen `last_verified_date` on `memory_store`, the `verify_top` stamp |
+| `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
+| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` and `stigmergy` decay, `memory_scratch` clear |
+| `rollback` | `POST /memory/rollback` retire and undo |
+| `quarantine` | `POST /memory/quarantine` release and reject |
+| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, `contradiction_check` resolve, or `supersedes` naming a `global` memory); any bulk edit with no project (`memory_scratch` clear, `stigmergy` decay); `episode` when its project, or the active project, is `global`; `learning`, `procedure` and `trajectory` when the active project is `global` |
+| `all_projects` | `include_all_projects: true`, or a `memory_organize` cluster without `project` |
+| `admin` | identity and federation tools, `a2a_protocol` delegate, `agent_marketplace` install/publish/certify, and any tool the table does not know |
+
+Roles expand to grants: `admin` (all), `agent` (`read`, `write`), `reader` (`read`); `*`
+is all. `projects` takes `*`, exact names and prefixes ending in `*`; a limited principal
+can still read `global`, and is refused tools that have no project scope. That includes
+`memory_organize` traverse, link, unlink and prune, which act across projects; its
+`cluster` and the `graph_*` tools are confined to the `project` they are given. A refusal is
+`AccessDenied: ...` (a 403 on the bridge), is written to the audit log as `access`, and
+counts in `bpm_access_decisions_total` on `/metrics`. A project-limited bridge principal is
+refused `/metrics`, `/guard/screen` and `/governance/report`, which have no project. Under
+Docker without `CLAUDE_PROJECT` the active project is `global`, so an `agent` principal's
+`memory_store` and `episode` without `project`, and every `learning`, `procedure` and
+`trajectory` call, need `global_write`; set `CLAUDE_PROJECT`. The `verify` stamps
+(`memory_verify`, `memory_boost`, `last_verified_date`, `verify_top`) have no project scope,
+so a project-limited principal never stamps, even with `verify`: the stamp is dropped or
+recall answers `unverified`.
+
+**Set it up.** Copy `access-policy.example.json` from the package, edit it, and make it
+readable only by the server user (`chmod 600`; the server refuses a file group or others
+can write):
+
+```bash
+export BPM_ACCESS_POLICY=/etc/bulletproof-memory/access-policy.json
+export BPM_PRINCIPAL=coding-agent                     # the stdio session's principal
+export BPM_N8N_BRIDGE_KEY="$(openssl rand -hex 32)"    # a key_env named in the policy
+```
+
+Give n8n its key in place of the operator key in its governance credential, then restart
+the server. The startup log prints `Access policy <name> (sha256 <digest>): stdio principal
+"<name>", <n> bridge principal(s)` and one `Access policy:` line for each key it ignored.
+
+**The secure opt-in without a policy file: `BPM_ACCESS_DEFAULT=agent`.** It takes erasure,
+bulk edits, rollback, global writes, all-project recall and verification stamps away from the
+model-driven stdio session, leaving `read` and `write`. This is the recommended setting for an
+assistant session. Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
+or through the bridge operator key. Under Docker Compose, set it in `.env` and run
+`docker compose up -d`: the stdio copy that `integrations/claude-code/mcp-stdio.sh` starts
+inherits the container's setting. That setting is container-wide (the launcher does not
+forward it), so an admin stdio session overrides it per command:
+`docker compose exec -T -e BPM_ACCESS_DEFAULT=admin -e CLAUDE_PROJECT=<project> mcp-server node dist/index.js`
+(register that as a second MCP server, or use the bridge). Pass `CLAUDE_PROJECT` as the
+launcher does, or the session is scoped to the container's working directory (`app`). The
+shipped `docker-compose.yml` passes `BPM_ACCESS_DEFAULT` only; to use a policy file under
+Compose, add `BPM_ACCESS_POLICY`, `BPM_PRINCIPAL` and the principals' `key_env` variables,
+plus a read-only mount of the file, to the `mcp-server` service. With a policy file,
+`BPM_ACCESS_DEFAULT` no longer applies: `BPM_PRINCIPAL` (or the policy's `stdio_principal`)
+decides the stdio grants, and the file must not be group- or world-writable. The default stays `admin` so that no existing install
+breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
+
+**Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
+`AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a
+signed allow from the broker (bulletproof-authz-broker 0.5.0 or later), on top of the
+native grant. The broker sees capability `memory.<grant>` (verbs: verify `update`, forget
+`delete`, bulk `update`, rollback `retire`, quarantine `review`, global_write `create`, all_projects
+`read`, admin `invoke`) on surface `a2a`, and reach `memory:<project>.project` for one
+project or `memory:server` for the rest, so a grant like
+
+```yaml
+memory-curator:
+  mode: enforce
+  identities: [did:key:z6Mk...]          # the key in AAB_AGENT_KEY_FILE
+  grant:
+    capabilities: {memory.forget: [delete], memory.bulk: [update], memory.rollback: [retire], memory.global_write: [create]}
+    ceiling: internal
+    reach: ["memory:*.project", "memory:server"]   # or memory:<project>.project for one
+```
+
+lets that agent erase and bulk-edit in any project and roll back. A forget or bulk edit
+that is not confined to one project is also asked about `memory.global_write`, as the native
+check is. The stdio session
+presents its own identity (`AAB_AGENT_KEY_FILE`, `AAB_AGENT_CLASS`, as for the A2A gateway);
+a bridge caller sends `X-AAB-Principal`. No principal, a broker that does not answer in
+`BPM_AUTHZ_TIMEOUT_MS`, a bad signature or a decision for another request is a refusal.
+`scripts/amg-authz-broker-smoke.sh` runs the round trip against a real broker.
+
 ---
 
 ## Security hardening
@@ -770,8 +878,10 @@ raises `high_trust_creation`.
   (`127.0.0.1`), except the governance HTTP port, which always binds `127.0.0.1`. Reach the stack from elsewhere via SSH tunnel or a reverse proxy with
   TLS; set `BIND_ADDR` to another address only on a firewalled host. Memgraph and Ollama
   have no authentication of their own.
-- **Governance HTTP (`:5681`)** requires `GOVERNANCE_API_KEY` for `/tools/call`. Keep this
-  key secret; it fronts privileged memory operations.
+- **Governance HTTP (`:5681`)** requires `GOVERNANCE_API_KEY` (or a principal's own key,
+  see [Per-principal access](#per-principal-access)) for every route. Keep the operator key
+  secret; it fronts privileged memory operations. Give n8n and other callers their own keys
+  and grants instead of sharing it.
 - **Containers run non-root** and the dashboard is behind a login (`DASHBOARD_PASS_HASH`).
   Put the dashboard behind a reverse proxy with TLS for any non-localhost access.
 - **Outbound calls.** With Ed25519 keys present (`init/init-governance.sh`), the proof

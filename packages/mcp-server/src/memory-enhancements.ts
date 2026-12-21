@@ -129,7 +129,29 @@ export interface ExtractedItem {
   provenance_status?: ProvenanceStatusT;
   /** Adversarial review H2: inherited by principles so a boost denial survives derivation. */
   requires_user_confirmation?: true;
+  /** AMG P1 item 10: the project every source shares, carried to what is derived from it. */
+  project?: string;
 }
+
+/**
+ * AMG P1 item 10: a derived memory carries its sources' project when they all share one.
+ * Sources from several projects (or none) give no project, so project-scoped recall never
+ * returns the result in a project its sources did not come from.
+ */
+export function commonProject(items: ReadonlyArray<{ project?: unknown }>): string | undefined {
+  if (items.length === 0) return undefined;
+  const first = items[0].project;
+  // "global" is never inherited: a derivation lands in every project's recall only through
+  // a write that holds global_write, not through consolidation.
+  if (typeof first !== "string" || first === "" || first === "global") return undefined;
+  return items.every((i) => i.project === first) ? first : undefined;
+}
+
+/**
+ * AMG P1 item 9: an LLM-derived memory is not verified and not permanent. It decays like
+ * any unconfirmed memory and carries no last_verified_date until someone verifies it.
+ */
+export const DERIVED_TEMPORAL = { temporal_class: "decaying" as const };
 
 // ---------------------------------------------------------------------------
 // Types: REQ-EVO-007 Active Pruning
@@ -555,8 +577,9 @@ export class AbstractionEngine {
   /**
    * Extract facts from a set of episode memories using LLM.
    */
-  private async extractFacts(episodes: Array<{ id: string; content: string }>): Promise<ExtractedItem[]> {
+  private async extractFacts(episodes: Array<{ id: string; content: string; project?: string }>): Promise<ExtractedItem[]> {
     if (episodes.length === 0) return [];
+    const project = commonProject(episodes);
 
     const fence = promptFence("episode record");
     const episodeSummaries = episodes.map((e, i) => `${i + 1}. ${fence.wrap(e.content, 300)}`).join("\n");
@@ -597,8 +620,8 @@ No other text.`;
               tags: ["consolidated", "auto-extracted"],
               created_at: new Date().toISOString(),
               source_episode_ids: episodes.map(e => e.id),
-              temporal_class: "permanent",
-              last_verified_date: new Date().toISOString(),
+              ...DERIVED_TEMPORAL,
+              ...(project ? { project } : {}),
               ...derived,
               ...derivedGovFields(episodes),
             });
@@ -630,6 +653,7 @@ No other text.`;
               ...(derived.polarity !== undefined ? { polarity: derived.polarity } : {}),
               provenance_status: derived.provenance_status,
               ...(derived.requires_user_confirmation === true ? { requires_user_confirmation: true as const } : {}),
+              ...(project ? { project } : {}),
             });
           }
         }
@@ -678,6 +702,7 @@ No other text.`;
               .filter(i => i >= 0 && i < facts.length)
               .map(i => facts[i]);
             const sourceIds = sourceFacts.map(f => f.id);
+            const project = commonProject(sourceFacts);
 
             await this.deps.storePoint("claude_memories", id, embedding, {
               content: p.principle,
@@ -687,8 +712,8 @@ No other text.`;
               tags: ["consolidated", "principle", "auto-derived"],
               created_at: new Date().toISOString(),
               source_fact_ids: sourceIds,
-              temporal_class: "permanent",
-              last_verified_date: new Date().toISOString(),
+              ...DERIVED_TEMPORAL,
+              ...(project ? { project } : {}),
               // §5.2 row 5: most restrictive source-fact polarity, always `generated`;
               // requires_user_confirmation is inherited from any source fact (H2).
               ...derivedPolarityFields(
@@ -724,6 +749,7 @@ No other text.`;
               content: p.principle,
               source_ids: sourceIds,
               tier: "principle",
+              ...(project ? { project } : {}),
             });
           }
         }
@@ -768,9 +794,11 @@ No other text.`;
             const embedding = await this.deps.generateEmbedding(h.heuristic);
             if (!embedding) continue;
 
-            const sourceIds = (h.source_indices || [])
+            const sourcePrinciples = (h.source_indices || [])
               .filter(i => i >= 0 && i < principles.length)
-              .map(i => principles[i].id);
+              .map(i => principles[i]);
+            const sourceIds = sourcePrinciples.map(p => p.id);
+            const project = commonProject(sourcePrinciples);
 
             await this.deps.storePoint(ENHANCEMENT_COLLECTIONS.HEURISTICS, id, embedding, {
               content: h.heuristic,
@@ -780,8 +808,8 @@ No other text.`;
               tags: ["consolidated", "heuristic", "auto-derived"],
               created_at: new Date().toISOString(),
               source_principle_ids: sourceIds,
-              temporal_class: "permanent",
-              last_verified_date: new Date().toISOString(),
+              ...DERIVED_TEMPORAL,
+              ...(project ? { project } : {}),
             });
 
             // Create derived_from edges
@@ -808,6 +836,7 @@ No other text.`;
               content: h.heuristic,
               source_ids: sourceIds,
               tier: "heuristic",
+              ...(project ? { project } : {}),
             });
           }
         }
@@ -820,7 +849,7 @@ No other text.`;
   /**
    * Full consolidation pipeline: Episodes → Facts → Principles → Heuristics
    */
-  async consolidate(episodes: Array<{ id: string; content: string }>): Promise<ConsolidationResult> {
+  async consolidate(episodes: Array<{ id: string; content: string; project?: string }>): Promise<ConsolidationResult> {
     let edgesCreated = 0;
 
     // Step 1: Extract facts from episodes

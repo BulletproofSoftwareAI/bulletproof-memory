@@ -16,7 +16,8 @@
     "LICENSE",
     "NOTICE",
     "replicas.example.json",
-    "guard-policy.example.json"
+    "guard-policy.example.json",
+    "access-policy.example.json"
   ],
   "scripts": {
     "build": "tsc",

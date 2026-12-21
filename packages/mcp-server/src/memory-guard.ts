@@ -460,12 +460,15 @@ export class WriteRateLimiter {
   private readonly hits = new Map<string, number[]>();
   constructor(private readonly perMinute: number) {}
 
-  /** Record one write for `key`; false when it would exceed the limit (not recorded). */
-  allow(key: string, nowMs: number = Date.now()): boolean {
-    if (!(this.perMinute > 0)) return true;
+  /**
+   * Record one write for `key`; false when it would exceed the limit (not recorded).
+   * `perMinute` overrides the limit for this key (a principal's own write_rate_per_min).
+   */
+  allow(key: string, nowMs: number = Date.now(), perMinute: number = this.perMinute): boolean {
+    if (!(perMinute > 0)) return true;
     const cutoff = nowMs - 60_000;
     const list = (this.hits.get(key) ?? []).filter((t) => t > cutoff);
-    if (list.length >= this.perMinute) { this.hits.set(key, list); return false; }
+    if (list.length >= perMinute) { this.hits.set(key, list); return false; }
     list.push(nowMs);
     this.hits.set(key, list);
     if (this.hits.size > 10_000) {

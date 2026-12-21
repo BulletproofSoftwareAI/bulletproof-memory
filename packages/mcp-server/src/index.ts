@@ -16,7 +16,7 @@ import {
 } from "./memory-guard.js";
 import { strongest, type GuardAction } from "./guard-policy.js";
 import {
-  emitGuardDecision, recordAuditWriteFailure, registerGauge, renderPrometheus, setPostgresEventSink,
+  emitGuardDecision, incCounter, recordAuditWriteFailure, registerGauge, renderPrometheus, setPostgresEventSink,
   type GuardApplied,
 } from "./security-events.js";
 import { ModelPin, ollamaTagsLookup, rerankHealthLookup, registerOllamaPin } from "./model-pin.js";
@@ -326,7 +326,15 @@ import {
   handleSessionsSearch, handleSessionsList, handleSessionsRead,
 } from "./past-sessions/service.js";
 // *_FILE credentials: values read from files, never copied into process.env.
-import { SecretConfigError, configValue, loadServerFileSettings } from "./secret-env.js";
+import { SecretConfigError, configValue, loadServerFileSettings, registerHeldSecret, resolveFileSettings } from "./secret-env.js";
+// AMG P2 item 16: per-principal grants, and the authz broker as an optional grant source.
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import {
+  CONSEQUENTIAL_OPERATIONS, authorize, bridgeKeys, bridgePrincipal, loadAccessPolicy, matchBridgeKey,
+  operatorPrincipal, stdioPrincipal, toolAccessRequest,
+  type AccessDecision, type AccessRequest, type Operation, type Principal,
+} from "./access-control.js";
+import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } from "./authz-broker.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
 import { ProofConfigError, proofConfigFromEnv, type ProofEngineConfig } from "./proof-config.js";
 
@@ -510,6 +518,63 @@ function detectActiveProject(): string {
   return basename || "global";
 }
 const ACTIVE_PROJECT = detectActiveProject();
+
+// ── AMG P2 item 16: who is calling, and what it may do (src/access-control.ts) ──
+// Read once at start. Without BPM_ACCESS_POLICY nothing changes: the stdio principal
+// holds every grant and the bridge knows only the operator (GOVERNANCE_API_KEY).
+const accessPolicy = loadAccessPolicy(process.env);
+const STDIO_PRINCIPAL: Principal = stdioPrincipal(accessPolicy);
+/** A credential named by the access policy or the broker settings: `<NAME>`, or `<NAME>_FILE`. */
+function readNamedSecret(name: string): string | undefined {
+  const fromFile = resolveFileSettings(process.env, [{ name, secret: true }]).get(name);
+  const value = fromFile ?? process.env[name];
+  if (value) registerHeldSecret(value);
+  return value;
+}
+const principalKeys = bridgeKeys(accessPolicy, readNamedSecret, GOVERNANCE_API_KEY);
+const brokerConfig = loadBrokerConfig(process.env, () => readNamedSecret("AAB_PEP_TOKEN"));
+if (accessPolicy.source !== "default" || accessPolicy.error) {
+  console.error(accessPolicy.error
+    ? `Access policy (${accessPolicy.source}) is unusable, failing closed (only the operator key works): ${accessPolicy.error}`
+    : `Access policy ${accessPolicy.name} (sha256 ${accessPolicy.sha256.slice(0, 12)}): stdio principal "${STDIO_PRINCIPAL.id}"${STDIO_PRINCIPAL.denyAll ? ` refused: ${STDIO_PRINCIPAL.denyAll}` : ""}, ${principalKeys.keys.length} bridge principal(s)`);
+}
+for (const problem of principalKeys.problems) console.error(`Access policy: ${problem}`);
+if (brokerConfig !== null) {
+  console.error(isBrokerConfig(brokerConfig)
+    ? `Authz broker grant source on: ${brokerConfig.url} (node ${brokerConfig.nodeId.slice(0, 24)}...)`
+    : `Authz broker grant source unusable, consequential operations refused: ${brokerConfig.error}`);
+}
+const principalStore = new AsyncLocalStorage<Principal>();
+/** A call with no principal bound (a lost async context, a background job): refused everything. */
+const UNBOUND_PRINCIPAL: Principal = {
+  id: "unbound", via: "stdio", grants: new Set(), projects: [], denyAll: "no principal is bound to this call",
+};
+/**
+ * The principal of the call being served. The bridge binds its caller per request and the
+ * stdio transport binds STDIO_PRINCIPAL per message (bindStdioPrincipal); anything else
+ * runs as UNBOUND_PRINCIPAL, so a lost context can never borrow the stdio grants.
+ */
+export function currentPrincipal(): Principal {
+  return principalStore.getStore() ?? UNBOUND_PRINCIPAL;
+}
+/**
+ * Run every message the transport delivers as the stdio principal. Call before
+ * server.connect: whatever handler connect installs is wrapped as it is assigned.
+ */
+function bindStdioPrincipal(transport: object): void {
+  let deliver: ((...args: any[]) => void) | undefined;
+  const wrapped = (...args: any[]) => principalStore.run(STDIO_PRINCIPAL, () => deliver?.apply(transport, args));
+  Object.defineProperty(transport, "onmessage", {
+    configurable: true,
+    enumerable: true,
+    get: () => (deliver ? wrapped : undefined),
+    set: (fn: ((...args: any[]) => void) | undefined) => { deliver = fn; },
+  });
+}
+/** Tests: run fn as the stdio principal, as a stdio tool call would. */
+export function _runAsStdioPrincipalForTests<T>(fn: () => T): T {
+  return principalStore.run(STDIO_PRINCIPAL, fn);
+}
 
 // REQ-EVO-013: Proof engine singleton (initialized in main())
 let proofEngine: GuardrailProofEngine | null = null;
@@ -853,7 +918,7 @@ export const RecallMemorySchema = z.object({
     .describe("ISO 8601 datetime; filter to memories last accessed at/after this instant"),
   // Stage #9 REQ-S0-005: optional explicit verification of top result
   verify_top: z.boolean().optional().default(false)
-    .describe("If true, run memory_verify on the top result and annotate the response (paper's explicit-verification escape hatch)"),
+    .describe("If true, check the top result and annotate the response: it is stamped verified (verdict pass) only when its trust was granted by the operator (user_confirmed or imported), it is not quarantined, retired or superseded, and its content re-screens clean; otherwise the verdict is unverified, with the failed checks, and nothing is written"),
   include_superseded: z.boolean().optional().default(false)
     .describe("Also return memories that a newer memory has superseded (they carry status: superseded and superseded_by). Off by default."),
 });
@@ -1016,6 +1081,9 @@ const MemoryLinkSchema = z.object({
     superseded: z.boolean().optional(),
   }).optional().describe("Pruning criteria"),
   dry_run: z.boolean().optional().default(true).describe("Preview without deleting"),
+  // AMG P1 item 10: project scope for cluster.
+  project: z.string().min(1).optional().describe("cluster: only memories of this project are clustered. Absent: no project filter, but merge and summarize refuse a cluster whose memories come from more than one project"),
+  include_all_projects: z.boolean().optional().describe("cluster: set true to apply no project filter, even with project given (merge and summarize still refuse a cross-project cluster)"),
 });
 
 // ============================================
@@ -1190,6 +1258,64 @@ const gatewayRequest = createGatewayRequest({
   baseUrl: A2A_GATEWAY_URL,
   apiKey: A2A_GATEWAY_CREDENTIAL,
 });
+
+/**
+ * AMG P2 item 16: may `principal` do `req`? The native grants first; then, with
+ * BPM_AUTHZ=broker, a verified broker allow for each consequential operation the request
+ * needs (the bridge request's X-AAB-Principal, or this process's own signed principal over
+ * stdio). Every denial and every consequential decision is counted and audited (ids,
+ * names and reasons only).
+ */
+export async function checkAccess(principal: Principal, req: AccessRequest): Promise<AccessDecision & { broker?: BrokerVerdict[] }> {
+  let decision: AccessDecision & { broker?: BrokerVerdict[] } = authorize(principal, req);
+  const consequential = decision.needed.filter((op) => CONSEQUENTIAL_OPERATIONS.has(op));
+  if (decision.allowed && brokerConfig !== null && consequential.length > 0) {
+    if (!isBrokerConfig(brokerConfig)) {
+      decision = { ...decision, allowed: false, reason: `authz broker unusable: ${brokerConfig.error}` };
+    } else {
+      const header = principal.via === "bridge" ? principal.aabHeader
+        : isAabSigner(aabSigner) ? aabSigner.principalHeader() : undefined;
+      const verdicts: BrokerVerdict[] = [];
+      for (const op of consequential) {
+        const v = await brokerDecide(brokerConfig, header, op, req.target, decision.project);
+        verdicts.push(v);
+        if (!v.allowed) {
+          decision = { ...decision, allowed: false, reason: `authz broker refused ${op} (${req.target}): ${v.reason}` };
+          break;
+        }
+      }
+      decision = { ...decision, broker: verdicts };
+    }
+  }
+  incCounter("bpm_access_decisions_total", "Access decisions, by operation, result and transport.", {
+    operation: req.operation, result: decision.allowed ? "allow" : "deny", via: principal.via,
+  });
+  if (!decision.allowed || consequential.length > 0) {
+    const audited = decision;
+    fireAndForget(() => logAudit("access", {
+      principal: principal.id,
+      via: principal.via,
+      target: req.target,
+      operations: audited.needed.join(","),
+      allowed: audited.allowed,
+      ...(audited.project ? { project: audited.project } : {}),
+      ...(audited.reason ? { reason: audited.reason } : {}),
+      ...(audited.broker ? { broker_decisions: audited.broker.map((b) => b.decision_id ?? b.decision ?? "none").join(",") } : {}),
+    }));
+  }
+  return decision;
+}
+
+/** Tool results that are access refusals: the bridge answers them 403. */
+const ACCESS_DENIED_RESULTS = new WeakSet<object>();
+function accessDeniedResult(reason: string | undefined) {
+  const result = {
+    isError: true,
+    content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: `AccessDenied: ${reason ?? "not allowed"}` }, null, 2) }],
+  };
+  ACCESS_DENIED_RESULTS.add(result);
+  return result;
+}
 
 // Helper to store a point in Qdrant
 async function storePoint(
@@ -2190,11 +2316,23 @@ const QUARANTINE_ARG_REFUSAL = {
 };
 const refuseQuarantineArgs = (handler: (...a: any[]) => any) =>
   (args: unknown, ...more: any[]) => (namesQuarantineCollection(args) ? QUARANTINE_ARG_REFUSAL : handler(args, ...more));
+/**
+ * AMG P2 item 16: every tool call, over MCP and over the bridge's /tools/call, runs only
+ * when the calling principal holds the grant the call needs (src/access-control.ts
+ * TOOL_RULES; the arguments are the parsed ones, defaults applied).
+ */
+const requireToolAccess = (name: string, handler: (...a: any[]) => any) =>
+  async (args: unknown, ...more: any[]) => {
+    const decision = await checkAccess(currentPrincipal(), toolAccessRequest(name, args, ACTIVE_PROJECT));
+    return decision.allowed ? handler(args, ...more) : accessDeniedResult(decision.reason);
+  };
 
 {
   const originalTool = server.tool.bind(server);
   (server as any).tool = (name: string, ...rest: any[]) => {
-    if (rest.length >= 1 && typeof rest[rest.length - 1] === "function") rest[rest.length - 1] = refuseQuarantineArgs(rest[rest.length - 1]);
+    if (rest.length >= 1 && typeof rest[rest.length - 1] === "function") {
+      rest[rest.length - 1] = requireToolAccess(name, refuseQuarantineArgs(rest[rest.length - 1]));
+    }
     if (HTTP_TOOL_ALLOWLIST.has(name) && rest.length >= 2) {
       const handler = rest[rest.length - 1];
       const shape = rest[rest.length - 2];
@@ -2756,6 +2894,55 @@ export function buildStorePayload(args: StoreMemoryArgs, r: StorePayloadResolved
   };
 }
 
+/**
+ * AMG P1 item 9 (self-reinforcement cool-down): similarity at or above which a write counts
+ * as repeating a memory recalled earlier in the same session (BPM_SELF_REINFORCEMENT_SIMILARITY,
+ * 0 < x <= 1, default 0.92; "off" disables the check).
+ */
+export const SELF_REINFORCEMENT_SIMILARITY: number | null = (() => {
+  const raw = (process.env.BPM_SELF_REINFORCEMENT_SIMILARITY ?? "").trim().toLowerCase();
+  if (raw === "off") return null;
+  if (raw === "") return 0.92;
+  const v = Number(raw);
+  if (Number.isFinite(v) && v > 0 && v <= 1) return v;
+  console.error(`BPM_SELF_REINFORCEMENT_SIMILARITY=${JSON.stringify(raw.slice(0, 40))} is not "off" or a number in (0, 1]; using 0.92`);
+  return 0.92;
+})();
+
+/** Long-term ids each principal recalled, newest last (at most RECALLED_PER_PRINCIPAL each). */
+const recalledByPrincipal = new Map<string, Set<string>>();
+const RECALLED_PER_PRINCIPAL = 500;
+function noteRecalledByPrincipal(principalId: string, ids: readonly string[]): void {
+  let set = recalledByPrincipal.get(principalId);
+  if (!set) { set = new Set(); recalledByPrincipal.set(principalId, set); }
+  for (const id of ids) { set.delete(id); set.add(id); }
+  while (set.size > RECALLED_PER_PRINCIPAL) set.delete(set.values().next().value as string);
+}
+
+/**
+ * The recalled memory a new write repeats, if any: the closest long-term memories at or above
+ * SELF_REINFORCEMENT_SIMILARITY that this session recalled. Only asks Qdrant once something
+ * was recalled. Fails open (the flag is advisory; the write is already below instruction grade
+ * when it comes from a tool call).
+ */
+async function selfReinforcementEcho(embedding: number[], principalId: string): Promise<{ similar_to: string; score: number } | null> {
+  const recalled = recalledByPrincipal.get(principalId);
+  if (SELF_REINFORCEMENT_SIMILARITY === null || !recalled || recalled.size === 0) return null;
+  try {
+    // Only among the memories this principal recalled: another principal's recalls, and
+    // memories outside what it may read, are never compared or named.
+    const ids = [...recalled];
+    const hits = await searchPoints(COLLECTIONS.LONG_TERM, embedding, 5, SELF_REINFORCEMENT_SIMILARITY, { must: [{ has_id: ids }] }) as Array<{ id: unknown; score?: unknown }>;
+    for (const h of hits) {
+      const id = String(h.id);
+      if (recalled.has(id) && typeof h.score === "number") return { similar_to: id, score: Math.round(h.score * 1000) / 1000 };
+    }
+  } catch (err) {
+    console.warn(`[self-reinforcement] check skipped: ${rawErrorMessage(err).slice(0, 120)}`);
+  }
+  return null;
+}
+
 /** DI seam for tests: the polarity classifier the handler calls. */
 export interface MemoryStoreDeps {
   classifyPolarity?: (content: string, deps: PolarityDeps) => Promise<PolarityResult>;
@@ -2766,7 +2953,10 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // ── ASI06 P0 (C2): rate limit, then screen and mask BEFORE anything sees the
     // text: the embedding, both classifiers and the audit preview all get the
     // masked content. storePoint screens again (idempotent) as the chokepoint.
-    if (!storeRateLimiter.allow(rawArgs.source ?? "mcp")) {
+    // Keyed on the calling principal (AMG P2 item 16), which comes from the transport:
+    // the caller-asserted `source` used to be the key, so rotating it escaped the limit.
+    const writer = currentPrincipal();
+    if (!storeRateLimiter.allow(`principal:${writer.id}`, Date.now(), writer.writeRatePerMin)) {
       const policy = currentGuardPolicy();
       emitGuardDecision({
         writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: "allow", applied: "rejected",
@@ -2776,7 +2966,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
           success: false,
-          error: "RateLimited: too many memory_store calls from this source in the last minute (BPM_MEMORY_WRITE_RATE_PER_MIN). Memory NOT stored.",
+          error: `RateLimited: too many memory_store calls from principal "${writer.id}" in the last minute (BPM_MEMORY_WRITE_RATE_PER_MIN, or the principal's write_rate_per_min). Memory NOT stored.`,
         }, null, 2) }],
         isError: true,
       };
@@ -2823,6 +3013,9 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
 
     const embedding = await generateEmbedding(args.content);
     if (!embedding) throw new Error(embeddingFailureMessage());
+    // AMG P1 item 9: a write that echoes a memory recalled in this session is flagged and
+    // held below instruction grade (self-reinforcement cool-down).
+    const echo = await selfReinforcementEcho(embedding, writer.id);
 
     let sensitivity: SensitivityLevel;
     let classifier: string;
@@ -2915,7 +3108,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     const provenance_status = usePolicy.provenance_status;
     // C1/C2: a capped trust request or a guard finding is never instruction-grade
     // and always needs the operator; storePoint's screen enforces the same floor.
-    const needsOperator = capped.requested_provenance_status !== undefined || guardActs;
+    const needsOperator = capped.requested_provenance_status !== undefined || guardActs || echo !== null;
     const can_use_as_instruction = needsOperator ? false : usePolicy.can_use_as_instruction;
     const can_use_as_evidence = usePolicy.can_use_as_evidence;
     const requires_user_confirmation = needsOperator ? true : usePolicy.requires_user_confirmation;
@@ -2925,7 +3118,15 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // or malformed target rejects the whole store, so a typo never silently drops a link.
     let supersession: Awaited<ReturnType<typeof planSupersession>> = null;
     try {
-      supersession = await planSupersession(supersessionDeps(), args.supersedes, provenance_status, id);
+      // AMG P2 item 16: retiring a memory changes its project, so each target's project must be
+      // one the writer may write in ("global" needs global_write; a target with no project may
+      // be anywhere, so it is treated as unconfined). A refused target is answered as missing.
+      supersession = await planSupersession(supersessionDeps(), args.supersedes, provenance_status, id,
+        async (target, targetProject) => (await checkAccess(writer, {
+          operation: "write", target: `memory_store supersedes ${target}`, scope: "explicit",
+          ...(targetProject !== null ? { project: targetProject } : { unconfined: true }),
+          activeProject: ACTIVE_PROJECT,
+        })).allowed);
     } catch (err) {
       if (err instanceof SupersessionError) {
         return {
@@ -2938,7 +3139,12 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
 
     const pol = await polarityPromise;   // already carries its .catch; it cannot reject
 
-    const payload = buildStorePayload(args, {
+    // A caller-chosen last_verified_date is a verification stamp: only with the verify grant
+    // (and the broker's allow when it is on), like memory_verify.
+    const mayStamp = args.last_verified_date === undefined || (await checkAccess(writer, {
+      operation: "verify", target: "memory_store last_verified_date", scope: "none", activeProject: ACTIVE_PROJECT,
+    })).allowed;
+    const payload = buildStorePayload(mayStamp ? args : { ...args, last_verified_date: undefined }, {
       now,
       sector: resolvedSector,
       halflifeDays: resolvedHalflifeDays,
@@ -2959,6 +3165,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     if (capped.requested_provenance_status) {
       (payload as Record<string, unknown>).requested_provenance_status = capped.requested_provenance_status;
     }
+    if (echo) (payload as Record<string, unknown>).self_reinforcement = echo;
 
     const storedIn = await storePointLanded(COLLECTIONS.LONG_TERM, id, embedding, payload,
       { writer: "memory_store", ingress: true, trace: provenanceTrace });
@@ -2995,6 +3202,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       provenance_status,
       ...(capped.requested_provenance_status ? { requested_provenance_status: capped.requested_provenance_status } : {}),
       ...(guard ? { guard_outcome: guard.outcome, guard_rules: guard.rules, guard_redacted: guard.redacted } : {}),
+      ...(echo ? { self_reinforcement_of: echo.similar_to } : {}),
       // REQ-POL-018 (§3.4): content-free review-queue tag, only when present.
       ...(args.gov_approval_status ? { gov_approval_status: "pending_review" as const } : {}),
     }, sensitivity, project);
@@ -3047,6 +3255,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           ...(guard && guard.outcome !== "allow" ? { guard: { outcome: guard.outcome, rules: guard.rules, mode: guard.mode } } : {}),
           ...(guard && guard.redacted.length > 0 ? { redacted: guard.redacted } : {}),
           ...(quarantined ? { quarantined: true } : {}),
+          ...(echo ? { self_reinforcement: { ...echo, note: "This write closely repeats a memory recalled in this session; it is kept as evidence, not instruction, until the operator confirms it." } } : {}),
           stored_in: storedIn,
           ...(capped.requested_provenance_status
             ? {
@@ -4087,6 +4296,35 @@ const RECALL_TIER_TO_COLLECTION: Record<string, string> = {
   long_term: COLLECTIONS.LONG_TERM,
 };
 
+// ── AMG P1 item 9: recall must not amplify what it returns ─────────────────
+const OPERATOR_TRUST = new Set(["user_confirmed", "imported"]);
+
+/** True when recalling this memory may promote it: operator-granted trust, not quarantined. */
+export function earnsRecallPromotion(payload: unknown): boolean {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  return OPERATOR_TRUST.has(String(p.provenance_status)) && !isQuarantined(p);
+}
+
+/** What verify_top checks before it stamps a memory as verified. */
+export const VERIFY_TOP_CHECKS = ["operator_trust", "not_quarantined", "not_retired", "screen_clean"] as const;
+
+/**
+ * verify_top's check. Returns the checks that failed (empty: it may stamp). A model that
+ * recalls a memory cannot vouch for it: only operator-granted trust (user_confirmed,
+ * imported) qualifies, and the current content must still pass the write screen.
+ */
+export function verifyTopCheck(collection: string, payload: unknown): string[] {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  const failed: string[] = [];
+  if (!OPERATOR_TRUST.has(String(p.provenance_status))) failed.push("operator_trust");
+  if (isQuarantined(p)) failed.push("not_quarantined");
+  if (p.status === "retired" || p.status === "superseded") failed.push("not_retired");
+  const content = typeof p.content === "string" ? p.content : "";
+  const screen = applyWriteGuard(GUARDED_COLLECTIONS.has(collection) ? collection : COLLECTIONS.LONG_TERM, { content }, { mode: "enforce" }).guard;
+  if (screen && screen.trace.length > 0) failed.push("screen_clean");
+  return failed;
+}
+
 /**
  * Fail-open fire-and-forget for the recall write tail: a synchronous throw or a rejection
  * from a write (default or injected) never reaches the recall.
@@ -4131,6 +4369,7 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
   // Option 5: Track recalled IDs for Noguchi self-organizing; E3 recency drives coactivation.
   // The body has no await, so the history is updated synchronously at the call, as before.
   recordCoactivation: async (hits) => {
+    noteRecalledByPrincipal(currentPrincipal().id, hits.map((h) => h.id));
     for (const h of hits) {
       const existing = sessionRecalledIds.get(h.id);
       sessionRecalledIds.set(h.id, {
@@ -4486,7 +4725,10 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
 
         // Auto-promote: if access_count >= 5 and not already in hot, copy to hot
         // Stage #11: skip auto-promote for cold rows (they're handled by the cold-specific path above).
-        if (currentCount >= 5 && r.tier !== "hot" && r.tier !== "short_term" && r.tier !== "cold") {
+        // AMG P1 item 9: only operator-granted trust earns it. An observed or generated
+        // memory that keeps being recalled is not more true for it, and promoting it would
+        // make it recalled more (self-reinforcement).
+        if (currentCount >= 5 && r.tier !== "hot" && r.tier !== "short_term" && r.tier !== "cold" && earnsRecallPromotion(r.payload)) {
           fireAndForget(async () => {
             const point = await getPoint(collection, r.id, true) as any;
             if (!point?.vector) return;
@@ -4497,16 +4739,25 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       }
 
       // Stage #9 REQ-S0-005: optional explicit verification of top result.
-      // CISO S0-005-A: re-uses existing memory_verify handler (which already enforces collection scope).
-      // NOTE: existing memory_verify is a temporal "mark as accurate" touch, not a semantic verifier;
-      // this materializes the literal spec while preserving the recall response shape.
+      // AMG P1 item 9: verify_top used to stamp verdict "pass" and a fresh last_verified_date
+      // without checking anything, which raised the memory's temporal score on every recall
+      // that asked. It now stamps only after a check passes (verifyTopCheck): operator-granted
+      // trust, not quarantined, not retired or superseded, and the current content re-screens
+      // clean. Otherwise the verdict is "unverified" with the reasons, and nothing is written.
       let finalResults: any[] = validResults as any[];
       if (args.verify_top && finalResults.length > 0) {
         const top = finalResults[0] as any;
         try {
           const topCollection = RECALL_TIER_TO_COLLECTION[top.tier] || COLLECTIONS.LONG_TERM;
           const mem = await getPoint(topCollection, top.id) as any;
-          if (mem) {
+          // Stamping verified is the verify grant's job (AMG P2 item 16), even from a recall.
+          const failed = mem ? verifyTopCheck(topCollection, mem.payload) : [];
+          if (mem && failed.length === 0 && !(await checkAccess(currentPrincipal(), {
+            operation: "verify", target: "memory_recall verify_top", scope: "none", activeProject: ACTIVE_PROJECT,
+          })).allowed) failed.push("verify_grant");
+          if (mem && failed.length > 0) {
+            finalResults[0] = { ...top, verification: { verdict: "unverified", reasons: failed } };
+          } else if (mem) {
             const verifiedAt = new Date().toISOString();
             const verificationHistory = mem.payload?.verification_history || [];
             verificationHistory.push({ date: verifiedAt, notes: `verify_top via memory_recall query: ${args.query.slice(0, 120)}` });
@@ -4517,7 +4768,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
             });
             const updatedPayload = { ...mem.payload, last_verified_date: verifiedAt };
             const new_temporal_score = computeTemporalScore(updatedPayload);
-            finalResults[0] = { ...top, verification: { verdict: "pass", verified_at: verifiedAt, new_temporal_score } };
+            finalResults[0] = { ...top, verification: { verdict: "pass", verified_at: verifiedAt, new_temporal_score, checks: VERIFY_TOP_CHECKS } };
           } else {
             finalResults[0] = { ...top, verification: { verdict: "error", error: "memory not found" } };
           }
@@ -6332,13 +6583,32 @@ server.tool(
           const embedding = await generateEmbedding(args.query);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          // Get candidate memories
+          // Get candidate memories. AMG P1 item 10: `project` limits the cluster to one project.
+          const clusterProject = args.include_all_projects ? undefined : args.project;
           const candidates = await searchPoints(
             COLLECTIONS.LONG_TERM,
             embedding,
             50,
-            args.similarity_threshold || 0.85
+            args.similarity_threshold || 0.85,
+            clusterProject ? { must: [{ key: "project", match: { value: clusterProject } }] } : undefined,
           ) as any[];
+          // AMG P1 item 10: what summarize and merge write belongs to one project. A cluster
+          // whose memories come from several projects (a memory with no project counts as its
+          // own) is refused for both, so no project's text lands in a memory another project recalls.
+          const clusterProjects = [...new Set(candidates.map((c: any) =>
+            typeof c.payload?.project === "string" && c.payload.project !== "" ? c.payload.project : null))];
+          const crossProjectRefusal = (action: string) => ({
+            isError: true,
+            content: [{
+              type: "text" as const,
+              text: JSON.stringify({
+                success: false,
+                action,
+                error: `CrossProject: the cluster holds memories from ${clusterProjects.length} projects (${clusterProjects.map((p) => p ?? "(no project)").join(", ")}); ${action} would mix them. Name one with project. Nothing was written or deleted.`,
+              }, null, 2),
+            }],
+          });
+          const ownProject = clusterProjects.length === 1 && clusterProjects[0] !== null ? clusterProjects[0] : undefined;
 
           if (candidates.length < (args.min_cluster_size || 3)) {
             return {
@@ -6378,6 +6648,7 @@ server.tool(
           }
 
           if (args.action === "summarize") {
+            if (clusterProjects.length > 1) return crossProjectRefusal("summarize");
             // Create summary (simple concatenation - in production, use LLM)
             const contents = candidates.map((c: any) => c.payload?.content).filter(Boolean);
             const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
@@ -6386,8 +6657,10 @@ server.tool(
             if (!summaryEmbedding) throw new Error("Failed to generate summary embedding");
 
             const summaryId = generateUUID();
-            await storePoint(COLLECTIONS.LONG_TERM, summaryId, summaryEmbedding,
-              buildClusterSummaryPayload({ summary, candidates, now: new Date().toISOString() }));
+            await storePoint(COLLECTIONS.LONG_TERM, summaryId, summaryEmbedding, {
+              ...buildClusterSummaryPayload({ summary, candidates, now: new Date().toISOString() }),
+              ...(ownProject ? { project: ownProject } : {}),
+            });
 
             return {
               content: [{
@@ -6425,6 +6698,12 @@ server.tool(
               };
             }
 
+            // AMG P1 item 10: a merge deletes its originals, so it never crosses projects.
+            const mergeProjects = new Set(mergeable.map((c: any) =>
+              typeof c.payload?.project === "string" && c.payload.project !== "" ? c.payload.project : null));
+            if (mergeProjects.size > 1) return crossProjectRefusal("merge");
+            const mergeProject = [...mergeProjects][0] ?? undefined;
+
             const contents = mergeable.map((c: any) => c.payload?.content).filter(Boolean);
             const merged = buildSectioned(MERGED_FORMAT, contents);
 
@@ -6432,8 +6711,10 @@ server.tool(
             if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
 
             const mergedId = generateUUID();
-            await storePoint(COLLECTIONS.LONG_TERM, mergedId, mergedEmbedding,
-              buildMergedPayload({ merged, candidates: mergeable, now: new Date().toISOString() }));
+            await storePoint(COLLECTIONS.LONG_TERM, mergedId, mergedEmbedding, {
+              ...buildMergedPayload({ merged, candidates: mergeable, now: new Date().toISOString() }),
+              ...(mergeProject ? { project: mergeProject } : {}),
+            });
 
             // Delete originals
             const idsToDelete = mergeable.map((c: any) => c.id);
@@ -9033,7 +9314,8 @@ server.tool(
       switch (args.operation) {
         case "consolidate": {
           // Gather episodes: either from provided IDs or by fetching recent ones
-          let episodes: Array<{ id: string; content: string }> = [];
+          // AMG P1 item 10: each episode's project rides along, so what is derived carries it.
+          let episodes: Array<{ id: string; content: string; project?: string }> = [];
 
           if (args.episode_ids && args.episode_ids.length > 0) {
             for (const epId of args.episode_ids) {
@@ -9045,7 +9327,7 @@ server.tool(
                   const fullContent = learnings.length > 0
                     ? `${content} | Learnings: ${learnings.join("; ")}`
                     : content;
-                  episodes.push({ id: epId, content: fullContent });
+                  episodes.push({ id: epId, content: fullContent, ...(typeof ep.payload.project === "string" ? { project: ep.payload.project } : {}) });
                 }
               } catch { /* skip missing episodes */ }
             }
@@ -9061,7 +9343,7 @@ server.tool(
               const fullContent = learnings.length > 0
                 ? `${content} | Learnings: ${learnings.join("; ")}`
                 : content;
-              episodes.push({ id: ep.id as string, content: fullContent });
+              episodes.push({ id: ep.id as string, content: fullContent, ...(typeof ep.payload?.project === "string" ? { project: ep.payload.project } : {}) });
             }
           }
 
@@ -11876,6 +12158,9 @@ export function readBoundedRequestBody(
   const chunks: Buffer[] = [];
   let total = 0;
   let rejected = false;
+  // The body callback runs in the caller's async context, so the request's principal
+  // (principalStore) is the one the handlers below see, not the socket's.
+  const deliver = AsyncResource.bind(onBody);
 
   req.on("data", (chunk: Buffer) => {
     if (rejected) return;
@@ -11892,7 +12177,7 @@ export function readBoundedRequestBody(
 
   req.on("end", () => {
     if (rejected) return;
-    void onBody(Buffer.concat(chunks).toString("utf8"));
+    void deliver(Buffer.concat(chunks).toString("utf8"));
   });
 
   // req.destroy() and client aborts emit 'error'; swallow it so an aborted upload
@@ -11926,7 +12211,9 @@ function startGovernanceHttpServer(): void {
 
 /**
  * The governance bridge's request handler. Every route requires `x-api-key` equal to
- * GOVERNANCE_API_KEY (read once at load); anything else is 401 before any routing.
+ * GOVERNANCE_API_KEY (the principal "operator", read once at load) or to the bridge
+ * credential of a principal in the access policy (AMG P2 item 16); anything else is 401
+ * before any routing. Each route then checks the principal's grant for what it does.
  * Exported so tests/governance-http-auth.test.ts can serve it on an ephemeral port.
  */
 export async function governanceRequestHandler(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -11936,14 +12223,46 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
     const auth = req.headers.authorization;
     const bearer = typeof auth === "string" && /^Bearer [^\s]+$/i.test(auth) ? auth.slice(7) : undefined;
     const isMetrics = req.method === "GET" && req.url === "/metrics";
-    if (!isValidGovernanceKey(req.headers["x-api-key"]) && !(isMetrics && isValidGovernanceKey(bearer))) {
+    const presented = req.headers["x-api-key"];
+    let principal: Principal | null = null;
+    if (isValidGovernanceKey(presented) || (isMetrics && isValidGovernanceKey(bearer))) {
+      principal = operatorPrincipal();
+    } else {
+      const key = typeof presented === "string" ? presented : isMetrics ? bearer : undefined;
+      const matched = key ? matchBridgeKey(key, principalKeys.keys) : null;
+      if (matched) principal = bridgePrincipal(matched);
+    }
+    if (!principal) {
       res.writeHead(401);
       res.end(JSON.stringify({ error: "Unauthorized" }));
       return;
     }
+    const aab = req.headers["x-aab-principal"];
+    if (typeof aab === "string") principal = { ...principal, aabHeader: aab };
+    const caller = principal;
+    return principalStore.run(caller, () => routeGovernanceRequest(req, res, caller, isMetrics));
+}
 
+/** Answer 403 unless the request's principal may do `req`. True when it may. */
+async function requireBridgeAccess(res: ServerResponse, principal: Principal, req: Omit<AccessRequest, "activeProject">): Promise<boolean> {
+  let decision: AccessDecision;
+  try {
+    decision = await checkAccess(principal, { ...req, activeProject: ACTIVE_PROJECT });
+  } catch {
+    res.writeHead(500);
+    res.end(JSON.stringify({ success: false, error: "AccessDenied: the access check failed" }));
+    return false;
+  }
+  if (decision.allowed) return true;
+  res.writeHead(403);
+  res.end(JSON.stringify({ success: false, error: `AccessDenied: ${decision.reason ?? "not allowed"}` }));
+  return false;
+}
+
+async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse, principal: Principal, isMetrics: boolean): Promise<void> {
     // AMG P2 item 12: the guard's counters, Prometheus text format (src/security-events.ts).
     if (isMetrics) {
+      if (!(await requireBridgeAccess(res, principal, { operation: "read", target: "/metrics", scope: "none" }))) return;
       res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
       res.writeHead(200);
       res.end(renderPrometheus());
@@ -11962,6 +12281,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
     // payload to store, the guard record and the memory_store content cap.
     if (req.method === "POST" && req.url === "/guard/screen") {
       readBoundedRequestBody(req, res, async (body) => {
+        if (!(await requireBridgeAccess(res, principal, { operation: "write", target: "/guard/screen", scope: "none" }))) return;
         let params: any;
         try { params = body ? JSON.parse(body) : {}; } catch { params = null; }
         if (!params || typeof params.collection !== "string" || !params.payload || typeof params.payload !== "object" || Array.isArray(params.payload)) {
@@ -12005,6 +12325,9 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
           res.end(JSON.stringify({ success: false, error: `Invalid rollback request: ${parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ")}` }));
           return;
         }
+        // AMG P2 item 16: retire and undo need the rollback grant; get and list only read.
+        const rollbackOp: Operation = parsed.data.operation === "retire" || parsed.data.operation === "undo" ? "rollback" : "read";
+        if (!(await requireBridgeAccess(res, principal, { operation: rollbackOp, target: `/memory/rollback ${parsed.data.operation}`, scope: "none" }))) return;
         try {
           const out = await handleRollback(rollbackDeps(), parsed.data);
           res.writeHead(200);
@@ -12036,6 +12359,9 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
           res.end(JSON.stringify({ success: false, error: `Invalid quarantine request: ${parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ")}` }));
           return;
         }
+        // AMG P2 item 16: release and reject need the quarantine grant; list only reads.
+        const quarantineOp: Operation = parsed.data.operation === "list" ? "read" : "quarantine";
+        if (!(await requireBridgeAccess(res, principal, { operation: quarantineOp, target: `/memory/quarantine ${parsed.data.operation}`, scope: "none" }))) return;
         try {
           const out = await handleQuarantine(quarantineDeps(), parsed.data, { operator: true, via: "governance-bridge" });
           res.writeHead(200);
@@ -12064,7 +12390,8 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
             return;
           }
           const result = await toolHandler(params.args || {});
-          res.writeHead(200);
+          // AMG P2 item 16: the tool wrapper refused the principal (requireToolAccess).
+          res.writeHead(result && typeof result === "object" && ACCESS_DENIED_RESULTS.has(result) ? 403 : 200);
           res.end(JSON.stringify(result));
         } catch (err) {
           if (err instanceof z.ZodError) {
@@ -12081,6 +12408,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
 
     if (req.method === "POST" && req.url === "/governance/report") {
       readBoundedRequestBody(req, res, async (body) => {
+        if (!(await requireBridgeAccess(res, principal, { operation: "read", target: "/governance/report", scope: "none" }))) return;
         try {
           const params = body ? JSON.parse(body) : {};
           const periodDays = params.period_days || 30;
@@ -12782,6 +13110,7 @@ server.tool(
 // transport (an SDK in-memory pair) so a client's listTools() reads the schema as
 // advertised. main() is the only production caller of server.connect.
 export function _connectServerForTests(transport: Parameters<typeof server.connect>[0]): Promise<void> {
+  bindStdioPrincipal(transport);
   return server.connect(transport);
 }
 
@@ -13190,6 +13519,7 @@ async function main() {
     console.error("Governance HTTP server failed to start:", err instanceof Error ? err.message : err);
   }
 
+  bindStdioPrincipal(transport);
   await server.connect(transport);
   warmPolarityModel({ ollamaUrl: OLLAMA_URL }).catch(() => {});   // §2.2.12: keepAlive-gated, logs only, never throws
   console.error(`${SERVER_NAME} MCP server v${SERVER_VERSION} running [project: ${ACTIVE_PROJECT}]`);

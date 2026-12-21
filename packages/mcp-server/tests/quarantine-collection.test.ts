@@ -55,7 +55,9 @@ const post = (body: unknown, key: string | null = KEY): Promise<{ status: number
   });
 
 const store = async (content: string, extra: Record<string, unknown> = {}) => {
-  const res: any = await idx.handleMemoryStore({ type: "fact", temporal_class: "permanent", sensitivity: "internal", project: PROJECT, content, ...extra } as any);
+  // As a stdio tool call (the transport binds the stdio principal).
+  const res: any = await idx._runAsStdioPrincipalForTests(() =>
+    idx.handleMemoryStore({ type: "fact", temporal_class: "permanent", sensitivity: "internal", project: PROJECT, content, ...extra } as any));
   return { isError: res.isError, body: JSON.parse(res.content[0].text) };
 };
 const recall = async (hits: Record<string, string[]>) => {

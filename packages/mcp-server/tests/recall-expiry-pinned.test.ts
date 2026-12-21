@@ -274,8 +274,8 @@ describe('memory_recall expiry keeps pinned memories', () => {
 
 describe('memory_recall auto-promote keeps the pin on the hot copy', () => {
   it('a pinned long-term memory at its 5th access is copied to hot with pinned/pinned_at; an unpinned one without', async () => {
-    const pinned = hit(31, 0.80, 'pinned often recalled', { access_count: 4, pinned: true, pinned_at: FIXED_ISO });
-    const plain = hit(32, 0.79, 'plain often recalled', { access_count: 4 });
+    const pinned = hit(31, 0.80, 'pinned often recalled', { access_count: 4, pinned: true, pinned_at: FIXED_ISO, provenance_status: 'user_confirmed' });
+    const plain = hit(32, 0.79, 'plain often recalled', { access_count: 4, provenance_status: 'user_confirmed' }); // AMG P1 item 9
     installFetchStub({
       hits: { [LONG]: [pinned, plain] },
       retrieve: { [LONG]: [{ ...pinned, vector: [0.1, 0.2] } as any, { ...plain, vector: [0.1, 0.2] } as any] },

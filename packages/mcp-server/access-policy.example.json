@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "example",
+  "stdio_principal": "coding-agent",
+  "principals": {
+    "coding-agent": {
+      "description": "The assistant session that launches the server over stdio: recall and store, no erasure or bulk edits.",
+      "grants": ["agent"]
+    },
+    "maintainer": {
+      "description": "A person's own session (BPM_PRINCIPAL=maintainer): every operation.",
+      "grants": ["admin"]
+    },
+    "n8n": {
+      "description": "The scheduled workflows over the governance bridge, with their own key.",
+      "grants": ["agent", "verify", "bulk", "global_write", "all_projects"],
+      "key_env": "BPM_N8N_BRIDGE_KEY",
+      "write_rate_per_min": 600
+    },
+    "team-blue-bot": {
+      "description": "A shared bot limited to the team-blue projects.",
+      "grants": ["read", "write"],
+      "projects": ["team-blue", "team-blue-*"],
+      "key_env": "BPM_TEAM_BLUE_BRIDGE_KEY",
+      "write_rate_per_min": 30
+    }
+  }
+}
