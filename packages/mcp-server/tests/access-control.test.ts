@@ -385,6 +385,35 @@ describe("review round 2: unscoped cluster, memory_boost, supersedes, empty proj
   });
 });
 
+describe("review round 3: contradiction resolve, writes stamped with the active project, stigmergy decay", () => {
+  const p = (grants: string[]): Principal => ({ id: "r3", via: "stdio", grants: new Set(grants as any), projects: ["*"] });
+
+  it("contradiction_check resolve retires a memory by id: it needs global_write; detect is a read", () => {
+    const resolve = toolAccessRequest("contradiction_check", { operation: "resolve", memory_ids: ["a", "b"] }, "alpha");
+    expect(authorize(p(["read", "write"]), resolve).reason).toMatch(/no "global_write" grant/);
+    expect(authorize(p(["read", "write", "global_write"]), resolve).allowed).toBe(true);
+    expect(authorize(p(["read"]), toolAccessRequest("contradiction_check", { operation: "detect" }, "alpha")).allowed).toBe(true);
+  });
+
+  it.each(["episode", "learning", "procedure", "trajectory"])("%s writing into global (project or the active project) needs global_write", (tool) => {
+    const writer = p(["read", "write"]);
+    expect(authorize(writer, toolAccessRequest(tool, { operation: "start", project: "global" }, "alpha")).reason).toMatch(/no "global_write" grant/);
+    expect(authorize(writer, toolAccessRequest(tool, { operation: "start" }, "global")).reason).toMatch(/no "global_write" grant/);
+    // Control: another project.
+    expect(authorize(writer, toolAccessRequest(tool, { operation: "start" }, "alpha")).allowed).toBe(true);
+  });
+
+  it("stigmergy decay is a bulk edit like stigmergy_decay; guidance reads", () => {
+    expect(toolAccessRequest("stigmergy", { operation: "decay" }, "alpha").operation).toBe("bulk");
+    expect(toolAccessRequest("stigmergy", { operation: "guidance" }, "alpha").operation).toBe("read");
+    expect(toolAccessRequest("stigmergy", { operation: "reinforce" }, "alpha").operation).toBe("write");
+  });
+
+  it("a role name that is an inherited object key is an unknown grant", () => {
+    expect(() => parseAccessPolicy({ version: 1, principals: { a: { grants: ["constructor"] } } }, "/x", "0")).toThrow(/unknown grant/);
+  });
+});
+
 describe("every registered tool is classified", () => {
   it("every tool goes through the access check: a deny-all stdio principal gets AccessDenied from all of them", async () => {
     // The smallest arguments each tool's own schema accepts, so the call reaches the handler.
@@ -518,8 +547,11 @@ describe("MCP tools refuse a principal without the grant (stdio principal from B
     const idx = await load({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "proj-a" });
     const res = await callTool(idx, "memory_store", { content: "A newer note.", project: "alpha", supersedes: [target] });
     await settle();
-    expect(JSON.parse(res.text).error).toMatch(/AccessDenied: principal "proj-a" may not act in project "beta" \(memory_store supersedes/);
+    // Answered like a missing id: neither the memory nor its project is revealed.
+    expect(JSON.parse(res.text).error).toBe(`SupersedesNotFound: no memory with id ${target}`);
     expect(memoryWrites()).toEqual([]);
+    // The audit log keeps the real reason.
+    expect(accessAudits()).toContainEqual(expect.objectContaining({ principal: "proj-a", allowed: false, project: "beta" }));
     // Control: a target in its own project is retired.
     retrieveProject = "alpha";
     const ok = await callTool(idx, "memory_store", { content: "A newer note.", project: "alpha", supersedes: [target] });

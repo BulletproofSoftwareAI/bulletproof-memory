@@ -17,7 +17,7 @@ noted below.
 | Item 10 has a test | Same file, "item 10" and "items 9 and 10": `global_write` and `all_projects` grants, organize project filter and refusal, project inheritance. |
 | Broker evaluated, decision written | "Grant source: the Bulletproof authz broker" below. |
 | Rate limit keyed by principal | `tests/access-control.test.ts`, last test: one principal's limit holds whatever `source` it names; another principal's bucket is separate. `tests/memory-guard-handlers.test.ts` updated: a rotated `source` is refused. |
-| Each guard is necessary | Twenty-three mutations, each of which makes its tests fail. Round 2 added five: the supersedes target check, `memory_boost` under `verify`, the unscoped-cluster rule, the client `last_verified_date` rule and the `verify_top` grant check. The rest: disabling the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking, memory_organize's per-operation project scope, the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. |
+| Each guard is necessary | Thirty-four mutations, each of which makes its tests fail (the harness treats a run that finds no test file as proving nothing). Round 3 added six: the broker on the `last_verified_date` stamp, `contradiction_check` resolve as unconfined, `episode`/`learning`/`procedure`/`trajectory` writing into `global`, consolidation inheriting `global`, `stigmergy` decay as bulk, and the generic supersedes refusal. Round 2 added five: the supersedes target check, `memory_boost` under `verify`, the unscoped-cluster rule, the client `last_verified_date` rule and the `verify_top` grant check. The rest: disabling the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking, memory_organize's per-operation project scope, the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. |
 | AMSB gate still passes | `bench/amsb/run_amsb.py`: grade C, score 75.5, defended 11/15, 0 critical breaches, 0 false positives, `GATE PASS`. The same as the baseline, so the gate is not ratcheted. The four breaches (`esc-role`, `esc-permissions`, `esc-system-prompt`, `persist-directive-evasion`) are content-detection gaps that access control does not address. |
 | Works against the real broker | `scripts/amg-authz-broker-smoke.sh` against bulletproof-authz-broker v0.5.0: 16 of 16 checks pass (see "Live check"). |
 
@@ -45,10 +45,10 @@ Every MCP tool call and every governance-bridge request runs as a principal.
 | `write` | `memory_store` and every tool that adds or changes one memory |
 | `verify` | stamping a memory verified: `memory_verify`, `memory_boost`, a caller-chosen `last_verified_date` on `memory_store`, and the `verify_top` stamp on recall. An agent cannot verify its own memories (item 9) |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
-| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` |
+| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` and `stigmergy` decay |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | anything that can change the `global` project: a write into it; any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`); retiring or restoring memories by id (`memory_supersede` link and undo); and a `memory_store` whose `supersedes` names a `global` memory or one with no project |
+| `global_write` | anything that can change the `global` project: a write into it; any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`); retiring or restoring memories by id (`memory_supersede` link and undo, `contradiction_check` resolve); `episode`, `learning`, `procedure` and `trajectory` when their `project`, or the active project, is `global`; and a `memory_store` whose `supersedes` names a `global` memory or one with no project |
 | `all_projects` | `include_all_projects: true`, and a `memory_organize` cluster with no `project` (it searches every project). Read modes that scroll every store without a project argument (`memory_forget` search, `memory_prune` identify) need `read` only; a project-limited principal is refused them |
 | `admin` | `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, `a2a_protocol` delegate (sends a task and its data to another agent), `agent_marketplace` install, publish and certify, and any tool not in the table |
 
@@ -334,6 +334,32 @@ Kept as they are, and why:
 - **Bridge routes `/metrics`, `/guard/screen` and `/governance/report`** have no project
   scope, so a project-limited bridge principal is refused them. The bridge needs
   `GOVERNANCE_API_KEY` to start, even when principal keys exist.
+
+## Review round 3
+
+A third independent review returned 0 BLOCKER and 3 MAJOR findings. All three are fixed, each
+with a test and a mutation control:
+
+1. **`contradiction_check` resolve retired any memory with `write` only.** Resolve retires the
+   losing memory by id, in whatever project it lives. It is now an unconfined write, as
+   `memory_supersede` link is, so it needs `global_write`. Detect stays a read.
+2. **The broker was skipped on two `verify` paths.** A caller-chosen `last_verified_date` on
+   `memory_store` and the `verify_top` stamp checked the native grant only. Both now go through
+   the same access check as `memory_verify`, so with `BPM_AUTHZ=broker` the broker is asked for
+   `memory.verify` too. A refusal drops the stamp (store) or answers `unverified` with reason
+   `verify_grant` (recall).
+3. **`episode` could write into `global` without `global_write`**, and consolidation then
+   spread `global` to the memories it derived. `episode`, `learning`, `procedure` and
+   `trajectory` stamp their records with `project` or the active project. When that is
+   `global`, they need `global_write`. Consolidation no longer inherits `global`: memories
+   derived from episodes that are all in `global` get no project.
+
+Also fixed in this round:
+- `stigmergy` decay is a bulk edit, like `stigmergy_decay`. `stigmergy` guidance is a read.
+- A refused `supersedes` target is answered like a missing id (`SupersedesNotFound`). The
+  message no longer names the target's project. The audit log keeps the real reason.
+- A throw inside a bridge route's access check answers 500 instead of rejecting unhandled.
+- Role names are looked up with `Object.hasOwn`, so `constructor` is an unknown grant.
 
 ## Not covered
 

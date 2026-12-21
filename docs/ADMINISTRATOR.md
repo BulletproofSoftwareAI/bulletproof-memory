@@ -781,10 +781,10 @@ A principal holds **grants**, one per operation, and may be limited to **project
 | `write` | `memory_store` and every tool that adds or changes one memory |
 | `verify` | stamp a memory verified: `memory_verify`, `memory_boost`, a chosen `last_verified_date` on `memory_store`, the `verify_top` stamp |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
-| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` |
+| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` and `stigmergy` decay |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, or `supersedes` naming a `global` memory) |
+| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, `contradiction_check` resolve, or `supersedes` naming a `global` memory); `episode`, `learning`, `procedure` and `trajectory` when their project, or the active project, is `global` |
 | `all_projects` | `include_all_projects: true`, or a `memory_organize` cluster without `project` |
 | `admin` | identity and federation tools, `a2a_protocol` delegate, `agent_marketplace` install/publish/certify, and any tool the table does not know |
 

@@ -3138,15 +3138,24 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           ...(targetProject !== null ? { project: targetProject } : { unconfined: true }),
           activeProject: ACTIVE_PROJECT,
         });
-        if (!decision.allowed) return accessDeniedResult(decision.reason);
+        // Answered like a missing id, so the refusal reveals neither the memory nor its project.
+        if (!decision.allowed) {
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: new SupersessionError("SupersedesNotFound", `no memory with id ${target}`).message }, null, 2) }],
+            isError: true,
+          };
+        }
       }
     }
 
     const pol = await polarityPromise;   // already carries its .catch; it cannot reject
 
-    // A caller-chosen last_verified_date is a verification stamp: only with the verify grant.
-    const payload = buildStorePayload(args.last_verified_date !== undefined && !writer.grants.has("verify")
-      ? { ...args, last_verified_date: undefined } : args, {
+    // A caller-chosen last_verified_date is a verification stamp: only with the verify grant
+    // (and the broker's allow when it is on), like memory_verify.
+    const mayStamp = args.last_verified_date === undefined || (await checkAccess(writer, {
+      operation: "verify", target: "memory_store last_verified_date", scope: "none", activeProject: ACTIVE_PROJECT,
+    })).allowed;
+    const payload = buildStorePayload(mayStamp ? args : { ...args, last_verified_date: undefined }, {
       now,
       sector: resolvedSector,
       halflifeDays: resolvedHalflifeDays,
@@ -4753,9 +4762,10 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
           const topCollection = RECALL_TIER_TO_COLLECTION[top.tier] || COLLECTIONS.LONG_TERM;
           const mem = await getPoint(topCollection, top.id) as any;
           // Stamping verified is the verify grant's job (AMG P2 item 16), even from a recall.
-          const failed = mem
-            ? [...verifyTopCheck(topCollection, mem.payload), ...(currentPrincipal().grants.has("verify") ? [] : ["verify_grant"])]
-            : [];
+          const failed = mem ? verifyTopCheck(topCollection, mem.payload) : [];
+          if (mem && failed.length === 0 && !(await checkAccess(currentPrincipal(), {
+            operation: "verify", target: "memory_recall verify_top", scope: "none", activeProject: ACTIVE_PROJECT,
+          })).allowed) failed.push("verify_grant");
           if (mem && failed.length > 0) {
             finalResults[0] = { ...top, verification: { verdict: "unverified", reasons: failed } };
           } else if (mem) {
@@ -12246,7 +12256,14 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
 
 /** Answer 403 unless the request's principal may do `req`. True when it may. */
 async function requireBridgeAccess(res: ServerResponse, principal: Principal, req: Omit<AccessRequest, "activeProject">): Promise<boolean> {
-  const decision = await checkAccess(principal, { ...req, activeProject: ACTIVE_PROJECT });
+  let decision: AccessDecision;
+  try {
+    decision = await checkAccess(principal, { ...req, activeProject: ACTIVE_PROJECT });
+  } catch {
+    res.writeHead(500);
+    res.end(JSON.stringify({ success: false, error: "AccessDenied: the access check failed" }));
+    return false;
+  }
   if (decision.allowed) return true;
   res.writeHead(403);
   res.end(JSON.stringify({ success: false, error: `AccessDenied: ${decision.reason ?? "not allowed"}` }));

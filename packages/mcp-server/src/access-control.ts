@@ -125,7 +125,7 @@ function expandGrants(list: readonly string[], where: string): Set<Operation> {
   const out = new Set<Operation>();
   for (const g of list) {
     if (g === "*") { for (const op of OPERATIONS) out.add(op); continue; }
-    if (ROLES[g]) { for (const op of ROLES[g]) out.add(op); continue; }
+    if (Object.hasOwn(ROLES, g)) { for (const op of ROLES[g]) out.add(op); continue; }
     if ((OPERATIONS as readonly string[]).includes(g)) { out.add(g as Operation); continue; }
     throw new AccessPolicyError(`${where}: unknown grant "${g}" (operations: ${OPERATIONS.join(", ")}; roles: ${Object.keys(ROLES).join(", ")}; or "*")`);
   }
@@ -322,9 +322,16 @@ interface ToolRule {
   scope: ProjectScope | ((a: Args) => ProjectScope);
   /** The call may reach memories in any project, "global" included, whatever `project` says. */
   unconfined?: (a: Args) => boolean;
+  /** The call writes into this project (its `project`, else the active one): "global" needs global_write. */
+  writesInto?: (a: Args, activeProject: string) => string;
 }
 const rule = (op: ToolRule["op"], scope: ToolRule["scope"] = "none", unconfined?: ToolRule["unconfined"]): ToolRule =>
   ({ op, scope, ...(unconfined ? { unconfined } : {}) });
+/** `project` when given, else the active project: where episode, learning, procedure and trajectory write. */
+const argOrActive = (a: Args, activeProject: string): string =>
+  (typeof a.project === "string" && a.project !== "" ? a.project : activeProject);
+/** A write tool with no project scope that stamps its records with argOrActive. */
+const WA: ToolRule = { op: "write", scope: "none", writesInto: argOrActive };
 /** memory_organize cluster searches every project unless `project` is given and include_all_projects is not. */
 const clusterUnscoped = (a: Args): boolean =>
   a.operation === "cluster" && (a.include_all_projects === true || typeof a.project !== "string" || a.project === "");
@@ -351,8 +358,10 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   pin_memory: W, memory_scratch: W, memory_promote: W, memory_summarize: W,
   // Both stamp last_verified_date (memory_boost also stretches the half-life).
   memory_verify: rule("verify"), memory_boost: rule("verify"),
-  episode: W, learning: W, procedure: W, trajectory: W, memory_trace_feedback: W, benchmark: W,
-  stigmergy: W, stigmergy_deposit: W, world_model: W, predictive_preload: W, self_assess: W,
+  episode: WA, learning: WA, procedure: WA, trajectory: WA, memory_trace_feedback: W, benchmark: W,
+  // decay is stigmergy_decay's bulk operation; guidance only reads.
+  stigmergy: rule((a) => (a.operation === "guidance" ? "read" : a.operation === "reinforce" ? "write" : "bulk")),
+  stigmergy_deposit: W, world_model: W, predictive_preload: W, self_assess: W,
   // Split by operation. The read (and plain write) modes are listed; any other mode, an
   // unknown one included, needs the destructive grant.
   memory_forget: rule((a) => (a.mode === "search" ? "read" : "forget")),
@@ -362,7 +371,8 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   memory_supersede: rule((a) => (a.operation === "history" || a.operation === "candidates" ? "read" : "write"), "none",
     (a) => a.operation !== "history" && a.operation !== "candidates"),
   memory_provenance: rule((a) => (a.operation === "trace" ? "read" : "write")),
-  contradiction_check: rule((a) => (a.operation === "detect" ? "read" : "write")),
+  // resolve retires the losing memory by id, in any project.
+  contradiction_check: rule((a) => (a.operation === "detect" ? "read" : "write"), "none", (a) => a.operation !== "detect"),
   memory_prune: rule((a) => (a.operation === "identify" || a.operation === "explain" ? "read"
     : a.operation === "execute" && a.dry_run !== false ? "read" : "bulk")),
   memory_consolidate: rule((a) => (a.operation === "weight" ? "read" : "bulk")),
@@ -401,6 +411,8 @@ export interface AccessRequest {
   includeAllProjects?: boolean;
   /** It may reach memories in any project: no project counts, and a write needs global_write. */
   unconfined?: boolean;
+  /** It writes into "global" (a tool with no project scope that stamps the active project). */
+  writesGlobal?: boolean;
   activeProject: string;
 }
 
@@ -420,6 +432,7 @@ export function toolAccessRequest(tool: string, args: unknown, activeProject: st
     ...(typeof a.project === "string" && a.project !== "" && !unconfined ? { project: a.project } : {}),
     ...(allProjects ? { includeAllProjects: true } : {}),
     ...(unconfined ? { unconfined: true } : {}),
+    ...(r?.writesInto && r.writesInto(a, activeProject) === "global" ? { writesGlobal: true } : {}),
     activeProject,
   };
 }
@@ -449,7 +462,7 @@ export function authorize(principal: Principal, req: AccessRequest): AccessDecis
   const project = req.scope === "none" ? undefined : req.project ?? (req.scope === "active" ? req.activeProject : undefined);
   // global_write: a write into "global", or a forget or bulk edit that is not confined to
   // one other project (it can reach memories in "global").
-  if (WRITES.has(req.operation) && (project === "global" || (project === undefined && (req.operation !== "write" || req.unconfined)))) {
+  if (WRITES.has(req.operation) && (project === "global" || req.writesGlobal || (project === undefined && (req.operation !== "write" || req.unconfined)))) {
     needed.push("global_write");
   }
   const deny = (reason: string): AccessDecision => ({ allowed: false, needed, reason, ...(project ? { project } : {}) });

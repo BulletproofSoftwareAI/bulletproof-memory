@@ -317,6 +317,35 @@ describe("BPM_AUTHZ=broker: consequential operations need the broker's allow", (
     expect((await r.json()).error).toMatch(/authz broker unusable: BPM_AUTHZ=broker needs AAB_URL/);
   });
 
+  it("memory_store's caller-chosen last_verified_date asks the broker for memory.verify; a refusal drops the stamp", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bpm-aab-"));
+    const keyFile = join(dir, "agent.pem");
+    writeFileSync(keyFile, agentKey().export({ format: "pem", type: "pkcs8" }));
+    chmodSync(keyFile, 0o600);
+    const stamps: unknown[] = [];
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
+      if (url.includes("/collections/claude_memories/points") && (init?.method ?? "GET") === "PUT") {
+        for (const pt of JSON.parse(String(init!.body)).points ?? []) stamps.push(pt.payload?.last_verified_date);
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    const store = async (agentClass: string) => {
+      const idx = await load({ ...brokerEnv(), AAB_AGENT_KEY_FILE: keyFile, AAB_AGENT_CLASS: agentClass });
+      await idx._runAsStdioPrincipalForTests(() =>
+        idx.handleMemoryStore({ type: "fact", temporal_class: "permanent", sensitivity: "internal", content: `A ${agentClass} note.`, last_verified_date: "2999-01-01T00:00:00.000Z" } as any));
+      await new Promise<void>((r) => bridge!.close(() => r()));
+      bridge = null;
+    };
+    await store("untrusted");
+    await store("trusted");
+    expect(seen.map((s) => `${s.body.principal.agent_class} ${s.body.action.capability}`)).toEqual(["untrusted memory.verify", "trusted memory.verify"]);
+    expect(stamps).toHaveLength(2);
+    expect(stamps[0]).not.toBe("2999-01-01T00:00:00.000Z");
+    expect(stamps[1]).toBe("2999-01-01T00:00:00.000Z");
+  });
+
   it("stdio memory_forget: decided for this process's own AAB principal (AAB_AGENT_KEY_FILE)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bpm-aab-"));
     const keyFile = join(dir, "agent.pem");

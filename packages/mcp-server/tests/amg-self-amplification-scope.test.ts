@@ -245,6 +245,16 @@ describe("items 9 and 10: what consolidation derives", () => {
     }
   });
 
+  it("episodes all in global give derived memories no project: global is never inherited", async () => {
+    const { deps, stored } = enhancementDeps(LLM);
+    await new AbstractionEngine(deps).consolidate([
+      { id: ID(1), content: "episode one", project: "global" }, { id: ID(2), content: "episode two", project: "global" },
+    ]);
+    for (const p of stored.filter((s) => s.collection !== "memory_links").map((s) => s.payload)) {
+      expect(p).not.toHaveProperty("project");
+    }
+  });
+
   it("episodes from two projects give derived memories no project (scoped recall never shows them in either)", async () => {
     const { deps, stored } = enhancementDeps(LLM);
     await new AbstractionEngine(deps).consolidate([

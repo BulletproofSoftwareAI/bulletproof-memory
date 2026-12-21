@@ -141,7 +141,9 @@ export interface ExtractedItem {
 export function commonProject(items: ReadonlyArray<{ project?: unknown }>): string | undefined {
   if (items.length === 0) return undefined;
   const first = items[0].project;
-  if (typeof first !== "string" || first === "") return undefined;
+  // "global" is never inherited: a derivation lands in every project's recall only through
+  // a write that holds global_write, not through consolidation.
+  if (typeof first !== "string" || first === "" || first === "global") return undefined;
   return items.every((i) => i.project === first) ? first : undefined;
 }
 
