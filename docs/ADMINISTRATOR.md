@@ -828,11 +828,14 @@ or through the bridge operator key. Under Docker Compose, set it in `.env` and r
 `docker compose up -d`: the stdio copy that `integrations/claude-code/mcp-stdio.sh` starts
 inherits the container's setting. That setting is container-wide (the launcher does not
 forward it), so an admin stdio session overrides it per command:
-`docker compose exec -T -e BPM_ACCESS_DEFAULT=admin mcp-server node dist/index.js` (register
-that as a second MCP server, or use the bridge). The shipped `docker-compose.yml` passes
-`BPM_ACCESS_DEFAULT` only; to use a policy file under Compose, add `BPM_ACCESS_POLICY`,
-`BPM_PRINCIPAL` and the principals' `key_env` variables, plus a read-only mount of the file,
-to the `mcp-server` service. The default stays `admin` so that no existing install
+`docker compose exec -T -e BPM_ACCESS_DEFAULT=admin -e CLAUDE_PROJECT=<project> mcp-server node dist/index.js`
+(register that as a second MCP server, or use the bridge). Pass `CLAUDE_PROJECT` as the
+launcher does, or the session is scoped to the container's working directory (`app`). The
+shipped `docker-compose.yml` passes `BPM_ACCESS_DEFAULT` only; to use a policy file under
+Compose, add `BPM_ACCESS_POLICY`, `BPM_PRINCIPAL` and the principals' `key_env` variables,
+plus a read-only mount of the file, to the `mcp-server` service. With a policy file,
+`BPM_ACCESS_DEFAULT` no longer applies: `BPM_PRINCIPAL` (or the policy's `stdio_principal`)
+decides the stdio grants, and the file must not be group- or world-writable. The default stays `admin` so that no existing install
 breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
 
 **Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
