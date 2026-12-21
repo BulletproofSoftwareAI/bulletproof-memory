@@ -209,13 +209,15 @@ describe("D4 memory_store — write screen (C2)", () => {
 
   it("writes above BPM_MEMORY_WRITE_RATE_PER_MIN per principal are rejected and not stored; a new source does not escape", async () => {
     const idx = await load({ BPM_MEMORY_WRITE_RATE_PER_MIN: "2" });
-    expect((await store(idx, { content: "one", source: "bot" })).isError).not.toBe(true);
-    expect((await store(idx, { content: "two", source: "bot" })).isError).not.toBe(true);
-    const third = await store(idx, { content: "three", source: "bot" });
+    // As a stdio tool call: the transport binds the stdio principal ("local").
+    const asStdio = (args: Record<string, unknown>) => idx._runAsStdioPrincipalForTests(() => store(idx, args));
+    expect((await asStdio({ content: "one", source: "bot" })).isError).not.toBe(true);
+    expect((await asStdio({ content: "two", source: "bot" })).isError).not.toBe(true);
+    const third = await asStdio({ content: "three", source: "bot" });
     expect(third.isError).toBe(true);
     expect(body(third).error).toMatch(/RateLimited: .*principal "local"/);
     // AMG P2 item 16: the limit is keyed on the principal, so rotating `source` is refused too.
-    const rotated = await store(idx, { content: "other source", source: "cli" });
+    const rotated = await asStdio({ content: "other source", source: "cli" });
     expect(rotated.isError).toBe(true);
     expect(memoryPuts().map((p) => p.payload.content)).toEqual(["one", "two"]);
   });

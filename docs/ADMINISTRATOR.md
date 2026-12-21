@@ -779,17 +779,20 @@ A principal holds **grants**, one per operation, and may be limited to **project
 |---|---|
 | `read` | recall and every read-only tool; rollback and quarantine `list` |
 | `write` | `memory_store` and every tool that adds or changes one memory |
+| `verify` | `memory_verify` (stamp a memory verified) |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
 | `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | write, forget or bulk-edit in the `global` project, which every project recalls |
+| `global_write` | change the `global` project, which every project recalls: write into it, or forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`) |
 | `all_projects` | `include_all_projects: true` |
-| `admin` | identity and federation tools, and any tool the table does not know |
+| `admin` | identity and federation tools, `a2a_protocol` delegate, `agent_marketplace` install/publish/certify, and any tool the table does not know |
 
 Roles expand to grants: `admin` (all), `agent` (`read`, `write`), `reader` (`read`); `*`
 is all. `projects` takes `*`, exact names and prefixes ending in `*`; a limited principal
-can still read `global`, and is refused tools that have no project scope. A refusal is
+can still read `global`, and is refused tools that have no project scope. That includes
+`memory_organize` traverse, link, unlink and prune, which act across projects; its
+`cluster` and the `graph_*` tools are confined to the `project` they are given. A refusal is
 `AccessDenied: ...` (a 403 on the bridge), is written to the audit log as `access`, and
 counts in `bpm_access_decisions_total` on `/metrics`.
 
@@ -814,8 +817,8 @@ separate session with `BPM_ACCESS_DEFAULT=admin` (or the bridge operator key) fo
 **Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
 `AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a
 signed allow from the broker (bulletproof-authz-broker 0.5.0 or later), on top of the
-native grant. The broker sees capability `memory.<grant>` (verbs: forget `delete`, bulk
-`update`, rollback `retire`, quarantine `review`, global_write `create`, all_projects
+native grant. The broker sees capability `memory.<grant>` (verbs: verify `update`, forget
+`delete`, bulk `update`, rollback `retire`, quarantine `review`, global_write `create`, all_projects
 `read`, admin `invoke`) on surface `a2a`, and reach `memory:<project>.project` for one
 project or `memory:server` for the rest, so a grant like
 
@@ -824,12 +827,14 @@ memory-curator:
   mode: enforce
   identities: [did:key:z6Mk...]          # the key in AAB_AGENT_KEY_FILE
   grant:
-    capabilities: {memory.forget: [delete], memory.bulk: [update], memory.rollback: [retire]}
+    capabilities: {memory.forget: [delete], memory.bulk: [update], memory.rollback: [retire], memory.global_write: [create]}
     ceiling: internal
     reach: ["memory:*.project", "memory:server"]   # or memory:<project>.project for one
 ```
 
-lets that agent erase and bulk-edit in any project and roll back. The stdio session
+lets that agent erase and bulk-edit in any project and roll back. A forget or bulk edit
+that is not confined to one project is also asked about `memory.global_write`, as the native
+check is. The stdio session
 presents its own identity (`AAB_AGENT_KEY_FILE`, `AAB_AGENT_CLASS`, as for the A2A gateway);
 a bridge caller sends `X-AAB-Principal`. No principal, a broker that does not answer in
 `BPM_AUTHZ_TIMEOUT_MS`, a bad signature or a decision for another request is a refusal.

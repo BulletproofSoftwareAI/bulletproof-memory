@@ -21,10 +21,15 @@
 //                 transfers, stigmergy_decay
 //   rollback      POST /memory/rollback retire and undo
 //   quarantine    POST /memory/quarantine release and reject
-//   global_write  a write into the "global" project, which every project recalls
+//   verify        memory_verify: stamp a memory verified (item 9: no self-verification)
+//   global_write  anything that can change the "global" project, which every project
+//                 recalls: a write into it, and any forget or bulk edit that is not
+//                 confined to one other project
 //   all_projects  include_all_projects: true
 //   admin         identity and federation tools (agent_identity, nhi_lifecycle,
-//                 federation, agent_dev_env) and any tool this table does not know
+//                 federation, agent_dev_env), sending a task to another agent
+//                 (a2a_protocol delegate), installing or publishing agents
+//                 (agent_marketplace), and any tool this table does not know
 //
 // and the projects it may touch (`projects`, default every project).
 //
@@ -39,13 +44,13 @@ import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { z } from "zod";
 
 export const OPERATIONS = [
-  "read", "write", "forget", "bulk", "rollback", "quarantine", "global_write", "all_projects", "admin",
+  "read", "write", "verify", "forget", "bulk", "rollback", "quarantine", "global_write", "all_projects", "admin",
 ] as const;
 export type Operation = (typeof OPERATIONS)[number];
 
 /** Operations an external grant source (the authz broker) is asked about. read and write never are. */
 export const CONSEQUENTIAL_OPERATIONS: ReadonlySet<Operation> = new Set([
-  "forget", "bulk", "rollback", "quarantine", "global_write", "all_projects", "admin",
+  "verify", "forget", "bulk", "rollback", "quarantine", "global_write", "all_projects", "admin",
 ]);
 
 /** Shorthands accepted in `grants`. */
@@ -203,7 +208,7 @@ export function loadAccessPolicy(env: NodeJS.ProcessEnv = process.env): AccessPo
     try {
       const st = fstatSync(fd);
       if (!st.isFile()) return failed("BPM_ACCESS_POLICY is not a regular file");
-      if ((st.mode & 0o022) !== 0) return failed("BPM_ACCESS_POLICY is writable by group or others; chmod 644 or tighter");
+      if ((st.mode & 0o022) !== 0) return failed("BPM_ACCESS_POLICY is writable by group or others; chmod 600 it");
       if (st.size > MAX_POLICY_BYTES) return failed(`BPM_ACCESS_POLICY is larger than ${MAX_POLICY_BYTES} bytes`);
       bytes = readFileSync(fd);
     } finally {
@@ -302,16 +307,18 @@ export function bridgePrincipal(p: PolicyPrincipal): Principal {
 /**
  * How a tool chooses its project:
  *   active   `project`, else the server's active project (memory_store, memory_recall)
- *   explicit `project` when given, else no project scope at all (graph tools, memory_organize)
- *   none     the tool has no project scope
+ *   explicit `project` when given, else no project scope at all (graph tools, memory_organize
+ *            cluster). Only for handlers that really confine themselves to `project`.
+ *   none     the tool (or this operation of it) has no project scope
  * A principal limited to some projects can use only `active` and `explicit` tools, and an
- * `explicit` tool only with `project` given.
+ * `explicit` tool only with `project` given. A scope may depend on the arguments: a tool
+ * whose operations differ (memory_organize) is `explicit` only where the handler filters.
  */
 export type ProjectScope = "active" | "explicit" | "none";
 
 type Args = Record<string, any>;
-interface ToolRule { op: Operation | ((a: Args) => Operation); scope: ProjectScope }
-const rule = (op: ToolRule["op"], scope: ProjectScope = "none"): ToolRule => ({ op, scope });
+interface ToolRule { op: Operation | ((a: Args) => Operation); scope: ProjectScope | ((a: Args) => ProjectScope) }
+const rule = (op: ToolRule["op"], scope: ToolRule["scope"] = "none"): ToolRule => ({ op, scope });
 const W = rule("write");
 const R = rule("read");
 
@@ -332,35 +339,45 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // Memories: writes, one at a time.
   memory_store: rule("write", "active"),
   graph_store: rule("write", "explicit"),
-  pin_memory: W, memory_boost: W, memory_scratch: W, memory_promote: W, memory_summarize: W, memory_verify: W,
+  pin_memory: W, memory_boost: W, memory_scratch: W, memory_promote: W, memory_summarize: W,
+  memory_verify: rule("verify"),
   episode: W, learning: W, procedure: W, trajectory: W, memory_trace_feedback: W, benchmark: W,
   stigmergy: W, stigmergy_deposit: W, world_model: W, predictive_preload: W, self_assess: W,
-  // Split by operation.
-  memory_forget: rule((a) => (a.mode === "delete" ? "forget" : "read")),
-  data_sovereignty: rule((a) => (a.operation === "cascading_delete" ? "forget" : a.operation === "filter" ? "read" : "write")),
+  // Split by operation. The read (and plain write) modes are listed; any other mode, an
+  // unknown one included, needs the destructive grant.
+  memory_forget: rule((a) => (a.mode === "search" ? "read" : "forget")),
+  data_sovereignty: rule((a) => (a.operation === "filter" ? "read" : a.operation === "tag" ? "write" : "forget")),
   memory_quarantine: rule((a) => (a.operation === "list" ? "read" : "quarantine")),
   memory_supersede: rule((a) => (a.operation === "history" || a.operation === "candidates" ? "read" : "write")),
   memory_provenance: rule((a) => (a.operation === "trace" ? "read" : "write")),
   contradiction_check: rule((a) => (a.operation === "detect" ? "read" : "write")),
-  memory_prune: rule((a) => (a.operation === "execute" && a.dry_run === false ? "bulk" : "read")),
+  memory_prune: rule((a) => (a.operation === "identify" || a.operation === "explain" ? "read"
+    : a.operation === "execute" && a.dry_run !== false ? "read" : "bulk")),
   memory_consolidate: rule((a) => (a.operation === "weight" ? "read" : "bulk")),
   hippocampal_consolidation: rule((a) => (a.operation === "status" ? "read" : "bulk")),
   memory_organize: rule((a) => {
     if (a.operation === "traverse") return "read";
     if (a.operation === "link" || a.operation === "unlink") return "write";
-    if (a.operation === "prune") return a.dry_run === false ? "bulk" : "read";
-    if (a.operation === "cluster") return a.action === "merge" ? "bulk" : a.action === "summarize" ? "write" : "read";
+    if (a.operation === "prune") return a.dry_run !== false ? "read" : "bulk";
+    if (a.operation === "cluster") return a.action === "identify" || a.action === undefined ? "read" : a.action === "summarize" ? "write" : "bulk";
     return "admin";
-  }, "explicit"),
+  // Only cluster filters its search by `project`. traverse walks memory_links, link and
+  // unlink take raw ids, and prune scrolls all of long_term, whatever `project` says, so
+  // they have no project scope: a project-limited principal is refused them (graph_store
+  // and graph_traverse are the project-scoped way to link and walk).
+  }, (a: Args) => (a.operation === "cluster" ? "explicit" : "none")),
   stigmergy_decay: rule("bulk"),
   // Identity and federation: who an agent is and which instances share memory.
   agent_identity: rule("admin"), nhi_lifecycle: rule("admin"), federation: rule("admin"), agent_dev_env: rule("admin"),
   // Agent tooling that records its own state (no memory text of its own).
   guardrail_proof: W, constitutional_monitor: W, constitutional_contract: W, time_travel: W, formal_verify: W,
   digital_twin: W, context_budget: W, red_team: W, task_specialization: W, cost_router: W, parl_coordinator: W,
-  bft_consensus: W, agent_marketplace: W, micro_swarm: W, causal_debug: W, flow_debug: W, workflow_author: W,
+  bft_consensus: W,
+  agent_marketplace: rule((a) => (a.operation === "search" || a.operation === "list_installed" ? "read" : "admin")), micro_swarm: W, causal_debug: W, flow_debug: W, workflow_author: W,
   skill_discovery: W, multimodal_input: W, benchmark_suite: W, semantic_diff: W, workflow_optimizer: W,
-  temporal_planner: W, meta_agent: W, a2a_protocol: W,
+  temporal_planner: W, meta_agent: W,
+  // Sending a task (and the data in it) to another agent, or installing agents, is admin.
+  a2a_protocol: rule((a) => (a.operation === "discover" ? "read" : a.operation === "delegate" ? "admin" : "write")),
 };
 
 export interface AccessRequest {
@@ -380,7 +397,7 @@ export function toolAccessRequest(tool: string, args: unknown, activeProject: st
   return {
     operation,
     target: tool,
-    scope: r?.scope ?? "none",
+    scope: !r ? "none" : typeof r.scope === "function" ? r.scope(a) : r.scope,
     ...(typeof a.project === "string" ? { project: a.project } : {}),
     ...(a.include_all_projects === true ? { includeAllProjects: true } : {}),
     activeProject,
@@ -408,8 +425,13 @@ const WRITES: ReadonlySet<Operation> = new Set(["write", "bulk", "forget"]);
 export function authorize(principal: Principal, req: AccessRequest): AccessDecision {
   const needed: Operation[] = [req.operation];
   if (req.includeAllProjects) needed.push("all_projects");
-  const project = req.project ?? (req.scope === "active" ? req.activeProject : undefined);
-  if (WRITES.has(req.operation) && project === "global") needed.push("global_write");
+  // A `project` argument counts only for a tool whose handler confines itself to it.
+  const project = req.scope === "none" ? undefined : req.project ?? (req.scope === "active" ? req.activeProject : undefined);
+  // global_write: a write into "global", or a forget or bulk edit that is not confined to
+  // one other project (it can reach memories in "global").
+  if (WRITES.has(req.operation) && (project === "global" || (req.operation !== "write" && project === undefined))) {
+    needed.push("global_write");
+  }
   const deny = (reason: string): AccessDecision => ({ allowed: false, needed, reason, ...(project ? { project } : {}) });
   if (principal.denyAll) return deny(principal.denyAll);
   for (const n of needed) {

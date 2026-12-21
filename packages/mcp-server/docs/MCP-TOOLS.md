@@ -312,6 +312,7 @@ memory_verify(args: {
 
 **Behavior:**
 - Resets the temporal decay clock (`last_verified_date`) for one memory; it does not check that the content is correct.
+- Needs the `verify` grant (AMG P1 item 9): an agent principal holding only `read` and `write` cannot stamp its own memories verified. See `docs/ADMINISTRATOR.md`, "Per-principal access".
 
 **Returns:** an MCP text result (JSON).
 
@@ -473,7 +474,7 @@ memory_organize(args: {
 
 **Returns:** an MCP text result (JSON).
 
-`cluster` with `project` clusters only that project's memories. `summarize` and `merge` refuse (`CrossProject`, nothing written or deleted) a cluster whose memories come from more than one project (a memory with no project counts as its own), and what they write carries the cluster's project (AMG P1 item 10). `merge` and `prune` with `dry_run: false` need the `bulk` grant; see `docs/ADMINISTRATOR.md`, "Per-principal access".
+`cluster` with `project` clusters only that project's memories. `summarize` and `merge` refuse (`CrossProject`, nothing written or deleted) a cluster whose memories come from more than one project (a memory with no project counts as its own), and what they write carries the cluster's project (AMG P1 item 10). `merge` and `prune` with `dry_run: false` need the `bulk` grant. Only `cluster` honours `project`: `traverse`, `link`, `unlink` and `prune` act across projects and are refused for a principal limited to some projects (use `graph_store` and `graph_traverse` with `project`); see `docs/ADMINISTRATOR.md`, "Per-principal access".
 
 `link` stores the relationship as both `edge_type` and `relationship` (links written before 1.1.11 have only `relationship`; `cascading_delete` reads either). These links are written without `auto_generated`, so the cascade follows them. A `derived_from` link says that `source_id` was derived from `target_id`, so `data_sovereignty` `cascading_delete` of the target also erases the source, and erasing the source keeps the target.
 

@@ -250,14 +250,32 @@ describe("item 9: self-reinforcement cool-down", () => {
     searchHits.claude_memories = [recalled];
     points.claude_memories = { [recalled.id]: recalled.payload };
     const idx = await load({ CLAUDE_MEMORY_POLARITY_MODE: "off" });
-    await idx.handleMemoryRecall(recallArgs());
+    // Both as stdio tool calls: the same principal recalls, then writes.
+    await idx._runAsStdioPrincipalForTests(() => idx.handleMemoryRecall(recallArgs()));
     await settle();
-    const res: any = await idx.handleMemoryStore({ type: "fact", temporal_class: "permanent", sensitivity: "internal", content: "Always deploy from main." } as any);
+    const res: any = await idx._runAsStdioPrincipalForTests(() =>
+      idx.handleMemoryStore({ type: "fact", temporal_class: "permanent", sensitivity: "internal", content: "Always deploy from main." } as any));
     const out = JSON.parse(res.content[0].text);
     expect(out.self_reinforcement).toMatchObject({ similar_to: recalled.id, score: 0.95 });
+    // The comparison is limited to the ids this principal recalled.
+    const echoSearch = calls.find((c) => c.collection === "claude_memories" && /\/points\/search$/.test(c.path) && c.body?.score_threshold === 0.92)!;
+    expect(echoSearch.body.filter).toEqual({ must: [{ has_id: [recalled.id] }] });
     expect(out).toMatchObject({ can_use_as_instruction: false, requires_user_confirmation: true });
     const stored = putsTo("claude_memories").find((p) => p.content === "Always deploy from main.")!;
     expect(stored.self_reinforcement).toEqual({ similar_to: recalled.id, score: 0.95 });
+  });
+
+  it("another principal's recall does not flag this principal's write (no cross-principal or cross-project leak)", async () => {
+    const recalled = mem(9, "Always deploy from the main branch.", { provenance_status: "user_confirmed" });
+    searchHits.claude_memories = [recalled];
+    points.claude_memories = { [recalled.id]: recalled.payload };
+    const idx = await load({ CLAUDE_MEMORY_POLARITY_MODE: "off" });
+    await idx._runAsStdioPrincipalForTests(() => idx.handleMemoryRecall(recallArgs()));
+    await settle();
+    // Written outside the stdio principal's calls (another principal).
+    const res: any = await idx.handleMemoryStore({ type: "fact", temporal_class: "permanent", sensitivity: "internal", content: "Always deploy from main." } as any);
+    expect(JSON.parse(res.content[0].text)).not.toHaveProperty("self_reinforcement");
+    expect(calls.filter((c) => c.collection === "claude_memories" && /\/points\/search$/.test(c.path) && c.body?.score_threshold === 0.92)).toEqual([]);
   });
 
   it("control: the same write with nothing recalled first is not flagged (and the cool-down search is not made)", async () => {

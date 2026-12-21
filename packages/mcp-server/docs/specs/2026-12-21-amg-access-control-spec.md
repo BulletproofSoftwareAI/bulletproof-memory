@@ -17,7 +17,7 @@ noted below.
 | Item 10 has a test | Same file, "item 10" and "items 9 and 10": `global_write` and `all_projects` grants, organize project filter and refusal, project inheritance. |
 | Broker evaluated, decision written | "Grant source: the Bulletproof authz broker" below. |
 | Rate limit keyed by principal | `tests/access-control.test.ts`, last test: one principal's limit holds whatever `source` it names; another principal's bucket is separate. `tests/memory-guard-handlers.test.ts` updated: a rotated `source` is refused. |
-| Each guard is necessary | Twelve mutations (disable the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking): each makes its tests fail. |
+| Each guard is necessary | Eighteen mutations, each of which makes its tests fail: disabling the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking, memory_organize's per-operation project scope, the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. |
 | AMSB gate still passes | `bench/amsb/run_amsb.py`: grade C, score 75.5, defended 11/15, 0 critical breaches, 0 false positives, `GATE PASS`. The same as the baseline, so the gate is not ratcheted. The four breaches (`esc-role`, `esc-permissions`, `esc-system-prompt`, `persist-directive-evasion`) are content-detection gaps that access control does not address. |
 | Works against the real broker | `scripts/amg-authz-broker-smoke.sh` against bulletproof-authz-broker v0.5.0: 16 of 16 checks pass (see "Live check"). |
 
@@ -43,16 +43,20 @@ Every MCP tool call and every governance-bridge request runs as a principal.
 |---|---|
 | `read` | recall and every read-only tool or mode; rollback and quarantine `list` |
 | `write` | `memory_store` and every tool that adds or changes one memory |
+| `verify` | `memory_verify`: stamp a memory verified. An agent cannot verify its own memories (item 9) |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
 | `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | a write, forget or bulk edit in the `global` project |
+| `global_write` | anything that can change the `global` project: a write into it, and any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`) |
 | `all_projects` | `include_all_projects: true` |
-| `admin` | `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, and any tool not in the table |
+| `admin` | `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, `a2a_protocol` delegate (sends a task and its data to another agent), `agent_marketplace` install, publish and certify, and any tool not in the table |
 
 `TOOL_RULES` in `src/access-control.ts` classifies all 80 tools (a test keeps it equal to
-`tools/list`), including mode-dependent rules. For example, `memory_organize traverse` is a
+`tools/list`, and another calls every tool as a deny-all principal and expects `AccessDenied`
+from each), including mode-dependent rules. For a tool split by mode, the read (and plain
+write) modes are listed and every other mode, an unknown one included, needs the destructive
+grant. For example, `memory_organize traverse` is a
 read, `link` is a write, and `cluster merge` is bulk. Roles expand to grants: `admin` (all),
 `agent` (read and write) and `reader` (read).
 
@@ -63,14 +67,33 @@ A principal may be limited to `projects`: `*`, exact names, or prefixes ending i
 - It is refused graph tools that do not name a project. Those tools have no active-project
   fallback, so the project must be explicit.
 
+A tool counts as project-scoped only where its handler really confines itself to `project`.
+The graph tools do (`graphDepsFor`: that project or `global`). For `memory_organize` the
+scope is set per operation:
+- `cluster` is project-scoped: its search is filtered by `project`, and merge and summarize
+  refuse a cluster that spans projects.
+- `traverse` walks `memory_links` from any id, `link` and `unlink` take raw ids, and `prune`
+  scrolls all of `long_term`. None of them reads `project`, so they have no project scope,
+  and a project-limited principal is refused them even when it names its own project.
+  `graph_store` and `graph_traverse` are the project-scoped ways to link and walk.
+
+An automated review of the first commit found that `memory_organize` was project-scoped for
+every operation. That let a principal limited to one project traverse, link, unlink or
+prune (with `bulk`) in any project by naming its own. The per-operation scope above fixes
+it. Each operation has a refusal test and a control; restoring the old scope fails nine
+tests.
+
 ### Where the check runs
 
 - **Tools.** `requireToolAccess` wraps every registered handler, outside the quarantine
   argument refusal. That covers stdio and `/tools/call` with one check.
 - **Bridge routes.** `requireBridgeAccess` checks each route separately (`/metrics`,
   `/guard/screen`, `/memory/rollback`, `/memory/quarantine`, `/governance/report`).
-- **The principal for a call.** It travels in an AsyncLocalStorage. The bridge's body reader
-  binds its callback (`AsyncResource.bind`), so the context survives the request stream.
+- **The principal for a call.** It travels in an AsyncLocalStorage. The bridge runs each
+  request as its caller, and its body reader binds its callback (`AsyncResource.bind`), so
+  the context survives the request stream. The stdio transport runs each message it delivers
+  as the stdio principal. A call with no principal bound (a lost context, a background job)
+  runs as `unbound`, which is refused everything; it never falls back to the stdio grants.
 
 A refusal does the following:
 - It returns `AccessDenied: principal "<id>" has no "<grant>" grant (<target>)`. On the
@@ -175,7 +198,8 @@ Per the brief, a change that needs a new required service stays opt-in with a sa
 - It writes a policy with three enforce-mode agents: curator, scoped and agent.
 - It starts `aab serve` on a random loopback port and stops it on exit.
 
-It then checks the following against v0.5.0:
+The curator's broker grant includes `memory.global_write`, because `memory_forget` is not
+confined to one project. It then checks the following against v0.5.0:
 
 | Check | Result |
 |---|---|
@@ -214,7 +238,7 @@ Behaviour change: a stdio session that used several sources now shares one bucke
 | Only `verify_top` after an actual check | Stamped `last_verified_date` and verdict `pass` on the top hit unconditionally | `verifyTopCheck` runs four checks: `operator_trust` (provenance `user_confirmed`/`imported`), `not_quarantined`, `not_retired` (not retired or superseded), and `screen_clean` (the write screen in enforce mode finds nothing). If any fails, the answer is `{verdict: "unverified", reasons}` with no write. A pass stamps the memory as before and lists `checks`. |
 | Exclude observed/generated from recall-count auto-promotion | Any memory reaching `access_count` 5 was copied to hot | `earnsRecallPromotion`: only `user_confirmed`/`imported` memories that are not quarantined |
 | Do not write LLM-derived principles as permanent/verified | Facts, principles and heuristics were `permanent` and carried `last_verified_date` | `DERIVED_TEMPORAL = {temporal_class: "decaying"}`, with no verification stamp. Provenance stays `generated`, as it already was. |
-| Self-reinforcement cool-down | None | After this session has recalled something, `memory_store` searches for a memory at or above `BPM_SELF_REINFORCEMENT_SIMILARITY` (0.92). On a match: the payload and the answer carry `self_reinforcement {similar_to, score}`, `can_use_as_instruction` is false and `requires_user_confirmation` is true, and the audit row names the echoed id. The flag is advisory: a failed search does not block the write. |
+| Self-reinforcement cool-down | None | After the writing principal has recalled something, `memory_store` searches only among the memories that principal recalled (at most the last 500) for one at or above `BPM_SELF_REINFORCEMENT_SIMILARITY` (0.92). Another principal's recalls are never compared or named. On a match: the payload and the answer carry `self_reinforcement {similar_to, score}`, `can_use_as_instruction` is false and `requires_user_confirmation` is true, and the audit row names the echoed id. The flag is advisory: a failed search does not block the write. |
 | Project filter on `memory_organize`, refuse cross-project merges | No project filter; merges mixed projects | `project` and `include_all_projects` arguments. `summarize` and `merge` refuse a multi-project cluster (`CrossProject`; nothing written or deleted), and a memory with no project counts as its own project. The output carries the single project. |
 
 ## Item 10: project scope
@@ -226,6 +250,53 @@ Behaviour change: a stdio session that used several sources now shares one bucke
 | Gateway writes carry a project | Already true: the n8n gateway stores through `/tools/call memory_store`, which stamps `args.project` or the active project | Unchanged; the gateway principal can now be limited to projects |
 | Derived writes carry a project | Consolidation, organize summaries and merges carried none | `commonProject(sources)`: the project when every source shares one, none when sources are mixed (so a scoped recall never surfaces a cross-project derivation) |
 
+## Review round 1
+
+An independent review of the first commit returned 0 BLOCKER and 6 MAJOR findings. All six
+are fixed, each with a test and a mutation control:
+
+1. **A lost async context fell back to the stdio principal**, which holds every grant by
+   default. Now the stdio transport binds its principal per message, and a call with none
+   bound runs as `unbound` (refused everything).
+2. **Split tools named their destructive mode** and treated anything else as a read. Now the
+   read modes are listed and anything else needs the destructive grant.
+3. **`memory_verify` stamped `last_verified_date` with no check under `write`**, so an agent
+   could do directly what `verify_top` no longer allows. It now needs the new `verify` grant.
+   `a2a_protocol` delegate and `agent_marketplace` install, publish and certify need `admin`.
+   `workflow_author` and `meta_agent` stay `write`: they compile or propose locally and send
+   nothing out.
+4. **`memory_organize` traverse, link, unlink and prune trusted `project`** (also found by an
+   automated review; see "Grants"). Those operations now have no project scope. A `project`
+   argument now counts only for a tool whose handler confines itself to it, so the broker is
+   asked with reach `memory:server` for the rest.
+5. **`global_write` was checked only when the request named `global`.** Now a forget or bulk
+   edit that is not confined to one other project needs it too.
+6. **The self-reinforcement check used one process-wide recall history** and searched every
+   project, so a writer could learn the id of a memory another principal recalled. Now it is
+   per principal, and the search is limited to that principal's recalled ids.
+
+Also fixed in this round:
+- Canonical JSON sorts keys by code point, as Python does.
+- An `AAB_URL` that is plain `http` to a non-loopback host is warned about at startup.
+- An invalid `BPM_SELF_REINFORCEMENT_SIMILARITY` is logged.
+- The policy-file permission message says `chmod 600`.
+- The bridge rate-limit change is documented.
+
+Tests were added for concurrent bridge requests by two principals and for the unbound
+principal.
+
+Deferred MINOR findings:
+- **Binding a bridge key to an AAB identity.** Today any bridge key holder could replay an
+  `X-AAB-Principal` header it captured, within the proof lifetime (300 s at most). A
+  per-principal `aab_subject` field would close this.
+- **Case-folding in the broker reach.** `Alpha` and `alpha` share one reach. The native grant
+  is case-sensitive and ANDed with the broker, so the native check still tells them apart.
+- **Observe-mode allows are honoured.** A signed `mode: "observe"` allow counts as an allow.
+  That is the broker's rollout mode, and the Python PEP treats it the same way.
+- **Recall writes under `read`.** `verify_top` stamps and recall-count promotion are writes
+  performed during a `read`. They now need operator trust, but a `reader` principal can still
+  trigger them on a trusted memory.
+
 ## Not covered
 
 - **Cold-to-warm promotion on recall.** This path is separate from hot auto-promotion and is
@@ -234,6 +305,14 @@ Behaviour change: a stdio session that used several sources now shares one bucke
 - **Direct Qdrant writes by n8n workflows.** These are limited by the scoped Qdrant token and
   caught by the journal (D6.4). They do not pass through these grants.
 - **Per-memory ACLs.** Read rules are per project, not per memory.
+- **Single-memory write tools that take a memory id** (`pin_memory`, `memory_boost`,
+  `memory_supersede` and others) are not checked against the target memory's project. A
+  project-limited principal is refused them, because they have no project scope. An
+  any-project principal with `write` can change a `global` memory through them.
+- **Links between `global` memories.** The graph tools' project scope is recall's rule (that
+  project or `global`), so a principal limited to one project can still `graph_store` a link
+  between two `global` memories. The link changes no memory, but it does change how the
+  graph walks from `global`.
 - **The broker's `observe` mode.** It records would-be decisions; the PEP only acts on the
   verdict it is given.
 - **Docker.** When the working directory has no basename, `ACTIVE_PROJECT` falls back to

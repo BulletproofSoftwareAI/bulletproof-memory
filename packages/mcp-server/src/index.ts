@@ -543,11 +543,40 @@ if (brokerConfig !== null) {
   console.error(isBrokerConfig(brokerConfig)
     ? `Authz broker grant source on: ${brokerConfig.url} (node ${brokerConfig.nodeId.slice(0, 24)}...)`
     : `Authz broker grant source unusable, consequential operations refused: ${brokerConfig.error}`);
+  if (isBrokerConfig(brokerConfig) && /^http:/.test(brokerConfig.url) && !/^http:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:|\/|$)/.test(brokerConfig.url)) {
+    console.error("Authz broker: AAB_URL is plain http to a non-loopback host; the PEP token travels unencrypted. Use https.");
+  }
 }
 const principalStore = new AsyncLocalStorage<Principal>();
-/** The principal of the call being served: the bridge request's, else the stdio principal. */
+/** A call with no principal bound (a lost async context, a background job): refused everything. */
+const UNBOUND_PRINCIPAL: Principal = {
+  id: "unbound", via: "stdio", grants: new Set(), projects: [], denyAll: "no principal is bound to this call",
+};
+/**
+ * The principal of the call being served. The bridge binds its caller per request and the
+ * stdio transport binds STDIO_PRINCIPAL per message (bindStdioPrincipal); anything else
+ * runs as UNBOUND_PRINCIPAL, so a lost context can never borrow the stdio grants.
+ */
 export function currentPrincipal(): Principal {
-  return principalStore.getStore() ?? STDIO_PRINCIPAL;
+  return principalStore.getStore() ?? UNBOUND_PRINCIPAL;
+}
+/**
+ * Run every message the transport delivers as the stdio principal. Call before
+ * server.connect: whatever handler connect installs is wrapped as it is assigned.
+ */
+function bindStdioPrincipal(transport: object): void {
+  let deliver: ((...args: any[]) => void) | undefined;
+  const wrapped = (...args: any[]) => principalStore.run(STDIO_PRINCIPAL, () => deliver?.apply(transport, args));
+  Object.defineProperty(transport, "onmessage", {
+    configurable: true,
+    enumerable: true,
+    get: () => (deliver ? wrapped : undefined),
+    set: (fn: ((...args: any[]) => void) | undefined) => { deliver = fn; },
+  });
+}
+/** Tests: run fn as the stdio principal, as a stdio tool call would. */
+export function _runAsStdioPrincipalForTests<T>(fn: () => T): T {
+  return principalStore.run(STDIO_PRINCIPAL, fn);
 }
 
 // REQ-EVO-013: Proof engine singleton (initialized in main())
@@ -2876,9 +2905,22 @@ export function buildStorePayload(args: StoreMemoryArgs, r: StorePayloadResolved
 export const SELF_REINFORCEMENT_SIMILARITY: number | null = (() => {
   const raw = (process.env.BPM_SELF_REINFORCEMENT_SIMILARITY ?? "").trim().toLowerCase();
   if (raw === "off") return null;
+  if (raw === "") return 0.92;
   const v = Number(raw);
-  return raw !== "" && Number.isFinite(v) && v > 0 && v <= 1 ? v : 0.92;
+  if (Number.isFinite(v) && v > 0 && v <= 1) return v;
+  console.error(`BPM_SELF_REINFORCEMENT_SIMILARITY=${JSON.stringify(raw.slice(0, 40))} is not "off" or a number in (0, 1]; using 0.92`);
+  return 0.92;
 })();
+
+/** Long-term ids each principal recalled, newest last (at most RECALLED_PER_PRINCIPAL each). */
+const recalledByPrincipal = new Map<string, Set<string>>();
+const RECALLED_PER_PRINCIPAL = 500;
+function noteRecalledByPrincipal(principalId: string, ids: readonly string[]): void {
+  let set = recalledByPrincipal.get(principalId);
+  if (!set) { set = new Set(); recalledByPrincipal.set(principalId, set); }
+  for (const id of ids) { set.delete(id); set.add(id); }
+  while (set.size > RECALLED_PER_PRINCIPAL) set.delete(set.values().next().value as string);
+}
 
 /**
  * The recalled memory a new write repeats, if any: the closest long-term memories at or above
@@ -2886,13 +2928,17 @@ export const SELF_REINFORCEMENT_SIMILARITY: number | null = (() => {
  * was recalled. Fails open (the flag is advisory; the write is already below instruction grade
  * when it comes from a tool call).
  */
-async function selfReinforcementEcho(embedding: number[]): Promise<{ similar_to: string; score: number } | null> {
-  if (SELF_REINFORCEMENT_SIMILARITY === null || sessionRecalledIds.size === 0) return null;
+async function selfReinforcementEcho(embedding: number[], principalId: string): Promise<{ similar_to: string; score: number } | null> {
+  const recalled = recalledByPrincipal.get(principalId);
+  if (SELF_REINFORCEMENT_SIMILARITY === null || !recalled || recalled.size === 0) return null;
   try {
-    const hits = await searchPoints(COLLECTIONS.LONG_TERM, embedding, 5, SELF_REINFORCEMENT_SIMILARITY) as Array<{ id: unknown; score?: unknown }>;
+    // Only among the memories this principal recalled: another principal's recalls, and
+    // memories outside what it may read, are never compared or named.
+    const ids = [...recalled];
+    const hits = await searchPoints(COLLECTIONS.LONG_TERM, embedding, 5, SELF_REINFORCEMENT_SIMILARITY, { must: [{ has_id: ids }] }) as Array<{ id: unknown; score?: unknown }>;
     for (const h of hits) {
       const id = String(h.id);
-      if (sessionRecalledIds.has(id) && typeof h.score === "number") return { similar_to: id, score: Math.round(h.score * 1000) / 1000 };
+      if (recalled.has(id) && typeof h.score === "number") return { similar_to: id, score: Math.round(h.score * 1000) / 1000 };
     }
   } catch (err) {
     console.warn(`[self-reinforcement] check skipped: ${rawErrorMessage(err).slice(0, 120)}`);
@@ -2972,7 +3018,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     if (!embedding) throw new Error(embeddingFailureMessage());
     // AMG P1 item 9: a write that echoes a memory recalled in this session is flagged and
     // held below instruction grade (self-reinforcement cool-down).
-    const echo = await selfReinforcementEcho(embedding);
+    const echo = await selfReinforcementEcho(embedding, writer.id);
 
     let sensitivity: SensitivityLevel;
     let classifier: string;
@@ -4313,6 +4359,7 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
   // Option 5: Track recalled IDs for Noguchi self-organizing; E3 recency drives coactivation.
   // The body has no await, so the history is updated synchronously at the call, as before.
   recordCoactivation: async (hits) => {
+    noteRecalledByPrincipal(currentPrincipal().id, hits.map((h) => h.id));
     for (const h of hits) {
       const existing = sessionRecalledIds.get(h.id);
       sessionRecalledIds.set(h.id, {
@@ -13042,6 +13089,7 @@ server.tool(
 // transport (an SDK in-memory pair) so a client's listTools() reads the schema as
 // advertised. main() is the only production caller of server.connect.
 export function _connectServerForTests(transport: Parameters<typeof server.connect>[0]): Promise<void> {
+  bindStdioPrincipal(transport);
   return server.connect(transport);
 }
 
@@ -13450,6 +13498,7 @@ async function main() {
     console.error("Governance HTTP server failed to start:", err instanceof Error ? err.message : err);
   }
 
+  bindStdioPrincipal(transport);
   await server.connect(transport);
   warmPolarityModel({ ollamaUrl: OLLAMA_URL }).catch(() => {});   // §2.2.12: keepAlive-gated, logs only, never throws
   console.error(`${SERVER_NAME} MCP server v${SERVER_VERSION} running [project: ${ACTIVE_PROJECT}]`);

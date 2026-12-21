@@ -93,6 +93,7 @@ const POLICY = {
     "agent-a": { grants: ["agent"] },
     "admin-a": { grants: ["*"] },
     "proj-a": { grants: ["agent"], projects: ["alpha"] },
+    "proj-bulk": { grants: ["agent", "bulk", "global_write"], projects: ["alpha"] },
     n8n: { grants: ["agent"], key_env: "TEST_N8N_BRIDGE_KEY", write_rate_per_min: 2 },
     "bridge-admin": { grants: ["admin"], key_env: "TEST_ADMIN_BRIDGE_KEY" },
   },
@@ -265,7 +266,131 @@ describe("what each call needs", () => {
   });
 });
 
+describe("memory_organize: only cluster is project-scoped (traverse, link, unlink, prune ignore project)", () => {
+  // Both hold global_write, so a refusal below is about project scope, not the grant.
+  const scoped: Principal = { id: "p", via: "stdio", grants: new Set(["read", "write", "bulk", "global_write"]), projects: ["alpha"] };
+  const anyProject: Principal = { id: "a", via: "stdio", grants: new Set(["read", "write", "bulk", "global_write"]), projects: ["*"] };
+  const req = (args: Record<string, unknown>) => toolAccessRequest("memory_organize", args, "alpha");
+
+  it.each([
+    ["traverse", { operation: "traverse", start_id: "x", project: "alpha" }],
+    ["link", { operation: "link", source_id: "x", target_id: "y", relationship: "r", project: "alpha" }],
+    ["unlink", { operation: "unlink", source_id: "x", target_id: "y", project: "alpha" }],
+    ["prune (dry run)", { operation: "prune", criteria: { older_than_days: 1 }, project: "alpha" }],
+    ["prune (dry_run false)", { operation: "prune", criteria: { older_than_days: 1 }, dry_run: false, project: "alpha" }],
+  ])("%s: refused for a project-limited principal even naming its own project; allowed for an any-project one", (_n, args) => {
+    expect(req(args).scope).toBe("none");
+    expect(authorize(scoped, req(args)).reason).toMatch(/limited to projects alpha and memory_organize has no project scope/);
+    expect(authorize(anyProject, req(args)).allowed).toBe(true);
+  });
+
+  it("cluster stays project-scoped: allowed in the principal's project, refused elsewhere or without project", () => {
+    const merge = (extra: Record<string, unknown>) => req({ operation: "cluster", action: "merge", query: "q", ...extra });
+    expect(merge({ project: "alpha" }).scope).toBe("explicit");
+    expect(authorize(scoped, merge({ project: "alpha" })).allowed).toBe(true);
+    expect(authorize(scoped, merge({ project: "beta" })).reason).toMatch(/may not act in project "beta"/);
+    expect(authorize(scoped, merge({})).reason).toMatch(/name one with project/);
+    expect(authorize(scoped, merge({ project: "alpha", include_all_projects: true })).allowed).toBe(false);
+  });
+
+  it("every explicit-scope rule left is a handler that confines itself to project", () => {
+    // graph_* go through graphDepsFor (tests/graph-tools*.test.ts cover the confinement);
+    // memory_organize is explicit only for cluster, whose search is filtered by project.
+    const explicit = Object.entries(TOOL_RULES)
+      .filter(([, r]) => (typeof r.scope === "function" ? r.scope({ operation: "cluster" }) : r.scope) === "explicit")
+      .map(([name]) => name).sort();
+    expect(explicit).toEqual(["graph_neighbors", "graph_path", "graph_store", "graph_traverse", "memory_organize"]);
+  });
+});
+
+describe("review round 1: destructive modes, verification, outbound tools, global_write, unbound calls", () => {
+  const need = (tool: string, args: Record<string, unknown>) => toolAccessRequest(tool, args, "alpha").operation;
+
+  it.each([
+    ["memory_forget", { mode: "purge" }, "forget"],
+    ["data_sovereignty", { operation: "rewrite" }, "forget"],
+    ["memory_prune", { operation: "execute" }, "read"],
+    ["memory_prune", { operation: "sweep" }, "bulk"],
+    ["memory_organize", { operation: "prune" }, "read"],
+    ["memory_organize", { operation: "cluster", action: "dissolve" }, "bulk"],
+    ["memory_organize", { operation: "cluster" }, "read"],
+  ])("a mode that is not listed as a read gets the destructive grant: %s %j -> %s", (tool, args, op) => {
+    expect(need(tool, args)).toBe(op);
+  });
+
+  it("memory_verify needs the verify grant (agents cannot stamp their own memories verified); a2a delegate and agent installs need admin", () => {
+    expect(need("memory_verify", { memory_id: "x" })).toBe("verify");
+    expect(authorize({ id: "a", via: "stdio", grants: new Set(["read", "write"]), projects: ["*"] }, toolAccessRequest("memory_verify", {}, "alpha")).reason)
+      .toMatch(/no "verify" grant/);
+    expect(need("a2a_protocol", { operation: "delegate" })).toBe("admin");
+    expect(need("a2a_protocol", { operation: "discover" })).toBe("read");
+    expect(need("agent_marketplace", { operation: "install" })).toBe("admin");
+    expect(need("agent_marketplace", { operation: "search" })).toBe("read");
+  });
+
+  it("global_write: a forget or bulk edit not confined to one other project needs it; one confined to a project does not", () => {
+    const p: Principal = { id: "b", via: "stdio", grants: new Set(["read", "write", "forget", "bulk"]), projects: ["*"] };
+    const decide = (tool: string, args: Record<string, unknown>) => authorize(p, toolAccessRequest(tool, args, "alpha"));
+    // No project scope: it can reach memories in global.
+    expect(decide("memory_forget", { mode: "delete", memory_ids: ["x"] }).reason).toMatch(/no "global_write" grant/);
+    expect(decide("memory_organize", { operation: "cluster", action: "merge", query: "q" }).reason).toMatch(/no "global_write" grant/);
+    expect(decide("memory_organize", { operation: "prune", dry_run: false, project: "alpha" }).reason).toMatch(/no "global_write" grant/);
+    expect(decide("memory_organize", { operation: "cluster", action: "merge", query: "q", project: "global" }).reason).toMatch(/no "global_write" grant/);
+    // Confined to one other project: no global_write needed.
+    expect(decide("memory_organize", { operation: "cluster", action: "merge", query: "q", project: "alpha" }).allowed).toBe(true);
+    // A plain write with no project is not a global write.
+    expect(decide("pin_memory", { memory_id: "x" }).allowed).toBe(true);
+  });
+
+  it("a call with no principal bound runs as the unbound principal and is refused everything", async () => {
+    const idx = await load({});
+    // Outside any transport message or bridge request.
+    expect(idx.currentPrincipal()).toMatchObject({ id: "unbound", denyAll: "no principal is bound to this call" });
+    expect(idx._runAsStdioPrincipalForTests(() => idx.currentPrincipal().id)).toBe("local");
+    const d = await idx.checkAccess(idx.currentPrincipal(), toolAccessRequest("memory_recall", { query: "q" }, "alpha"));
+    expect(d).toMatchObject({ allowed: false, reason: "no principal is bound to this call" });
+  });
+});
+
 describe("every registered tool is classified", () => {
+  it("every tool goes through the access check: a deny-all stdio principal gets AccessDenied from all of them", async () => {
+    // The smallest arguments each tool's own schema accepts, so the call reaches the handler.
+    const sample = (schema: any): unknown => {
+      if (!schema || typeof schema !== "object") return "x";
+      if (schema.const !== undefined) return schema.const;
+      if (Array.isArray(schema.enum)) return schema.enum[0];
+      if (Array.isArray(schema.anyOf)) return sample(schema.anyOf[0]);
+      const t = Array.isArray(schema.type) ? schema.type[0] : schema.type;
+      if (t === "object") {
+        const out: Record<string, unknown> = {};
+        for (const k of schema.required ?? []) out[k] = sample(schema.properties?.[k]);
+        return out;
+      }
+      if (t === "array") return Array.from({ length: schema.minItems ?? 0 }, () => sample(schema.items));
+      if (t === "number" || t === "integer") return schema.minimum ?? 1;
+      if (t === "boolean") return false;
+      if (schema.format === "uuid") return ID(1);
+      return "x".repeat(Math.max(1, schema.minLength ?? 1));
+    };
+    const idx = await load({ BPM_ACCESS_POLICY: policyFile({ version: 2 }) });
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await idx._connectServerForTests(serverT);
+    const client = new Client({ name: "access-control-sweep", version: "0.0.0" });
+    await client.connect(clientT);
+    const { tools } = await client.listTools();
+    const notDenied: string[] = [];
+    for (const t of tools) {
+      const res: any = await client.callTool({ name: t.name, arguments: sample(t.inputSchema) as Record<string, unknown> });
+      if (!/AccessDenied: access policy unusable/.test(res.content?.[0]?.text ?? "")) notDenied.push(`${t.name}: ${(res.content?.[0]?.text ?? "").slice(0, 80)}`);
+    }
+    await client.close();
+    expect(tools.length).toBe(80);
+    expect(notDenied).toEqual([]);
+    expect(memoryCalls()).toEqual([]);
+  });
+
   it("TOOL_RULES lists exactly the server's tools/list", async () => {
     const idx = await load({});
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -308,7 +433,7 @@ describe("MCP tools refuse a principal without the grant (stdio principal from B
     await settle();
     expect(res.text).not.toMatch(/AccessDenied/);
     expect(deleteCalls().length).toBeGreaterThan(0);
-    expect(accessAudits()).toContainEqual(expect.objectContaining({ principal: "admin-a", target: "memory_forget", allowed: true, operations: "forget" }));
+    expect(accessAudits()).toContainEqual(expect.objectContaining({ principal: "admin-a", target: "memory_forget", allowed: true, operations: "forget,global_write" }));
   });
 
   it("negative control: the same merge by admin-a writes the merged memory and deletes the originals", async () => {
@@ -318,6 +443,39 @@ describe("MCP tools refuse a principal without the grant (stdio principal from B
     await settle();
     expect(res.isError, res.text).toBeFalsy();
     expect(deleteCalls().length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["traverse", { operation: "traverse", start_id: ID(1), project: "alpha" }],
+    ["link", { operation: "link", source_id: ID(1), target_id: ID(2), relationship: "related", project: "alpha" }],
+    ["unlink", { operation: "unlink", source_id: ID(1), target_id: ID(2), project: "alpha" }],
+    ["prune", { operation: "prune", criteria: { older_than_days: 1 }, dry_run: false, project: "alpha" }],
+  ])("memory_organize %s: refused for a project-limited principal holding the grant; nothing touched", async (_n, args) => {
+    const idx = await load({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "proj-bulk" });
+    const res = await callTool(idx, "memory_organize", args);
+    await settle();
+    expect(JSON.parse(res.text).error).toMatch(/AccessDenied: principal "proj-bulk" is limited to projects alpha and memory_organize has no project scope/);
+    expect(memoryCalls()).toEqual([]);
+  });
+
+  it("negative control: the same prune by an any-project admin scrolls and deletes", async () => {
+    calls = [];
+    const idx = await load({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "admin-a" });
+    const res = await callTool(idx, "memory_organize", { operation: "prune", criteria: { older_than_days: 1 }, dry_run: false, project: "alpha" });
+    await settle();
+    expect(res.isError, res.text).toBeFalsy();
+    expect(memoryCalls().some((c) => /\/points\/scroll$/.test(c.path))).toBe(true);
+  });
+
+  it("negative control: the project-limited principal may still merge a cluster in its own project", async () => {
+    searchHits.claude_memories = [hit(1, "alpha one", { project: "alpha" }), hit(2, "alpha two", { project: "alpha" })];
+    const idx = await load({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "proj-bulk" });
+    const res = await callTool(idx, "memory_organize", { operation: "cluster", action: "merge", query: "q", min_cluster_size: 2, project: "alpha" });
+    await settle();
+    expect(res.isError, res.text).toBeFalsy();
+    expect(deleteCalls().length).toBeGreaterThan(0);
+    const beta = await callTool(idx, "memory_organize", { operation: "cluster", action: "merge", query: "q", min_cluster_size: 2, project: "beta" });
+    expect(JSON.parse(beta.text).error).toMatch(/may not act in project "beta"/);
   });
 
   it("agent-a may still recall and store (read and write)", async () => {
@@ -417,6 +575,19 @@ describe("governance bridge: each principal's own key, and its grants", () => {
     expect(ok.status).toBe(200);
     await settle();
     expect(deleteCalls().length).toBeGreaterThan(0);
+  });
+
+  it("concurrent requests keep their own principals: n8n's merge is refused while the operator's runs", async () => {
+    searchHits.claude_memories = [hit(1, "alpha one"), hit(2, "alpha two")];
+    await start();
+    const args = { operation: "cluster", action: "merge", query: "q", min_cluster_size: 2 };
+    const results = await Promise.all([
+      post("/tools/call", N8N, { tool: "memory_organize", args }),
+      post("/tools/call", OPERATOR, { tool: "memory_organize", args }),
+      post("/tools/call", N8N, { tool: "memory_organize", args }),
+      post("/tools/call", OPERATOR, { tool: "memory_recall", args: { query: "q" } }),
+    ]);
+    expect(results.map((r) => r.status)).toEqual([403, 200, 403, 200]);
   });
 
   it("n8n may recall over /tools/call; an unknown key is 401", async () => {

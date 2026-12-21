@@ -91,6 +91,16 @@ export function publicKeyFromDidKey(did: string) {
  * The broker's canonical JSON (aab/canonical.py): keys sorted, no whitespace, UTF-8,
  * integers only (a float has no canonical form there). Throws on anything else.
  */
+function byCodePoint(a: string, b: string): number {
+  const x = [...a];
+  const y = [...b];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i]!.codePointAt(0)! - y[i]!.codePointAt(0)!;
+    if (d !== 0) return d;
+  }
+  return x.length - y.length;
+}
+
 export function canonicalJson(v: unknown, depth = 0): string {
   if (depth > 64) throw new Error("value nested too deeply");
   if (v === null) return "null";
@@ -106,7 +116,8 @@ export function canonicalJson(v: unknown, depth = 0): string {
   if (Array.isArray(v)) return `[${v.map((x) => canonicalJson(x, depth + 1)).join(",")}]`;
   if (typeof v === "object") {
     const o = v as Record<string, unknown>;
-    const keys = Object.keys(o).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    // By code point, as Python's sort_keys does (UTF-16 order differs past U+FFFF).
+    const keys = Object.keys(o).sort(byCodePoint);
     return `{${keys.map((k) => {
       if (o[k] === undefined) throw new Error("undefined has no canonical form");
       return `${JSON.stringify(k)}:${canonicalJson(o[k], depth + 1)}`;
@@ -153,6 +164,7 @@ export function parsePrincipalHeader(header: string | undefined): AabPrincipal |
 export const BROKER_ACTIONS: Readonly<Record<Operation, { verb: string; consequence: "read_only" | "reversible" | "irreversible" }>> = {
   read: { verb: "read", consequence: "read_only" },
   write: { verb: "create", consequence: "reversible" },
+  verify: { verb: "update", consequence: "reversible" },
   forget: { verb: "delete", consequence: "irreversible" },
   bulk: { verb: "update", consequence: "irreversible" },
   rollback: { verb: "retire", consequence: "reversible" },

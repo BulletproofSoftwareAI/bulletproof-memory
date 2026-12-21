@@ -34,7 +34,8 @@ const did = (c) => didKeyFromPrivate(createPrivateKey(readFileSync(keyPath(c))))
 
 if (step === "policy") {
   // JSON is YAML: the broker loads this as its policy file.
-  const all = { "memory.forget": ["delete"], "memory.bulk": ["update"], "memory.rollback": ["retire"] };
+  // global_write: memory_forget is not confined to one project, so it may reach "global".
+  const all = { "memory.forget": ["delete"], "memory.bulk": ["update"], "memory.rollback": ["retire"], "memory.global_write": ["create"] };
   const policy = {
     policy_version: "2026-12-20.1",
     classification_levels: ["public", "internal", "confidential", "restricted"],

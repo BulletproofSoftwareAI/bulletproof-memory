@@ -340,6 +340,10 @@ describe("BPM_AUTHZ=broker: consequential operations need the broker's allow", (
     expect(memoryDeletes).toBe(0);
     expect(await run("trusted")).not.toMatch(/AccessDenied/);
     expect(memoryDeletes).toBeGreaterThan(0);
-    expect(seen.map((s) => s.body.principal.agent_class)).toEqual(["untrusted", "trusted"]);
+    // The untrusted forget stops at its first refusal; the trusted one is asked for forget and,
+    // as memory_forget is not confined to a project, global_write.
+    expect(seen.map((s) => `${s.body.principal.agent_class} ${s.body.action.capability}`))
+      .toEqual(["untrusted memory.forget", "trusted memory.forget", "trusted memory.global_write"]);
+    expect(seen.map((s) => s.body.context.reach)).toEqual(["memory:server", "memory:server", "memory:server"]);
   });
 });

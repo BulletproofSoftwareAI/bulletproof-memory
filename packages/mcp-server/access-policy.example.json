@@ -13,7 +13,7 @@
     },
     "n8n": {
       "description": "The scheduled workflows over the governance bridge, with their own key.",
-      "grants": ["agent", "bulk"],
+      "grants": ["agent", "bulk", "global_write"],
       "key_env": "BPM_N8N_BRIDGE_KEY",
       "write_rate_per_min": 600
     },
