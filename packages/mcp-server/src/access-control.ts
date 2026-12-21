@@ -317,8 +317,17 @@ export function bridgePrincipal(p: PolicyPrincipal): Principal {
 export type ProjectScope = "active" | "explicit" | "none";
 
 type Args = Record<string, any>;
-interface ToolRule { op: Operation | ((a: Args) => Operation); scope: ProjectScope | ((a: Args) => ProjectScope) }
-const rule = (op: ToolRule["op"], scope: ToolRule["scope"] = "none"): ToolRule => ({ op, scope });
+interface ToolRule {
+  op: Operation | ((a: Args) => Operation);
+  scope: ProjectScope | ((a: Args) => ProjectScope);
+  /** The call may reach memories in any project, "global" included, whatever `project` says. */
+  unconfined?: (a: Args) => boolean;
+}
+const rule = (op: ToolRule["op"], scope: ToolRule["scope"] = "none", unconfined?: ToolRule["unconfined"]): ToolRule =>
+  ({ op, scope, ...(unconfined ? { unconfined } : {}) });
+/** memory_organize cluster searches every project unless `project` is given and include_all_projects is not. */
+const clusterUnscoped = (a: Args): boolean =>
+  a.operation === "cluster" && (a.include_all_projects === true || typeof a.project !== "string" || a.project === "");
 const W = rule("write");
 const R = rule("read");
 
@@ -339,8 +348,9 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // Memories: writes, one at a time.
   memory_store: rule("write", "active"),
   graph_store: rule("write", "explicit"),
-  pin_memory: W, memory_boost: W, memory_scratch: W, memory_promote: W, memory_summarize: W,
-  memory_verify: rule("verify"),
+  pin_memory: W, memory_scratch: W, memory_promote: W, memory_summarize: W,
+  // Both stamp last_verified_date (memory_boost also stretches the half-life).
+  memory_verify: rule("verify"), memory_boost: rule("verify"),
   episode: W, learning: W, procedure: W, trajectory: W, memory_trace_feedback: W, benchmark: W,
   stigmergy: W, stigmergy_deposit: W, world_model: W, predictive_preload: W, self_assess: W,
   // Split by operation. The read (and plain write) modes are listed; any other mode, an
@@ -348,7 +358,9 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   memory_forget: rule((a) => (a.mode === "search" ? "read" : "forget")),
   data_sovereignty: rule((a) => (a.operation === "filter" ? "read" : a.operation === "tag" ? "write" : "forget")),
   memory_quarantine: rule((a) => (a.operation === "list" ? "read" : "quarantine")),
-  memory_supersede: rule((a) => (a.operation === "history" || a.operation === "candidates" ? "read" : "write")),
+  // link and undo retire or restore memories by id, in any project.
+  memory_supersede: rule((a) => (a.operation === "history" || a.operation === "candidates" ? "read" : "write"), "none",
+    (a) => a.operation !== "history" && a.operation !== "candidates"),
   memory_provenance: rule((a) => (a.operation === "trace" ? "read" : "write")),
   contradiction_check: rule((a) => (a.operation === "detect" ? "read" : "write")),
   memory_prune: rule((a) => (a.operation === "identify" || a.operation === "explain" ? "read"
@@ -365,7 +377,7 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // unlink take raw ids, and prune scrolls all of long_term, whatever `project` says, so
   // they have no project scope: a project-limited principal is refused them (graph_store
   // and graph_traverse are the project-scoped way to link and walk).
-  }, (a: Args) => (a.operation === "cluster" ? "explicit" : "none")),
+  }, (a: Args) => (a.operation === "cluster" ? "explicit" : "none"), clusterUnscoped),
   stigmergy_decay: rule("bulk"),
   // Identity and federation: who an agent is and which instances share memory.
   agent_identity: rule("admin"), nhi_lifecycle: rule("admin"), federation: rule("admin"), agent_dev_env: rule("admin"),
@@ -387,19 +399,27 @@ export interface AccessRequest {
   scope: ProjectScope;
   project?: string;
   includeAllProjects?: boolean;
+  /** It may reach memories in any project: no project counts, and a write needs global_write. */
+  unconfined?: boolean;
   activeProject: string;
 }
 
 export function toolAccessRequest(tool: string, args: unknown, activeProject: string): AccessRequest {
   const a: Args = args && typeof args === "object" ? (args as Args) : {};
-  const r = TOOL_RULES[tool];
+  const r = Object.hasOwn(TOOL_RULES, tool) ? TOOL_RULES[tool] : undefined;
   const operation: Operation = !r ? "admin" : typeof r.op === "function" ? r.op(a) : r.op;
+  const unconfined = r?.unconfined?.(a) === true;
+  // A tool that searches every project when no project is named (memory_organize cluster)
+  // is an all-projects read, and its writes may land in "global".
+  const allProjects = a.include_all_projects === true || (unconfined && r?.unconfined === clusterUnscoped);
   return {
     operation,
     target: tool,
     scope: !r ? "none" : typeof r.scope === "function" ? r.scope(a) : r.scope,
-    ...(typeof a.project === "string" ? { project: a.project } : {}),
-    ...(a.include_all_projects === true ? { includeAllProjects: true } : {}),
+    // An empty project is the handlers' "use the active project", not a project named "".
+    ...(typeof a.project === "string" && a.project !== "" && !unconfined ? { project: a.project } : {}),
+    ...(allProjects ? { includeAllProjects: true } : {}),
+    ...(unconfined ? { unconfined: true } : {}),
     activeProject,
   };
 }
@@ -429,7 +449,7 @@ export function authorize(principal: Principal, req: AccessRequest): AccessDecis
   const project = req.scope === "none" ? undefined : req.project ?? (req.scope === "active" ? req.activeProject : undefined);
   // global_write: a write into "global", or a forget or bulk edit that is not confined to
   // one other project (it can reach memories in "global").
-  if (WRITES.has(req.operation) && (project === "global" || (req.operation !== "write" && project === undefined))) {
+  if (WRITES.has(req.operation) && (project === "global" || (project === undefined && (req.operation !== "write" || req.unconfined)))) {
     needed.push("global_write");
   }
   const deny = (reason: string): AccessDecision => ({ allowed: false, needed, reason, ...(project ? { project } : {}) });
@@ -444,7 +464,7 @@ export function authorize(principal: Principal, req: AccessRequest): AccessDecis
     if (project === undefined) return deny(`principal "${principal.id}" is limited to projects ${principal.projects.join(", ")}: name one with project (${req.target})`);
     // "global" is the shared project: readable by everyone, writable with global_write (checked above).
     if (project !== "global" && !principal.projects.some((p) => projectMatches(p, project))) {
-      return deny(`principal "${principal.id}" may not act in project "${project}" (${req.target})`);
+      return deny(`principal "${principal.id}" may not act in project ${JSON.stringify(project.slice(0, 80))} (${req.target})`);
     }
   }
   return { allowed: true, needed, ...(project ? { project } : {}) };

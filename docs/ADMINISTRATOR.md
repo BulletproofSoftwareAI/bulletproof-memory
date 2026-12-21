@@ -779,13 +779,13 @@ A principal holds **grants**, one per operation, and may be limited to **project
 |---|---|
 | `read` | recall and every read-only tool; rollback and quarantine `list` |
 | `write` | `memory_store` and every tool that adds or changes one memory |
-| `verify` | `memory_verify` (stamp a memory verified) |
+| `verify` | stamp a memory verified: `memory_verify`, `memory_boost`, a chosen `last_verified_date` on `memory_store`, the `verify_top` stamp |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
 | `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | change the `global` project, which every project recalls: write into it, or forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`) |
-| `all_projects` | `include_all_projects: true` |
+| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, or `supersedes` naming a `global` memory) |
+| `all_projects` | `include_all_projects: true`, or a `memory_organize` cluster without `project` |
 | `admin` | identity and federation tools, `a2a_protocol` delegate, `agent_marketplace` install/publish/certify, and any tool the table does not know |
 
 Roles expand to grants: `admin` (all), `agent` (`read`, `write`), `reader` (`read`); `*`
@@ -794,7 +794,10 @@ can still read `global`, and is refused tools that have no project scope. That i
 `memory_organize` traverse, link, unlink and prune, which act across projects; its
 `cluster` and the `graph_*` tools are confined to the `project` they are given. A refusal is
 `AccessDenied: ...` (a 403 on the bridge), is written to the audit log as `access`, and
-counts in `bpm_access_decisions_total` on `/metrics`.
+counts in `bpm_access_decisions_total` on `/metrics`. A project-limited bridge principal is
+refused `/metrics`, `/guard/screen` and `/governance/report`, which have no project. Under
+Docker without `CLAUDE_PROJECT` the active project is `global`, so an `agent` principal's
+`memory_store` without `project` needs `global_write`; set `CLAUDE_PROJECT`.
 
 **Set it up.** Copy `access-policy.example.json` from the package, edit it, and make it
 readable only by the server user (`chmod 600`; the server refuses a file group or others

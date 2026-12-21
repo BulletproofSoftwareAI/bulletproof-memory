@@ -54,6 +54,9 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv, readToken: () => string
   try { parsed = new URL(url); } catch { return { error: "BPM_AUTHZ=broker needs AAB_URL (the broker's base URL)" }; }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { error: "AAB_URL must be http(s)" };
   if (parsed.username || parsed.password) return { error: "AAB_URL must not carry credentials" };
+  if (parsed.protocol === "http:" && !/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(parsed.hostname)) {
+    return { error: "AAB_URL must be https unless the broker is on loopback (the PEP token would travel unencrypted)" };
+  }
   let token: string | undefined;
   try { token = readToken(); } catch (err) { return { error: err instanceof Error ? err.message : "AAB_PEP_TOKEN cannot be read" }; }
   if (!token) return { error: "BPM_AUTHZ=broker needs AAB_PEP_TOKEN (a broker token with the pep role)" };

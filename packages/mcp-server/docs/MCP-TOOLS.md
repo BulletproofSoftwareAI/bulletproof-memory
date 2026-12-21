@@ -563,6 +563,9 @@ memory_boost(args: {
 })
 ```
 
+**Behavior:**
+- Stamps `last_verified_date` and lengthens the half-life, so it needs the `verify` grant (see `docs/ADMINISTRATOR.md`, "Per-principal access").
+
 **Returns:** an MCP text result (JSON).
 
 ---

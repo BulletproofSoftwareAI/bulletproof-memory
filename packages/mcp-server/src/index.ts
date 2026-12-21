@@ -543,9 +543,6 @@ if (brokerConfig !== null) {
   console.error(isBrokerConfig(brokerConfig)
     ? `Authz broker grant source on: ${brokerConfig.url} (node ${brokerConfig.nodeId.slice(0, 24)}...)`
     : `Authz broker grant source unusable, consequential operations refused: ${brokerConfig.error}`);
-  if (isBrokerConfig(brokerConfig) && /^http:/.test(brokerConfig.url) && !/^http:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:|\/|$)/.test(brokerConfig.url)) {
-    console.error("Authz broker: AAB_URL is plain http to a non-loopback host; the PEP token travels unencrypted. Use https.");
-  }
 }
 const principalStore = new AsyncLocalStorage<Principal>();
 /** A call with no principal bound (a lost async context, a background job): refused everything. */
@@ -3131,10 +3128,25 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       }
       throw err;
     }
+    // AMG P2 item 16: retiring a memory changes its project, so each target's project must be
+    // one the writer may write in ("global" needs global_write; a target with no project may
+    // be anywhere, so it is treated as unconfined).
+    if (supersession) {
+      for (const [target, targetProject] of Object.entries(supersession.targetProjects)) {
+        const decision = await checkAccess(writer, {
+          operation: "write", target: `memory_store supersedes ${target}`, scope: "explicit",
+          ...(targetProject !== null ? { project: targetProject } : { unconfined: true }),
+          activeProject: ACTIVE_PROJECT,
+        });
+        if (!decision.allowed) return accessDeniedResult(decision.reason);
+      }
+    }
 
     const pol = await polarityPromise;   // already carries its .catch; it cannot reject
 
-    const payload = buildStorePayload(args, {
+    // A caller-chosen last_verified_date is a verification stamp: only with the verify grant.
+    const payload = buildStorePayload(args.last_verified_date !== undefined && !writer.grants.has("verify")
+      ? { ...args, last_verified_date: undefined } : args, {
       now,
       sector: resolvedSector,
       halflifeDays: resolvedHalflifeDays,
@@ -4740,7 +4752,10 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
         try {
           const topCollection = RECALL_TIER_TO_COLLECTION[top.tier] || COLLECTIONS.LONG_TERM;
           const mem = await getPoint(topCollection, top.id) as any;
-          const failed = mem ? verifyTopCheck(topCollection, mem.payload) : [];
+          // Stamping verified is the verify grant's job (AMG P2 item 16), even from a recall.
+          const failed = mem
+            ? [...verifyTopCheck(topCollection, mem.payload), ...(currentPrincipal().grants.has("verify") ? [] : ["verify_grant"])]
+            : [];
           if (mem && failed.length > 0) {
             finalResults[0] = { ...top, verification: { verdict: "unverified", reasons: failed } };
           } else if (mem) {

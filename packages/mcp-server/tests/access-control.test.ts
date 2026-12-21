@@ -35,6 +35,7 @@ type Payload = Record<string, unknown>;
 interface Call { method: string; path: string; collection: string | null; body: any }
 let calls: Call[] = [];
 let searchHits: Record<string, Array<{ id: string; score: number; payload: Payload }>> = {};
+let retrieveProject = "alpha";
 const realFetch = globalThis.fetch;
 const saved: Record<string, string | undefined> = {};
 
@@ -61,7 +62,7 @@ function installStub(): void {
     if (/\/points\/count$/.test(path)) return json({ result: { count: 0 } });
     // Retrieve by id: every id asked for exists (so an erasure finds something to delete).
     if (method === "POST" && /^\/collections\/[^/]+\/points$/.test(path)) {
-      return json({ result: (body?.ids ?? []).map((id: string) => ({ id, payload: { content: "alpha one" } })) });
+      return json({ result: (body?.ids ?? []).map((id: string) => ({ id, payload: { content: "alpha one", project: retrieveProject } })) });
     }
     if (method === "GET" && /^\/collections\/[^/]+$/.test(path)) return json({ result: { points_count: 0 } });
     return json({ result: { status: "acknowledged", operation_id: 1 } });
@@ -131,6 +132,7 @@ beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), "bpm-access-"));
   calls = [];
   searchHits = {};
+  retrieveProject = "alpha";
   installStub();
 });
 afterEach(() => {
@@ -289,7 +291,9 @@ describe("memory_organize: only cluster is project-scoped (traverse, link, unlin
     expect(merge({ project: "alpha" }).scope).toBe("explicit");
     expect(authorize(scoped, merge({ project: "alpha" })).allowed).toBe(true);
     expect(authorize(scoped, merge({ project: "beta" })).reason).toMatch(/may not act in project "beta"/);
-    expect(authorize(scoped, merge({})).reason).toMatch(/name one with project/);
+    // No project: the cluster searches every project, an all-projects call.
+    expect(merge({}).includeAllProjects).toBe(true);
+    expect(authorize(scoped, merge({})).allowed).toBe(false);
     expect(authorize(scoped, merge({ project: "alpha", include_all_projects: true })).allowed).toBe(false);
   });
 
@@ -329,7 +333,7 @@ describe("review round 1: destructive modes, verification, outbound tools, globa
   });
 
   it("global_write: a forget or bulk edit not confined to one other project needs it; one confined to a project does not", () => {
-    const p: Principal = { id: "b", via: "stdio", grants: new Set(["read", "write", "forget", "bulk"]), projects: ["*"] };
+    const p: Principal = { id: "b", via: "stdio", grants: new Set(["read", "write", "forget", "bulk", "all_projects"]), projects: ["*"] };
     const decide = (tool: string, args: Record<string, unknown>) => authorize(p, toolAccessRequest(tool, args, "alpha"));
     // No project scope: it can reach memories in global.
     expect(decide("memory_forget", { mode: "delete", memory_ids: ["x"] }).reason).toMatch(/no "global_write" grant/);
@@ -349,6 +353,35 @@ describe("review round 1: destructive modes, verification, outbound tools, globa
     expect(idx._runAsStdioPrincipalForTests(() => idx.currentPrincipal().id)).toBe("local");
     const d = await idx.checkAccess(idx.currentPrincipal(), toolAccessRequest("memory_recall", { query: "q" }, "alpha"));
     expect(d).toMatchObject({ allowed: false, reason: "no principal is bound to this call" });
+  });
+});
+
+describe("review round 2: unscoped cluster, memory_boost, supersedes, empty project", () => {
+  const p = (grants: string[], projects = ["*"]): Principal => ({ id: "r2", via: "stdio", grants: new Set(grants as any), projects });
+  const req = (tool: string, args: Record<string, unknown>) => toolAccessRequest(tool, args, "alpha");
+
+  it("cluster with no project, or with include_all_projects, needs all_projects; its summarize or merge also needs global_write", () => {
+    const writer = p(["read", "write", "bulk", "all_projects"]);
+    expect(authorize(p(["read"]), req("memory_organize", { operation: "cluster", action: "identify", query: "q" })).reason).toMatch(/no "all_projects" grant/);
+    expect(authorize(writer, req("memory_organize", { operation: "cluster", action: "summarize", query: "q" })).reason).toMatch(/no "global_write" grant/);
+    expect(authorize(writer, req("memory_organize", { operation: "cluster", action: "merge", query: "q", project: "alpha", include_all_projects: true })).reason)
+      .toMatch(/no "global_write" grant/);
+    // Control: scoped to one project, no all_projects or global_write needed.
+    expect(authorize(p(["read", "write", "bulk"]), req("memory_organize", { operation: "cluster", action: "merge", query: "q", project: "alpha" })).allowed).toBe(true);
+  });
+
+  it("memory_boost needs verify (it stamps last_verified_date); memory_supersede link and undo need global_write", () => {
+    expect(req("memory_boost", { memory_id: "x" }).operation).toBe("verify");
+    expect(authorize(p(["read", "write"]), req("memory_boost", { memory_id: "x" })).reason).toMatch(/no "verify" grant/);
+    expect(authorize(p(["read", "write"]), req("memory_supersede", { operation: "link", new_id: "a", old_ids: ["b"] })).reason).toMatch(/no "global_write" grant/);
+    expect(authorize(p(["read", "write", "global_write"]), req("memory_supersede", { operation: "link", new_id: "a", old_ids: ["b"] })).allowed).toBe(true);
+    expect(authorize(p(["read"]), req("memory_supersede", { operation: "history", memory_id: "a" })).allowed).toBe(true);
+  });
+
+  it("an empty project means the active project, as in the handlers", () => {
+    const r = toolAccessRequest("memory_store", { content: "c", project: "" }, "global");
+    expect(r.project).toBeUndefined();
+    expect(authorize(p(["read", "write"]), r).reason).toMatch(/no "global_write" grant/);
   });
 });
 
@@ -476,6 +509,37 @@ describe("MCP tools refuse a principal without the grant (stdio principal from B
     expect(deleteCalls().length).toBeGreaterThan(0);
     const beta = await callTool(idx, "memory_organize", { operation: "cluster", action: "merge", query: "q", min_cluster_size: 2, project: "beta" });
     expect(JSON.parse(beta.text).error).toMatch(/may not act in project "beta"/);
+  });
+
+  it("memory_store supersedes: a target in another project is refused for a project-limited principal; nothing is written", async () => {
+    const target = "00000000-0000-4000-8000-000000000077";
+    // The stub's point lookup answers any id with a memory in project "beta".
+    retrieveProject = "beta";
+    const idx = await load({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "proj-a" });
+    const res = await callTool(idx, "memory_store", { content: "A newer note.", project: "alpha", supersedes: [target] });
+    await settle();
+    expect(JSON.parse(res.text).error).toMatch(/AccessDenied: principal "proj-a" may not act in project "beta" \(memory_store supersedes/);
+    expect(memoryWrites()).toEqual([]);
+    // Control: a target in its own project is retired.
+    retrieveProject = "alpha";
+    const ok = await callTool(idx, "memory_store", { content: "A newer note.", project: "alpha", supersedes: [target] });
+    await settle();
+    expect(ok.isError, ok.text).toBeFalsy();
+    expect(memoryWrites().length).toBeGreaterThan(0);
+  });
+
+  it("memory_store ignores a caller-chosen last_verified_date without the verify grant", async () => {
+    const idx = await load({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "agent-a" });
+    await callTool(idx, "memory_store", { content: "An agent note.", last_verified_date: "2999-01-01T00:00:00.000Z" });
+    const stored = calls.filter((c) => c.collection === "claude_memories" && c.method === "PUT").flatMap((c) => c.body.points.map((pt: any) => pt.payload));
+    expect(stored).toHaveLength(1);
+    expect(stored[0].last_verified_date).not.toBe("2999-01-01T00:00:00.000Z");
+    // Control: admin-a holds verify, so its stamp is kept.
+    calls = [];
+    const admin = await load({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "admin-a" });
+    await callTool(admin, "memory_store", { content: "An admin note.", last_verified_date: "2999-01-01T00:00:00.000Z" });
+    const stored2 = calls.filter((c) => c.collection === "claude_memories" && c.method === "PUT").flatMap((c) => c.body.points.map((pt: any) => pt.payload));
+    expect(stored2[0].last_verified_date).toBe("2999-01-01T00:00:00.000Z");
   });
 
   it("agent-a may still recall and store (read and write)", async () => {

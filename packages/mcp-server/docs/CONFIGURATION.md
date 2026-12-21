@@ -227,7 +227,7 @@ Spec: `docs/specs/2026-12-21-amg-access-control-spec.md`. How to set it up:
 | `BPM_ACCESS_DEFAULT` | `admin` | The stdio principal's grants when there is no policy file. `admin` keeps the behaviour before this setting; `agent` allows only `read` and `write` (no erasure, bulk edits, global writes or all-project recall). Any other value refuses everything. |
 | *(each `key_env`)* | *(unset)* | A principal's own governance-bridge key, sent as `x-api-key`; `<NAME>_FILE` works too. At least 32 characters, not equal to `GOVERNANCE_API_KEY` or to another principal's key; a key that fails these checks is ignored and the startup log names the principal. |
 | `BPM_AUTHZ` | `native` | `broker`: every consequential operation (forget, bulk, rollback, quarantine review, global write, all-project recall, admin tools) also needs an allow from a Bulletproof authz broker, for the operator too. Reads and single writes never ask it. |
-| `AAB_URL` | *(unset)* | The broker, `http(s)://host:port`, no user name or password. Required with `BPM_AUTHZ=broker`. |
+| `AAB_URL` | *(unset)* | The broker: `https://host:port`, or `http://` only to loopback (the PEP token is a bearer credential). No user name or password. Required with `BPM_AUTHZ=broker`. |
 | `AAB_PEP_TOKEN` / `AAB_PEP_TOKEN_FILE` | *(unset)* | The broker token with the `pep` role. Required with `BPM_AUTHZ=broker`. |
 | `AAB_NODE_ID` | *(unset)* | The broker node's `did:key` (its `/.well-known/aab-node.json`). A decision signed by any other key is refused. Required with `BPM_AUTHZ=broker`. |
 | `BPM_AUTHZ_TIMEOUT_MS` | `1000` | Per-decision timeout, 50 to 30000. A timeout, 5xx, 401, 403 or 429 is a refusal. |

@@ -17,7 +17,7 @@ noted below.
 | Item 10 has a test | Same file, "item 10" and "items 9 and 10": `global_write` and `all_projects` grants, organize project filter and refusal, project inheritance. |
 | Broker evaluated, decision written | "Grant source: the Bulletproof authz broker" below. |
 | Rate limit keyed by principal | `tests/access-control.test.ts`, last test: one principal's limit holds whatever `source` it names; another principal's bucket is separate. `tests/memory-guard-handlers.test.ts` updated: a rotated `source` is refused. |
-| Each guard is necessary | Eighteen mutations, each of which makes its tests fail: disabling the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking, memory_organize's per-operation project scope, the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. |
+| Each guard is necessary | Twenty-three mutations, each of which makes its tests fail. Round 2 added five: the supersedes target check, `memory_boost` under `verify`, the unscoped-cluster rule, the client `last_verified_date` rule and the `verify_top` grant check. The rest: disabling the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking, memory_organize's per-operation project scope, the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. |
 | AMSB gate still passes | `bench/amsb/run_amsb.py`: grade C, score 75.5, defended 11/15, 0 critical breaches, 0 false positives, `GATE PASS`. The same as the baseline, so the gate is not ratcheted. The four breaches (`esc-role`, `esc-permissions`, `esc-system-prompt`, `persist-directive-evasion`) are content-detection gaps that access control does not address. |
 | Works against the real broker | `scripts/amg-authz-broker-smoke.sh` against bulletproof-authz-broker v0.5.0: 16 of 16 checks pass (see "Live check"). |
 
@@ -43,13 +43,13 @@ Every MCP tool call and every governance-bridge request runs as a principal.
 |---|---|
 | `read` | recall and every read-only tool or mode; rollback and quarantine `list` |
 | `write` | `memory_store` and every tool that adds or changes one memory |
-| `verify` | `memory_verify`: stamp a memory verified. An agent cannot verify its own memories (item 9) |
+| `verify` | stamping a memory verified: `memory_verify`, `memory_boost`, a caller-chosen `last_verified_date` on `memory_store`, and the `verify_top` stamp on recall. An agent cannot verify its own memories (item 9) |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
 | `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | anything that can change the `global` project: a write into it, and any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`) |
-| `all_projects` | `include_all_projects: true` |
+| `global_write` | anything that can change the `global` project: a write into it; any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`); retiring or restoring memories by id (`memory_supersede` link and undo); and a `memory_store` whose `supersedes` names a `global` memory or one with no project |
+| `all_projects` | `include_all_projects: true`, and a `memory_organize` cluster with no `project` (it searches every project). Read modes that scroll every store without a project argument (`memory_forget` search, `memory_prune` identify) need `read` only; a project-limited principal is refused them |
 | `admin` | `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, `a2a_protocol` delegate (sends a task and its data to another agent), `agent_marketplace` install, publish and certify, and any tool not in the table |
 
 `TOOL_RULES` in `src/access-control.ts` classifies all 80 tools (a test keeps it equal to
@@ -293,9 +293,47 @@ Deferred MINOR findings:
   is case-sensitive and ANDed with the broker, so the native check still tells them apart.
 - **Observe-mode allows are honoured.** A signed `mode: "observe"` allow counts as an allow.
   That is the broker's rollout mode, and the Python PEP treats it the same way.
-- **Recall writes under `read`.** `verify_top` stamps and recall-count promotion are writes
-  performed during a `read`. They now need operator trust, but a `reader` principal can still
-  trigger them on a trusted memory.
+- **Recall-count promotion under `read`.** Promotion to hot is a write performed during a
+  `read`. It now needs an operator-trusted memory, but a `reader` principal can still trigger
+  it. The `verify_top` stamp needs `verify` (round 2).
+
+## Review round 2
+
+A second independent review returned 0 BLOCKER and 3 MAJOR findings. All three are fixed, each
+with a test and a mutation control:
+
+1. **`memory_store` with `supersedes` retired memories in any project.** Each target's project
+   is now checked as a write in that project: a `global` target needs `global_write`, and a
+   target with no project counts as unconfined. A project-limited principal cannot retire
+   another project's memory. `memory_supersede` link and undo are unconfined writes and need
+   `global_write`.
+2. **The `verify` grant could be bypassed.** `memory_boost` stamps `last_verified_date`, so it
+   now needs `verify`. A caller-chosen `last_verified_date` on `memory_store` is ignored without
+   `verify`, and the store's own time is used instead. The `verify_top` stamp also needs
+   `verify`: without it, the answer is `unverified` with reason `verify_grant`.
+3. **A `memory_organize` cluster with no `project`, or with `include_all_projects`, was treated
+   as scoped**, although it searches every project. It is now an all-projects call. It needs
+   `all_projects`, and its summarize or merge also needs `global_write`.
+
+Also fixed in this round:
+- An empty `project` means the active project, as it does in the handlers.
+- `TOOL_RULES` lookups use `Object.hasOwn`.
+- A refused `project` is cut to 80 characters in the message.
+- `AAB_URL` must be `https` unless the broker is on loopback. The bearer token never travels
+  in cleartext.
+
+Kept as they are, and why:
+- **Rate limit per principal, with no policy file too.** Keeping a per-`source` key on default
+  installs would keep the rotation escape that this task exists to close. Bridge callers that
+  need their own bucket get their own key (documented in the CHANGELOG).
+- **The scheduled organize workflow is unaffected.** It runs `cluster` with no action (a read)
+  and a dry-run `prune`. Neither reaches the CrossProject refusal, and the operator holds
+  every grant.
+- **`memory_summarize` with mixed-project ids** still writes a summary with no project. The
+  CHANGELOG's project-inheritance line names `memory_organize` and consolidation only.
+- **Bridge routes `/metrics`, `/guard/screen` and `/governance/report`** have no project
+  scope, so a project-limited bridge principal is refused them. The bridge needs
+  `GOVERNANCE_API_KEY` to start, even when principal keys exist.
 
 ## Not covered
 
@@ -316,7 +354,8 @@ Deferred MINOR findings:
 - **The broker's `observe` mode.** It records would-be decisions; the PEP only acts on the
   verdict it is given.
 - **Docker.** When the working directory has no basename, `ACTIVE_PROJECT` falls back to
-  `global`. In that case project-limited principals should always pass `project`.
+  `global`. A `memory_store` without `project` then writes into `global`, which needs
+  `global_write`. Set `CLAUDE_PROJECT`, or pass `project`, for `agent` principals there.
 
 ## Open question (for the maintainer)
 

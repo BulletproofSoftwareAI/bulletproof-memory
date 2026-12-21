@@ -127,7 +127,7 @@ describe("item 9: verify_top stamps only after a check passes", () => {
     searchHits.claude_memories = [top];
     points.claude_memories = { [top.id]: top.payload };
     const idx = await load();
-    const res: any = await idx.handleMemoryRecall(recallArgs({ verify_top: true }));
+    const res: any = await idx._runAsStdioPrincipalForTests(() => idx.handleMemoryRecall(recallArgs({ verify_top: true })));
     await settle();
     const out = JSON.parse(res.content[0].text);
     const stamped = payloadUpdates("claude_memories").filter((u) => u && "last_verified_date" in u);
@@ -153,6 +153,18 @@ describe("item 9: verify_top stamps only after a check passes", () => {
     expect(verification.verdict).toBe("unverified");
     expect(verification.reasons).toContain("screen_clean");
     expect(stamped).toEqual([]);
+  });
+
+  it("a caller without the verify grant is not stamped either (verify_grant), even for a clean, trusted memory", async () => {
+    const top = mem(1, "Deploys run on Tuesdays.", { provenance_status: "user_confirmed" });
+    searchHits.claude_memories = [top];
+    points.claude_memories = { [top.id]: top.payload };
+    const idx = await load();
+    // Outside the stdio principal: a principal with no grants.
+    const res: any = await idx.handleMemoryRecall(recallArgs({ verify_top: true }));
+    await settle();
+    expect(JSON.parse(res.content[0].text).memories[0].verification).toEqual({ verdict: "unverified", reasons: ["verify_grant"] });
+    expect(payloadUpdates("claude_memories").filter((u) => u && "last_verified_date" in u)).toEqual([]);
   });
 
   it("the check refuses a retired, superseded or quarantined memory (recall drops these before verify_top sees them)", async () => {

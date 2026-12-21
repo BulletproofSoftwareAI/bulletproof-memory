@@ -56,6 +56,7 @@ export interface SupersessionPlan {
   pending: string[];                // instruction-grade targets an untrusted write may not retire
   previously: PreviouslyEntry[];    // for the retire set
   payloadFields: Record<string, unknown>; // to merge into the NEW memory's payload before it is stored
+  targetProjects: Record<string, string | null>; // each target's project (null: none), for the access check
 }
 
 export function isTrustedProvenance(provenance: string | null | undefined): boolean {
@@ -99,7 +100,12 @@ export async function planSupersession(
   const payloadFields: Record<string, unknown> = {};
   if (retire.length) { payloadFields.supersedes = retire; payloadFields.previously = previously; }
   if (pending.length) payloadFields.supersession_pending = pending;
-  return { targets, retire, pending, previously, payloadFields };
+  const targetProjects: Record<string, string | null> = {};
+  for (const t of targets) {
+    const pr = current.get(t)!.project;
+    targetProjects[t] = typeof pr === "string" && pr !== "" ? pr : null;
+  }
+  return { targets, retire, pending, previously, payloadFields, targetProjects };
 }
 
 /** Retire the plan's targets in favour of newId (call after the new memory is stored). */
