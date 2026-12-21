@@ -14,6 +14,7 @@ import { createHash } from "crypto";
 import { derivedGovFields, derivedPolarityFields, type PolarityT } from "./polarity.js";
 import type { ProvenanceStatusT } from "./provenance.js";
 import { copyLineage } from "./erasure.js";
+import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -176,9 +177,13 @@ export class ContradictionDetector {
    * Extract the primary entity/subject from content using local LLM.
    */
   private async extractEntity(content: string): Promise<string> {
+    const fence = promptFence("statement");
     const prompt = `Extract the primary entity or subject from this statement. Respond with ONLY the entity name, nothing else.
 
-Statement: "${content.slice(0, 500)}"
+${fence.notice}
+
+Statement:
+${fence.wrap(content, 500)}
 
 Entity:`;
     const result = await this.deps.ollamaGenerate(prompt);
@@ -195,10 +200,15 @@ Entity:`;
    * Returns a score 0-1 where 1 = fully opposed.
    */
   private async checkSemanticOpposition(contentA: string, contentB: string): Promise<{ score: number; explanation: string }> {
+    const fence = promptFence("statement");
     const prompt = `Do these two statements contradict each other? Rate the contradiction on a scale of 0.0 to 1.0 where 0.0 means no contradiction and 1.0 means complete contradiction.
 
-Statement A: "${contentA.slice(0, 400)}"
-Statement B: "${contentB.slice(0, 400)}"
+${fence.notice}
+
+Statement A:
+${fence.wrap(contentA, 400)}
+Statement B:
+${fence.wrap(contentB, 400)}
 
 Respond with ONLY a JSON object like {"score": 0.8, "explanation": "brief reason"}. No other text.`;
 
@@ -548,9 +558,12 @@ export class AbstractionEngine {
   private async extractFacts(episodes: Array<{ id: string; content: string }>): Promise<ExtractedItem[]> {
     if (episodes.length === 0) return [];
 
-    const episodeSummaries = episodes.map((e, i) => `${i + 1}. ${e.content.slice(0, 300)}`).join("\n");
+    const fence = promptFence("episode record");
+    const episodeSummaries = episodes.map((e, i) => `${i + 1}. ${fence.wrap(e.content, 300)}`).join("\n");
 
     const prompt = `Given these episode records, extract distinct factual statements. Each fact should be a standalone, verifiable statement.
+
+${fence.notice}
 
 Episodes:
 ${episodeSummaries}
@@ -632,9 +645,12 @@ No other text.`;
   private async groupIntoPrinciples(facts: ExtractedItem[]): Promise<ExtractedItem[]> {
     if (facts.length < 2) return [];
 
-    const factSummaries = facts.map((f, i) => `${i + 1}. ${f.content.slice(0, 200)}`).join("\n");
+    const fence = promptFence("fact");
+    const factSummaries = facts.map((f, i) => `${i + 1}. ${fence.wrap(f.content, 200)}`).join("\n");
 
     const prompt = `Given these facts, derive general principles that explain or unite multiple facts. A principle is a broader rule or pattern.
+
+${fence.notice}
 
 Facts:
 ${factSummaries}
@@ -723,9 +739,12 @@ No other text.`;
   private async groupIntoHeuristics(principles: ExtractedItem[]): Promise<ExtractedItem[]> {
     if (principles.length < 2) return [];
 
-    const principleSummaries = principles.map((p, i) => `${i + 1}. ${p.content.slice(0, 200)}`).join("\n");
+    const fence = promptFence("principle");
+    const principleSummaries = principles.map((p, i) => `${i + 1}. ${fence.wrap(p.content, 200)}`).join("\n");
 
     const prompt = `Given these principles, derive actionable heuristics — quick decision rules or rules of thumb that an AI agent should follow.
+
+${fence.notice}
 
 Principles:
 ${principleSummaries}

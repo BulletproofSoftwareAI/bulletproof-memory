@@ -61,6 +61,7 @@ import neo4j, { type Driver } from "neo4j-driver";
 import { CREDENTIAL_HOST_RULES, LOOPBACK_HOSTS, allowedHosts, credentialDestinationRefusal, normaliseHost } from "./credential-hosts.js";
 import { ERASURE_COLLECTIONS, IMPORTED_LINK_MARKER, normalizePointId } from "./erasure.js";
 import { MEMORY_COLLECTIONS } from "./memory-journal.js";
+import { checkOllamaPin } from "./model-pin.js";
 import { SERVER_FILE_SETTINGS, SecretConfigError, resolveServerSettings, type FileSetting } from "./secret-env.js";
 
 const NAME = "bulletproof-memory-memgraph-import";
@@ -833,6 +834,9 @@ export function httpLinkStore(cfg: {
 export function ollamaEmbedder(url: string, model: string, timeoutMs = 60_000): Embedder {
   const base = url.replace(/\/+$/, "");
   return async (text) => {
+    // AMG P2 item 14: a pinned embedding model that does not verify gets no text.
+    const pin = await checkOllamaPin(base, model);
+    if (!pin.ok) throw new ImportBackendError(`the embedding model ${model} does not match EMBED_MODEL_DIGEST (${pin.state})`);
     let res: Response;
     try {
       res = await fetch(`${base}/api/embeddings`, {

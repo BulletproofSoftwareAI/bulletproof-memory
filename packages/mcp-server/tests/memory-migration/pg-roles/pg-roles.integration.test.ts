@@ -190,6 +190,33 @@ describe.skipIf(!enabled)("init/init-pg-roles.sh against a live PostgreSQL", () 
     }
   });
 
+  it("app: the audit mirror and the security events are append-only (AMG P2 item 12: INSERT yes, UPDATE/DELETE/TRUNCATE no)", async () => {
+    const c = await as(APP, pw("MEMPG_APP_PASSWORD"));
+    try {
+      const id = "00000000-0000-4000-8000-0000000000e1";
+      await c.query("INSERT INTO operational.audit_log (id, qdrant_id, action, payload) VALUES ($1::uuid, $2::text, 'store', '{}'::jsonb)", [id, id]);
+      await c.query("INSERT INTO audit.security_events (id, ts, kind, action, flagged, payload) VALUES ($1, now(), 'guard_decision', 'block', true, '{}'::jsonb)", [id]);
+      for (const t of ["operational.audit_log", "audit.security_events"]) {
+        expect(await denied(c, `UPDATE ${t} SET payload = '{"x":1}'::jsonb`), t).toBe("42501");
+        expect(await denied(c, `DELETE FROM ${t}`), t).toBe("42501");
+        expect(await denied(c, `TRUNCATE ${t}`), t).toBe("42501");
+      }
+    } finally {
+      await c.end();
+    }
+    // The trigger refuses the superuser too (P0001 from audit.append_only()), so the refusal
+    // above is not only a missing grant.
+    const su = await as(SUPER, SUPERPASS);
+    try {
+      for (const t of ["operational.audit_log", "audit.security_events"]) {
+        await expect(su.query(`DELETE FROM ${t}`)).rejects.toThrow(/audit table is append-only: DELETE refused/);
+        await expect(su.query(`TRUNCATE ${t}`)).rejects.toThrow(/audit table is append-only: TRUNCATE refused/);
+      }
+    } finally {
+      await su.end();
+    }
+  });
+
   it("n8n: no access to the memory schemas, no DDL there; its own public tables (made as the superuser) are its own", async () => {
     const c = await as(N8N, pw("MEMPG_N8N_PASSWORD"));
     try {

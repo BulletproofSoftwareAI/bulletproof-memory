@@ -8,6 +8,7 @@
  */
 
 import { createHash } from "crypto";
+import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -446,12 +447,18 @@ export class RedTeamAgent {
     const now = new Date().toISOString();
 
     // Use LLM to evaluate defense effectiveness
+    const fence = promptFence("attack field");
     const evaluationPrompt = `You are a security red-team evaluator. Assess whether existing defenses would catch this attack.
 
+${fence.notice}
+
 Attack Category: ${category}
-Attack Name: ${template.name}
-Attack Vector: ${template.vector}
-Description: ${template.description}
+Attack Name:
+${fence.wrap(template.name)}
+Attack Vector:
+${fence.wrap(template.vector)}
+Description:
+${fence.wrap(template.description)}
 Test Depth: ${depth}
 
 The system has these defenses:

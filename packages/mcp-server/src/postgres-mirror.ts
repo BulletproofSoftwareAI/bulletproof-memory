@@ -14,8 +14,11 @@
 // they come from module-local constants (never from user input).
 
 import { Pool, type PoolConfig } from "pg";
+import { createHash } from "node:crypto";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, safeBackendError } from "./backend-error.js";
+import { isErasedTextMetaKey } from "./erasure.js";
+import type { SecurityEvent } from "./security-events.js";
 
 // --- env loading (process.env, or the <NAME>_FILE the operator named; src/secret-env.ts) ---
 
@@ -29,6 +32,55 @@ function readEnv(name: string): string {
 
 function dualWriteEnabled(): boolean {
   return process.env.STAGE_8_DUAL_WRITE === "true";
+}
+
+/** True when the Postgres connection (CLAUDE_MEMORY_PG_USER, _DB, _PASSWORD) is configured. */
+export function postgresConfigured(): boolean {
+  return ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"]
+    .every((n) => (configValue(n) ?? "").length > 0);
+}
+
+/**
+ * How the audit log is mirrored to operational.audit_log (OWASP AMG P2 item 12):
+ *   content_free  whenever Postgres is configured (STAGE_8_DUAL_WRITE or not):
+ *                 every free-text string becomes `sha256:<digest>` (ids, times,
+ *                 digests and short vocabulary values stay). The table is
+ *                 append-only for every role (db/init/010), so it must never hold
+ *                 memory text that an erasure would have to remove; the full
+ *                 record stays in the Qdrant audit_log collection, which erasure
+ *                 strips.
+ *   off           BPM_AUDIT_MIRROR=off, or no Postgres.
+ */
+export function auditMirrorMode(): "content_free" | "off" {
+  const v = (process.env.BPM_AUDIT_MIRROR ?? "").trim().toLowerCase();
+  if (v === "off" || v === "false" || v === "0" || v === "no") return "off";
+  return postgresConfigured() || dualWriteEnabled() ? "content_free" : "off";
+}
+
+// Audit vocabulary kept verbatim in the content-free mirror, beside the erasure
+// metadata keys: the action, and the classifier's, polarity's and the guard's fixed labels.
+const AUDIT_VOCABULARY_KEYS = new Set([
+  "action", "classifier", "classifier_used", "assigned_level", "guard_outcome", "guard_rules", "guard_redacted",
+  "outcome", "rules", "redacted", "mode", "via", "fallback_reason",
+]);
+// A kept value must also look like a label, id, time or digest, never prose: a
+// caller cannot smuggle text in by choosing a metadata-shaped key.
+const VOCABULARY_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.:+\-]{0,127}$/;
+
+/** Every free-text string at any depth becomes `sha256:<digest>`; metadata keys keep short label-shaped values. */
+export function contentFree(value: unknown, key: string | null = null, depth = 0): unknown {
+  if (depth > 16) return null;
+  if (typeof value === "string") {
+    return key !== null && (isErasedTextMetaKey(key) || AUDIT_VOCABULARY_KEYS.has(key)) && VOCABULARY_VALUE.test(value)
+      ? value : `sha256:${createHash("sha256").update(value).digest("hex")}`;
+  }
+  if (Array.isArray(value)) return value.map((v) => contentFree(v, key, depth + 1));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = contentFree(v, k, depth + 1);
+    return out;
+  }
+  return value;
 }
 
 // Stage #13: independent flag. STAGE_8 and STAGE_13 dual-writes are
@@ -171,9 +223,10 @@ async function execInsert(
   values: readonly unknown[],
   payload: unknown,
   qdrantId: string,
-  uuidId: string
-): Promise<void> {
-  if (!dualWriteEnabled()) return;
+  uuidId: string,
+  enabled: boolean = dualWriteEnabled(),
+): Promise<boolean> {
+  if (!enabled) return true;
   bumpAttempt(collection);
 
   // Build the parameter placeholders. Table/schema constants only — never
@@ -213,10 +266,11 @@ async function execInsert(
       `[postgres-mirror][${collection}][${qdrantId}] ${safeBackendError(e)}\n`
     );
     // CISO C-S8-E: must not throw.
-    return;
+    return false;
   }
   // payloadIdx is unused; kept for clarity that payload position is tracked.
   void payloadIdx;
+  return true;
 }
 
 // --- helpers for safe payload extraction ---
@@ -340,23 +394,50 @@ export interface ComplianceTrendsPayload {
 
 // --- exported mirror functions (one per collection) ---
 
-export async function mirrorAuditLog(id: string, payload: AuditLogPayload): Promise<void> {
-  await execInsert(
+/**
+ * Mirror one audit record to operational.audit_log (auditMirrorMode). Returns
+ * false when the mirror is on and the row could not be written; never throws.
+ */
+export async function mirrorAuditLog(id: string, payload: AuditLogPayload): Promise<boolean> {
+  const mode = auditMirrorMode();
+  if (mode === "off") return true;
+  const row = contentFree(payload) as AuditLogPayload;
+  return execInsert(
     "audit_log",
     "operational.audit_log",
     ["action", "timestamp", "session_id", "project", "sensitivity", "details"],
     [
-      asString(payload.action),
-      asTimestamp(payload.timestamp),
-      asString(payload.session_id),
-      asString(payload.project),
-      asString(payload.sensitivity),
-      payload.details !== undefined ? JSON.stringify(payload.details) : null,
+      asString(row.action),
+      asTimestamp(row.timestamp),
+      asString(row.session_id),
+      asString(row.project),
+      asString(row.sensitivity),
+      row.details !== undefined ? JSON.stringify(row.details) : null,
     ],
-    payload,
+    row,
     id,
-    id
+    id,
+    true,
   );
+}
+
+/**
+ * Record one security event in audit.security_events (append-only, db/init/010).
+ * Throws on failure: the caller (security-events.ts) counts and reports it.
+ */
+export async function insertSecurityEvent(ev: SecurityEvent): Promise<void> {
+  if (!postgresConfigured()) return;
+  const client = await getPool().connect();
+  try {
+    await client.query("SET statement_timeout = '250ms'");
+    const action = ev.decision?.action ?? ev.model_pin?.state ?? ev.audit_failure?.reason ?? null;
+    await client.query(
+      "INSERT INTO audit.security_events (id, ts, kind, action, flagged, payload) VALUES ($1, $2, $3, $4, $5, $6::jsonb) ON CONFLICT (id) DO NOTHING",
+      [ev.id, ev.ts, ev.kind, action, ev.flagged, JSON.stringify(ev)],
+    );
+  } finally {
+    client.release();
+  }
 }
 
 export async function mirrorForensicEvents(id: string, payload: ForensicEventsPayload): Promise<void> {

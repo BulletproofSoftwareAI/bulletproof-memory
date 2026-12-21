@@ -98,12 +98,17 @@ describe("the Postgres plan is read from db/init", () => {
     expect(by("table")).toContain("audit.recall_trace");
     expect(by("index")).toContain("memory.memories_cold_content_trgm_gin");
     expect(by("index")).toContain("operational.audit_log_payload_gin");
-    expect(by("function")).toEqual(["audit.prune_recall_traces", "memory.journal_append_only", "memory.session_transcripts_state_guard"]);
+    expect(by("function")).toEqual(["audit.prune_recall_traces", "memory.journal_append_only", "memory.session_transcripts_state_guard", "audit.append_only"]);
     expect(by("trigger")).toEqual([
       "memory.journal.journal_no_update_delete",
       "memory.journal.journal_no_truncate",
       "memory.journal_anchor.journal_anchor_no_update_delete",
       "memory.session_transcripts.session_transcripts_state_guard_trg",
+      // 010 (AMG P2 item 12): the audit mirror and the security events are append-only.
+      "audit.security_events.security_events_no_update_delete",
+      "audit.security_events.security_events_no_truncate",
+      "operational.audit_log.audit_log_no_update_delete",
+      "operational.audit_log.audit_log_no_truncate",
     ]);
     expect(by("view")).toContain("telemetry.tool_weekly");
     expect(by("column")).toContain("memory.session_transcripts.remediation_rounds");

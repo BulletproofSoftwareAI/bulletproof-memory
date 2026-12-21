@@ -15,6 +15,7 @@ import { mirrorConsolidationCycles } from "./postgres-mirror.js";
 // memory-polarity §5.2 row 6 (REQ-POL-009, C-POL-3): LLM-extracted items are `generated`.
 import { derivedPolarityFields } from "./polarity.js";
 import { copyLineage } from "./erasure.js";
+import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -557,9 +558,13 @@ export class AgentDevEnvironment {
     }
 
     // Use LLM to generate a simulated response based on the dev config
-    const configSummary = JSON.stringify(instance.config).slice(0, 200);
-    const prompt = `You are simulating an agent with config: ${configSummary}
-The user says: "${message}"
+    const fence = promptFence("agent config and user message");
+    const prompt = `You are simulating an agent with the config below.
+${fence.notice}
+Config:
+${fence.wrap(JSON.stringify(instance.config), 200)}
+The user says:
+${fence.wrap(message)}
 Respond in character as this agent would. Keep the response under 200 words.`;
 
     const response = await this.deps.ollamaGenerate(prompt) || "[No response generated - LLM unavailable]";
@@ -620,7 +625,10 @@ Respond in character as this agent would. Keep the response under 200 words.`;
       prodToolCalls.push("searchPoints (working_memory)");
     }
 
-    const prodPrompt = `You are the production agent responding to: "${testMessage}"
+    const prodFence = promptFence("user message");
+    const prodPrompt = `You are the production agent responding to the message below.
+${prodFence.notice}
+${prodFence.wrap(testMessage)}
 Respond normally. Keep the response under 200 words.`;
 
     const prodResponse = await this.deps.ollamaGenerate(prodPrompt) || "[No response generated]";
@@ -856,10 +864,18 @@ export class SemanticDiff {
     const scenarioDiffs: ScenarioDiff[] = [];
 
     for (const scenario of scenarios) {
-      // Simulate "before" version processing
-      const beforePrompt = `You are version "${beforeVersion}" of an AI agent.
-Scenario: ${scenario.description}
-User message: ${scenario.test_message}
+      // Simulate "before" version processing; the "after" prompt is the same with
+      // the other version, each under its own fence.
+      const scenarioPrompt = (version: string): string => {
+        const fence = promptFence("version name and scenario field");
+        return `You are the version of an AI agent named below.
+${fence.notice}
+Version:
+${fence.wrap(version)}
+Scenario:
+${fence.wrap(scenario.description)}
+User message:
+${fence.wrap(scenario.test_message)}
 
 Respond with a JSON object containing:
 - "response": your response text
@@ -869,11 +885,9 @@ Respond with a JSON object containing:
 - "governance_actions": array of any governance/compliance actions taken
 
 Respond ONLY with the JSON object.`;
-
-      const afterPrompt = beforePrompt.replace(
-        `version "${beforeVersion}"`,
-        `version "${afterVersion}"`
-      );
+      };
+      const beforePrompt = scenarioPrompt(beforeVersion);
+      const afterPrompt = scenarioPrompt(afterVersion);
 
       const beforeRaw = await this.deps.ollamaGenerate(beforePrompt);
       const afterRaw = await this.deps.ollamaGenerate(afterPrompt);
@@ -1139,6 +1153,7 @@ export class HippocampalConsolidation {
     // Phase 2: Extraction - Use LLM to extract facts and patterns from episodes
     cycle.current_phase = "extraction";
     if (recentEpisodes.length > 0) {
+      const fence = promptFence("episode record");
       const episodeSummaries = recentEpisodes
         .slice(0, 20)
         .map((e) => {
@@ -1146,6 +1161,7 @@ export class HippocampalConsolidation {
           return (p.content as string || p.summary as string || "").slice(0, 200);
         })
         .filter(s => s.length > 0)
+        .map(s => fence.wrap(s))
         .join("\n---\n");
 
       // The episodes the extraction reads, recorded on each extracted item so an
@@ -1159,6 +1175,8 @@ export class HippocampalConsolidation {
 1. Key factual statements that should be remembered long-term
 2. Patterns or recurring themes
 3. Decisions or preferences expressed
+
+${fence.notice}
 
 Episodes:
 ${episodeSummaries}

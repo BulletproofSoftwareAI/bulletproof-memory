@@ -14,6 +14,8 @@
 import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorBenchmarkRuns } from "./postgres-mirror.js";
+import { promptFence } from "./prompt-fence.js";
+import { checkOllamaPin } from "./model-pin.js";
 
 // Upper bound on one Ollama generate request: generous, since a cold model load is slow.
 const OLLAMA_GENERATE_TIMEOUT_MS = 120_000;
@@ -654,9 +656,12 @@ export class MicroAgentSwarm {
       try {
         // Each micro-agent analyzes its specific aspect using local LLM
         const safeContext = context ? sanitizeContext(context) : "";
+        const fence = promptFence("task and context");
         const prompt = `You are a micro-agent performing "${mt.assigned_profile}" analysis.
-Task: ${task}
-${safeContext ? `Context: ${safeContext}` : ""}
+${fence.notice}
+Task:
+${fence.wrap(task)}
+${safeContext ? `Context:\n${fence.wrap(safeContext)}` : ""}
 
 Provide a concise analysis (max 3 sentences) focused ONLY on ${mt.assigned_profile}.
 Output format: JSON with keys "findings" (array of strings), "severity" ("low"|"medium"|"high"|"critical"), "recommendation" (string).`;
@@ -848,17 +853,23 @@ export class CausalDebugger {
     );
 
     // Generate divergence assessment using LLM
+    const fence = promptFence("decision field and memory");
     const assessmentPrompt = `Analyze this decision for causal reasoning:
 
-Decision: ${params.decision_point}
-Query used: ${params.query_used}
-Outcome: ${params.outcome}
+${fence.notice}
+
+Decision:
+${fence.wrap(params.decision_point)}
+Query used:
+${fence.wrap(params.query_used)}
+Outcome:
+${fence.wrap(params.outcome)}
 
 Memories that WERE in context (${memoriesInContext.length}):
-${memoriesInContext.map((m) => `- ${m.content.slice(0, 200)}`).join("\n")}
+${memoriesInContext.map((m) => `- ${fence.wrap(m.content, 200)}`).join("\n")}
 
 Memories that EXISTED but were NOT recalled (${alternativeMemories.length}):
-${alternativeMemories.map((m) => `- [score=${m.relevance_score.toFixed(2)}] ${m.content.slice(0, 200)}`).join("\n")}
+${alternativeMemories.map((m) => `- [score=${m.relevance_score.toFixed(2)}] ${fence.wrap(m.content, 200)}`).join("\n")}
 
 In 2-3 sentences, assess: Would the decision have been different if the alternative memories had been recalled? What is the most impactful missed memory?
 Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "...", "confidence": 0.0-1.0}`;
@@ -977,14 +988,18 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     }
 
     // Project outcome with alternative memory state
+    const fence = promptFence("decision field and memory");
     const projectionPrompt = `Given a decision context and alternative memory state, project the likely outcome.
 
-Decision context: ${params.decision_context}
+${fence.notice}
 
-${originalAnalysis ? `Original outcome: ${originalAnalysis.counterfactual_outcome}` : ""}
+Decision context:
+${fence.wrap(params.decision_context)}
+
+${originalAnalysis ? `Original outcome:\n${fence.wrap(originalAnalysis.counterfactual_outcome)}` : ""}
 
 Alternative memory state (${counterfactualMemories.length} memories):
-${counterfactualMemories.map((m) => `- ${m.content.slice(0, 200)}`).join("\n")}
+${counterfactualMemories.map((m) => `- ${fence.wrap(m.content, 200)}`).join("\n")}
 
 Excluded memories: ${params.exclude_memory_ids.length} memories removed.
 
@@ -1421,12 +1436,15 @@ export class WorkflowCompiler {
     const workflowId = this.deps.generateUUID();
 
     // Use LLM to extract workflow structure from natural language
+    const fence = promptFence("workflow description and agent list");
     const extractionPrompt = `Extract a structured workflow from this natural language description:
 
-"${description}"
+${fence.notice}
+
+${fence.wrap(description)}
 
 Available workflow templates: ${Object.keys(WORKFLOW_TEMPLATES).join(", ")}
-${availableAgents ? `Available agents: ${availableAgents.map((a) => `${a.id}(${a.capabilities.join(",")})`).join("; ")}` : ""}
+${availableAgents ? `Available agents:\n${fence.wrap(availableAgents.map((a) => `${a.id}(${a.capabilities.join(",")})`).join("; "))}` : ""}
 
 Output a JSON object with these fields:
 - "triggers": array of trigger conditions (strings)
@@ -1597,13 +1615,20 @@ Be precise. Max 8 steps.`;
 
     const existing = (results[0] as { payload: CompiledWorkflow }).payload;
 
+    const fence = promptFence("workflow field and refinement request");
     const refinementPrompt = `Refine this workflow based on the user's request.
 
-Current workflow (from NL: "${existing.source_nl}"):
-Steps: ${JSON.stringify(existing.steps)}
-Success criteria: ${JSON.stringify(existing.success_criteria)}
+${fence.notice}
 
-Refinement request: "${refinement}"
+Current workflow (from NL below):
+${fence.wrap(existing.source_nl)}
+Steps:
+${fence.wrap(JSON.stringify(existing.steps))}
+Success criteria:
+${fence.wrap(JSON.stringify(existing.success_criteria))}
+
+Refinement request:
+${fence.wrap(refinement)}
 
 Output the refined workflow as JSON with same schema: {"steps": [...], "success_criteria": [...], "triggers": [...]}
 Keep existing steps unless the refinement explicitly changes them. Only output the JSON.`;
@@ -1796,8 +1821,10 @@ export class SkillDiscovery {
         m.frequency > best.frequency ? m : best, cluster.members[0]);
 
       // Generate a name for the skill
+      const fence = promptFence("tool sequence");
       const namePrompt = `Given this repeating tool sequence used ${bestPattern.frequency} times:
-${bestPattern.tools.join(" -> ")}
+${fence.notice}
+${fence.wrap(bestPattern.tools.join(" -> "))}
 
 Generate a short, descriptive skill name (2-4 words, snake_case). Output ONLY the name, nothing else.`;
 
@@ -1941,9 +1968,12 @@ export class MultiModalHandler {
     const now = new Date().toISOString();
 
     // Use LLM to analyze the image description (since we can't directly process images via Ollama text API)
+    const fence = promptFence("image field");
     const analysisPrompt = `Analyze this image for an AI agent system.
-Image path: ${params.source_path}
-${params.description ? `Description: ${params.description}` : ""}
+${fence.notice}
+Image path:
+${fence.wrap(params.source_path)}
+${params.description ? `Description:\n${fence.wrap(params.description)}` : ""}
 
 Extract structured annotations from the image description. Output JSON:
 {
@@ -2028,12 +2058,15 @@ Extract structured annotations from the image description. Output JSON:
 
     try {
       // Try Ollama-based transcription (if Whisper model is available)
+      const fence = promptFence("audio path");
+      // AMG P2 item 14: a pinned model that does not verify gets no text.
+      if (!(await checkOllamaPin("http://localhost:11434", whisperModel)).ok) throw new Error("model pin");
       const response = await fetch(`http://localhost:11434/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: whisperModel,
-          prompt: `Transcribe audio from: ${params.source_path}`,
+          prompt: `Transcribe audio from:\n${fence.notice}\n${fence.wrap(params.source_path)}`,
           stream: false,
         }),
         signal: AbortSignal.timeout(OLLAMA_GENERATE_TIMEOUT_MS),
@@ -2104,8 +2137,12 @@ Extract structured annotations from the image description. Output JSON:
     const diagramType = params.diagram_type || "architecture";
 
     // Use LLM to extract components from diagram description
-    const extractionPrompt = `Extract components and connections from this ${diagramType} diagram.
-${params.description ? `Description: ${params.description}` : `Diagram path: ${params.source_path}`}
+    const fence = promptFence("diagram field");
+    const extractionPrompt = `Extract components and connections from this diagram.
+${fence.notice}
+Diagram type:
+${fence.wrap(diagramType)}
+${params.description ? `Description:\n${fence.wrap(params.description)}` : `Diagram path:\n${fence.wrap(params.source_path)}`}
 
 Output JSON:
 {

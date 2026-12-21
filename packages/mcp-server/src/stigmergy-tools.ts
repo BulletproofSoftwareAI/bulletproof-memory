@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { configValue } from './secret-env.js';
+import { checkOllamaPin } from './model-pin.js';
 import { httpError, pathTemplate, readJsonAnswer, readQdrantAnswer } from './backend-error.js';
 
 const QDRANT_URL = process.env.QDRANT_URL || 'http://localhost:6333';
@@ -37,6 +38,9 @@ async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record
 async function embed(text: string): Promise<number[]> {
   const ollamaUrl = process.env.OLLAMA_HOST || 'http://localhost:11434';
   const model = process.env.EMBED_MODEL || process.env.OLLAMA_EMBEDDING_MODEL || 'nomic-embed-text';
+  // AMG P2 item 14: a pinned embedding model that does not verify gets no text.
+  const pin = await checkOllamaPin(ollamaUrl, model);
+  if (!pin.ok) throw new Error(`Ollama embed: ${model} does not match EMBED_MODEL_DIGEST (${pin.state})`);
   const resp = await fetch(`${ollamaUrl}/api/embeddings`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -1908,6 +1908,10 @@ async def api_edit_memory(memory_id: str, request: Request):
             screen_in["tags"] = tags
         try:
             screened = await _guard_screen(long_term, screen_in)
+        except GuardScreenBlocked:
+            log.warning("A content edit was refused: the guard policy blocks the new content")
+            return JSONResponse({"error": "The MCP server's guard policy blocks this content "
+                                          "(BPM_GUARD_POLICY). Nothing was changed."}, status_code=422)
         except GuardScreenUnavailable as e:
             log.warning("Edit of %s refused: write screen unavailable (%s)", root, e)
             return JSONResponse({"error": "Content edits are screened by the MCP server's write guard, "
@@ -1972,10 +1976,15 @@ class GuardScreenUnavailable(Exception):
     """The MCP server's write screen could not answer; the message names no value."""
 
 
+class GuardScreenBlocked(Exception):
+    """The MCP server's guard policy blocks this content (the bridge answered 422)."""
+
+
 async def _guard_screen(collection: str, payload: dict) -> dict:
     """POST {collection, payload} to the governance bridge's /guard/screen.
 
     Returns {"payload": dict, "guard": dict | None, "max_chars": int}. Raises
+    GuardScreenBlocked when the bridge answers 422 (the guard policy blocks the content), and
     GuardScreenUnavailable when the key is unset, the bridge does not answer 200 with that
     shape, or the answer echoes a credential this process holds; the caller fails closed.
     """
@@ -1994,6 +2003,9 @@ async def _guard_screen(collection: str, payload: dict) -> dict:
         )
     except Exception as e:
         raise GuardScreenUnavailable(safe_backend_error(e, "governance bridge", "guard/screen")) from None
+    if resp.status_code == 422:
+        # AMG P2 item 11: the guard policy blocks this content; nothing may be stored.
+        raise GuardScreenBlocked("the guard policy blocks this content")
     if resp.status_code != 200:
         raise GuardScreenUnavailable(f"governance bridge answered {resp.status_code}")
     try:

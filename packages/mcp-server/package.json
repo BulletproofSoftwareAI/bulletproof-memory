@@ -15,7 +15,8 @@
     "README.md",
     "LICENSE",
     "NOTICE",
-    "replicas.example.json"
+    "replicas.example.json",
+    "guard-policy.example.json"
   ],
   "scripts": {
     "build": "tsc",

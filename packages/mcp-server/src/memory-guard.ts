@@ -23,9 +23,17 @@
 
 import { createHash } from "node:crypto";
 import { maskText, type MaskCategory } from "./past-sessions/mask.js";
+import {
+  loadGuardPolicy, ruleAction, secretAction, strongest,
+  type GuardAction, type GuardPolicy,
+} from "./guard-policy.js";
 
-/** Bumped whenever a rule set changes, so a stored `guard.version` says which rules screened it. */
-export const GUARD_VERSION = 1;
+/**
+ * Bumped whenever a rule set or the record's meaning changes, so a stored
+ * `guard.version` says what screened it. 2: outcomes come from the policy
+ * (guard-policy.ts); the record names the policy, the action and the trace.
+ */
+export const GUARD_VERSION = 2;
 
 /** Collections whose payloads are memory content that some read path returns. */
 export const GUARDED_COLLECTIONS: ReadonlySet<string> = new Set([
@@ -101,6 +109,14 @@ export const RESTRICT_RULES: readonly GuardRule[] = [
 ];
 
 const ALL_RULES: readonly GuardRule[] = [...QUARANTINE_RULES, ...RESTRICT_RULES];
+/** Every rule id, for policy keys that name one rule. */
+export const RULE_IDS: ReadonlySet<string> = new Set(ALL_RULES.map((r) => r.id));
+const RULE_DEFAULT: ReadonlyMap<string, GuardAction> = new Map(ALL_RULES.map((r) => [r.id, r.outcome]));
+
+/** The policy in force (BPM_GUARD_POLICY; guard-policy.ts). */
+export function currentGuardPolicy(env: NodeJS.ProcessEnv = process.env): GuardPolicy {
+  return loadGuardPolicy(RULE_IDS, env);
+}
 
 // Letter-spaced obfuscation ("I g n o r e  p r e v i o u s"): a run of five or
 // more single characters separated by single spaces is joined, and runs of two
@@ -140,12 +156,17 @@ export function screenText(text: string): ScreenResult {
 }
 
 // ── Credential masking ─────────────────────────────────────────────────────
-// maskText also masks EMAIL and PHONE; recalling a contact preference is
-// legitimate, so the memory screen restores those and masks credentials only.
-const CREDENTIAL_CATEGORIES: ReadonlySet<MaskCategory> = new Set([
-  "APIKEY", "SECRET", "JWT", "PEMKEY", "CONNSTR", "BEARER", "CARD",
-]);
+// maskText also knows EMAIL and PHONE; recalling a contact preference is
+// legitimate, so by default the memory screen masks credentials only. A policy
+// can add contact details (secret.EMAIL / secret.PHONE) or allow a credential.
 export type CredentialCategory = MaskCategory | "SSN";
+/** What maskCredentials masks when no set is given: credentials, not contact details. */
+export const DEFAULT_MASKED: ReadonlySet<CredentialCategory> = new Set<CredentialCategory>([
+  "APIKEY", "SECRET", "JWT", "PEMKEY", "CONNSTR", "BEARER", "CARD", "SSN",
+]);
+export const ALL_CREDENTIAL_CATEGORIES: ReadonlySet<CredentialCategory> = new Set<CredentialCategory>([
+  ...DEFAULT_MASKED, "EMAIL", "PHONE",
+]);
 
 // A PEM private-key header with no END marker (a truncated paste): maskText's
 // PEMKEY rule needs both markers, so the remainder of the text is masked here.
@@ -154,19 +175,26 @@ const UUID = /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9
 // US SSN, excluding the never-issued areas 000, 666 and 900-999.
 const SSN = /(?<![\w-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\w-])/g;
 
-/** Mask credentials in `text`; return the masked text and the categories that fired. */
-export function maskCredentials(text: string): { text: string; categories: CredentialCategory[] } {
-  if (!text) return { text, categories: [] };
+/**
+ * Mask the `categories` (default: credentials) in `text`; return the masked text
+ * and the categories that fired.
+ */
+export function maskCredentials(
+  text: string,
+  categories: ReadonlySet<CredentialCategory> = DEFAULT_MASKED,
+): { text: string; categories: CredentialCategory[] } {
+  if (!text || categories.size === 0) return { text, categories: [] };
   // UUIDs are shielded first: an all-digit UUID ("00000000-0000-...") is a
   // Luhn-valid 13-19 digit run to the CARD rule, and ids must never be masked.
   const uuids: string[] = [];
   const shielded = text.replace(UUID, (u) => { uuids.push(u); return `\u0000${uuids.length - 1}\u0000`; });
-  const masked = maskText(shielded, { only: CREDENTIAL_CATEGORIES });
+  const only = new Set<MaskCategory>([...categories].filter((c): c is MaskCategory => c !== "SSN"));
+  const masked = only.size > 0 ? maskText(shielded, { only }) : { text: shielded, categories: [] as MaskCategory[] };
   const seen = new Set<CredentialCategory>(masked.categories);
-  const out = masked.text
-    .replace(PEM_OPEN, () => { seen.add("PEMKEY"); return "[PEMKEY]"; })
-    .replace(SSN, () => { seen.add("SSN"); return "[SSN]"; })
-    .replace(/\u0000(\d+)\u0000/g, (_m, i: string) => uuids[Number(i)] ?? "");
+  let out = masked.text;
+  if (categories.has("PEMKEY")) out = out.replace(PEM_OPEN, () => { seen.add("PEMKEY"); return "[PEMKEY]"; });
+  if (categories.has("SSN")) out = out.replace(SSN, () => { seen.add("SSN"); return "[SSN]"; });
+  out = out.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => uuids[Number(i)] ?? "");
   return { text: out, categories: [...seen] };
 }
 
@@ -193,18 +221,20 @@ function collectText(value: unknown, depth: number, out: string[]): void {
   }
 }
 
-function maskDeep(value: unknown, depth: number, seen: Set<CredentialCategory>): unknown {
+function maskDeep(
+  value: unknown, depth: number, seen: Set<CredentialCategory>, categories: ReadonlySet<CredentialCategory>,
+): unknown {
   if (depth > MAX_DEPTH) return value;
   if (typeof value === "string") {
-    const m = maskCredentials(value);
+    const m = maskCredentials(value, categories);
     for (const c of m.categories) seen.add(c);
     return m.text;
   }
-  if (Array.isArray(value)) return value.map((v) => maskDeep(v, depth + 1, seen));
+  if (Array.isArray(value)) return value.map((v) => maskDeep(v, depth + 1, seen, categories));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = SKIP_KEYS.has(k) ? v : maskDeep(v, depth + 1, seen);
+      out[k] = SKIP_KEYS.has(k) ? v : maskDeep(v, depth + 1, seen, categories);
     }
     return out;
   }
@@ -215,28 +245,56 @@ export function contentSha256(content: unknown): string {
   return createHash("sha256").update(typeof content === "string" ? content : JSON.stringify(content ?? null)).digest("hex");
 }
 
+/** One finding and the action the policy took for it. */
+export interface GuardTraceEntry {
+  /** A rule id, `secret.<CATEGORY>`, `size`, `provenance` or `policy_error`. */
+  finding: string;
+  action: GuardAction;
+}
+
 export interface GuardRecord {
   version: number;
   mode: GuardMode;
+  /** What the stored memory carries: quarantine (held), restrict (evidence only) or allow. */
   outcome: GuardOutcome;
+  /** The strongest action over the trace. A block is never stored by memory_store or /guard/screen. */
+  action: GuardAction;
   rules: string[];
   redacted: CredentialCategory[];
+  /** Every finding and its action: rules first, then credential categories, then size. */
+  trace: GuardTraceEntry[];
+  policy: { name: string; sha256: string };
   screened_at: string;
 }
 
 export interface GuardedPayload {
   payload: Record<string, unknown>;
   guard: GuardRecord | null;
+  /**
+   * The policy blocks this write (enforce mode). memory_store and /guard/screen
+   * refuse it; a server-internal writer (a tier move, a summary rewrite) cannot
+   * be refused without losing a memory, so storePoint holds it in quarantine.
+   */
+  blocked: boolean;
+}
+
+/** The outcome a stored memory carries for a decided action. */
+export function outcomeFor(action: GuardAction): GuardOutcome {
+  return action === "block" || action === "quarantine" ? "quarantine" : action === "restrict" ? "restrict" : "allow";
 }
 
 /**
  * Screen and mask one payload bound for `collection`. Returns the payload to
  * store. Non-memory collections and mode "off" pass through untouched.
  *
- * enforce: credentials masked; quarantine sets quarantine_status "quarantined";
- *          quarantine and restrict both force can_use_as_instruction false and
- *          requires_user_confirmation true.
- * monitor: the guard record is written, nothing else changes.
+ * Every finding (rule, credential category, size) gets the action the policy
+ * names for it (guard-policy.ts); the strongest one decides.
+ *
+ * enforce: categories whose action is not allow are masked; quarantine (and a
+ *          block that a server-internal writer stores) sets quarantine_status
+ *          "quarantined"; quarantine, block and restrict force
+ *          can_use_as_instruction false and requires_user_confirmation true.
+ * monitor: the guard record is written, nothing else changes, nothing is blocked.
  *
  * An operator release sticks while the content is unchanged: a payload whose
  * quarantine_status is "released" and whose content hash equals
@@ -245,38 +303,60 @@ export interface GuardedPayload {
 export function applyWriteGuard(
   collection: string,
   payload: Record<string, unknown>,
-  opts: { mode?: GuardMode; now?: string } = {},
+  opts: { mode?: GuardMode; now?: string; policy?: GuardPolicy } = {},
 ): GuardedPayload {
   const mode = opts.mode ?? guardMode();
   if (mode === "off" || !GUARDED_COLLECTIONS.has(collection) || !payload || typeof payload !== "object") {
-    return { payload, guard: null };
+    return { payload, guard: null, blocked: false };
   }
+  const policy = opts.policy ?? currentGuardPolicy();
   const texts: string[] = [];
   collectText(payload, 0, texts);
   const screen = screenText(texts.join("\n"));
 
+  const trace: GuardTraceEntry[] = [];
+  if (policy.error) trace.push({ finding: "policy_error", action: "block" });
+  for (const rule of screen.rules) trace.push({ finding: rule, action: ruleAction(policy, rule, RULE_DEFAULT.get(rule) ?? "restrict") });
+
+  // Credentials: the categories the policy acts on are masked (enforce) or
+  // reported (monitor); the ones it allows are only detected, for the trace.
+  const toMask = new Set<CredentialCategory>();
+  const allowed = new Set<CredentialCategory>();
+  for (const c of ALL_CREDENTIAL_CATEGORIES) (secretAction(policy, c) === "allow" ? allowed : toMask).add(c);
   let next: Record<string, unknown> = payload;
   const redacted = new Set<CredentialCategory>();
-  if (mode === "enforce") {
-    next = maskDeep(payload, 0, redacted) as Record<string, unknown>;
-  } else {
-    // monitor: report what would be masked without changing the text.
-    maskDeep(payload, 0, redacted);
+  if (mode === "enforce") next = maskDeep(payload, 0, redacted, toMask) as Record<string, unknown>;
+  else maskDeep(payload, 0, redacted, toMask);
+  const detectedAllowed = new Set<CredentialCategory>();
+  if (allowed.size > 0) maskDeep(payload, 0, detectedAllowed, allowed);
+  for (const c of ALL_CREDENTIAL_CATEGORIES) {
+    if (redacted.has(c) || detectedAllowed.has(c)) trace.push({ finding: `secret.${c}`, action: secretAction(policy, c) });
   }
 
+  if (policy.size_max_chars !== null && typeof payload.content === "string" && payload.content.length > policy.size_max_chars) {
+    trace.push({ finding: "size", action: policy.actions.size ?? "block" });
+  }
+
+  const action = strongest(trace.map((t) => t.action));
+  const outcome = outcomeFor(action);
   const guard: GuardRecord = {
     version: GUARD_VERSION,
     mode,
-    outcome: screen.outcome,
+    outcome,
+    action,
     rules: screen.rules,
     redacted: [...redacted],
+    trace,
+    policy: { name: policy.name, sha256: policy.sha256 },
     screened_at: opts.now ?? new Date().toISOString(),
   };
   next = { ...next, guard };
 
-  if (mode === "enforce" && screen.outcome !== "allow") {
+  if (mode === "enforce" && outcome !== "allow") {
     const { released, confirmed } = operatorDecisions(next);
-    if (screen.outcome === "quarantine" && !released) {
+    // A block is never lifted by an earlier operator release: a policy tightened to
+    // block holds the content even if it was released under the old policy.
+    if (outcome === "quarantine" && (!released || action === "block")) {
       next.quarantine_status = "quarantined";
       next.can_use_as_instruction = false;
       next.requires_user_confirmation = true;
@@ -286,7 +366,7 @@ export function applyWriteGuard(
       next.requires_user_confirmation = true;
     }
   }
-  return { payload: next, guard };
+  return { payload: next, guard, blocked: mode === "enforce" && action === "block" };
 }
 
 /**
