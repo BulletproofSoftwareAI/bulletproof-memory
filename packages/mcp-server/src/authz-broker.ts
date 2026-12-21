@@ -55,7 +55,8 @@ export function loadBrokerConfig(env: NodeJS.ProcessEnv, readToken: () => string
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { error: "AAB_URL must be http(s)" };
   if (parsed.username || parsed.password) return { error: "AAB_URL must not carry credentials" };
   // The PEP token is sent to `${url}/v1/decide` and nowhere else: a query or fragment would
-  // turn that path into part of something else.
+  // turn that path into part of something else. (The includes() checks catch a bare `?` or `#`,
+  // which leave search and hash empty.)
   if (parsed.search || parsed.hash || url.includes("?") || url.includes("#")) return { error: "AAB_URL must not carry a query or fragment" };
   if (parsed.protocol === "http:" && !/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(parsed.hostname)) {
     return { error: "AAB_URL must be https unless the broker is on loopback (the PEP token would travel unencrypted)" };

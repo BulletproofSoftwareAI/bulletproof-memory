@@ -131,9 +131,13 @@ running (`docker compose up -d`) for the server to connect.
 every grant, as before per-principal access existed. Set `BPM_ACCESS_DEFAULT=agent` in `.env`
 and run `docker compose up -d` to give it `read` and `write` only: erasure, bulk edits,
 rollback, writes into the shared `global` project, all-project recall and verification stamps
-are then refused with `AccessDenied`, and you do those from a separate session or the
-governance bridge. For per-agent keys and grants, use an access policy file. See
-[Per-principal access](docs/ADMINISTRATOR.md#per-principal-access) for both. The default stays
+are then refused with `AccessDenied`, and you do those from a separate admin session or the
+governance bridge. For per-agent keys and grants, use an access policy file
+(`BPM_ACCESS_POLICY`); the shipped `docker-compose.yml` does not pass it, so with Compose you
+add it, and a read-only mount of the file, to the `mcp-server` service yourself. See
+[Per-principal access](docs/ADMINISTRATOR.md#per-principal-access) for both. If Claude Code
+is started in `/`, the launcher scopes memories to `global`, where an `agent` session cannot
+write; start it in a project directory or set `CLAUDE_PROJECT`. The default stays
 `admin` in this release line; changing it is tracked in
 [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
 

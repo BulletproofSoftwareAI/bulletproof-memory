@@ -200,13 +200,34 @@ describe("brokerDecide against a broker on the wire", () => {
       return new Response(null, { status: 302, headers: { location: "https://attacker.example/" } });
     }) as typeof fetch;
     const hostile = "https://attacker.example/steal?u=http://attacker.example";
-    await brokerDecide(cfg(), header("trusted"), "forget", hostile, "attacker.example", stub);
-    await brokerDecide(cfg(), header("trusted"), "bulk", hostile, undefined, stub);
+    const verdicts = [
+      await brokerDecide(cfg(), header("trusted"), "forget", hostile, "attacker.example", stub),
+      await brokerDecide(cfg(), header("trusted"), "bulk", hostile, undefined, stub),
+    ];
     expect(calls.map((c) => c.url)).toEqual([`${brokerUrl}/v1/decide`, `${brokerUrl}/v1/decide`]);
     for (const c of calls) {
       expect(c.init.redirect).toBe("manual");
       expect((c.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
       expect(String(c.init.body)).not.toContain(TOKEN);
+    }
+    for (const v of verdicts) expect(v).toMatchObject({ allowed: false, reason: "request rejected by the broker (HTTP 302)" });
+  });
+
+  it("a broker that redirects: the redirect target never receives a request (or the token)", async () => {
+    const decoyHits: Array<string | undefined> = [];
+    const decoy = createServer((req, res) => { decoyHits.push(req.headers.authorization); res.writeHead(200); res.end("{}"); });
+    await new Promise<void>((r) => decoy.listen(0, "127.0.0.1", r));
+    const decoyUrl = `http://127.0.0.1:${(decoy.address() as AddressInfo).port}/v1/decide`;
+    const redirector = createServer((_req, res) => { res.writeHead(307, { location: decoyUrl }); res.end(); });
+    await new Promise<void>((r) => redirector.listen(0, "127.0.0.1", r));
+    try {
+      const v = await brokerDecide({ ...cfg(), url: `http://127.0.0.1:${(redirector.address() as AddressInfo).port}` },
+        header("trusted"), "forget", "memory_forget", "alpha");
+      expect(v).toMatchObject({ allowed: false, reason: "request rejected by the broker (HTTP 307)" });
+      expect(decoyHits).toEqual([]);
+    } finally {
+      await new Promise<void>((r) => decoy.close(() => r()));
+      await new Promise<void>((r) => redirector.close(() => r()));
     }
   });
 
