@@ -3118,7 +3118,15 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // or malformed target rejects the whole store, so a typo never silently drops a link.
     let supersession: Awaited<ReturnType<typeof planSupersession>> = null;
     try {
-      supersession = await planSupersession(supersessionDeps(), args.supersedes, provenance_status, id);
+      // AMG P2 item 16: retiring a memory changes its project, so each target's project must be
+      // one the writer may write in ("global" needs global_write; a target with no project may
+      // be anywhere, so it is treated as unconfined). A refused target is answered as missing.
+      supersession = await planSupersession(supersessionDeps(), args.supersedes, provenance_status, id,
+        async (target, targetProject) => (await checkAccess(writer, {
+          operation: "write", target: `memory_store supersedes ${target}`, scope: "explicit",
+          ...(targetProject !== null ? { project: targetProject } : { unconfined: true }),
+          activeProject: ACTIVE_PROJECT,
+        })).allowed);
     } catch (err) {
       if (err instanceof SupersessionError) {
         return {
@@ -3127,25 +3135,6 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
         };
       }
       throw err;
-    }
-    // AMG P2 item 16: retiring a memory changes its project, so each target's project must be
-    // one the writer may write in ("global" needs global_write; a target with no project may
-    // be anywhere, so it is treated as unconfined).
-    if (supersession) {
-      for (const [target, targetProject] of Object.entries(supersession.targetProjects)) {
-        const decision = await checkAccess(writer, {
-          operation: "write", target: `memory_store supersedes ${target}`, scope: "explicit",
-          ...(targetProject !== null ? { project: targetProject } : { unconfined: true }),
-          activeProject: ACTIVE_PROJECT,
-        });
-        // Answered like a missing id, so the refusal reveals neither the memory nor its project.
-        if (!decision.allowed) {
-          return {
-            content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: new SupersessionError("SupersedesNotFound", `no memory with id ${target}`).message }, null, 2) }],
-            isError: true,
-          };
-        }
-      }
     }
 
     const pol = await polarityPromise;   // already carries its .catch; it cannot reject

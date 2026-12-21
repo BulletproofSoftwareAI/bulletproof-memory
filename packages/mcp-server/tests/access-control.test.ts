@@ -395,12 +395,33 @@ describe("review round 3: contradiction resolve, writes stamped with the active 
     expect(authorize(p(["read"]), toolAccessRequest("contradiction_check", { operation: "detect" }, "alpha")).allowed).toBe(true);
   });
 
-  it.each(["episode", "learning", "procedure", "trajectory"])("%s writing into global (project or the active project) needs global_write", (tool) => {
+  it.each(["episode", "learning", "procedure", "trajectory"])("%s writing into global (the active project) needs global_write", (tool) => {
     const writer = p(["read", "write"]);
-    expect(authorize(writer, toolAccessRequest(tool, { operation: "start", project: "global" }, "alpha")).reason).toMatch(/no "global_write" grant/);
     expect(authorize(writer, toolAccessRequest(tool, { operation: "start" }, "global")).reason).toMatch(/no "global_write" grant/);
     // Control: another project.
     expect(authorize(writer, toolAccessRequest(tool, { operation: "start" }, "alpha")).allowed).toBe(true);
+  });
+
+  it("episode takes a project argument: project global needs global_write", () => {
+    expect(authorize(p(["read", "write"]), toolAccessRequest("episode", { operation: "start", project: "global" }, "alpha")).reason).toMatch(/no "global_write" grant/);
+  });
+
+  it.each(["learning", "procedure", "trajectory"])("%s has no project argument: one passed anyway does not count", (tool) => {
+    // The handler stamps the active project and ignores `project`.
+    expect(authorize(p(["read", "write"]), toolAccessRequest(tool, { operation: "start", project: "global" }, "alpha")).allowed).toBe(true);
+  });
+
+  it("memory_scratch clear deletes every scratch of a task or of all tasks: bulk (and global_write); read and list read", () => {
+    const op = (operation: string) => toolAccessRequest("memory_scratch", { operation }, "alpha").operation;
+    expect([op("read"), op("list"), op("create"), op("update"), op("delete"), op("clear"), op("wipe")])
+      .toEqual(["read", "read", "write", "write", "write", "bulk", "bulk"]);
+    const agent = p(["read", "write"]);
+    expect(authorize(agent, toolAccessRequest("memory_scratch", { operation: "clear" }, "alpha")).reason).toMatch(/no "bulk" grant/);
+    expect(authorize(agent, toolAccessRequest("memory_scratch", { operation: "clear", task_id: "t1" }, "alpha")).allowed).toBe(false);
+    expect(authorize(p(["read", "write", "bulk"]), toolAccessRequest("memory_scratch", { operation: "clear" }, "alpha")).reason).toMatch(/no "global_write" grant/);
+    expect(authorize(p(["read", "write", "bulk", "global_write"]), toolAccessRequest("memory_scratch", { operation: "clear" }, "alpha")).allowed).toBe(true);
+    // Control: create stays an agent's write.
+    expect(authorize(agent, toolAccessRequest("memory_scratch", { operation: "create", key: "k" }, "alpha")).allowed).toBe(true);
   });
 
   it("stigmergy decay is a bulk edit like stigmergy_decay; guidance reads", () => {

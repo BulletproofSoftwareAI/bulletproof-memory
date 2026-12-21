@@ -63,12 +63,18 @@ export function isTrustedProvenance(provenance: string | null | undefined): bool
   return TRUSTED_PROVENANCE.has(String(provenance ?? ""));
 }
 
-/** Validate the targets and decide what this write may retire. Nothing is written. */
+/**
+ * Validate the targets and decide what this write may retire. Nothing is written.
+ * `mayRetire`, when given, is asked about each existing target (with its project, null for
+ * none) before anything else is checked; a refused target is reported exactly as a missing
+ * one, so the answer reveals neither its existence nor its state.
+ */
 export async function planSupersession(
   deps: Pick<SupersessionDeps, "readCurrent" | "now">,
   rawTargets: string | string[] | undefined | null,
   newProvenance: string,
   newId?: string,
+  mayRetire?: (id: string, project: string | null) => Promise<boolean>,
 ): Promise<SupersessionPlan | null> {
   const targets = normalizeSupersedes(rawTargets);
   if (targets.length === 0) return null;
@@ -78,7 +84,15 @@ export async function planSupersession(
   if (newId && targets.includes(newId)) throw new SupersessionError("SupersedesSelf", "a memory cannot supersede itself");
 
   const current = await deps.readCurrent(targets);
-  const missing = targets.filter((t) => !current.get(t));
+  const projectOf = (t: string): string | null => {
+    const pr = current.get(t)?.project;
+    return typeof pr === "string" && pr !== "" ? pr : null;
+  };
+  const refused = new Set<string>();
+  if (mayRetire) {
+    for (const t of targets) if (current.get(t) && !(await mayRetire(t, projectOf(t)))) refused.add(t);
+  }
+  const missing = targets.filter((t) => !current.get(t) || refused.has(t));
   if (missing.length) throw new SupersessionError("SupersedesNotFound", `no memory with id ${missing.join(", ")}`);
   const retired = targets.filter((t) => isRetired(current.get(t)));
   if (retired.length) throw new SupersessionError("SupersedesInvalid", `retired by a rollback (undo the rollback first): ${retired.join(", ")}`);
@@ -101,10 +115,7 @@ export async function planSupersession(
   if (retire.length) { payloadFields.supersedes = retire; payloadFields.previously = previously; }
   if (pending.length) payloadFields.supersession_pending = pending;
   const targetProjects: Record<string, string | null> = {};
-  for (const t of targets) {
-    const pr = current.get(t)!.project;
-    targetProjects[t] = typeof pr === "string" && pr !== "" ? pr : null;
-  }
+  for (const t of targets) targetProjects[t] = projectOf(t);
   return { targets, retire, pending, previously, payloadFields, targetProjects };
 }
 

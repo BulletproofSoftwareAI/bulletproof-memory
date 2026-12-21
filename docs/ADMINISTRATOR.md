@@ -761,9 +761,12 @@ raises `high_trust_creation`.
 OWASP Agent Memory Guard P2 item 16 (spec
 `packages/mcp-server/docs/specs/2026-12-21-amg-access-control-spec.md`; every setting in
 [CONFIGURATION.md](../packages/mcp-server/docs/CONFIGURATION.md#per-principal-access-owasp-amg-p2-item-16-p1-items-9-and-10)).
-Nothing changes until you opt in: without a policy file the stdio session can do everything
+Grants and access policy are unchanged until you opt in: without a policy file the stdio session can do everything
 it could before, and on the bridge `GOVERNANCE_API_KEY` is the principal `operator` with
-every grant.
+every grant. Some behaviour does change for everyone (see the CHANGELOG): the `memory_store`
+rate limit is per principal, `verify_top` stamps only after its checks, recall promotion
+skips agent-generated memories, derived memories decay, and a write that repeats what the
+same principal recalled is flagged `self_reinforcement`.
 
 Every tool call and bridge request runs as a **principal**:
 
@@ -781,10 +784,10 @@ A principal holds **grants**, one per operation, and may be limited to **project
 | `write` | `memory_store` and every tool that adds or changes one memory |
 | `verify` | stamp a memory verified: `memory_verify`, `memory_boost`, a chosen `last_verified_date` on `memory_store`, the `verify_top` stamp |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
-| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` and `stigmergy` decay |
+| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute, `memory_consolidate`, `hippocampal_consolidation` cycles, `stigmergy_decay` and `stigmergy` decay, `memory_scratch` clear |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, `contradiction_check` resolve, or `supersedes` naming a `global` memory); `episode`, `learning`, `procedure` and `trajectory` when their project, or the active project, is `global` |
+| `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, `contradiction_check` resolve, or `supersedes` naming a `global` memory); `episode` when its project, or the active project, is `global`; `learning`, `procedure` and `trajectory` when the active project is `global` |
 | `all_projects` | `include_all_projects: true`, or a `memory_organize` cluster without `project` |
 | `admin` | identity and federation tools, `a2a_protocol` delegate, `agent_marketplace` install/publish/certify, and any tool the table does not know |
 
@@ -797,7 +800,11 @@ can still read `global`, and is refused tools that have no project scope. That i
 counts in `bpm_access_decisions_total` on `/metrics`. A project-limited bridge principal is
 refused `/metrics`, `/guard/screen` and `/governance/report`, which have no project. Under
 Docker without `CLAUDE_PROJECT` the active project is `global`, so an `agent` principal's
-`memory_store` without `project` needs `global_write`; set `CLAUDE_PROJECT`.
+`memory_store` and `episode` without `project`, and every `learning`, `procedure` and
+`trajectory` call, need `global_write`; set `CLAUDE_PROJECT`. The `verify` stamps
+(`memory_verify`, `memory_boost`, `last_verified_date`, `verify_top`) have no project scope,
+so a project-limited principal never stamps, even with `verify`: the stamp is dropped or
+recall answers `unverified`.
 
 **Set it up.** Copy `access-policy.example.json` from the package, edit it, and make it
 readable only by the server user (`chmod 600`; the server refuses a file group or others

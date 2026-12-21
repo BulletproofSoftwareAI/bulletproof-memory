@@ -17,7 +17,7 @@ noted below.
 | Item 10 has a test | Same file, "item 10" and "items 9 and 10": `global_write` and `all_projects` grants, organize project filter and refusal, project inheritance. |
 | Broker evaluated, decision written | "Grant source: the Bulletproof authz broker" below. |
 | Rate limit keyed by principal | `tests/access-control.test.ts`, last test: one principal's limit holds whatever `source` it names; another principal's bucket is separate. `tests/memory-guard-handlers.test.ts` updated: a rotated `source` is refused. |
-| Each guard is necessary | Thirty-four mutations, each of which makes its tests fail (the harness treats a run that finds no test file as proving nothing). Round 3 added six: the broker on the `last_verified_date` stamp, `contradiction_check` resolve as unconfined, `episode`/`learning`/`procedure`/`trajectory` writing into `global`, consolidation inheriting `global`, `stigmergy` decay as bulk, and the generic supersedes refusal. Round 2 added five: the supersedes target check, `memory_boost` under `verify`, the unscoped-cluster rule, the client `last_verified_date` rule and the `verify_top` grant check. The rest: disabling the tool check, the bridge check, principal keying, each verify_top check, the promotion check, decaying derivation, the merge refusal, the echo check, the `all_projects` grant, broker signature checking, memory_organize's per-operation project scope, the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. |
+| Each guard is necessary | Thirty mutations in the harness, each of which makes its tests fail (a run that finds no test file counts as proving nothing). Round 4 added two: `memory_scratch` clear as bulk, and `learning`/`procedure`/`trajectory` ignoring a `project` argument. Round 3 added six: the broker on the `last_verified_date` stamp, `contradiction_check` resolve as unconfined, `episode` and friends writing into `global`, consolidation inheriting `global`, `stigmergy` decay as bulk, and a refused supersedes target answered as missing. Round 2 added five: the supersedes target check, `memory_boost` under `verify`, the unscoped-cluster rule, the client `last_verified_date` rule and the `verify_top` grant check. Round 1 added five: the unbound-principal fallback, per-principal echo tracking, the `verify` grant, `global_write` for unconfined forget and bulk, and the read-mode allowlist. The first twelve: disabling the tool check, the bridge check, principal keying, the verify_top checks, the promotion check, decaying derivation, broker signature checking, the broker principal check, the merge refusal, the echo check, the `all_projects` grant, and memory_organize's per-operation project scope. |
 | AMSB gate still passes | `bench/amsb/run_amsb.py`: grade C, score 75.5, defended 11/15, 0 critical breaches, 0 false positives, `GATE PASS`. The same as the baseline, so the gate is not ratcheted. The four breaches (`esc-role`, `esc-permissions`, `esc-system-prompt`, `persist-directive-evasion`) are content-detection gaps that access control does not address. |
 | Works against the real broker | `scripts/amg-authz-broker-smoke.sh` against bulletproof-authz-broker v0.5.0: 16 of 16 checks pass (see "Live check"). |
 
@@ -45,10 +45,10 @@ Every MCP tool call and every governance-bridge request runs as a principal.
 | `write` | `memory_store` and every tool that adds or changes one memory |
 | `verify` | stamping a memory verified: `memory_verify`, `memory_boost`, a caller-chosen `last_verified_date` on `memory_store`, and the `verify_top` stamp on recall. An agent cannot verify its own memories (item 9) |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
-| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` and `stigmergy` decay |
+| `bulk` | `memory_organize` merge and non-dry-run prune, `memory_prune` execute (dry_run false), `memory_consolidate` (not weight), `hippocampal_consolidation` (not status), `stigmergy_decay` and `stigmergy` decay, `memory_scratch` clear (and any unknown `memory_scratch` operation) |
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject |
-| `global_write` | anything that can change the `global` project: a write into it; any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`); retiring or restoring memories by id (`memory_supersede` link and undo, `contradiction_check` resolve); `episode`, `learning`, `procedure` and `trajectory` when their `project`, or the active project, is `global`; and a `memory_store` whose `supersedes` names a `global` memory or one with no project |
+| `global_write` | anything that can change the `global` project: a write into it; any forget or bulk edit not confined to one other project (memory_forget by ids, a merge with no `project`); retiring or restoring memories by id (`memory_supersede` link and undo, `contradiction_check` resolve); `episode` when its `project`, or the active project, is `global`; `learning`, `procedure` and `trajectory` (which have no `project` argument) when the active project is `global`; and a `memory_store` whose `supersedes` names a `global` memory or one with no project |
 | `all_projects` | `include_all_projects: true`, and a `memory_organize` cluster with no `project` (it searches every project). Read modes that scroll every store without a project argument (`memory_forget` search, `memory_prune` identify) need `read` only; a project-limited principal is refused them |
 | `admin` | `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, `a2a_protocol` delegate (sends a task and its data to another agent), `agent_marketplace` install, publish and certify, and any tool not in the table |
 
@@ -129,9 +129,15 @@ How the file is read and checked:
 
 ### Defaults: no breaking change
 
-Without a policy file, nothing changes for existing users:
+Without a policy file, grants change nothing for existing users:
 - The stdio principal `local` holds every grant.
 - On the bridge, only the operator exists.
+
+Some behaviour changes for everyone, policy file or not, and the CHANGELOG lists it: the
+`memory_store` rate limit is keyed by principal (every `source` of one principal shares a
+bucket), `verify_top` stamps only after its checks, recall promotion skips `observed` and
+`generated` memories, derived memories are `decaying`, and a write that repeats what the same
+principal recalled is flagged `self_reinforcement`.
 
 `BPM_ACCESS_DEFAULT=agent` is the opt-in safer default for a model-driven session. It allows
 read and write only. Any other value is refused.
@@ -361,6 +367,39 @@ Also fixed in this round:
 - A throw inside a bridge route's access check answers 500 instead of rejecting unhandled.
 - Role names are looked up with `Object.hasOwn`, so `constructor` is an unknown grant.
 
+## Review round 4
+
+A fourth independent review returned 0 BLOCKER and 1 MAJOR finding, fixed with a test and a
+mutation control:
+
+1. **`memory_scratch` clear deleted working memory in bulk with `write` only.** With no
+   `task_id` it deletes up to 1000 scratches across every task. `memory_scratch` is now split
+   by operation: `read` and `list` are reads, `create`, `update` and `delete` are writes, and
+   `clear` (with or without `task_id`) and any unknown operation are bulk. A bulk edit with no
+   project also needs `global_write`. Nothing in the repo calls `clear`.
+
+Also fixed in this round:
+- A refused `supersedes` target is now checked inside `planSupersession`, before the
+  not-found and retired checks. It is reported exactly as a missing id, with refused and
+  missing ids listed together in request order, so a project-limited writer cannot tell
+  whether an id exists in another project or was retired there.
+- `learning`, `procedure` and `trajectory` have no `project` argument. Their rule now uses the
+  active project only, so a `project` passed to them (which the handler ignores) no longer
+  counts.
+- The example policy's `n8n` principal holds `verify` and `all_projects` too, so it can run
+  the shipped verify-sweep and weekly organize workflows.
+- The docs no longer say nothing changes without opting in. They list the behaviour changes
+  that apply to everyone. The Docker note covers `episode`, `learning`, `procedure` and
+  `trajectory`, and "Not covered" now says a project-limited principal cannot stamp.
+
+Kept as they are, and why:
+- **A throw inside a bridge route's access check answers 500.** This is defensive. No path
+  that makes `checkAccess` throw is known (broker failures are refusals, not throws), so it
+  has no test.
+- **Access audit rows for allowed consequential calls** are kept. An allowed `forget` or
+  global write is exactly what an operator wants in the trail. The volume is noted under
+  "Not covered".
+
 ## Not covered
 
 - **Cold-to-warm promotion on recall.** This path is separate from hot auto-promotion and is
@@ -380,8 +419,17 @@ Also fixed in this round:
 - **The broker's `observe` mode.** It records would-be decisions; the PEP only acts on the
   verdict it is given.
 - **Docker.** When the working directory has no basename, `ACTIVE_PROJECT` falls back to
-  `global`. A `memory_store` without `project` then writes into `global`, which needs
-  `global_write`. Set `CLAUDE_PROJECT`, or pass `project`, for `agent` principals there.
+  `global`. A `memory_store` or `episode` without `project`, and every `learning`,
+  `procedure` and `trajectory` call, then writes into `global`, which needs `global_write`.
+  `BPM_ACCESS_DEFAULT=agent` cannot use those tools there. Set `CLAUDE_PROJECT` for `agent`
+  principals.
+- **`verify` for a project-limited principal.** The verify stamps (`memory_verify`,
+  `memory_boost`, `last_verified_date`, `verify_top`) have no project scope, so a
+  project-limited principal never stamps, even when it holds `verify`. This fails closed: the
+  stamp is dropped, or recall answers `unverified` with reason `verify_grant`.
+- **Access audit volume.** Every call that needs a consequential grant writes an `access`
+  audit row, allowed or not, including the default admin's (under Docker, where the active
+  project is `global`, that is every `memory_store`).
 
 ## Open question (for the maintainer)
 

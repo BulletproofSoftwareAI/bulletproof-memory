@@ -330,8 +330,10 @@ const rule = (op: ToolRule["op"], scope: ToolRule["scope"] = "none", unconfined?
 /** `project` when given, else the active project: where episode, learning, procedure and trajectory write. */
 const argOrActive = (a: Args, activeProject: string): string =>
   (typeof a.project === "string" && a.project !== "" ? a.project : activeProject);
-/** A write tool with no project scope that stamps its records with argOrActive. */
+/** episode: no project scope, stamps its records with argOrActive. */
 const WA: ToolRule = { op: "write", scope: "none", writesInto: argOrActive };
+/** learning, procedure, trajectory: no project argument, they stamp the active project. */
+const WACTIVE: ToolRule = { op: "write", scope: "none", writesInto: (_a, activeProject) => activeProject };
 /** memory_organize cluster searches every project unless `project` is given and include_all_projects is not. */
 const clusterUnscoped = (a: Args): boolean =>
   a.operation === "cluster" && (a.include_all_projects === true || typeof a.project !== "string" || a.project === "");
@@ -355,10 +357,13 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // Memories: writes, one at a time.
   memory_store: rule("write", "active"),
   graph_store: rule("write", "explicit"),
-  pin_memory: W, memory_scratch: W, memory_promote: W, memory_summarize: W,
+  // clear deletes every scratch of a task, or of all tasks: a bulk edit. Unknown operations too.
+  memory_scratch: rule((a) => (a.operation === "read" || a.operation === "list" ? "read"
+    : a.operation === "create" || a.operation === "update" || a.operation === "delete" ? "write" : "bulk")),
+  pin_memory: W, memory_promote: W, memory_summarize: W,
   // Both stamp last_verified_date (memory_boost also stretches the half-life).
   memory_verify: rule("verify"), memory_boost: rule("verify"),
-  episode: WA, learning: WA, procedure: WA, trajectory: WA, memory_trace_feedback: W, benchmark: W,
+  episode: WA, learning: WACTIVE, procedure: WACTIVE, trajectory: WACTIVE, memory_trace_feedback: W, benchmark: W,
   // decay is stigmergy_decay's bulk operation; guidance only reads.
   stigmergy: rule((a) => (a.operation === "guidance" ? "read" : a.operation === "reinforce" ? "write" : "bulk")),
   stigmergy_deposit: W, world_model: W, predictive_preload: W, self_assess: W,
