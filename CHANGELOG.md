@@ -9,6 +9,10 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Fixed
+
+- **The MCP server and the dashboard write audit entries without an embedding model**, and when the model has another vector size than the `audit_log` collection. Such an entry gets a neutral vector, so it is found by its fields, not by similarity. The answer to a delete says when an entry of it could not be confirmed as written (`audit_entries_missing`, with `audit_note` from the server and `note` from the dashboard), and the dashboard shows the note of an answer. **Changed:** `bpm_audit_write_failures_total` has no reason `embedding_unavailable` any more.
+
 ### Added
 
 - **Per-principal access control, self-amplification and project-scope fixes (OWASP Agent Memory Guard P2 item 16, P1 items 9 and 10)** (spec `packages/mcp-server/docs/specs/2026-12-21-amg-access-control-spec.md`; setup in `docs/ADMINISTRATOR.md`, "Per-principal access"; settings in `packages/mcp-server/docs/CONFIGURATION.md`).

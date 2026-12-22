@@ -433,7 +433,7 @@ function showDetail(m) {
         })
             .then(function(r) { return r.json().then(function(b) { return { ok: r.ok, body: b }; }); })
             .then(function(res) {
-                if (res.ok) { closeModal(); loadMemories(currentPage); }
+                if (res.ok) { if (res.body.note) alert(res.body.note); closeModal(); loadMemories(currentPage); }
                 else { alert('Error: ' + (res.body.error || 'Unknown error')); btn.disabled = false; btn.textContent = label; }
             })
             .catch(function() { alert('Network error'); btn.disabled = false; btn.textContent = label; });
@@ -576,7 +576,7 @@ function showEditForm(m) {
             });
             var result = await resp.json();
             if (resp.ok) {
-                if (result.quarantined) alert(result.note);
+                if (result.note) alert(result.note);
                 closeModal();
                 loadMemories(currentPage);
             } else {
@@ -611,10 +611,11 @@ function confirmDelete(m) {
         .then(function(r) { return r.json(); })
         .then(function(result) {
             if (result.status === 'ok') {
+                if (result.note) alert(result.note);
                 closeModal();
                 loadMemories(currentPage);
             } else {
-                alert('Error: ' + (result.error || 'Unknown error'));
+                alert('Error: ' + (result.error || 'Unknown error') + (result.note ? '\n\n' + result.note : ''));
             }
         })
         .catch(function() { alert('Network error'); });

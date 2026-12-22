@@ -291,7 +291,7 @@ import {
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
 import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
-import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { AUDIT_ENTRY_MISSING, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
 // A tool error: our own validation messages pass; a remote's (BackendError) is already
@@ -1462,6 +1462,7 @@ registerGauge("bpm_guard_policy_valid", "1 when the guard policy loaded, 0 when 
 
 /** Test seam: storePoint as every server writer calls it. */
 export const _storePointForTests = storePointLanded;
+export const _storeAuditEntryForTests = (...a: Parameters<typeof storeAuditEntry>) => storeAuditEntry(...a);
 /** For tests: the one Qdrant request helper, to prove its path checks directly. */
 export const _qdrantRequestForTests = qdrantRequest;
 
@@ -1848,6 +1849,27 @@ async function ensureCollection(name: string, size: number = 768): Promise<void>
   }
 }
 
+/** Stands for "no meaning", in the size the collection has, or is made with (ensureCollection) when that cannot be read. */
+async function neutralVector(collection: string): Promise<number[]> {
+  const info = await qdrantRequest("GET", `/collections/${collection}`).catch(() => null) as { result?: { config?: { params?: { vectors?: { size?: unknown } } } } } | null;
+  const size = info?.result?.config?.params?.vectors?.size;
+  return Array.from({ length: typeof size === "number" ? size : 768 }, (_, i) => (i === 0 ? 1 : 0));
+}
+
+/** Store an audit entry. Without an embedding, or with one of another size than the collection has, it gets the neutral vector. */
+async function storeAuditEntry(id: string, embedding: number[] | null, entry: Record<string, unknown>): Promise<void> {
+  let neutral: number[] | undefined;
+  if (embedding) {
+    const refused = await storePoint(COLLECTIONS.AUDIT_LOG, id, embedding, entry).then(() => null, (err: unknown) => ({ err }));
+    if (!refused) return;
+    // Another size is answered with a 400; a timeout or a server error is not tried again.
+    if (!(refused.err instanceof Error && refused.err.message.startsWith("Qdrant error: 400 "))) throw refused.err;
+    neutral = await neutralVector(COLLECTIONS.AUDIT_LOG);
+    if (neutral.length === embedding.length) throw refused.err;
+  }
+  await storePoint(COLLECTIONS.AUDIT_LOG, id, neutral ?? await neutralVector(COLLECTIONS.AUDIT_LOG), entry);
+}
+
 export async function logAudit(
   action: string,
   details: Record<string, unknown>,
@@ -1859,14 +1881,10 @@ export async function logAudit(
       ? details.content_preview : "";
     const text = `${action} ${project} ${sensitivity} ${contentPreview}`;
     const embedding = await generateEmbedding(text);
-    if (!embedding) {
-      recordAuditWriteFailure(action, "embedding_unavailable");
-      return null;
-    }
 
     const id = generateUUID();
     const ts = new Date().toISOString();
-    await storePoint(COLLECTIONS.AUDIT_LOG, id, embedding, {
+    await storeAuditEntry(id, embedding, {
       action,
       timestamp: ts,
       session_id: SESSION_ID,
@@ -6937,6 +6955,7 @@ server.tool(
         // An id Qdrant cannot parse (after normalising the spellings it accepts)
         // names no point we can read, so it is neither erased nor "not found".
         const invalid: string[] = [];
+        let unaudited = 0; // the delete happened: an audit failure does not undo it, but is said
 
         for (const rawId of args.memory_ids) {
           const memId = normalizePointId(rawId);
@@ -6947,7 +6966,7 @@ server.tool(
           results.push(res);
           for (const p of res.erased) {
             try {
-              await logAudit("forget", {
+              const entry = await logAudit("forget", {
                 memory_id: p.id,
                 ...(p.via === "original_id" ? { original_id: memId } : {}),
                 collection: p.collection,
@@ -6955,11 +6974,12 @@ server.tool(
                 sensitivity: p.payload?.sensitivity || "unclassified",
                 reason: args.query ? "search-confirmed deletion" : "manual deletion",
               }, (p.payload?.sensitivity as string) || "internal");
-            } catch { /* the delete happened; an audit failure does not undo it */ }
+              if (!entry) unaudited++;
+            } catch { unaudited++; }
           }
           for (const d of res.derived) {
             try {
-              await logAudit("forget", {
+              const entry = await logAudit("forget", {
                 memory_id: d.id,
                 original_id: memId,
                 collection: d.collection,
@@ -6967,7 +6987,8 @@ server.tool(
                 content_sha256: contentDigest({ content: d.old_content }),
                 reason: d.reason,
               });
-            } catch { /* as above */ }
+              if (!entry) unaudited++;
+            } catch { unaudited++; }
             if (d.action === "rewritten") (summariesRewritten[memId] ??= []).push({ collection: d.collection, id: d.id });
             else (summariesDeleted[memId] ??= []).push({ collection: d.collection, id: d.id, reason: d.reason });
           }
@@ -6993,7 +7014,7 @@ server.tool(
 
         // Strip text, keep records: earlier audit entries that name an erased point,
         // or hold its text or (naming it) its tags, keep their record without the text.
-        const auditStrip = await stripAuditText(erasedIds, { scrollPoints, generateEmbedding, storePoint }, COLLECTIONS.AUDIT_LOG, texts);
+        const auditStrip = await stripAuditText(erasedIds, { scrollPoints, generateEmbedding, storePoint, storeAuditEntry }, COLLECTIONS.AUDIT_LOG, texts);
         for (const e of auditStrip.errors) errors.push({ memory_id: "*", collection: COLLECTIONS.AUDIT_LOG, id: e.id, error: e.error });
         // The conflict resolver's reason in a surviving memory's payload, about an erased one.
         const reasons = await stripConflictReasons(erasedIds, texts, { scrollPoints, updatePayload: (c, ids, p) => updatePayload(c, ids.map(String), p) },
@@ -7012,6 +7033,7 @@ server.tool(
               success: complete,
               mode: "delete",
               audit_entries_stripped: auditStrip.stripped,
+              ...(unaudited > 0 ? { audit_entries_missing: unaudited, audit_note: AUDIT_ENTRY_MISSING } : {}),
               ...(reasons.stripped > 0 ? { conflict_reasons_stripped: reasons.stripped } : {}),
               ...(traces.configured ? { recall_traces_stripped: traces.stripped } : {}),
               deleted,
@@ -13388,6 +13410,7 @@ async function main() {
       deletePoints,
       updatePayload,
       logAudit,
+      storeAuditEntry,
       qdrantRequest,
       generateUUID,
       getPoint,

@@ -296,11 +296,14 @@ describe("E3 audit failures are counted; /metrics serves the counters", () => {
     ]);
   });
 
-  it("an audit write with no embedding is counted too", async () => {
+  it("an audit write with no embedding is written, and counted when it fails", async () => {
     const idx = await load({ EMBED_MODEL_DIGEST: `sha256:${EMBED_DIGEST}` });
     tagsDigests = { "nomic-embed-text:latest": OTHER_DIGEST };
+    expect(await idx.logAudit("store", { memory_id: "m2" })).not.toBeNull();
+    expect(ev.counterValue("bpm_audit_write_failures_total", { reason: "qdrant_write" })).toBe(0);
+    auditPutStatus = 500;
     expect(await idx.logAudit("store", { memory_id: "m2" })).toBeNull();
-    expect(ev.counterValue("bpm_audit_write_failures_total", { reason: "embedding_unavailable" })).toBe(1);
+    expect(ev.counterValue("bpm_audit_write_failures_total", { reason: "qdrant_write" })).toBe(1);
   });
 
   it("a successful audit write counts nothing", async () => {

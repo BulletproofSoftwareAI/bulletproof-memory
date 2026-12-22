@@ -144,6 +144,8 @@ def env(monkeypatch):
                     pts[i].update(json.loads(json.dumps(body["payload"])))
             return {"result": {"status": "completed"}, "status": "ok"}
         if method == "PUT" and rest == ["points"]:
+            if c in state.get("refused_writes", ()):
+                return err("Service internal error")
             if c in state["sticky_writes"]:  # accepted, not applied
                 return {"result": {"status": "completed"}, "status": "ok"}
             for p in body["points"]:
@@ -162,7 +164,7 @@ def env(monkeypatch):
 
     async def record_audit(*a, **k):
         audits.append(a)
-        await real_audit(*a, **k)
+        return await real_audit(*a, **k)
 
     monkeypatch.setattr(main, "_log_audit", record_audit)
     client = TestClient(main.app)
@@ -536,14 +538,17 @@ def test_g2_earlier_audit_entries_about_the_memory_lose_their_text(env):
     assert store["audit_log"][cid(902)]["details"]["content_preview"] == "keep"
 
 
-def test_g2_an_audit_entry_that_cannot_be_re_embedded_is_reported(env):
+def test_g2_an_audit_entry_that_cannot_be_written_without_it_is_reported(env):
     store = env["store"]
     store["claude_memories"][X] = {"content": SECRET}
     store["audit_log"] = {cid(903): {"action": "store", "details": {"memory_id": X, "content_preview": SECRET}}}
-    env["state"]["embed_down"] = True
+    env["state"]["refused_writes"] = {"audit_log"}
     r = env["delete"](X)
     assert r.status_code == 500, r.text
     assert cid(903) in [e["id"] for e in r.json()["errors"]]
+    # From the refused write itself, not only from the read-back.
+    assert not any("still holds" in e["error"] for e in r.json()["errors"]), r.text
+    assert r.json()["audit_entries_stripped"] == 0
 
 
 def test_audit_entries_store_the_canonical_id(env):

@@ -13,7 +13,7 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
-import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { AUDIT_ENTRY_MISSING, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
 // ---------------------------------------------------------------------------
@@ -57,6 +57,8 @@ export interface AdvancedMemoryDeps {
   generateUUID: () => string;
   getPoint: (collection: string, id: string, withVector?: boolean) => Promise<unknown>;
   ollamaGenerate: (prompt: string) => Promise<string | null>;
+  /** Store an audit entry, also without an embedding (index.ts storeAuditEntry). */
+  storeAuditEntry: (id: string, embedding: number[] | null, entry: Record<string, unknown>) => Promise<void>;
   /**
    * Erasure of the recall-trace sink (recall-trace.ts stripRecallTraceQueries):
    * hash every audit.recall_trace query `matches` accepts. Absent: no sink.
@@ -1054,6 +1056,9 @@ export interface CascadingDeleteResult {
   errors: Array<{ collection: string; id: string; error: string; memory_id: string }>;
   /** Earlier audit entries about an erased point whose text was stripped (erasure.ts stripAuditText). */
   audit_entries_stripped: number;
+  /** Set, with audit_note, when the audit entry of this delete could not be confirmed as written. */
+  audit_entries_missing?: number;
+  audit_note?: string;
   /** Other memories' conflict_reason values hashed (erasure.ts stripConflictReasons), when any. */
   conflict_reasons_stripped?: number;
   /** audit.recall_trace queries hashed, when the sink is configured. */
@@ -1296,7 +1301,7 @@ export class DataSovereignty {
     const texts = [...erasedTexts(erasures), ...preEdit.texts];
     const auditStrip = await stripAuditText(
       strippedIds,
-      { scrollPoints: scroll, generateEmbedding: (t) => this.deps.generateEmbedding(t), storePoint: (c, id, v, p) => this.deps.storePoint(c, id, v, p) },
+      { scrollPoints: scroll, generateEmbedding: (t) => this.deps.generateEmbedding(t), storePoint: (c, id, v, p) => this.deps.storePoint(c, id, v, p), storeAuditEntry: this.deps.storeAuditEntry },
       "audit_log",
       texts,
     );
@@ -1343,12 +1348,12 @@ export class DataSovereignty {
       gdpr_compliant: jurisdiction === "eu" && complete,
     };
 
-    await this.deps.logAudit("cascading_delete", {
+    const entry = await this.deps.logAudit("cascading_delete", {
       ...result,
       reason: jurisdiction === "eu" ? "GDPR right to erasure" : "Sovereignty zone deletion",
     }, "sensitive");
 
-    return result;
+    return entry ? result : { ...result, audit_entries_missing: 1, audit_note: AUDIT_ENTRY_MISSING };
   }
 
   async filterByJurisdiction(

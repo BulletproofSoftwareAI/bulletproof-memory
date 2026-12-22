@@ -78,8 +78,9 @@ The guard record is now version 2: it adds `action`, `trace` (`[{finding, action
   model-pin failures and audit-write failures, at most one per kind per 60 s, no redirects, no
   credentials in the URL. A failing sink is counted (`bpm_security_event_sink_failures_total`),
   never thrown into the write path.
-- **Audit failures are counted** instead of swallowed: `qdrant_write`, `embedding_unavailable`,
-  `postgres_mirror` (`bpm_audit_write_failures_total{reason}`).
+- **Audit failures are counted** instead of swallowed: `qdrant_write`, `postgres_mirror`
+  (`bpm_audit_write_failures_total{reason}`). An entry without an embedding is written with a
+  neutral vector.
 - **Audit mirror on by default, always content-free**: with Postgres configured every audit row
   is mirrored to `operational.audit_log` with free text replaced by `sha256:<hex>`. Ids, times,
   digests and vocabulary values are kept only when they look like a label (no spaces, at most

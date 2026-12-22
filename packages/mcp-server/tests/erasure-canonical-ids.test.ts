@@ -354,13 +354,16 @@ describe("R8: the rest of the write-time and audit paths", () => {
     expect(JSON.stringify(q.col("audit_log").get(cid(910)))).not.toContain("EXAMPLE");
   });
 
-  it("an audit entry that cannot be re-embedded without the text is reported, and the forget is not a success", async () => {
+  it("an audit entry that cannot be written without the text is reported, and the forget is not a success", async () => {
     q.col("claude_memories").set(X, { content: ERASED });
     q.col("audit_log").set(cid(911), { action: "store", details: { memory_id: X, content_preview: ERASED } });
-    q.embedDown = true;
+    q.failingWrites.add("audit_log");
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(false);
     expect(r.json.errors.map((e: Json) => e.id)).toContain(cid(911));
+    // From the refused write itself, not only from the read-back.
+    expect(r.json.errors.find((e: Json) => e.id === cid(911)).error).toMatch(/^Qdrant error: 500/);
+    expect(r.json.audit_entries_stripped).toBe(0);
   });
 });
 
