@@ -361,6 +361,9 @@ describe("R8: the rest of the write-time and audit paths", () => {
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(false);
     expect(r.json.errors.map((e: Json) => e.id)).toContain(cid(911));
+    // From the refused write itself, not only from the read-back.
+    expect(r.json.errors.find((e: Json) => e.id === cid(911)).error).toMatch(/^Qdrant error: 500/);
+    expect(r.json.audit_entries_stripped).toBe(0);
   });
 });
 

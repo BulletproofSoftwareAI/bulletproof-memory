@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 
+import httpx
 import pytest
 
 from test_delete_erasure import SECRET, X, cid, env  # noqa: F401  (fixture)
@@ -17,12 +18,15 @@ LT, HOT, LOG = "claude_memories", "memories_hot", "audit_log"
 def log(env, monkeypatch):  # noqa: F811
     """audit_log with a vector size (None: it cannot be read); keeps the vectors written to it."""
     main, real = env["main"], env["main"].qdrant_request
-    state = {"size": 2, "refuse": False, "vectors": []}
+    state = {"size": 2, "refuse": False, "vectors": [], "hang": set(), "puts": 0}
 
     async def request(method, path, body=None, *a, **k):
         if path == f"/collections/{LOG}" and method == "GET":
             return {"status": {"error": "down"}} if state["size"] is None else {"result": {"config": {"params": {"vectors": {"size": state["size"]}}}}}
         if path.startswith(f"/collections/{LOG}/points") and method == "PUT":
+            state["puts"] += 1
+            if state["hang"] & {p["id"] for p in body["points"]}:
+                raise httpx.ReadTimeout("timed out")
             if state["refuse"] or any(len(p["vector"]) != (state["size"] or 768) for p in body["points"]):
                 return {"status": {"error": "Wrong input"}}
             state["vectors"] += [p["vector"] for p in body["points"]]
@@ -49,8 +53,9 @@ def test_an_entry_is_written_without_an_embedding_and_at_another_size(env, log, 
 def test_an_entry_keeps_its_embedding_and_a_refused_one_is_not_written(env, log):  # noqa: F811
     asyncio.run(env["main"]._log_audit("edit", X, LT, {"content": "a"}, {"content": "b"}))
     assert log["vectors"] == [[0.1, 0.2]]
-    log["refuse"] = True
+    log["refuse"], log["puts"] = True, 0
     assert asyncio.run(env["main"]._log_audit("edit", X, LT, {"content": "a"}, {"content": "b"})) is False
+    assert log["puts"] == 1  # the size was not the reason: not tried again
 
 
 def test_a_delete_without_an_embedding_is_complete_and_audited_without_the_text(env, log):  # noqa: F811
@@ -68,8 +73,30 @@ def test_a_delete_without_an_embedding_is_complete_and_audited_without_the_text(
 def test_a_delete_whose_entries_cannot_be_written_stands_and_says_so(env, log):  # noqa: F811
     log["refuse"] = True
     r = env["delete"](X)
-    assert r.status_code == 200 and r.json()["audit_entries_missing"] == 2 and "not every audit entry" in r.json()["note"], r.text
+    assert r.status_code == 200 and r.json()["audit_entries_missing"] == 2 and r.json()["note"].startswith("Not every audit entry"), r.text
     assert X not in env["store"][LT] and X not in env["store"][HOT]
+
+
+@pytest.mark.parametrize("down", [True, False])
+def test_an_older_entry_whose_write_times_out_is_reported_and_the_next_ones_lose_the_text(env, log, down):  # noqa: F811
+    env["store"][LOG] = {cid(n): {"action": "store", "details": {"memory_id": X, "content_preview": SECRET}} for n in (1, 2, 3)}
+    env["state"]["embed_down"] = down
+    log["hang"] = {cid(1)}
+    r = env["delete"](X)
+    assert r.status_code == 500 and r.json()["status"] == "incomplete", r.text
+    assert sorted(r.json()["deleted_from"]) == [LT, HOT] and r.json()["audit_entries_stripped"] == 2, r.text
+    assert [e["id"] for e in r.json()["errors"]] == [cid(1)] and "still holds" not in r.json()["errors"][0]["error"], r.text
+    assert [SECRET in json.dumps(env["store"][LOG][cid(n)]) for n in (1, 2, 3)] == [True, False, False]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_page_shows_the_note_of_an_incomplete_delete(tmp_path):
+    row = {"id": "m1", "content": "text", "tags": [], "type": "fact"}
+    answers = {"__click": True, "__press": ["Delete"], "/api/memories?": {"memories": [row], "total": 1, "page": 1, "pages": 1, "total_pages": 1},
+               "/api/": {}, "/api/memories/m1": {"status": "incomplete", "error": "what failed", "note": "what the answer adds"}}
+    assert _run("memories.html", answers, tmp_path)["alerts"] == ["Error: what failed\n\nwhat the answer adds"]
+    del answers["/api/memories/m1"]["note"]
+    assert _run("memories.html", answers, tmp_path)["alerts"] == ["Error: what failed"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")

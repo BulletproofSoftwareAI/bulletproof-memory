@@ -11,7 +11,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Audit entries are written without an embedding model**, and when the model has another vector size than the `audit_log` collection. Such an entry gets a neutral vector, so it is found by its fields, not by similarity. The answer to a delete says when an entry of it could not be written (`audit_entries_missing`), and the dashboard shows the note of an answer. **Changed:** `bpm_audit_write_failures_total` has no reason `embedding_unavailable` any more.
+- **The MCP server and the dashboard write audit entries without an embedding model**, and when the model has another vector size than the `audit_log` collection. Such an entry gets a neutral vector, so it is found by its fields, not by similarity. The answer to a delete says when an entry of it could not be confirmed as written (`audit_entries_missing`, with `audit_note` from the server and `note` from the dashboard), and the dashboard shows the note of an answer. **Changed:** `bpm_audit_write_failures_total` has no reason `embedding_unavailable` any more.
 
 ### Added
 

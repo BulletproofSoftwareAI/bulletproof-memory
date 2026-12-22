@@ -907,6 +907,9 @@ function quotesAnyId(text: string, ids: ReadonlySet<string>): boolean {
   return false;
 }
 
+/** What the answer to a delete says when an audit entry of it is not known to be stored. */
+export const AUDIT_ENTRY_MISSING = "Not every audit entry of this delete could be confirmed as written";
+
 export interface AuditStripDeps {
   scrollPoints: ErasureDeps["scrollPoints"];
   generateEmbedding: (text: string) => Promise<number[] | null>;
@@ -1053,7 +1056,8 @@ export function erasedTextMatcher(ids: ReadonlySet<string>, texts: readonly Eras
  * A hashed string under a key becomes `<key>_sha256`, one in a list
  * `sha256:<digest>`. Ids, numbers, booleans and metadata (action, time,
  * collection, project …) stay. The entry's vector is replaced by an embedding
- * of action, project and sensitivity only (strippedAuditEmbeddingText);
+ * of action, project and sensitivity only (strippedAuditEmbeddingText), or by
+ * the neutral vector when there is none (storeAuditEntry);
  * `text_erased_at` marks a stripped entry, and an entry stripped before is
  * walked again for a later erasure. An erasure's own entries are skipped.
  *
@@ -1091,7 +1095,7 @@ export async function stripAuditText(
     if (!next) return;
     const pid = normalizePointId(p.id);
     try {
-      // Written with a new vector or not at all: the old vector embedded the text.
+      // Written with a new vector (the neutral one when there is no embedding) or not at all: the old one embedded the text.
       const text = strippedAuditEmbeddingText(next);
       const vector = await deps.generateEmbedding(text).catch(() => null);
       const entry = { ...next, text_erased_at: new Date().toISOString() };

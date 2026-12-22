@@ -13,6 +13,8 @@ const TEXT = "the greenhouse key hangs behind the blue door";
 let q: QdrantStub;
 /** The size audit_log has (null: it cannot be read), and the vectors written to it. */
 let size: number | null, vectors: number[][];
+/** Ids whose write times out ("*": every one), and how often the size was read. */
+let hanging: Set<string>, sizeReads: number, refusing: boolean;
 
 beforeEach(() => {
   for (const k of ["USER", "DB", "PASSWORD", "HOST", "PORT"]) vi.stubEnv(`CLAUDE_MEMORY_PG_${k}`, undefined);
@@ -24,15 +26,24 @@ beforeEach(() => {
   q.install();
   size = 768;
   vectors = [];
+  hanging = new Set();
+  sizeReads = 0;
+  refusing = false;
   const inner = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: any) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "").split("?")[0], method = init?.method ?? "GET";
     if (path === `/collections/${LOG}` && method === "GET") {
+      sizeReads++;
       return size === null ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ result: { config: { params: { vectors: { size } } } } }));
     }
     if (path === `/collections/${LOG}/points` && method === "PUT") {
       const sent: number[][] = JSON.parse(init.body).points.map((p: Json) => p.vector);
-      if (sent.some((v) => v.length !== (size ?? 768))) return new Response(`{"status":{"error":"Wrong input: Vector dimension error"}}`, { status: 400 });
+      if (JSON.parse(init.body).points.some((p: Json) => hanging.has("*") || hanging.has(p.id))) {
+        vectors.push(...sent);
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      }
+      if (refusing) vectors.push(...sent);
+      if (refusing || sent.some((v) => v.length !== (size ?? 768))) return new Response(`{"status":{"error":"Wrong input: Vector dimension error"}}`, { status: 400 });
       vectors.push(...sent);
     }
     return inner(input, init);
@@ -72,6 +83,18 @@ describe("an audit entry", () => {
   });
 });
 
+it.each(["times out", "is a server error"])("a write with an embedding that %s is not tried again", async (how) => {
+  if (how === "times out") hanging.add("*"); else q.failingWrites.add(LOG);
+  const { logAudit } = await import("../src/index.js");
+  expect([await logAudit("promote", { memory_id: A }), vectors.length, sizeReads]).toEqual([null, 1, 0]);
+});
+
+it("a write that is refused for another reason than its size is not tried again", async () => {
+  refusing = true;
+  const { logAudit } = await import("../src/index.js");
+  expect([await logAudit("promote", { memory_id: A }), vectors.length, sizeReads]).toEqual([null, 1, 1]);
+});
+
 describe("the entry of a delete", () => {
   it("is written without an embedding, with a digest and no text", async () => {
     q.embedDown = true;
@@ -85,16 +108,16 @@ describe("the entry of a delete", () => {
   it("that cannot be written is said, and the delete stands", async () => {
     q.failingWrites.add(LOG);
     const r = await forget();
-    expect([r.json?.success, r.json?.audit_entries_missing, r.json?.audit_note, q.col(LT).size], r.text).toEqual([true, 1, expect.stringMatching(/not every audit entry/), 0]);
+    expect([r.json?.success, r.json?.audit_entries_missing, r.json?.audit_note, q.col(LT).size], r.text).toEqual([true, 1, expect.stringMatching(/^Not every audit entry/), 0]);
   });
   it("counts the summaries that the delete changed too", async () => {
     q.col(LT).set(id(903), { content: `[SUMMARIZED from 1 memories]\n\n[1] ${TEXT}`, is_summary: true, summarized_from: [A] });
     q.failingWrites.add(LOG);
     expect((await forget()).json?.audit_entries_missing).toBe(2);
   });
-  it.each([["written", "an entry", undefined], ["not written", null, 1]])("of a cascading delete was %s", async (_n, entry, missing) => {
+  it.each([["written", "an entry", undefined, undefined], ["not written", null, 1, expect.stringMatching(/^Not every audit entry/)]])("of a cascading delete was %s", async (_n, entry, missing, note) => {
     const r = await new DataSovereignty({ ...q.deps(), logAudit: async () => entry } as any).cascadingDelete(A, "eu" as any);
-    expect([r.audit_entries_missing, r.deleted_ids, q.col(LT).size]).toEqual([missing, [A], 0]);
+    expect([r.audit_entries_missing, r.audit_note, r.deleted_ids, q.col(LT).size]).toEqual([missing, note, [A], 0]);
   });
 });
 
@@ -111,6 +134,15 @@ describe("an earlier entry with the text", () => {
     expect(JSON.stringify([...q.col(LOG).values()])).not.toContain(TEXT);
     expect([older().action, typeof older().text_erased_at, older().details.memory_id]).toEqual(["store", "string", A]);
     expect(vectors.every(isNeutral)).toBe(true);
+  });
+  it.each([[true], [false]])("whose write times out is reported, and the next ones lose it (embedder down: %s)", async (down) => {
+    q.embedDown = down;
+    for (const n of [904, 905]) q.col(LOG).set(id(n), { action: "store", details: { memory_id: A, content_preview: TEXT } });
+    hanging.add(OLDER);
+    const r = await forget();
+    expect([r.json?.success, r.json?.audit_entries_stripped, r.json?.errors.map((e: Json) => e.id), q.col(LT).size], r.text).toEqual([false, 2, [OLDER], 0]);
+    expect(r.json.errors[0].error).not.toMatch(/still holds/);
+    expect([OLDER, id(904), id(905)].map((x) => JSON.stringify(q.col(LOG).get(x)).includes(TEXT))).toEqual([true, false, false]);
   });
   it("in a cascading delete", async () => {
     const { _storeAuditEntryForTests: storeAuditEntry } = await import("../src/index.js");

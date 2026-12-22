@@ -615,7 +615,7 @@ function confirmDelete(m) {
                 closeModal();
                 loadMemories(currentPage);
             } else {
-                alert('Error: ' + (result.error || 'Unknown error'));
+                alert('Error: ' + (result.error || 'Unknown error') + (result.note ? '\n\n' + result.note : ''));
             }
         })
         .catch(function() { alert('Network error'); });

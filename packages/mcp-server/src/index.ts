@@ -291,7 +291,7 @@ import {
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
 import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
-import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { AUDIT_ENTRY_MISSING, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
 // A tool error: our own validation messages pass; a remote's (BackendError) is already
@@ -1862,13 +1862,13 @@ async function storeAuditEntry(id: string, embedding: number[] | null, entry: Re
   if (embedding) {
     const refused = await storePoint(COLLECTIONS.AUDIT_LOG, id, embedding, entry).then(() => null, (err: unknown) => ({ err }));
     if (!refused) return;
+    // Another size is answered with a 400; a timeout or a server error is not tried again.
+    if (!(refused.err instanceof Error && refused.err.message.startsWith("Qdrant error: 400 "))) throw refused.err;
     neutral = await neutralVector(COLLECTIONS.AUDIT_LOG);
     if (neutral.length === embedding.length) throw refused.err;
   }
   await storePoint(COLLECTIONS.AUDIT_LOG, id, neutral ?? await neutralVector(COLLECTIONS.AUDIT_LOG), entry);
 }
-
-const AUDIT_ENTRY_MISSING = "The delete was done, but not every audit entry of it could be written";
 
 export async function logAudit(
   action: string,

@@ -2832,9 +2832,9 @@ async def _strip_audit_text(ids: set, texts=()) -> tuple[int, list]:
     holding a content under 12 characters as whole words (_ContentMatcher). By
     tag: in an entry naming an erased id, a string equal to one of its tags.
     Ids, numbers, booleans and metadata stay; the entry is re-embedded from the
-    stripped entry only. An erasure's own entries are left as they are. An entry
-    that cannot be re-embedded, a page either pass cannot read, and an entry
-    still holding the text on the read-back are reported. Returns (entries
+    stripped entry only, or gets the neutral vector when there is no embedding.
+    An erasure's own entries are left as they are. An entry whose write fails, a
+    page either pass cannot read, and an entry still holding the text on the read-back are reported. Returns (entries
     stripped, errors)."""
     ids = {_normalize_id(i) for i in ids}
     m = _ContentMatcher(texts)
@@ -2954,7 +2954,7 @@ async def api_delete_memory(memory_id: str):
         "deleted_from": [p["collection"] for p in res["erased"] if p["id"] == root],
         "copies_deleted": [{"collection": p["collection"], "id": p["id"]} for p in res["erased"] if p["id"] != root],
         "audit_entries_stripped": stripped,
-        **({} if all(written) else {"audit_entries_missing": written.count(False), "note": "The delete was done, but not every audit entry of it could be written."}),
+        **({} if all(written) else {"audit_entries_missing": written.count(False), "note": "Not every audit entry of this delete could be confirmed as written."}),
         **({"conflict_reasons_stripped": reasons} if reasons else {}),
         **({"recall_traces_stripped": traces} if traced else {}),
     }
@@ -3054,14 +3054,10 @@ async def _log_audit(
     vector = await embed_text(audit_text)
 
     payload = {"action": f"dashboard_{action}", "timestamp": now, "session_id": "dashboard", "details": details}
-    try:
-        err = await _put_audit_entry(audit_collection, str(uuid.uuid4()), vector, payload)
-        if err:
-            log.warning("Audit entry for %s/%s: %s", _lg(action), _lg(memory_id), err)
-        return not err
-    except Exception as e:
-        log.warning("Audit log write failed: %s", safe_backend_error(e, "Qdrant", "audit write"))
-        return False
+    err = await _put_audit_entry(audit_collection, str(uuid.uuid4()), vector, payload)
+    if err:
+        log.warning("Audit entry for %s/%s: %s", _lg(action), _lg(memory_id), err)
+    return not err
 
 
 async def _put_audit_entry(collection: str, point_id, vector: list | None, payload: dict, wait: str = "") -> str | None:
@@ -3070,12 +3066,15 @@ async def _put_audit_entry(collection: str, point_id, vector: list | None, paylo
     async def put(v):
         return _qdrant_error(await qdrant_request("PUT", f"/collections/{collection}/points{wait}",
                                                   {"points": [{"id": point_id, "vector": v, "payload": payload}]}))
-    err = await put(vector) if vector else "no embedding"
-    if err:
-        neutral = await _neutral_vector(collection)
-        if len(neutral) != len(vector or []):
-            err = await put(neutral)
-    return err
+    try:
+        err = await put(vector) if vector else "no embedding"
+        if err:
+            neutral = await _neutral_vector(collection)
+            if len(neutral) != len(vector or []):
+                err = await put(neutral)
+        return err
+    except Exception as e:  # a timeout: the caller goes on with its next entry
+        return safe_backend_error(e, "Qdrant", "audit write")
 
 
 async def _neutral_vector(collection: str) -> list:
