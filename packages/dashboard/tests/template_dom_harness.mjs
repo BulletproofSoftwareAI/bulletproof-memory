@@ -8,6 +8,8 @@
 // textContent/title set on an element is collected in `texts`. Prints one JSON object.
 // With "__click": true in responses.json, every click listener the page registered is
 // then called once, so what a row renders when it is opened (a modal) is covered too.
+// "__press": [labels] then presses the newest button with each label, in order (confirm()
+// answers yes); every alert() is collected in `alerts`.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -70,6 +72,7 @@ const document = {
 };
 
 const fetched = [];
+const alerts = [];
 async function fetch(url) {
   fetched.push(String(url));
   const key = Object.keys(responses).filter((k) => !k.startsWith("__") && String(url).startsWith(k))
@@ -89,7 +92,7 @@ const layoutPath = new URL("../app/templates/layout.html", import.meta.url);
 const layoutScripts = inlineScripts(readFileSync(layoutPath, "utf8"), "layout.html");
 const helpers = layoutScripts.find((s) => s.includes("function storesLine"));
 if (!helpers) throw new Error("layout.html has no helper <script> with storesLine");
-const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", READ_ONLY: responses.__read_only === true,
+const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", alert: (t) => alerts.push(String(t)), confirm: () => true, READ_ONLY: responses.__read_only === true,
   // Chart.js is a vendored script, not run here: a stub that draws nothing.
   Chart: Object.assign(function Chart() {}, { defaults: {} }) });
 vm.runInContext(helpers, ctx, { filename: "layout.html" });
@@ -103,10 +106,16 @@ if (responses.__click) {
   for (const [node, fn] of clickListeners.slice()) fn.call(node, { target: null });
   for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
 }
+for (const label of responses.__press ?? []) {
+  const hit = clickListeners.filter(([node]) => node._text === label).at(-1);
+  if (!hit) throw new Error("no button " + label);
+  hit[1].call(hit[0], { target: null, stopPropagation() {} });
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+}
 
 const texts = [];
 for (const n of all) {
   if (n._text) texts.push(n._text);
   if (n._title) texts.push(n._title);
 }
-console.log(JSON.stringify({ html_sinks: htmlSinks, texts, fetched, elements: all.length }));
+console.log(JSON.stringify({ html_sinks: htmlSinks, texts, fetched, alerts, elements: all.length }));

@@ -2857,15 +2857,7 @@ async def _strip_audit_text(ids: set, texts=()) -> tuple[int, list]:
             continue
         pid = _normalize_id(p["id"])
         vector = await embed_text(_stripped_audit_embedding_text(nxt))
-        if not vector:
-            errors.append({"collection": audit_collection, "id": pid,
-                           "error": "audit entry holds the erased text and could not be re-embedded without it; retry the delete"})
-            continue
-        put = await qdrant_request("PUT", f"/collections/{audit_collection}/points?wait=true", {"points": [{
-            "id": _qid(pid), "vector": vector,
-            "payload": {**nxt, "text_erased_at": datetime.now(timezone.utc).isoformat()},
-        }]})
-        perr = _qdrant_error(put)
+        perr = await _put_audit_entry(audit_collection, _qid(pid), vector, {**nxt, "text_erased_at": datetime.now(timezone.utc).isoformat()}, "?wait=true")
         if perr:
             errors.append({"collection": audit_collection, "id": pid, "error": perr})
             continue
@@ -2931,10 +2923,8 @@ async def api_delete_memory(memory_id: str):
     # Audit trail: one entry per erased point and per summary rewritten or
     # deleted; each holds the id, collection, time and a sha256 of the content,
     # never the text.
-    for p in res["erased"]:
-        await _log_audit("delete", p["id"], p["collection"], p["payload"], None)
-    for d in res["derived"]:
-        await _log_audit("delete", d["id"], d["collection"], {"content": d["old_content"]}, None)
+    written = [await _log_audit("delete", p["id"], p["collection"], p["payload"], None) for p in res["erased"]]
+    written += [await _log_audit("delete", d["id"], d["collection"], {"content": d["old_content"]}, None) for d in res["derived"]]
     # The erased texts: every copy's text fields, read before the delete, and the
     # pre-edit texts the audit log's edit entries still hold. Any error from any
     # step below makes the delete incomplete.
@@ -2964,6 +2954,7 @@ async def api_delete_memory(memory_id: str):
         "deleted_from": [p["collection"] for p in res["erased"] if p["id"] == root],
         "copies_deleted": [{"collection": p["collection"], "id": p["id"]} for p in res["erased"] if p["id"] != root],
         "audit_entries_stripped": stripped,
+        **({} if all(written) else {"audit_entries_missing": written.count(False), "note": "The delete was done, but not every audit entry of it could be written."}),
         **({"conflict_reasons_stripped": reasons} if reasons else {}),
         **({"recall_traces_stripped": traces} if traced else {}),
     }
@@ -3031,8 +3022,8 @@ async def _log_audit(
     collection: str,
     old_payload: dict,
     new_payload: dict | None,
-) -> None:
-    """Write an audit entry to the audit_log collection."""
+) -> bool:
+    """Write an audit entry to the audit_log collection; False when it could not be written."""
     audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
     now = datetime.now(timezone.utc).isoformat()
 
@@ -3061,30 +3052,39 @@ async def _log_audit(
     # Embed the audit text for searchability
     audit_text = f"dashboard_{action} {memory_id} {details.get('content_preview', '')[:100]}"
     vector = await embed_text(audit_text)
-    if not vector:
-        log.warning("Failed to embed audit entry for %s/%s", _lg(action), _lg(memory_id))
-        return
 
-    point_id = str(uuid.uuid4())
+    payload = {"action": f"dashboard_{action}", "timestamp": now, "session_id": "dashboard", "details": details}
     try:
-        await qdrant_request(
-            "PUT",
-            f"/collections/{audit_collection}/points",
-            {
-                "points": [{
-                    "id": point_id,
-                    "vector": vector,
-                    "payload": {
-                        "action": f"dashboard_{action}",
-                        "timestamp": now,
-                        "session_id": "dashboard",
-                        "details": details,
-                    },
-                }]
-            },
-        )
+        err = await _put_audit_entry(audit_collection, str(uuid.uuid4()), vector, payload)
+        if err:
+            log.warning("Audit entry for %s/%s: %s", _lg(action), _lg(memory_id), err)
+        return not err
     except Exception as e:
         log.warning("Audit log write failed: %s", safe_backend_error(e, "Qdrant", "audit write"))
+        return False
+
+
+async def _put_audit_entry(collection: str, point_id, vector: list | None, payload: dict, wait: str = "") -> str | None:
+    """Store an audit entry; the error, None when it is stored. Without an embedding, or with one of
+    another size than the collection has, it gets the neutral vector."""
+    async def put(v):
+        return _qdrant_error(await qdrant_request("PUT", f"/collections/{collection}/points{wait}",
+                                                  {"points": [{"id": point_id, "vector": v, "payload": payload}]}))
+    err = await put(vector) if vector else "no embedding"
+    if err:
+        neutral = await _neutral_vector(collection)
+        if len(neutral) != len(vector or []):
+            err = await put(neutral)
+    return err
+
+
+async def _neutral_vector(collection: str) -> list:
+    """Stands for "no meaning", in the size the collection has, or the MCP server makes it with when that cannot be read."""
+    try:
+        size = (await qdrant_request("GET", f"/collections/{collection}"))["result"]["config"]["params"]["vectors"]["size"]
+    except Exception:
+        size = 768
+    return [1.0] + [0.0] * (size - 1)
 
 
 # ---------------------------------------------------------------------------

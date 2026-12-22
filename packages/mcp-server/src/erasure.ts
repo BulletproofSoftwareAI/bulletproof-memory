@@ -911,6 +911,8 @@ export interface AuditStripDeps {
   scrollPoints: ErasureDeps["scrollPoints"];
   generateEmbedding: (text: string) => Promise<number[] | null>;
   storePoint: (collection: string, id: string, vector: number[], payload: Record<string, unknown>) => Promise<void>;
+  /** Stores the entry without an embedding too (index.ts storeAuditEntry); without this, such an entry is an error. */
+  storeAuditEntry?: (id: string, embedding: number[] | null, entry: Record<string, unknown>) => Promise<void>;
 }
 
 /**
@@ -1092,11 +1094,13 @@ export async function stripAuditText(
       // Written with a new vector or not at all: the old vector embedded the text.
       const text = strippedAuditEmbeddingText(next);
       const vector = await deps.generateEmbedding(text).catch(() => null);
-      if (!vector) {
+      const entry = { ...next, text_erased_at: new Date().toISOString() };
+      if (deps.storeAuditEntry) await deps.storeAuditEntry(pid, vector, entry);
+      else if (vector) await deps.storePoint(collection, pid, vector, entry);
+      else {
         errors.push({ id: pid, error: "audit entry holds the erased text and could not be re-embedded without it; retry the erasure" });
         return;
       }
-      await deps.storePoint(collection, pid, vector, { ...next, text_erased_at: new Date().toISOString() });
       stripped++;
     } catch (err) {
       errors.push({ id: pid, error: message(err) });

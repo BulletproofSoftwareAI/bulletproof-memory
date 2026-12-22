@@ -162,7 +162,7 @@ def env(monkeypatch):
 
     async def record_audit(*a, **k):
         audits.append(a)
-        await real_audit(*a, **k)
+        return await real_audit(*a, **k)
 
     monkeypatch.setattr(main, "_log_audit", record_audit)
     client = TestClient(main.app)
@@ -536,11 +536,11 @@ def test_g2_earlier_audit_entries_about_the_memory_lose_their_text(env):
     assert store["audit_log"][cid(902)]["details"]["content_preview"] == "keep"
 
 
-def test_g2_an_audit_entry_that_cannot_be_re_embedded_is_reported(env):
+def test_g2_an_audit_entry_that_cannot_be_written_without_it_is_reported(env):
     store = env["store"]
     store["claude_memories"][X] = {"content": SECRET}
     store["audit_log"] = {cid(903): {"action": "store", "details": {"memory_id": X, "content_preview": SECRET}}}
-    env["state"]["embed_down"] = True
+    env["state"]["sticky_writes"].add("audit_log")
     r = env["delete"](X)
     assert r.status_code == 500, r.text
     assert cid(903) in [e["id"] for e in r.json()["errors"]]

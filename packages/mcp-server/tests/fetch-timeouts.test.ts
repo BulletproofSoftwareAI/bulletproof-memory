@@ -113,7 +113,7 @@ describe("Ollama embeddings time out into the unreachable-Ollama path", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     silentBackend();
     expect(await m.logAudit("fetch_timeout_probe", {})).toBeNull();
-    expect(asked).toEqual([60_000]);
+    expect(asked).toEqual([60_000, 120_000, 120_000]); // the embedding, then the collection's size and the entry
     unreachableBackend();
     expect(await m.logAudit("fetch_timeout_probe", {})).toBeNull();
   });
