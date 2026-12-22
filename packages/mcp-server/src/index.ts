@@ -1739,6 +1739,13 @@ function coldRollbackStore(): RollbackDeps["cold"] {
       );
       return r.rows.map((x: { qdrant_id: string }) => String(x.qdrant_id));
     },
+    async retiredByRequest(requestId: string, cap: number) {
+      const points = rows(await pool.query(
+        "SELECT qdrant_id, payload FROM memory.memories_cold WHERE payload->>'retired_request_id' = $1 AND payload->>'retired_by_rollback' IS NOT NULL ORDER BY qdrant_id LIMIT $2",
+        [requestId, cap + 1],
+      ));
+      return { points: points.slice(0, cap), truncated: points.length > cap };
+    },
     async retiredBy(rollbackId: string, cap: number) {
       return rows(await pool.query(
         "SELECT qdrant_id, payload FROM memory.memories_cold WHERE payload->>'retired_by_rollback' = $1 ORDER BY qdrant_id LIMIT $2",
@@ -12325,7 +12332,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
           res.end(JSON.stringify({ success: false, error: `Invalid rollback request: ${parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ")}` }));
           return;
         }
-        // AMG P2 item 16: retire and undo need the rollback grant; get and list only read.
+        // AMG P2 item 16: retire and undo need the rollback grant; get, lookup and list only read.
         const rollbackOp: Operation = parsed.data.operation === "retire" || parsed.data.operation === "undo" ? "rollback" : "read";
         if (!(await requireBridgeAccess(res, principal, { operation: rollbackOp, target: `/memory/rollback ${parsed.data.operation}`, scope: "none" }))) return;
         try {
@@ -12334,7 +12341,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
           res.end(JSON.stringify(out));
         } catch (err) {
           if (err instanceof RollbackError) {
-            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" ? 409 : err.code === "Partial" ? 500 : 400;
+            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" || err.code === "Expired" ? 409 : err.code === "Partial" ? 500 : 400;
             res.writeHead(status);
             res.end(JSON.stringify({ success: false, error: err.message, ...err.detail }));
             return;

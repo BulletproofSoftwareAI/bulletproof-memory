@@ -50,6 +50,7 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 - `request_id` (optional) makes a retire safe to retry. A playbook that times out or gets a 500 should retry with the same `request_id`.
   - A repeat continues the rollback the first call started, with `replayed: true`. It retires, under the same `rollback_id`, every copy that is still live of the rollback's ids, plus what the predicate still matches, leaving out any match whose `created_at` is at or after the first attempt's `retired_at`. Memories dated after the first attempt are never reached. A memory with no `created_at` that the predicate matches is retired, whenever it was written, because its age cannot be told. A replay reads its whole selection, like a time-bounded retire, and answers 409 `ScanIncomplete` if the selection is too large to read. `resumed` lists those ids. After a part-way failure that finishes the job. After a success nothing is left, and the answer is the same rollback.
   - The `request_id` is bound to the predicate (a sha256 of it, in canonical form). The same `request_id` with a different predicate answers **409** `RequestConflict`, with nothing retired.
+- `not_after` (optional, an ISO 8601 instant like the time bounds) is a deadline. A retire that starts when this bridge's clock is past it answers **409** `Expired` with `now` (the bridge's clock), and nothing is retired. The check is made when the retire's turn comes, not when it arrives, and applies to a repeat too. The clock used never goes back while the process runs.
 
 **200:**
 
@@ -91,6 +92,28 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 - `{"operation": "get", "rollback_id": "<uuid>"}` returns `retired_at`, `retired_by`, `retired_reason`, the ids still retired, and `copies`. An unknown id answers 404.
 - `{"operation": "list", "limit": 50}` returns the rollbacks that still hold retired memories, newest first. It reads up to 10,000 retired copies per tier; `truncated: true` says it stopped there.
 
+### Lookup by request_id
+
+`{"operation": "lookup", "request_id": "<the retire's request_id>"}` says what is retired **now** under a `request_id`. It writes nothing and needs the `read` grant. It is for a caller whose retire got no answer: it learns what happened without sending the retire again.
+
+```json
+{
+  "success": true,
+  "request_id": "...",
+  "now": "2026-12-21T20:30:00.000Z",
+  "rollbacks": [
+    { "rollback_id": "<uuid>", "retired_at": "...", "retired_by": "...", "retired_reason": "...",
+      "retired": ["<id>"], "count": 1, "copies": { "claude_memories": 1 } }
+  ]
+}
+```
+
+- `rollbacks` holds every rollback a retire with that `request_id` made that still holds a memory, from every tier, the Postgres cold tier included. There is normally one; a `request_id` used again after an undo can have more.
+- An empty list is a 200, not a 404. It says nothing is hidden under that `request_id`: the retire never ran, matched nothing, or was undone. It does not say which.
+- Lookup takes its turn with retires and undos, so it never sees half a retire.
+- **When an empty list is final.** Send the retire with `not_after`. Once a lookup's `now` is past that instant and its list is empty, no copy of that retire still on its way can take effect: it answers `Expired`. Before that instant, ask again. This holds for one bridge process per store; the queue and the clock are the process's own.
+- More than 10,000 copies in one tier answers **409** `ScanIncomplete`.
+
 ### Errors
 
 | Status | Meaning |
@@ -98,10 +121,10 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 | 400 | Invalid body (also `PredicateEmpty`, `PredicateInvalid`) |
 | 401 | Missing or wrong key |
 | 404 | Not found |
-| 409 | `TooMany`, `ScanIncomplete` or `RequestConflict`; nothing was retired |
+| 409 | `TooMany`, `ScanIncomplete`, `RequestConflict` or `Expired`; nothing was retired |
 | 500 | `Partial` (see above), or a store failure; the message is sanitised |
 
-Retire and undo run one at a time in the serving process, so two overlapping retires never split one memory's copies between two rollbacks.
+Retire, undo and lookup run one at a time in the serving process, so two overlapping retires never split one memory's copies between two rollbacks.
 
 ## What a retirement writes
 

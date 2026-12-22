@@ -640,6 +640,99 @@ describe("follow-up review fix: a retry reads its whole selection (Opus review o
   });
 });
 
+describe("lookup by request_id, and a deadline on retire (for a caller whose retire got no answer)", () => {
+  const RID = "agentxdr:rec_1:nonce";
+  const past = () => new Date(Date.now() - 60_000).toISOString();
+  const future = () => new Date(Date.now() + 60_000).toISOString();
+  const lookup = (request_id = RID) => call({ operation: "lookup", request_id });
+
+  it("names the rollback a retire made, the ids it holds and the bridge's clock, and writes nothing", async () => {
+    const r = await retire({ request_id: RID, not_after: future() });
+    const before = snapshot();
+    const l = await lookup();
+    expect(l.status).toBe(200);
+    expect(l.body.rollbacks).toEqual([expect.objectContaining({
+      rollback_id: r.body.rollback_id, retired: r.body.retired, count: r.body.retired.length, copies: r.body.copies,
+      retired_by: "agentdr:playbook-7", retired_reason: "poisoned web tool output",
+    })]);
+    expect(Math.abs(Date.parse(l.body.now) - Date.now())).toBeLessThan(10_000);
+    expect(snapshot()).toBe(before);
+  });
+
+  it("answers an empty list, not an error, for a request_id never used, one that matched nothing, and one undone", async () => {
+    expect((await lookup("never-sent")).body.rollbacks).toEqual([]);
+    await call({ operation: "retire", predicate: { ids: [id(999)] }, actor: "a", reason: "r", request_id: "matched-nothing" });
+    expect((await lookup("matched-nothing")).body.rollbacks).toEqual([]);
+    const r = await retire({ request_id: RID });
+    await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "a" });
+    const l = await lookup();
+    expect(l.status).toBe(200);
+    expect(l.body.rollbacks).toEqual([]);
+  });
+
+  it("a retire past its not_after is refused (409 Expired) with nothing written, also as a replay", async () => {
+    const before = snapshot();
+    const late = await retire({ request_id: RID, not_after: past() });
+    expect(late.status).toBe(409);
+    expect(late.body.error).toMatch(/^Expired: /);
+    expect(Date.parse(late.body.now)).not.toBeNaN();
+    expect(snapshot()).toBe(before);
+    expect(auditRows("rollback_retire_started")).toEqual([]);
+    const r = await retire({ request_id: RID, not_after: future() });
+    await call({ operation: "undo", rollback_id: r.body.rollback_id, actor: "a" });
+    const undone = snapshot();
+    expect((await retire({ request_id: RID, not_after: past() })).status).toBe(409);  // a late copy cannot hide them again
+    expect(snapshot()).toBe(undone);
+  });
+
+  it("a lookup that finds nothing after not_after is final: the retire still on its way is refused", async () => {
+    const not_after = new Date(Date.now() + 150).toISOString();
+    await new Promise((r) => setTimeout(r, 200));
+    const l = await lookup();
+    expect(l.body.rollbacks).toEqual([]);
+    expect(Date.parse(l.body.now)).toBeGreaterThan(Date.parse(not_after));
+    expect((await retire({ request_id: RID, not_after })).status).toBe(409);
+    expect((await lookup()).body.rollbacks).toEqual([]);
+  });
+
+  it("a lookup sent while a retire runs waits for it, and sees all of it", async () => {
+    const [r, l] = await Promise.all([retire({ request_id: RID }), new Promise<any>((done) => setImmediate(() => done(lookup())))]);
+    expect(l.body.rollbacks.map((x: any) => x.retired)).toEqual([r.body.retired]);
+  });
+
+  it("refuses a missing or empty request_id, an unknown key, and a not_after that is not an instant (400)", async () => {
+    for (const bad of [{ operation: "lookup" }, { operation: "lookup", request_id: " " }, { operation: "lookup", request_id: RID, rollback_id: id(1) }]) {
+      expect((await call(bad)).status).toBe(400);
+    }
+    expect((await retire({ not_after: "2026-12-19" })).status).toBe(400);
+    expect((await call({ operation: "lookup", request_id: RID }, null)).status).toBe(401);
+  });
+
+  it("module: a clock set back does not admit a retire a lookup ruled out, and lookup reads the cold tier", async () => {
+    const rb = await import("../src/rollback.js");
+    const far = Date.now() + 3_600_000;  // ahead of every other clock this module has read
+    let now = far;
+    const row = { retired_by_rollback: id(77), retired_request_id: RID, retired_at: "t", retired_by: "a", retired_reason: "r" };
+    let selected = 0;
+    const cold = {
+      select: async () => { selected++; return { points: [], truncated: false }; }, retire: async () => [], retiredBy: async () => [], restore: async () => [],
+      retiredByRequest: async (r: string) => ({ points: r === RID ? [{ id: id(20), payload: row }] : [], truncated: r === "many" }),
+    };
+    const deps = {
+      collections: [] as string[], scroll: async () => ({ points: [], truncated: false }), setPayload: async () => {}, deleteKeys: async () => {},
+      cold, audit: async () => true, journal: () => {}, now: () => new Date(now).toISOString(), newId: () => id(99),
+    };
+    expect((await rb.lookupRequest(deps, RID)).rollbacks).toEqual([expect.objectContaining({ rollback_id: id(77), retired: [id(20)], copies: { postgres_cold: 1 } })]);
+    await expect(rb.lookupRequest(deps, "many")).rejects.toThrow(/^ScanIncomplete/);
+    now = far - 30_000;  // set back
+    const req = { predicate: { ids: [id(20)] }, actor: "a", reason: "r", request_id: "late" };
+    await expect(rb.retireByPredicate(deps, { ...req, not_after: new Date(far - 1_000).toISOString() })).rejects.toThrow(/^Expired/);
+    expect(selected).toBe(0);
+    await rb.retireByPredicate(deps, { ...req, not_after: new Date(far + 1_000).toISOString() });  // control: in time
+    expect(selected).toBe(1);
+  });
+});
+
 describe("rollback module: the Postgres cold tier", () => {
   it("retires and restores cold rows, and counts them in the id set", async () => {
     const rb = await import("../src/rollback.js");

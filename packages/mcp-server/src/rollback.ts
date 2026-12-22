@@ -83,14 +83,18 @@ export const RollbackRequestSchema = z.discriminatedUnion("operation", [
     max: z.number().int().min(1).max(HARD_MAX).optional().default(DEFAULT_MAX),
     /** Idempotency key: a retire repeated with the same request_id answers the rollback it made. */
     request_id: label.optional(),
+    /** Refuse the retire (Expired, nothing written) once this bridge's clock is past this instant. */
+    not_after: isoInstant.optional(),
   }),
   z.strictObject({ operation: z.literal("undo"), rollback_id: z.string().uuid(), actor: label }),
   z.strictObject({ operation: z.literal("get"), rollback_id: z.string().uuid() }),
+  /** What is retired now under a request_id, read-only: how a caller whose retire got no answer learns what it did. */
+  z.strictObject({ operation: z.literal("lookup"), request_id: label }),
   z.strictObject({ operation: z.literal("list"), limit: z.number().int().min(1).max(200).optional().default(50) }),
 ]);
 export type RollbackRequest = z.infer<typeof RollbackRequestSchema>;
 
-export type RollbackErrorCode = "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "ScanIncomplete" | "NotFound" | "Partial" | "RequestConflict";
+export type RollbackErrorCode = "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "ScanIncomplete" | "NotFound" | "Partial" | "RequestConflict" | "Expired";
 export class RollbackError extends Error {
   constructor(readonly code: RollbackErrorCode, message: string, readonly detail: Record<string, unknown> = {}) {
     super(`${code}: ${message}`);
@@ -128,6 +132,8 @@ export interface ColdRollbackStore {
   retire(ids: string[], fields: Record<string, unknown>): Promise<string[]>;
   /** Rows carrying `retired_by_rollback = rollbackId`, up to `cap`. */
   retiredBy(rollbackId: string, cap: number): Promise<PointRef[]>;
+  /** Rows carrying `retired_request_id = requestId` and a rollback id, up to `cap`; truncated when more remain. */
+  retiredByRequest(requestId: string, cap: number): Promise<Scan>;
   /** Remove RETIRE_KEYS (status only while "retired") and merge `fields` into the rows retired by `rollbackId`; returns the ids restored. */
   restore(rollbackId: string, fields: Record<string, unknown>): Promise<string[]>;
 }
@@ -217,6 +223,14 @@ function serialised<T>(fn: () => Promise<T>): Promise<T> {
   const run = queue.then(fn, fn);
   queue = run.catch(() => undefined);
   return run;
+}
+
+// This process's clock as the deadline check and `lookup` read it: never earlier than it
+// was, so a clock set back cannot admit a retire that a lookup has already ruled out.
+let latestMs = 0;
+function bridgeClock(deps: RollbackDeps): number {
+  latestMs = Math.max(latestMs, Date.parse(deps.now()));
+  return latestMs;
 }
 
 interface Match { preview: string; supersedes: string[]; createdAt: number }
@@ -321,9 +335,15 @@ const VERIFY_PASSES = 3;
 
 export async function retireByPredicate(
   deps: RollbackDeps,
-  req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number; request_id?: string },
+  req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number; request_id?: string; not_after?: string },
 ): Promise<RetireResult> {
   assertSelective(req.predicate);
+  if (req.not_after !== undefined) {
+    const now = bridgeClock(deps);
+    if (now > Date.parse(req.not_after)) {
+      throw new RollbackError("Expired", `not_after ${req.not_after} has passed; nothing was retired`, { now: new Date(now).toISOString() });
+    }
+  }
   const sha = predicateSha256(req.predicate);
   // A repeated request_id continues the rollback it started: a retry after a part-way
   // failure retires what is still live under the same rollback id, and a retry after
@@ -484,6 +504,42 @@ export async function getRollback(deps: RollbackDeps, rollbackId: string): Promi
   };
 }
 
+/**
+ * What is retired now under `requestId`: every rollback a retire with it made that still
+ * holds a memory, with the ids each holds, from every tier. Writes nothing. An empty list
+ * says nothing is hidden under it: the retire never ran, matched nothing, or was undone.
+ *
+ * It takes its turn in the queue with retires and undos, so it never reads a retire half
+ * done, and `now` is this bridge's clock: once `now` is past the `not_after` the retire was
+ * sent with, an empty list is final, because a copy of that retire still on its way is
+ * refused (Expired) when it arrives. That holds for one bridge process per store.
+ */
+export async function lookupRequest(deps: RollbackDeps, requestId: string): Promise<Record<string, unknown>> {
+  const now = new Date(bridgeClock(deps)).toISOString();
+  const filter = { must: [{ key: "retired_request_id", match: { value: requestId } }, CARRIES_ROLLBACK] };
+  const found = new Map<string, { sample: Record<string, unknown>; state: Map<string, string[]> }>();
+  const take = (scan: Scan, store: string) => {
+    if (scan.truncated) throw new RollbackError("ScanIncomplete", `more than ${HARD_MAX} copies in ${store} carry this request_id`);
+    for (const pt of scan.points) {
+      const rid = pt.payload.retired_by_rollback;
+      if (typeof rid !== "string") continue;
+      const hit = found.get(rid) ?? { sample: pt.payload, state: new Map<string, string[]>() };
+      const id = canonicalId(pt.id);
+      hit.state.set(id, [...(hit.state.get(id) ?? []), store]);
+      found.set(rid, hit);
+    }
+  };
+  for (const c of deps.collections) take(await deps.scroll(c, filter, HARD_MAX), c);
+  if (deps.cold) take(await deps.cold.retiredByRequest(requestId, HARD_MAX), "postgres_cold");
+  return {
+    request_id: requestId, now,
+    rollbacks: [...found.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([rollback_id, { sample, state }]) => ({
+      rollback_id, retired_at: sample.retired_at, retired_by: sample.retired_by, retired_reason: sample.retired_reason,
+      retired: sorted(state.keys()), count: state.size, copies: copyCounts(state),
+    })),
+  };
+}
+
 export async function listRollbacks(deps: RollbackDeps, limit: number): Promise<{ rollbacks: Array<Record<string, unknown>>; truncated: boolean }> {
   const groups = new Map<string, { retired_at: unknown; retired_by: unknown; retired_reason: unknown; ids: Set<string> }>();
   let truncated = false;
@@ -514,6 +570,7 @@ export async function handleRollback(deps: RollbackDeps, req: RollbackRequest): 
     case "retire": return serialised(async () => ({ success: true, ...(await retireByPredicate(deps, req)) }));
     case "undo": return serialised(async () => ({ success: true, ...(await undoRollback(deps, req)) }));
     case "get": return { success: true, ...(await getRollback(deps, req.rollback_id)) };
+    case "lookup": return serialised(async () => ({ success: true, ...(await lookupRequest(deps, req.request_id)) }));
     case "list": return { success: true, ...(await listRollbacks(deps, req.limit)) };
   }
 }
