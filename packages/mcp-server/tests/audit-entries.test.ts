@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, createQdrantStub, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 import { DataSovereignty } from "../src/advanced-memory.js";
+import { stripAuditText } from "../src/erasure.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const A = id(901), OLDER = id(902), LT = "claude_memories", LOG = "audit_log";
@@ -143,6 +144,10 @@ describe("an earlier entry with the text", () => {
     expect([r.json?.success, r.json?.audit_entries_stripped, r.json?.errors.map((e: Json) => e.id), q.col(LT).size], r.text).toEqual([false, 2, [OLDER], 0]);
     expect(r.json.errors[0].error).not.toMatch(/still holds/);
     expect([OLDER, id(904), id(905)].map((x) => JSON.stringify(q.col(LOG).get(x)).includes(TEXT))).toEqual([true, false, false]);
+  });
+  it("is an error for a caller without the audit writer, and does not count as stripped", async () => {
+    const r = await stripAuditText(new Set([A]), q.deps());
+    expect(r).toEqual({ stripped: 0, errors: [{ id: OLDER, error: expect.stringMatching(/could not be re-embedded/) }] });
   });
   it("in a cascading delete", async () => {
     const { _storeAuditEntryForTests: storeAuditEntry } = await import("../src/index.js");

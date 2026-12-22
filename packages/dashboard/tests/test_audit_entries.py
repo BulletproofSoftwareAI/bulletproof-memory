@@ -77,6 +77,13 @@ def test_a_delete_whose_entries_cannot_be_written_stands_and_says_so(env, log): 
     assert X not in env["store"][LT] and X not in env["store"][HOT]
 
 
+def test_the_count_includes_the_summaries_that_the_delete_changed(env, log):  # noqa: F811
+    env["store"][LT][cid(9)] = {"content": f"[SUMMARIZED from 1 memories]\n\n[1] {SECRET}", "is_summary": True, "summarized_from": [X]}
+    log["refuse"] = True
+    r = env["delete"](X)
+    assert r.status_code == 200 and r.json()["audit_entries_missing"] == 3, r.text
+
+
 @pytest.mark.parametrize("down", [True, False])
 def test_an_older_entry_whose_write_times_out_is_reported_and_the_next_ones_lose_the_text(env, log, down):  # noqa: F811
     env["store"][LOG] = {cid(n): {"action": "store", "details": {"memory_id": X, "content_preview": SECRET}} for n in (1, 2, 3)}

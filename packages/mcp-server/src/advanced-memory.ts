@@ -1056,7 +1056,7 @@ export interface CascadingDeleteResult {
   errors: Array<{ collection: string; id: string; error: string; memory_id: string }>;
   /** Earlier audit entries about an erased point whose text was stripped (erasure.ts stripAuditText). */
   audit_entries_stripped: number;
-  /** Set when the audit entry of this delete could not be written. */
+  /** Set, with audit_note, when the audit entry of this delete could not be confirmed as written. */
   audit_entries_missing?: number;
   audit_note?: string;
   /** Other memories' conflict_reason values hashed (erasure.ts stripConflictReasons), when any. */
