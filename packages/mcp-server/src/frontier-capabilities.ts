@@ -15,6 +15,8 @@ import { mirrorConsolidationCycles } from "./postgres-mirror.js";
 // memory-polarity §5.2 row 6 (REQ-POL-009, C-POL-3): LLM-extracted items are `generated`.
 import { derivedPolarityFields } from "./polarity.js";
 import { copyLineage } from "./erasure.js";
+import { copyMemory } from "./rollback-move.js";
+import type { QdrantFilter } from "./rollback.js";
 import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
@@ -26,7 +28,8 @@ export interface FrontierDeps {
   storePoint: (collection: string, id: string, vector: number[], payload: Record<string, unknown>) => Promise<void>;
   scrollPoints: (collection: string, filter?: Record<string, unknown>, limit?: number) => Promise<unknown[]>;
   searchPoints: (collection: string, vector: number[], limit: number, threshold?: number, filter?: Record<string, unknown>) => Promise<unknown[]>;
-  deletePoints: (collection: string, ids: string[]) => Promise<void>;
+  /** `where`: only the points that also match it, checked by the store as it deletes (rollback-move.ts). */
+  deletePoints: (collection: string, ids: string[], where?: QdrantFilter) => Promise<void>;
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -1311,16 +1314,20 @@ Respond with a JSON object:
         const emb = await this.deps.generateEmbedding(content);
         if (!emb) continue;
 
-        const warmId = hot.id;
-        await this.deps.storePoint("memories_warm", warmId, emb, {
-          ...payload,
-          tier: "warm",
-          transferred_from: "hot",
-          transfer_reason: `${recallCount} recalls in ${Math.round(ageHours)}h`,
-          transferred_at: new Date().toISOString(),
+        const moved = await copyMemory(this.deps, {
+          source: { collection: "memories_hot", id: hot.id },
+          target: { collection: "memories_warm", id: hot.id },
+          vector: emb,
+          payload: {
+            ...payload,
+            tier: "warm",
+            transferred_from: "hot",
+            transfer_reason: `${recallCount} recalls in ${Math.round(ageHours)}h`,
+            transferred_at: new Date().toISOString(),
+          },
+          move: true,
         });
-
-        await this.deps.deletePoints("memories_hot", [hot.id]).catch(() => {});
+        if (!moved) continue; // erased meanwhile, or the hot copy is kept for the next cycle
         cycle.reorganized++;
         cycle.tier_transfers.push({
           memory_id: hot.id,
@@ -1359,16 +1366,21 @@ Respond with a JSON object:
         const keepPin = existing?.payload?.pinned === true
           ? { pinned: true, pinned_at: existing.payload.pinned_at ?? null }
           : {};
-        await this.deps.storePoint("claude_memories", ltId, emb, {
-          ...payload,
-          ...keepPin,
-          tier: "long_term",
-          transferred_from: "warm",
-          transfer_reason: `Consolidated, age ${Math.round(ageDays)} days`,
-          transferred_at: new Date().toISOString(),
+        const moved = await copyMemory(this.deps, {
+          source: { collection: "memories_warm", id: warm.id },
+          target: { collection: "claude_memories", id: ltId },
+          vector: emb,
+          payload: {
+            ...payload,
+            ...keepPin,
+            tier: "long_term",
+            transferred_from: "warm",
+            transfer_reason: `Consolidated, age ${Math.round(ageDays)} days`,
+            transferred_at: new Date().toISOString(),
+          },
+          move: true,
         });
-
-        await this.deps.deletePoints("memories_warm", [warm.id]).catch(() => {});
+        if (!moved) continue;
         cycle.reorganized++;
         cycle.tier_transfers.push({
           memory_id: warm.id,
@@ -1454,19 +1466,23 @@ Respond with a JSON object:
 
     // Store in destination
     const newId = toTier === "pruned" ? memoryId : this.deps.generateUUID();
-    await this.deps.storePoint(toCollection, newId, vector, {
-      ...payload,
-      tier: toTier,
-      transferred_from: fromTier,
-      transfer_reason: reason,
-      transferred_at: new Date().toISOString(),
-      // The copy names its source and every id before it, so an erasure of any
-      // of them finds it after the source is deleted below (erasure.ts).
-      ...copyLineage(payload, memoryId),
+    const moved = await copyMemory(this.deps, {
+      source: { collection: fromCollection, id: memoryId },
+      target: { collection: toCollection, id: newId },
+      vector,
+      payload: {
+        ...payload,
+        tier: toTier,
+        transferred_from: fromTier,
+        transfer_reason: reason,
+        transferred_at: new Date().toISOString(),
+        // The copy names its source and every id before it, so an erasure of any
+        // of them finds it after the source is deleted (erasure.ts).
+        ...copyLineage(payload, memoryId),
+      },
+      move: true,
     });
-
-    // Remove from source
-    await this.deps.deletePoints(fromCollection, [memoryId]);
+    if (!moved) throw new Error(`Memory ${memoryId} changed while it was being moved; it is still in ${fromCollection} unless it was erased`);
 
     const record: TierTransferRecord = {
       memory_id: memoryId,

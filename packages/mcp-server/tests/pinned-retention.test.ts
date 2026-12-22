@@ -42,11 +42,17 @@ async function runCode(code: string, collections: Record<string, Json[]>, extra:
       const url: string = req.url;
       const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
       if (url.includes("/api/embed")) return { embeddings: [[0.1, 0.2]], embedding: [0.1, 0.2] };
-      const m = url.match(/\/collections\/([^/]+)\/points(\/[a-z]+)?$/);
+      const m = url.split("?")[0].match(/\/collections\/([^/]+)\/points(\/[a-z]+)?$/);
       if (!m) return {};
       const [, coll, op] = m;
       if (op === "/scroll") return { result: { points: collections[coll] ?? [] } };
-      if (op === "/delete") { deleted.push({ collection: coll, ids: qdrantDeleteSelection(body, collections[coll] ?? []) }); return {}; }
+      if (op === "/delete") {
+        const ids = qdrantDeleteSelection(body, collections[coll] ?? []);
+        deleted.push({ collection: coll, ids });
+        collections[coll] = (collections[coll] ?? []).filter((p) => !ids.includes(p.id)); // a move re-reads its source
+        return {};
+      }
+      if (!op && body.ids) return { result: (collections[coll] ?? []).filter((p) => body.ids.includes(p.id)) };
       if (!op && req.method === "PUT") { for (const p of body.points) stored.push({ collection: coll, id: p.id }); return {}; }
       return {};
     },
@@ -141,6 +147,7 @@ function qdrantDeleteSelection(body: Json, points: Json[]): string[] {
   const holds = (p: Json, c: Json): boolean => {
     if ("has_id" in c) return c.has_id.includes(p.id);
     if (typeof c.key === "string" && c.match && "value" in c.match) return p.payload?.[c.key] === c.match.value;
+    if (c.is_empty) return p.payload?.[c.is_empty.key] === undefined;
     throw new Error(`unsupported condition ${JSON.stringify(c)}`);
   };
   return points

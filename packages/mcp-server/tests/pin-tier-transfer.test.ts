@@ -49,6 +49,7 @@ function select(filter: Json, c: string): string[] {
   for (const k of Object.keys(filter)) if (k !== "must" && k !== "must_not") throw new Error(`unsupported clause ${k}`);
   const holds = (id: string, p: Json, cond: Json): boolean => {
     if ("has_id" in cond) return cond.has_id.includes(id);
+    if ("is_empty" in cond) return p?.[cond.is_empty.key] === undefined || p?.[cond.is_empty.key] === null;
     if (typeof cond.key === "string" && cond.match && "value" in cond.match) return p?.[cond.key] === cond.match.value;
     throw new Error(`unsupported condition ${JSON.stringify(cond)}`);
   };

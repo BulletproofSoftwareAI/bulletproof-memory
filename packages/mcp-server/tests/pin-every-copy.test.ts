@@ -62,7 +62,8 @@ function qdrant(method: string, url: string, body: any): Json {
   if (failing.has(c)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
   if (op === "scroll") return { result: { points: [...col(c)].map(([id, payload]) => ({ id, payload })) } };
   if (op === "delete") {
-    for (const id of body.points) col(c).delete(id);
+    // A move deletes its source by id and rollback state (rollback-move.ts); none is set here.
+    for (const id of body.points ?? body.filter.must[0].has_id) col(c).delete(id);
     return { result: { status: "completed" } };
   }
   if (op === "payload") {

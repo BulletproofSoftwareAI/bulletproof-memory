@@ -13,6 +13,8 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
+import { copyMemory } from "./rollback-move.js";
+import type { QdrantFilter } from "./rollback.js";
 import { eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
@@ -50,7 +52,8 @@ export interface AdvancedMemoryDeps {
   /** `offset` is inclusive (Qdrant scroll pages by point id). */
   scrollPoints: (collection: string, filter?: Record<string, unknown>, limit?: number, offset?: string | number) => Promise<unknown[]>;
   searchPoints: (collection: string, vector: number[], limit: number, threshold?: number, filter?: Record<string, unknown>) => Promise<unknown[]>;
-  deletePoints: (collection: string, ids: string[]) => Promise<void>;
+  /** `where`: only the points that also match it, checked by the store as it deletes (rollback-move.ts). */
+  deletePoints: (collection: string, ids: string[], where?: QdrantFilter) => Promise<void>;
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -270,16 +273,22 @@ export class PredictivePreloader {
               String(memPoint.payload.content || memPoint.payload.text || "")
             );
             if (wmEmbedding) {
-              await this.deps.storePoint("working_memory", wmId, wmEmbedding, {
-                ...memPoint.payload,
-                // Names the memory copied, so an erasure of it finds this copy.
-                ...copyLineage(memPoint.payload, memId),
-                source_memory_id: memId,
-                preloaded_by_pattern: payload.id,
-                preloaded_at: new Date().toISOString(),
-                expires_at: new Date(Date.now() + 3600000).toISOString(),
+              const copied = await copyMemory(this.deps, {
+                source: { collection: "claude_memories", id: String(memId) },
+                target: { collection: "working_memory", id: wmId },
+                vector: wmEmbedding,
+                payload: {
+                  ...memPoint.payload,
+                  // Names the memory copied, so an erasure of it finds this copy.
+                  ...copyLineage(memPoint.payload, memId),
+                  source_memory_id: memId,
+                  preloaded_by_pattern: payload.id,
+                  preloaded_at: new Date().toISOString(),
+                  expires_at: new Date(Date.now() + 3600000).toISOString(),
+                },
+                move: false,
               });
-              preloadedIds.push(wmId);
+              if (copied) preloadedIds.push(wmId);
             }
           }
         } catch {
@@ -301,15 +310,21 @@ export class PredictivePreloader {
             String(rPayload.content || rPayload.text || "query result")
           );
           if (wmEmbedding) {
-            await this.deps.storePoint("working_memory", wmId, wmEmbedding, {
-              ...rPayload,
-              ...(r.id !== undefined ? copyLineage(rPayload, r.id) : {}),
-              source_query: query,
-              preloaded_by_pattern: payload.id,
-              preloaded_at: new Date().toISOString(),
-              expires_at: new Date(Date.now() + 3600000).toISOString(),
+            const copied = await copyMemory(this.deps, {
+              source: { collection: "claude_memories", id: String(r.id) },
+              target: { collection: "working_memory", id: wmId },
+              vector: wmEmbedding,
+              payload: {
+                ...rPayload,
+                ...copyLineage(rPayload, r.id),
+                source_query: query,
+                preloaded_by_pattern: payload.id,
+                preloaded_at: new Date().toISOString(),
+                expires_at: new Date(Date.now() + 3600000).toISOString(),
+              },
+              move: false,
             });
-            preloadedIds.push(wmId);
+            if (copied) preloadedIds.push(wmId);
           }
         }
       }
@@ -632,8 +647,14 @@ export class FederationManager {
       } else {
         // New memory - store it
         const newId = this.deps.generateUUID();
-        await this.deps.storePoint(collection, newId, existingEmb, { ...syncPayload, ...copyLineage(memPayload, mem.id) });
-        memoriesSent++;
+        const copied = await copyMemory(this.deps, {
+          source: { collection, id: String(mem.id) },
+          target: { collection, id: newId },
+          vector: existingEmb,
+          payload: { ...syncPayload, ...copyLineage(memPayload, mem.id) },
+          move: false,
+        });
+        if (copied) memoriesSent++;
       }
     }
 

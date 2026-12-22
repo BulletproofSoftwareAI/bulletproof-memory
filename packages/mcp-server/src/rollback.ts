@@ -37,6 +37,11 @@ export const MAX_IDS = 1_000;
 export const SCAN_LIMIT = 50_000;
 /** Payload keys a retirement writes; undo removes them (`status` only while it is still "retired"). */
 export const RETIRE_KEYS = ["status", "retired_by_rollback", "retired_at", "retired_by", "retired_reason", "retired_request_id", "retired_request_sha256"] as const;
+/**
+ * Payload keys an undo leaves on what it restored: the mark a later automatic retire
+ * honours. `restored_content_sha256` is reserved for the hash of the restored text.
+ */
+export const RESTORE_KEYS = ["restored_at", "restored_by", "restored_from_rollback", "restored_content_sha256"] as const;
 const RETIRE_KEYS_BUT_STATUS = RETIRE_KEYS.filter((k) => k !== "status");
 /** Statuses a retirement never overwrites (and undo therefore never revives). */
 const NOT_RETIRABLE = ["superseded", RETIRED_STATUS];
@@ -144,12 +149,27 @@ export function isRetired(payload: unknown): boolean {
 }
 
 /**
- * The payload for a whole-payload copy of a memory under the same id, built from a
- * snapshot read earlier: the retirement as the copies hold it NOW (`current`: the fresh
+ * What several copies of one memory say together about rollbacks. For one rollback a copy
+ * goes from live to retired to restored, never back, so a copy still retired by a rollback
+ * that another copy was restored from is behind, not ahead.
+ */
+export function rollbackState(copies: Array<Record<string, unknown>>): { undone: Set<string>; mark: Record<string, unknown> | null; held: Record<string, unknown> | null } {
+  const pick = (p: Record<string, unknown>, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => k in p).map((k) => [k, p[k]]));
+  const marked = copies.filter((p) => typeof p.restored_from_rollback === "string")
+    .sort((a, b) => String(b.restored_at ?? "").localeCompare(String(a.restored_at ?? "")));
+  const undone = new Set(marked.map((p) => p.restored_from_rollback as string));
+  const holder = copies.find((p) => typeof p.retired_by_rollback === "string" && !undone.has(p.retired_by_rollback));
+  return { undone, mark: marked[0] ? pick(marked[0], RESTORE_KEYS) : null, held: holder ? pick(holder, RETIRE_KEYS) : null };
+}
+
+/**
+ * The payload for a whole-payload copy of a memory, built from a snapshot read earlier:
+ * the retirement and the undo mark as the copies hold them NOW (`current`: the fresh
  * payloads of the source and target copies, null where a copy is missing). The
  * snapshot's own retirement keys are replaced, never mixed with a newer rollback's.
  * With no copy to compare against, the snapshot is kept as it is (a missing copy is
- * no proof of an undo). The n8n tier workflows carry the same logic (withRetirement).
+ * no proof of an undo). rollback-move.ts repairs what changes after this read; the n8n
+ * tier workflows carry the same logic (withRetirement).
  */
 export function carryRetirement(snapshot: Record<string, unknown>, current: Array<Record<string, unknown> | null | undefined>): Record<string, unknown> {
   const found = current.filter((p): p is Record<string, unknown> => !!p && typeof p === "object");
@@ -157,9 +177,9 @@ export function carryRetirement(snapshot: Record<string, unknown>, current: Arra
   const out: Record<string, unknown> = { ...snapshot };
   if (out.status === RETIRED_STATUS) delete out.status;
   for (const k of RETIRE_KEYS_BUT_STATUS) delete out[k];
-  const holder = found.find((p) => typeof p.retired_by_rollback === "string");
-  if (holder) for (const k of RETIRE_KEYS) if (k in holder) out[k] = holder[k];
-  return out;
+  const { mark, held } = rollbackState([...found, out]);
+  if (mark) for (const k of RESTORE_KEYS) delete out[k];
+  return { ...out, ...mark, ...held };
 }
 
 /** Qdrant condition: the point carries a rollback id (a nested filter: NOT is_empty). */

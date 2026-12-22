@@ -313,9 +313,10 @@ import {
   undoSupersession, type SupersessionDeps,
 } from "./supersession.js";
 import {
-  RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired,
-  type PointRef, type RetirePredicate, type RollbackDeps, type Scan,
+  RETIRE_KEYS, RollbackError, RollbackRequestSchema, handleRollback, isRetired,
+  type PointRef, type QdrantFilter, type RetirePredicate, type RollbackDeps, type Scan,
 } from "./rollback.js";
+import { copyMemory, type MoveDeps } from "./rollback-move.js";
 import {
   QUARANTINE_COLLECTION, QuarantineError, QuarantineRequestSchema, handleQuarantine,
   type LegacyCopy, type QuarantineDeps,
@@ -1553,12 +1554,15 @@ export async function getPointsByIds(
 }
 
 // Helper to delete points (wait=true: the erasure's re-read must see the delete applied)
-async function deletePoints(collection: string, ids: Array<string | number>): Promise<void> {
-  await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
-    points: ids,
-  });
+async function deletePoints(collection: string, ids: Array<string | number>, where?: QdrantFilter): Promise<void> {
+  await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, where
+    ? { filter: { ...where, must: [{ has_id: ids }, ...((where.must as unknown[] | undefined) ?? [])] } }
+    : { points: ids });
   if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync(ids.map(String));
 }
+
+/** What rollback-move.ts needs to copy or move a memory. */
+const moveDeps: MoveDeps = { getPoint, storePoint, deletePoints, qdrantRequest };
 
 // ── Memory journal (spec 2026-11-23 §3.3) ──────────────────────────────────
 // Inline writes are journaled fire-and-forget, batched over a short window: Qdrant
@@ -4260,7 +4264,7 @@ const RERANK_UNCONFIGURED_REASONS = new Set([
 const unconfiguredTiersWarned = new Set<string>();
 
 /** A point about to be copied into memories_hot by recall's auto-promote. */
-export interface RecallHotPoint { id: string; vector: unknown; payload: Record<string, unknown> }
+export interface RecallHotPoint { id: string; /** Where it was recalled from. */ collection: string; vector: unknown; payload: Record<string, unknown> }
 /** A COLD hit about to be re-embedded and copied into memories_warm (copy, not move). */
 export interface RecallColdPromotion { id: string; promoted_at: string }
 /** One returned result, as recorded in the session recall history that warms coactivation. */
@@ -4341,7 +4345,11 @@ function fireAndForget(task: () => Promise<unknown>): void {
 const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
   updatePayload,
   upsertHot: async (point) => {
-    await storePoint(COLLECTIONS.HOT, point.id, point.vector as number[], point.payload);
+    await copyMemory(moveDeps, {
+      source: { collection: point.collection, id: String(point.id) },
+      target: { collection: COLLECTIONS.HOT, id: String(point.id) },
+      vector: point.vector as number[], payload: point.payload, move: false,
+    });
     // Stage #9 REQ-S0-001: invalidate HOT count cache so next recall re-checks
     invalidateCollectionSizeCache(COLLECTIONS.HOT);
   },
@@ -4353,17 +4361,14 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
     const emb = await generateEmbedding(row.content);
     if (!emb) return;
     // Rollback (AMG P2 item 15): the row was read before the embed and this PUT replaces the
-    // whole warm payload, so carry the retirement as the cold row and the warm copy hold it now.
-    const [fresh, warm] = await Promise.all([getColdRow(id), getPoint(COLLECTIONS.WARM, id, false) as Promise<{ payload?: Record<string, unknown> } | null>]);
-    if (!fresh) return; // erased meanwhile
-    const warmPayload = {
-      ...carryRetirement(row.payload, [fresh.payload, warm?.payload ?? null]),
-      tier: "warm",
-      promoted_from: "cold",
-      promoted_at,
-      content: row.content,
-    };
-    await storePoint(COLLECTIONS.WARM, id, emb, warmPayload);
+    // whole warm payload, so the copy takes the cold row's and the warm copy's state as it is now.
+    await copyMemory(moveDeps, {
+      source: { collection: "memory.memories_cold", id, read: async () => (await getColdRow(id))?.payload ?? null },
+      target: { collection: COLLECTIONS.WARM, id },
+      vector: emb,
+      payload: { ...row.payload, tier: "warm", promoted_from: "cold", promoted_at, content: row.content },
+      move: false,
+    });
   },
   touchColdAccess,
   // Option 5: Track recalled IDs for Noguchi self-organizing; E3 recency drives coactivation.
@@ -4733,7 +4738,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
             const point = await getPoint(collection, r.id, true) as any;
             if (!point?.vector) return;
             const hotPayload = { ...point.payload, tier: "hot", promoted_from: r.tier, promoted_at: now };
-            await writes.upsertHot({ id: r.id, vector: point.vector, payload: hotPayload });
+            await writes.upsertHot({ id: r.id, collection, vector: point.vector, payload: hotPayload });
           });
         }
       }
@@ -5367,10 +5372,15 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
     // Store in destination. The new id records the source (copyLineage), so an
     // erasure of the source id also finds this copy, even if the delete below fails.
     const newId = generateUUID();
-    await storePoint(destCollection, newId, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) });
-
-    // Delete from source
-    await deletePoints(sourceCollection, [memory_id]);
+    // The source is deleted once the copy has its rollback state (rollback-move.ts).
+    const moved = await copyMemory(moveDeps, {
+      source: { collection: sourceCollection, id: memory_id },
+      target: { collection: destCollection, id: newId },
+      vector: embedding,
+      payload: { ...newPayload, ...copyLineage(point.payload, memory_id) },
+      move: true,
+    });
+    if (!moved) throw new Error(`Memory ${memory_id} changed while it was being promoted; it is still in ${sourceCollection} unless it was erased`);
 
     return {
       content: [{

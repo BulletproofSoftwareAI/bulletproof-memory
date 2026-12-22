@@ -9,6 +9,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Fixed
+
+- **A rollback that lands while a memory is being moved is kept** (spec `packages/mcp-server/docs/specs/2026-12-19-amg-rollback-spec.md`, "Copies that move"). Consolidation, `tier_transfer`, `memory_promote`, recall promotion, pruning, federation sync and the n8n tier workflows wrote a payload read earlier. A memory retired in between came back live in its new tier, and one restored in between was hidden again or lost the mark of its restore. Movers now carry the current state, compare the two copies after the write and repair the new one, and delete the source only while its state is unchanged (`src/rollback-move.ts`).
+  - **Upgrade:** import the four changed workflows again (tier transfer, hippocampal consolidation, active pruning, hot rehydration). An n8n that keeps the old versions keeps the old behaviour.
+  - Tests: `tests/rollback-movers.test.ts` lands a retire and an undo before every store request of every mover.
+
 ### Added
 
 - **Per-principal access control, self-amplification and project-scope fixes (OWASP Agent Memory Guard P2 item 16, P1 items 9 and 10)** (spec `packages/mcp-server/docs/specs/2026-12-21-amg-access-control-spec.md`; setup in `docs/ADMINISTRATOR.md`, "Per-principal access"; settings in `packages/mcp-server/docs/CONFIGURATION.md`).

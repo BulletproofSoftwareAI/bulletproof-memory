@@ -474,7 +474,7 @@ function fakeHelpers(collections: Record<string, unknown[]>) {
         const url = String(opts.url);
         const body = typeof opts.body === "string" ? (JSON.parse(opts.body) as Json) : {};
         if (url.endsWith("/api/embed")) return { embeddings: [[0.1, 0.2]] };
-        const m = /\/collections\/([^/]+)\/points(\/scroll)?$/.exec(url);
+        const m = /\/collections\/([^/]+)\/points(\/scroll)?$/.exec(url.split("?")[0]);
         if (m && m[2]) return { result: { points: collections[m[1]] ?? [] } };
         if (m && opts.method === "PUT") {
           puts.push({ url, points: body.points as Array<{ id: unknown; payload: Json }> });

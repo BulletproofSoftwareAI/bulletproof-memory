@@ -131,11 +131,25 @@ The memory journal is told which ids changed.
 
 A retired memory is neither a target nor a successor of supersession, and `memory_supersede undo` refuses it. That covers `memory_supersede link`, `memory_store` with `supersedes`, and `memory_supersede undo`. Without this, superseding a retired memory would overwrite its status, and a supersession undo would put it back in recall. Its rollback's undo restores it.
 
-## Tier jobs
+## Copies that move
 
-Three scheduled n8n workflows copy a memory to another tier under the same id, with a PUT that replaces the whole payload: tier transfer (warm to `claude_memories`), hippocampal consolidation (to warm or cold) and active pruning (to cold). Each builds the payload from a snapshot read before an embedding call. Both versions of each workflow, the published nodes and the draft node, now read the retirement fields from the source copy and the target copy just before the write. The snapshot's retirement keys are replaced by the current ones (never mixed with a newer rollback's), or dropped when a copy was found without one (undone since). When neither copy is found, the snapshot is kept as it is.
+A memory is moved or copied between tiers by reading it, embedding it (seconds) and writing a whole payload somewhere else; a move then deletes the source. A retire or an undo can land at any point of that. Every mover follows the same steps (`src/rollback-move.ts`; the n8n nodes carry the same logic, because a workflow cannot import it):
 
-The server's own cold-to-warm copy on recall (`copyColdToWarm`) has the same shape: it reads the Postgres row, embeds it and PUTs the warm copy. It re-reads the row and the warm copy after the embed and carries the retirement the same way (`carryRetirement` in `rollback.ts`). A copy made from a retired memory therefore stays hidden, and that rollback's undo restores it.
+1. **Carry.** Just before the write, read the source and the target again. The new payload takes their rollback state, not the snapshot's: the retirement keys, and the mark an undo leaves (`restored_at`, `restored_by`, `restored_from_rollback`, and `restored_content_sha256`, a key reserved for the hash of the restored text).
+2. **Repair.** After the write, read both again and bring the target up to the source, until the two agree. Every repair write is conditional, so it changes nothing when a newer retire or undo got there first.
+3. **Delete the source only while its state is still the one the target was given.** The condition is part of the delete. If the state changed, go back to step 2. After five changes in a row the source is kept.
+
+For one rollback a copy goes from live to retired to restored and never back. So when one copy is retired by a rollback that another copy was restored from, the first is behind and is restored too.
+
+| Mover | Where |
+|---|---|
+| Consolidation, hot to warm and warm to long-term; `tier_transfer` | `src/frontier-capabilities.ts` |
+| Recall promotion to hot, and cold (Postgres) to warm; `memory_promote` | `src/index.ts` |
+| Pruning to cold | `src/memory-enhancements.ts` |
+| Federation sync copies, preloads into working memory | `src/advanced-memory.ts` |
+| Tier transfer, hippocampal consolidation, active pruning, hot rehydration (published and draft versions) | `workflows/*.json` |
+
+An n8n that already runs these workflows keeps its old copies until they are imported again.
 
 ## Read paths
 
@@ -156,6 +170,7 @@ The Claude Code hooks recall through `memory_recall`, so they drop it too.
 | R3 | The gateway's recall search excludes retired memories, including one whose status was overwritten | `npx vitest run tests/pin-moves-and-overwrites.test.ts` |
 | R3b | The tier jobs' write-backs carry a retirement made, or undone, after their snapshot (published and draft versions) | `npx vitest run tests/pin-tier-transfer.test.ts` |
 | R3c | Recall's cold-to-warm copy carries a retirement made during its embed | `npx vitest run tests/polarity-tier-moves.test.ts` |
+| R3d | For every mover above, a retire or an undo landing before any one of its store requests is kept: no retired memory is live in any copy, no restored one is hidden, and the mark with its hash stays | `npx vitest run tests/rollback-movers.test.ts` |
 | R4 | Full suite green | `npm run test:ci` |
 | R5 | Live: the same retire/undo/recall round trip against a throwaway Qdrant | `scripts/amg-rollback-smoke.sh` |
 
@@ -166,7 +181,10 @@ The Claude Code hooks recall through `memory_recall`, so they drop it too.
 - Retired memories are filtered after the vector search, so they can take result slots before recall drops them.
 - `list` reads the Qdrant tiers. A rollback whose memories now live only in the Postgres cold tier shows up in `get`, not in `list`.
 - Serialisation is per process. Run one governance bridge per store.
-- A tier job's write can still land after a retire's last re-check if the whole retire runs between the job's read of the retirement fields and its PUT, a window of one HTTP round trip. Hot rehydration (warm or cold into hot) and recall's auto-promote into hot read their source just before writing and are in the same position. The mirror case holds for undo: such a write can put a retirement back after an undo's last re-check, which leaves the memory hidden (safe) until the undo is repeated. A retry with the same `request_id` retires the copy.
+- A rollback by `ids` that arrives after a move under a new id (`tier_transfer`, `memory_promote`, pruning) names an id that no longer exists and retires nothing. The copy records its source in `original_id`.
+- Copies in `working_memory` (preloads, which expire after an hour) carry the state of their source when they are made; a later retire or undo does not reach that collection.
+- An erasure or a dashboard edit that rewrites a derived summary in place (`src/erasure.ts`, `packages/dashboard/app/main.py`) replaces the payload of the only copy, so there is no source to compare with. A retire in that window is caught by the retire's own re-check when it is still running, not otherwise.
+- When the Postgres row cannot be read after a cold-to-warm copy (its read has a 250 ms limit), that copy is not repaired.
 - `request_id` replay looks the id up on the Qdrant copies. A rollback whose memories now live only in the Postgres cold tier, or one that was undone, is not found, and a retry then starts a new rollback.
 - `actor` is asserted by the key holder. The bridge key is an admin credential; per-agent principals are P2 item 16.
 - The cold-tier SQL is exercised with a fake in the unit tests and has not run against a live Postgres in this change.

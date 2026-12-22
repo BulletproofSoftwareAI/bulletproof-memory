@@ -14,6 +14,8 @@ import { createHash } from "crypto";
 import { derivedGovFields, derivedPolarityFields, type PolarityT } from "./polarity.js";
 import type { ProvenanceStatusT } from "./provenance.js";
 import { copyLineage } from "./erasure.js";
+import { copyMemory } from "./rollback-move.js";
+import type { QdrantFilter } from "./rollback.js";
 import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
@@ -25,7 +27,8 @@ export interface MemoryEnhancementDeps {
   storePoint: (collection: string, id: string, vector: number[], payload: Record<string, unknown>) => Promise<void>;
   scrollPoints: (collection: string, filter?: Record<string, unknown>, limit?: number) => Promise<unknown[]>;
   searchPoints: (collection: string, vector: number[], limit: number, threshold?: number, filter?: Record<string, unknown>) => Promise<unknown[]>;
-  deletePoints: (collection: string, ids: string[]) => Promise<void>;
+  /** `where`: only the points that also match it, checked by the store as it deletes (rollback-move.ts). */
+  deletePoints: (collection: string, ids: string[], where?: QdrantFilter) => Promise<void>;
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -1097,10 +1100,15 @@ export class PruningEngine {
     if (!vector || vector.length === 0) {
       throw new Error(`Memory ${candidateId} has no stored vector and re-embedding failed; not pruned`);
     }
-    await this.deps.storePoint(ENHANCEMENT_COLLECTIONS.COLD, coldId, vector, coldPayload);
-
-    // Delete from original collection
-    await this.deps.deletePoints(collection, [candidateId]);
+    // Copy, then delete the original (rollback-move.ts: a retire or undo meanwhile is kept).
+    const moved = await copyMemory(this.deps, {
+      source: { collection, id: candidateId },
+      target: { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId },
+      vector,
+      payload: coldPayload,
+      move: true,
+    });
+    if (!moved) throw new Error(`Memory ${candidateId} changed while it was being pruned; it is still in ${collection} unless it was erased`);
 
     // Create audit event
     const auditId = await this.deps.logAudit("MEMORY_PRUNED", {

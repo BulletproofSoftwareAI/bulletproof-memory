@@ -70,7 +70,7 @@
           [
             {
               "index": 0,
-              "node": "Scroll Cold by Recall Count",
+              "node": "Keep Rollback State (Warm Source)",
               "type": "main"
             }
           ]
@@ -115,6 +115,28 @@
             {
               "index": 0,
               "node": "Upsert into Hot (Cold Source)",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Keep Rollback State (Warm Source)": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Cold by Recall Count",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Upsert into Hot (Cold Source)": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Keep Rollback State (Cold Source)",
               "type": "main"
             }
           ]
@@ -243,7 +265,7 @@
           "sendBody": true,
           "sendHeaders": true,
           "specifyBody": "json",
-          "url": "http://qdrant:6333/collections/memories_hot/points"
+          "url": "http://qdrant:6333/collections/memories_hot/points?wait=true"
         },
         "position": [
           1100,
@@ -353,7 +375,7 @@
           "sendBody": true,
           "sendHeaders": true,
           "specifyBody": "json",
-          "url": "http://qdrant:6333/collections/memories_hot/points"
+          "url": "http://qdrant:6333/collections/memories_hot/points?wait=true"
         },
         "position": [
           1100,
@@ -361,6 +383,32 @@
         ],
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2
+      },
+      {
+        "id": "87823ee0-63e5-5be8-acc5-6ebac2e40f64",
+        "name": "Keep Rollback State (Warm Source)",
+        "parameters": {
+          "jsCode": "// The copy was written from a read that a retire or an undo may have overtaken: compare it\n// with its source once more and repair it.\n// rollback (AMG P2 item 15): a retire or an undo can land while this copies a memory. The\n// copy takes the state its source and target hold NOW, then both are read again and the copy\n// is repaired; a moved source is deleted only while its state is still the one the copy got.\n// The same logic as packages/mcp-server/src/rollback-move.ts.\nconst RETIRE_FIELDS = ['status', 'retired_by_rollback', 'retired_at', 'retired_by', 'retired_reason', 'retired_request_id', 'retired_request_sha256'];\nconst RESTORE_FIELDS = ['restored_at', 'restored_by', 'restored_from_rollback', 'restored_content_sha256'];\nasync function memoryPost(path, body) {\n  return helpers.httpRequest({ method: 'POST', headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n    body: JSON.stringify(body), url: `http://qdrant:6333/collections/${path}`, json: true });\n}\nasync function stateOf([collection, id]) {\n  const d = await memoryPost(`${collection}/points`, { ids: [id], with_payload: [...RETIRE_FIELDS, ...RESTORE_FIELDS], with_vector: false });\n  const row = (d.result || [])[0];\n  return row ? row.payload || {} : null;\n}\nasync function retirementNow(pairs) {\n  const copies = [];\n  for (const pair of pairs) { const p = await stateOf(pair); if (p) copies.push(p); }\n  return copies;\n}\n// For one rollback a copy goes from live to retired to restored, never back.\nfunction rollbackState(copies) {\n  const pick = (p, keys) => Object.fromEntries(keys.filter((k) => k in p).map((k) => [k, p[k]]));\n  const marked = copies.filter((p) => typeof p.restored_from_rollback === 'string')\n    .sort((a, b) => String(b.restored_at ?? '').localeCompare(String(a.restored_at ?? '')));\n  const undone = new Set(marked.map((p) => p.restored_from_rollback));\n  const holder = copies.find((p) => typeof p.retired_by_rollback === 'string' && !undone.has(p.retired_by_rollback));\n  return { undone, mark: marked[0] ? pick(marked[0], RESTORE_FIELDS) : null, held: holder ? pick(holder, RETIRE_FIELDS) : null };\n}\n// With no copy to compare against, keep the snapshot (a missing copy is no proof of an undo).\nfunction withRetirement(snapshot, copies) {\n  const out = { ...snapshot };\n  if (copies.length === 0) return out;\n  if (out.status === 'retired') delete out.status;\n  for (const k of RETIRE_FIELDS) if (k !== 'status') delete out[k];\n  const { mark, held } = rollbackState([...copies, out]);\n  if (mark) for (const k of RESTORE_FIELDS) delete out[k];\n  return { ...out, ...mark, ...held };\n}\n// The source as last read once the copy agrees with it (null: gone); undefined if they never did.\nasync function settleCopy(source, target) {\n  const [collection, id] = target;\n  const only = (...must) => ({ must: [{ has_id: [id] }, ...must] });\n  for (let pass = 0; pass < 5; pass++) {\n    const s = await stateOf(source);\n    const t = await stateOf(target);\n    if (!s || !t) return s;\n    const want = rollbackState([s, t]);\n    const held = typeof t.retired_by_rollback === 'string' ? t.retired_by_rollback : null;\n    let changed = false;\n    if (want.mark && RESTORE_FIELDS.some((k) => t[k] !== want.mark[k])) {\n      await memoryPost(`${collection}/points/payload?wait=true`, { payload: want.mark, filter: only() });\n      changed = true;\n    }\n    if (held !== null && want.undone.has(held)) {\n      const mine = { key: 'retired_by_rollback', match: { value: held } };\n      await memoryPost(`${collection}/points/payload/delete?wait=true`, { keys: ['status'], filter: only(mine, { key: 'status', match: { value: 'retired' } }) });\n      await memoryPost(`${collection}/points/payload/delete?wait=true`, { keys: RETIRE_FIELDS.filter((k) => k !== 'status'), filter: only(mine) });\n      changed = true;\n    } else if (held === null && want.held) {\n      await memoryPost(`${collection}/points/payload?wait=true`, { payload: want.held, filter: { ...only({ is_empty: { key: 'retired_by_rollback' } }),\n        must_not: [{ key: 'restored_from_rollback', match: { value: want.held.retired_by_rollback } }] } });\n      changed = true;\n    }\n    if (!changed) return s;\n  }\n  return undefined;\n}\nfor (const item of $('Mark as Hot (Warm Source)').all()) {\n  for (const p of item.json.upsertBody.points) await settleCopy(['memories_warm', p.id], ['memories_hot', p.id]);\n}\nreturn $input.all();\n"
+        },
+        "position": [
+          1210,
+          460
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
+      },
+      {
+        "id": "fc7dc17b-1542-5dee-800d-83f0de213677",
+        "name": "Keep Rollback State (Cold Source)",
+        "parameters": {
+          "jsCode": "// The copy was written from a read that a retire or an undo may have overtaken: compare it\n// with its source once more and repair it.\n// rollback (AMG P2 item 15): a retire or an undo can land while this copies a memory. The\n// copy takes the state its source and target hold NOW, then both are read again and the copy\n// is repaired; a moved source is deleted only while its state is still the one the copy got.\n// The same logic as packages/mcp-server/src/rollback-move.ts.\nconst RETIRE_FIELDS = ['status', 'retired_by_rollback', 'retired_at', 'retired_by', 'retired_reason', 'retired_request_id', 'retired_request_sha256'];\nconst RESTORE_FIELDS = ['restored_at', 'restored_by', 'restored_from_rollback', 'restored_content_sha256'];\nasync function memoryPost(path, body) {\n  return helpers.httpRequest({ method: 'POST', headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n    body: JSON.stringify(body), url: `http://qdrant:6333/collections/${path}`, json: true });\n}\nasync function stateOf([collection, id]) {\n  const d = await memoryPost(`${collection}/points`, { ids: [id], with_payload: [...RETIRE_FIELDS, ...RESTORE_FIELDS], with_vector: false });\n  const row = (d.result || [])[0];\n  return row ? row.payload || {} : null;\n}\nasync function retirementNow(pairs) {\n  const copies = [];\n  for (const pair of pairs) { const p = await stateOf(pair); if (p) copies.push(p); }\n  return copies;\n}\n// For one rollback a copy goes from live to retired to restored, never back.\nfunction rollbackState(copies) {\n  const pick = (p, keys) => Object.fromEntries(keys.filter((k) => k in p).map((k) => [k, p[k]]));\n  const marked = copies.filter((p) => typeof p.restored_from_rollback === 'string')\n    .sort((a, b) => String(b.restored_at ?? '').localeCompare(String(a.restored_at ?? '')));\n  const undone = new Set(marked.map((p) => p.restored_from_rollback));\n  const holder = copies.find((p) => typeof p.retired_by_rollback === 'string' && !undone.has(p.retired_by_rollback));\n  return { undone, mark: marked[0] ? pick(marked[0], RESTORE_FIELDS) : null, held: holder ? pick(holder, RETIRE_FIELDS) : null };\n}\n// With no copy to compare against, keep the snapshot (a missing copy is no proof of an undo).\nfunction withRetirement(snapshot, copies) {\n  const out = { ...snapshot };\n  if (copies.length === 0) return out;\n  if (out.status === 'retired') delete out.status;\n  for (const k of RETIRE_FIELDS) if (k !== 'status') delete out[k];\n  const { mark, held } = rollbackState([...copies, out]);\n  if (mark) for (const k of RESTORE_FIELDS) delete out[k];\n  return { ...out, ...mark, ...held };\n}\n// The source as last read once the copy agrees with it (null: gone); undefined if they never did.\nasync function settleCopy(source, target) {\n  const [collection, id] = target;\n  const only = (...must) => ({ must: [{ has_id: [id] }, ...must] });\n  for (let pass = 0; pass < 5; pass++) {\n    const s = await stateOf(source);\n    const t = await stateOf(target);\n    if (!s || !t) return s;\n    const want = rollbackState([s, t]);\n    const held = typeof t.retired_by_rollback === 'string' ? t.retired_by_rollback : null;\n    let changed = false;\n    if (want.mark && RESTORE_FIELDS.some((k) => t[k] !== want.mark[k])) {\n      await memoryPost(`${collection}/points/payload?wait=true`, { payload: want.mark, filter: only() });\n      changed = true;\n    }\n    if (held !== null && want.undone.has(held)) {\n      const mine = { key: 'retired_by_rollback', match: { value: held } };\n      await memoryPost(`${collection}/points/payload/delete?wait=true`, { keys: ['status'], filter: only(mine, { key: 'status', match: { value: 'retired' } }) });\n      await memoryPost(`${collection}/points/payload/delete?wait=true`, { keys: RETIRE_FIELDS.filter((k) => k !== 'status'), filter: only(mine) });\n      changed = true;\n    } else if (held === null && want.held) {\n      await memoryPost(`${collection}/points/payload?wait=true`, { payload: want.held, filter: { ...only({ is_empty: { key: 'retired_by_rollback' } }),\n        must_not: [{ key: 'restored_from_rollback', match: { value: want.held.retired_by_rollback } }] } });\n      changed = true;\n    }\n    if (!changed) return s;\n  }\n  return undefined;\n}\nfor (const item of $('Mark as Hot (Cold Source)').all()) {\n  for (const p of item.json.upsertBody.points) await settleCopy(['memories_cold', p.id], ['memories_hot', p.id]);\n}\nreturn $input.all();\n"
+        },
+        "position": [
+          1210,
+          660
+        ],
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2
       }
     ],
     "settings": {

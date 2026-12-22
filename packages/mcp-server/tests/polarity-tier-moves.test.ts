@@ -83,6 +83,7 @@ function installFetchStub(): void {
       const c = decodeURIComponent(m[1]);
       if (m[2] === "search") return json({ result: (stub.search[c] ?? []).slice(0, Number(body?.limit ?? 100)) });
       if (m[2] === "scroll") return json({ result: { points: [] } });
+      if (m[2] === "delete") for (const id of body?.points ?? body?.filter?.must?.[0]?.has_id ?? []) delete stub.points[c]?.[id];
       if (m[2]) return json({ result: { status: "acknowledged" } });
       if (method === "POST" && Array.isArray(body?.ids)) {
         const found = body.ids.filter((id: string) => stub.points[c]?.[id]).map((id: string) => ({
@@ -271,11 +272,11 @@ describe("handleMemoryPromote", () => {
     process.env.CLAUDE_MEMORY_POLARITY_MODE = "off";
     for (const [to_tier, collection, type] of [["short_term", "short_term_memory", undefined], ["long_term", "claude_memories", "fact"]] as const) {
       stub.calls = [];
-      stub.points.working_memory = { [uid(7)]: { payload: { content: "never commit secrets", gov_approval_status: "pending_review" } } };
       const idx = await loadIndex();
       const classify = vi.fn(async () => ({ polarity: "preference" as const, polarity_source: "regex" as const, latency_ms: 0 }));
       for (const deps of [{ classifyPolarity: classify }, undefined]) {
         stub.calls = [];
+        stub.points.working_memory = { [uid(7)]: { payload: { content: "never commit secrets", gov_approval_status: "pending_review" } } };
         const { res, text } = await promote(idx, { memory_id: uid(7), from_tier: "working", to_tier, ...(type ? { type } : {}) }, deps);
         expect(res.isError, text).toBeFalsy();
         const [p] = putsTo(collection);
@@ -390,17 +391,23 @@ describe("recall tier moves (default writes)", () => {
 
 // ── engine stubs ─────────────────────────────────────────────────────────────
 interface Stored { collection: string; id: string; payload: Payload }
-function engineDeps(over: Partial<FrontierDeps> = {}): { deps: FrontierDeps & MemoryEnhancementDeps; stored: Stored[]; updates: Array<{ collection: string; ids: string[]; payload: Payload }> } {
+/** `held`: the points getPoint finds, keyed "collection/id"; a delete removes them. */
+function engineDeps(over: Partial<FrontierDeps> = {}, held: Record<string, Payload> = {}): { deps: FrontierDeps & MemoryEnhancementDeps; stored: Stored[]; updates: Array<{ collection: string; ids: string[]; payload: Payload }> } {
   const stored: Stored[] = [];
   const updates: Array<{ collection: string; ids: string[]; payload: Payload }> = [];
   let n = 9000;
   const deps = {
     generateEmbedding: async () => new Array(8).fill(0.1),
     storePoint: async (collection: string, id: string, _v: number[], payload: Payload) => { stored.push({ collection, id, payload }); },
-    scrollPoints: async () => [], searchPoints: async () => [], deletePoints: async () => {},
+    scrollPoints: async () => [], searchPoints: async () => [],
+    deletePoints: async (collection: string, ids: string[]) => { for (const id of ids) delete held[`${collection}/${id}`]; },
     updatePayload: async (collection: string, ids: string[], payload: Payload) => { updates.push({ collection, ids, payload }); },
     logAudit: async () => null, qdrantRequest: async () => ({}), generateUUID: () => uid(n++),
-    getPoint: async () => null, ollamaGenerate: async () => null, computeTemporalScore: () => 1,
+    getPoint: async (collection: string, id: string) => {
+      const payload = held[`${collection}/${id}`];
+      return payload ? { id, payload, vector: [0.1, 0.2] } : null;
+    },
+    ollamaGenerate: async () => null, computeTemporalScore: () => 1,
     ...over,
   } as unknown as FrontierDeps & MemoryEnhancementDeps;
   return { deps, stored, updates };
@@ -416,7 +423,7 @@ describe("HippocampalConsolidation tier moves", () => {
     const { deps, stored } = engineDeps({
       scrollPoints: (async (collection: string) => collection === "memories_hot" ? [{ id: uid(71), payload: hotP }]
         : collection === "memories_warm" ? [{ id: uid(72), payload: warmP }] : []) as FrontierDeps["scrollPoints"],
-    });
+    }, { [`memories_hot/${uid(71)}`]: hotP, [`memories_warm/${uid(72)}`]: warmP });
     await new HippocampalConsolidation(deps).runConsolidationCycle();
     const toWarm = stored.find((s) => s.collection === "memories_warm" && s.id === uid(71));
     expectCarried(toWarm?.payload, hotP);
@@ -430,9 +437,8 @@ describe("HippocampalConsolidation tier moves", () => {
     const { HippocampalConsolidation } = await import("../src/frontier-capabilities.js");
     const src: Payload = { content: "transfer me", ...POL };
     for (const [from, to, coll] of [["warm", "long_term", "claude_memories"], ["long_term", "pruned", "memories_cold"]] as const) {
-      const { deps, stored } = engineDeps({
-        getPoint: (async () => ({ id: uid(81), payload: src, vector: [0.1, 0.2] })) as FrontierDeps["getPoint"],
-      });
+      const source = from === "warm" ? "memories_warm" : "claude_memories";
+      const { deps, stored } = engineDeps({}, { [`${source}/${uid(81)}`]: src });
       await new HippocampalConsolidation(deps).tierTransfer(uid(81), from, to, "test");
       const [w] = stored.filter((s) => s.collection === coll);
       expectCarried(w?.payload, src);
@@ -446,9 +452,7 @@ describe("PruningEngine.executePrune", () => {
   it("the cold copy spreads the payload", async () => {
     const { PruningEngine } = await import("../src/memory-enhancements.js");
     const src: Payload = { content: "prune me", ...POL };
-    const { deps, stored } = engineDeps({
-      getPoint: (async () => ({ id: uid(91), payload: src, vector: [0.1] })) as FrontierDeps["getPoint"],
-    });
+    const { deps, stored } = engineDeps({}, { [`claude_memories/${uid(91)}`]: src });
     await new PruningEngine(deps).executePrune(uid(91), "claude_memories", "stale");
     const [c] = stored.filter((s) => s.collection === "memories_cold");
     expectCarried(c?.payload, src);
@@ -467,9 +471,8 @@ describe("FederationManager.syncCollections", () => {
     const { deps, stored, updates } = engineDeps({
       scrollPoints: (async (collection: string) => collection === "federation_registry"
         ? [{ id: uid(1), payload: local }] : [{ id: uid(101), payload: mem }]) as FrontierDeps["scrollPoints"],
-      getPoint: (async () => ({ id: uid(2), payload: target })) as FrontierDeps["getPoint"],
       searchPoints: (async () => existing) as FrontierDeps["searchPoints"],
-    });
+    }, { [`federation_registry/${uid(2)}`]: target, [`claude_memories/${uid(101)}`]: mem });
     await new FederationManager(deps as unknown as AdvancedMemoryDeps).syncCollections(uid(2), "private");
     return { mem, stored, updates };
   }
