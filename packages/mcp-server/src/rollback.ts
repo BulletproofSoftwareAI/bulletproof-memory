@@ -85,6 +85,8 @@ export const RollbackRequestSchema = z.discriminatedUnion("operation", [
     request_id: label.optional(),
     /** Refuse the retire (Expired, nothing written) once this bridge's clock is past this instant. */
     not_after: isoInstant.optional(),
+    /** Leave out every memory an undo has restored (`restored_at` on any copy), by any rollback, ever. */
+    skip_restored: z.boolean().optional().default(false),
   }),
   z.strictObject({ operation: z.literal("undo"), rollback_id: z.string().uuid(), actor: label }),
   z.strictObject({ operation: z.literal("get"), rollback_id: z.string().uuid() }),
@@ -132,6 +134,8 @@ export interface ColdRollbackStore {
   retire(ids: string[], fields: Record<string, unknown>): Promise<string[]>;
   /** Rows carrying `retired_by_rollback = rollbackId`, up to `cap`. */
   retiredBy(rollbackId: string, cap: number): Promise<PointRef[]>;
+  /** Which of these ids have a row an undo restored (`restored_at` set). */
+  restoredAmong(ids: string[]): Promise<string[]>;
   /** Rows carrying `retired_request_id = requestId` and a rollback id, up to `cap`; truncated when more remain. */
   retiredByRequest(requestId: string, cap: number): Promise<Scan>;
   /** Remove RETIRE_KEYS (status only while "retired") and merge `fields` into the rows retired by `rollbackId`; returns the ids restored. */
@@ -282,6 +286,8 @@ export interface RetireResult {
   replayed?: boolean;
   /** On a replay: the ids this call retired (still live from the earlier attempt). */
   resumed?: string[];
+  /** With skip_restored: the matches left out because an undo had restored them. */
+  skipped_restored?: string[];
   /** Ids with a copy that is still live after the re-checks (a concurrent writer kept restoring it). */
   incomplete?: string[];
 }
@@ -330,12 +336,22 @@ async function stragglers(deps: RollbackDeps, target: QdrantFilter, n: number): 
   return sorted(out);
 }
 
+/** The ids, of `ids`, that an undo has restored: `restored_at` on any copy, in any tier. */
+async function restoredAmong(deps: RollbackDeps, ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const out = new Set<string>();
+  const filter = { must: [{ has_id: ids.map(pointId) }], must_not: [{ is_empty: { key: "restored_at" } }] };
+  for (const c of deps.collections) for (const pt of (await deps.scroll(c, filter, ids.length)).points) out.add(canonicalId(pt.id));
+  if (deps.cold) for (const id of await deps.cold.restoredAmong(ids)) out.add(canonicalId(id));
+  return sorted(out);
+}
+
 /** How many times a retire or undo re-checks and re-applies its write (a concurrent whole-payload write can undo it). */
 const VERIFY_PASSES = 3;
 
 export async function retireByPredicate(
   deps: RollbackDeps,
-  req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number; request_id?: string; not_after?: string },
+  req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number; request_id?: string; not_after?: string; skip_restored?: boolean },
 ): Promise<RetireResult> {
   assertSelective(req.predicate);
   if (req.not_after !== undefined) {
@@ -370,15 +386,18 @@ export async function retireByPredicate(
   if (found.size > max) {
     throw new RollbackError("TooMany", `the predicate matches more than ${max} memories; nothing was retired. Narrow it or raise max (up to ${HARD_MAX}).`, { matched_at_least: found.size, max });
   }
+  const skipped = req.skip_restored ? await restoredAmong(deps, [...found.keys()]) : [];
+  for (const id of skipped) found.delete(id);
+  const skippedOut = req.skip_restored ? { skipped_restored: skipped } : {};
   // On a replay the ids the rollback already holds are retired again too: a copy the
   // predicate no longer selects (its fields differ from the copy that matched) must not stay live.
   const priorIds = prior ? [...(await retiredState(deps, prior)).keys()] : [];
   const ids = sorted([...found.keys(), ...priorIds]);
   const stillSuperseded = sorted([...found.values()].flatMap((m) => m.supersedes).map(canonicalId).filter((x) => !found.has(x)));
   if (req.dry_run) {
-    return { rollback_id: null, dry_run: true, matched: ids.length, retired: ids, copies: {}, still_superseded: stillSuperseded, previews: ids.map((id) => ({ id, preview: found.get(id)!.preview })) };
+    return { rollback_id: null, dry_run: true, matched: ids.length, retired: ids, copies: {}, still_superseded: stillSuperseded, ...skippedOut, previews: ids.map((id) => ({ id, preview: found.get(id)!.preview })) };
   }
-  if (ids.length === 0) return { rollback_id: null, dry_run: false, matched: 0, retired: [], copies: {} };
+  if (ids.length === 0) return { rollback_id: null, dry_run: false, matched: 0, retired: [], copies: {}, ...skippedOut };
   // Every copy of each id, not only the copy that matched, so no tier keeps serving it.
   const target: QdrantFilter = {
     must: [{ has_id: ids.map(pointId) }],
@@ -388,7 +407,7 @@ export async function retireByPredicate(
   const resumed = prior ? sorted([...found.keys(), ...(await stragglers(deps, target, ids.length))]) : [];
   if (prior && resumed.length === 0) {
     const state = await retiredState(deps, prior);
-    return { rollback_id: prior, dry_run: false, matched: state.size, retired: sorted(state.keys()), copies: copyCounts(state), replayed: true, resumed: [] };
+    return { rollback_id: prior, dry_run: false, matched: state.size, retired: sorted(state.keys()), copies: copyCounts(state), replayed: true, resumed: [], ...skippedOut };
   }
 
   const rollbackId = prior ?? deps.newId();
@@ -449,6 +468,7 @@ export async function retireByPredicate(
     still_superseded: stillSuperseded, audit_recorded: started && done,
     ...(incomplete.length ? { incomplete } : {}),
     ...(prior ? { replayed: true, resumed } : {}),
+    ...skippedOut,
   };
 }
 

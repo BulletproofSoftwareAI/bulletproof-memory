@@ -700,6 +700,40 @@ describe("lookup by request_id, and a deadline on retire (for a caller whose ret
     expect(l.body.rollbacks.map((x: any) => x.retired)).toEqual([r.body.retired]);
   });
 
+  it("skip_restored: a memory an undo restored is not retired again, by this request or any other, and is named", async () => {
+    const first = await retire({ request_id: RID });
+    await call({ operation: "undo", rollback_id: first.body.rollback_id, actor: "a" });
+    const all = await retire({ request_id: "again", skip_restored: true });
+    expect(all.body).toMatchObject({ rollback_id: null, matched: 0, retired: [], skipped_restored: first.body.retired });
+    // one restored, one never touched: only the second is retired
+    const some = await call({ operation: "retire", predicate: { ids: [id(1), id(4)] }, actor: "a", reason: "r", skip_restored: true });
+    expect(some.body).toMatchObject({ retired: [id(4)], skipped_restored: [id(1)] });
+    expect(stub.col("claude_memories").get(id(1))!.status).toBeUndefined();
+    // control: without it the restored ids are retired again, as before
+    const plain = await retire({ request_id: "plain" });
+    expect(plain.body.retired).toEqual(first.body.retired);
+    expect(plain.body.skipped_restored).toBeUndefined();
+  });
+
+  it("skip_restored counts a restore stamped on any copy, in Qdrant or the cold tier", async () => {
+    stub.col("memories_hot").set(id(2), { ...stub.col("memories_hot").get(id(2))!, restored_at: "2026-12-19T00:00:00Z" });
+    const r = await call({ operation: "retire", predicate: { ids: [id(1), id(2)] }, actor: "a", reason: "r", skip_restored: true });
+    expect(r.body).toMatchObject({ retired: [id(1)], skipped_restored: [id(2)] });
+    const rb = await import("../src/rollback.js");
+    const written: string[] = [];
+    const cold = {
+      select: async () => ({ points: [{ id: id(20), payload: {} }, { id: id(21), payload: {} }], truncated: false }),
+      retire: async (ids: string[]) => { written.push(...ids); return ids; }, retiredBy: async () => [], restore: async () => [],
+      retiredByRequest: async () => ({ points: [], truncated: false }), restoredAmong: async (ids: string[]) => ids.filter((i) => i === id(20)),
+    };
+    const out = await rb.retireByPredicate({
+      collections: [], scroll: async () => ({ points: [], truncated: false }), setPayload: async () => {}, deleteKeys: async () => {},
+      cold, audit: async () => true, journal: () => {}, now: () => new Date().toISOString(), newId: () => id(99),
+    }, { predicate: { ids: [id(20), id(21)] }, actor: "a", reason: "r", skip_restored: true });
+    expect(out.skipped_restored).toEqual([id(20)]);
+    expect(written).toEqual([id(21)]);
+  });
+
   it("refuses a missing or empty request_id, an unknown key, and a not_after that is not an instant (400)", async () => {
     for (const bad of [{ operation: "lookup" }, { operation: "lookup", request_id: " " }, { operation: "lookup", request_id: RID, rollback_id: id(1) }]) {
       expect((await call(bad)).status).toBe(400);
@@ -715,7 +749,7 @@ describe("lookup by request_id, and a deadline on retire (for a caller whose ret
     const row = { retired_by_rollback: id(77), retired_request_id: RID, retired_at: "t", retired_by: "a", retired_reason: "r" };
     let selected = 0;
     const cold = {
-      select: async () => { selected++; return { points: [], truncated: false }; }, retire: async () => [], retiredBy: async () => [], restore: async () => [],
+      select: async () => { selected++; return { points: [], truncated: false }; }, retire: async () => [], retiredBy: async () => [], restore: async () => [], restoredAmong: async () => [],
       retiredByRequest: async (r: string) => ({ points: r === RID ? [{ id: id(20), payload: row }] : [], truncated: r === "many" }),
     };
     const deps = {

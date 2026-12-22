@@ -1739,6 +1739,12 @@ function coldRollbackStore(): RollbackDeps["cold"] {
       );
       return r.rows.map((x: { qdrant_id: string }) => String(x.qdrant_id));
     },
+    async restoredAmong(ids: string[]) {
+      return rows(await pool.query(
+        "SELECT qdrant_id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) AND payload->>'restored_at' IS NOT NULL",
+        [ids],
+      )).map((r) => r.id);
+    },
     async retiredByRequest(requestId: string, cap: number) {
       const points = rows(await pool.query(
         "SELECT qdrant_id, payload FROM memory.memories_cold WHERE payload->>'retired_request_id' = $1 AND payload->>'retired_by_rollback' IS NOT NULL ORDER BY qdrant_id LIMIT $2",

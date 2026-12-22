@@ -51,6 +51,7 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
   - A repeat continues the rollback the first call started, with `replayed: true`. It retires, under the same `rollback_id`, every copy that is still live of the rollback's ids, plus what the predicate still matches, leaving out any match whose `created_at` is at or after the first attempt's `retired_at`. Memories dated after the first attempt are never reached. A memory with no `created_at` that the predicate matches is retired, whenever it was written, because its age cannot be told. A replay reads its whole selection, like a time-bounded retire, and answers 409 `ScanIncomplete` if the selection is too large to read. `resumed` lists those ids. After a part-way failure that finishes the job. After a success nothing is left, and the answer is the same rollback.
   - The `request_id` is bound to the predicate (a sha256 of it, in canonical form). The same `request_id` with a different predicate answers **409** `RequestConflict`, with nothing retired.
 - `not_after` (optional, an ISO 8601 instant like the time bounds) is a deadline. A retire that starts when this bridge's clock is past it answers **409** `Expired` with `now` (the bridge's clock), and nothing is retired. The check is made when the retire's turn comes, not when it arrives, and applies to a repeat too. The clock used never goes back while the process runs.
+- `skip_restored` (optional, default false) leaves out every memory an undo has restored, whichever rollback it was: any copy in any tier carrying `restored_at`. The answer names them in `skipped_restored`. An automated caller sets it so that it never hides again what a person restored, even when the restore was made by someone else or while its retire was on the way. Without it a restored memory can be retired again, as before.
 
 **200:**
 
@@ -109,7 +110,7 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 ```
 
 - `rollbacks` holds every rollback a retire with that `request_id` made that still holds a memory, from every tier, the Postgres cold tier included. There is normally one; a `request_id` used again after an undo can have more.
-- An empty list is a 200, not a 404. It says nothing is hidden under that `request_id`: the retire never ran, matched nothing, or was undone. It does not say which.
+- An empty list is a 200, not a 404. It says nothing is hidden under that `request_id`: the retire never ran, matched nothing, or was undone. It does not say which; a caller that sends a new retire then sets `skip_restored`, which makes the difference not matter.
 - Lookup takes its turn with retires and undos, so it never sees half a retire.
 - **When an empty list is final.** Send the retire with `not_after`. Once a lookup's `now` is past that instant and its list is empty, no copy of that retire still on its way can take effect: it answers `Expired`. Before that instant, ask again. This holds for one bridge process per store; the queue and the clock are the process's own.
 - More than 10,000 copies in one tier answers **409** `ScanIncomplete`.
