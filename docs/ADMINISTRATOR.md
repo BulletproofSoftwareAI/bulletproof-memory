@@ -440,7 +440,7 @@ The process exits with status 1, or 2 for `bulletproof-memory-init`.
 
 ### Initialising the stores without bash
 
-`bulletproof-memory-init` (`dist/store-init.js` in the npm package) replaces
+`bulletproof-memory-init` (`dist/store-init.js` in the server package) replaces
 `init/run-init.sh` where bash, curl, jq and openssl are absent. It needs only Node, has no
 dependency the server does not already have, and never puts a credential in argv (the
 Qdrant key travels in the `api-key` header, the Postgres password in the Postgres
