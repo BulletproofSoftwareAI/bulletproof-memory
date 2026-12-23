@@ -1,0 +1,66 @@
+{
+ "about": "The fields and whole values that count as the program's and not as a memory's text when it is deleted (src/program-text.ts, packages/dashboard/app/main.py). Both sides are compared with this record; a text has 0 for every number of up to six digits.",
+ "program_fields": [
+  "cold_status",
+  "confirmed_by",
+  "guard",
+  "quarantined_from",
+  "release_screen",
+  "released_via",
+  "requested_provenance_status"
+ ],
+ "id_fields": [
+  "copied_by",
+  "merged_from",
+  "retired_by_rollback",
+  "rev",
+  "summarized_from",
+  "superseded_by",
+  "supersedes"
+ ],
+ "time_fields": [
+  "last_consolidated",
+  "last_recalled",
+  "last_used",
+  "noguchi_last_boost",
+  "retention_expires",
+  "unfinished_until",
+  "verification_history.date"
+ ],
+ "program_texts": {
+  "prune_explanation": [
+   "Matched pruning criteria"
+  ],
+  "prune_reason": [
+   "aged",
+   "low_confidence",
+   "never_accessed",
+   "often_used",
+   "superseded",
+   "unused"
+  ],
+  "transfer_reason": [
+   "0 recalls in 0h",
+   "Consolidated, age 0 days",
+   "aged",
+   "low_confidence",
+   "never_accessed",
+   "often_used",
+   "superseded",
+   "unused"
+  ],
+  "source": [
+   "consolidation_extraction"
+  ],
+  "provenance.created_by": [
+   "claude-agent"
+  ],
+  "tags": [
+   "auto-derived",
+   "auto-extracted",
+   "consolidated",
+   "heuristic",
+   "principle"
+  ]
+ }
+}

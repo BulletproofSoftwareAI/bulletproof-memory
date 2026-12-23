@@ -9,6 +9,8 @@
 </div>
 {% if read_only %}<p class="page-note">Read-only here: memories can be viewed and their audit log read, not edited or deleted.</p>{% endif %}
 
+<p class="page-note" id="unfinished-deletes" hidden></p>
+
 <div class="filter-bar">
     <select class="input" id="filter-type" onchange="loadMemories(1)">
         <option value="">All types</option>
@@ -429,7 +431,7 @@ function showDetail(m) {
         btn.disabled = true;
         btn.textContent = label + '...';
         fetch(BASE + '/api/memories/' + encodeURIComponent(m.id) + '/' + path, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content_sha256: m.content_sha256 }),
         })
             .then(function(r) { return r.json().then(function(b) { return { ok: r.ok, body: b }; }); })
             .then(function(res) {
@@ -561,6 +563,7 @@ function showEditForm(m) {
         saveBtn.disabled = true;
         saveBtn.textContent = 'Saving...';
         var payload = {
+            content_sha256: m.content_sha256,  /* of the text this form was opened with */
             content: contentArea.value,
             type: typeSelect.sel.value,
             sensitivity: sensSelect.sel.value,
@@ -606,14 +609,66 @@ function showEditForm(m) {
 }
 
 function confirmDelete(m) {
-    if (!confirm('Delete this memory and every copy of it, pinned or not? This action is logged but cannot be undone.\n\n' + (m.content || '').slice(0, 100))) return;
-    fetch(BASE + '/api/memories/' + encodeURIComponent(m.id), { method: 'DELETE' })
+    if (!confirm('Delete this memory and every copy of it, pinned or not? This action is logged but cannot be undone. Not covered: session transcripts and recordings, discovered skills, copies in Postgres and Memgraph, and backups.\n\n' + (m.content || '').slice(0, 100))) return;
+    sendDelete(m.id);
+}
+
+// What a delete left, in its own window. Every value is set as text, never as HTML.
+function showLeft(result) {
+    var quotes = result.may_quote || [], kept = result.kept_for_unfinished || [];
+    if (!result.closed && !result.sources_note && !quotes.length && !kept.length) return false;
+    var container = document.getElementById('modal-container');
+    container.replaceChildren();
+    var overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.addEventListener('click', closeModal);
+    var modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.addEventListener('click', function(e) { e.stopPropagation(); });
+    modal.appendChild(createText('h3', 'What this delete left', ''));
+    [result.closed ? result.error : '', result.note, result.sources_note].forEach(function(t) { if (t) modal.appendChild(createText('p', t, '')); });
+    quotes.forEach(function(q) {
+        modal.appendChild(createText('p', [q.memory_id ? 'memory ' + q.memory_id : '', q.collection, q.entry_id ? 'entry ' + q.entry_id : ''].filter(Boolean).join(', ') + ': ' + q.field, ''));
+    });
+    if (result.may_quote_count > quotes.length) modal.appendChild(createText('p', 'and ' + (result.may_quote_count - quotes.length) + ' more', ''));
+    if (kept.length) modal.appendChild(createText('p', 'Still kept for the unfinished delete of: ' + kept.join(', '), ''));
+    var close = document.createElement('button');
+    close.className = 'btn btn-ghost';
+    close.textContent = 'Close';
+    close.addEventListener('click', closeModal);
+    modal.appendChild(close);
+    overlay.appendChild(modal);
+    container.appendChild(overlay);
+    return true;
+}
+
+function sendDelete(id) {
+    fetch(BASE + '/api/memories/' + encodeURIComponent(id), { method: 'DELETE' })
         .then(function(r) { return r.json(); })
         .then(function(result) {
             if (result.status === 'ok') {
-                if (result.note) alert(result.note);
+                closeModal();
+                if (!showLeft(result) && result.note) alert(result.note);
+                loadMemories(currentPage);
+                showUnfinishedDeletes();
+            } else if (result.closed) {  // no repeat can do more
+                closeModal();
+                showLeft(result);
+                loadMemories(currentPage);
+                showUnfinishedDeletes();
+            } else if (result.record_missing || result.search_unfinished) {  // removed: the record is missing, or a quote is left
                 closeModal();
                 loadMemories(currentPage);
+                if (confirm(result.error + '\n\nRepeat the delete now?')) sendDelete(id);
+                else showLeft(result);
+            } else if (result.not_started) {  // nothing removed yet
+                showUnfinishedDeletes();
+                if (confirm(result.error + '\n\nRepeat the delete now?')) sendDelete(id);
+            } else if (result.finished) {  // nothing was left, and the delete is on record
+                closeModal();
+                if (!showLeft(result)) alert(result.note);
+                loadMemories(currentPage);
+                showUnfinishedDeletes();
             } else {
                 alert('Error: ' + (result.error || 'Unknown error') + (result.note ? '\n\n' + result.note : ''));
             }
@@ -695,5 +750,46 @@ function showAuditLog(memoryId) {
 
 loadFilters();
 loadMemories(1);
+
+function ageOf(at) {
+    var min = Math.floor((Date.now() - Date.parse(at)) / 60000);
+    if (isNaN(min)) return 'at an unknown time';
+    if (min < 1) return 'just now';
+    if (min < 60) return min + ' min ago';
+    return min < 2880 ? Math.floor(min / 60) + ' h ago' : Math.floor(min / 1440) + ' days ago';
+}
+
+// Deletes that were started and did not finish: the memory, or a quote of it in another record, may still be there.
+function showUnfinishedDeletes() {
+    var box = document.getElementById('unfinished-deletes');
+    if (!box) return;
+    fetch(BASE + '/api/unfinished-deletes')
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(result) {
+            box.textContent = '';
+            if (!result) {
+                box.hidden = false;
+                box.appendChild(createText('div', 'The list of deletes that did not finish could not be read.', ''));
+                return;
+            }
+            box.hidden = result.deletes.length === 0;
+            result.deletes.forEach(function(d) {
+                var line = createText('div', 'The delete of ' + d.id + ' did not finish, so the memory or a quote of it may still be there. It was started ' + ageOf(d.started_at) + '. ', '');
+                if (d.collection) {  // this page deletes everywhere, which is more than was asked for
+                    line.appendChild(document.createTextNode('It was limited to ' + d.collection + '. To finish it, call: '));
+                    line.appendChild(createText('code', 'memory_forget ' + JSON.stringify({ mode: 'delete', memory_ids: [d.id], collection: d.collection, confirm: true }), ''));
+                } else if (READ_ONLY) {
+                    line.appendChild(document.createTextNode('Repeat the delete.'));
+                } else {
+                    var btn = createText('button', 'Repeat the delete', 'btn btn-sm');
+                    btn.addEventListener('click', function() { sendDelete(d.id); });
+                    line.appendChild(btn);
+                }
+                box.appendChild(line);
+            });
+        })
+        .catch(function() { box.hidden = true; });
+}
+showUnfinishedDeletes();
 </script>
 {% endblock %}

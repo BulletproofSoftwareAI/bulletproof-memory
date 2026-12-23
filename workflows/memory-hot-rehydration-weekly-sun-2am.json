@@ -36,42 +36,9 @@
         "main": [
           [
             {
-              "index": 0,
-              "node": "Get Warm Point Full",
-              "type": "main"
-            }
-          ]
-        ]
-      },
-      "Get Warm Point Full": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Mark as Hot (Warm Source)",
-              "type": "main"
-            }
-          ]
-        ]
-      },
-      "Mark as Hot (Warm Source)": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Upsert into Hot (Warm Source)",
-              "type": "main"
-            }
-          ]
-        ]
-      },
-      "Upsert into Hot (Warm Source)": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Scroll Cold by Recall Count",
-              "type": "main"
+              "node": "Move on the Server (Warm Source)",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -91,31 +58,31 @@
         "main": [
           [
             {
-              "index": 0,
-              "node": "Get Cold Point Full",
-              "type": "main"
+              "node": "Move on the Server (Cold Source)",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
       },
-      "Get Cold Point Full": {
+      "Move on the Server (Warm Source)": {
         "main": [
           [
             {
-              "index": 0,
-              "node": "Mark as Hot (Cold Source)",
-              "type": "main"
+              "node": "Scroll Cold by Recall Count",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
       },
-      "Mark as Hot (Cold Source)": {
+      "Move on the Server (Cold Source)": {
         "main": [
           [
             {
-              "index": 0,
-              "node": "Upsert into Hot (Cold Source)",
-              "type": "main"
+              "node": "End of Run",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -181,76 +148,8 @@
           300
         ],
         "type": "n8n-nodes-base.code",
-        "typeVersion": 2
-      },
-      {
-        "id": "get_warm_full",
-        "name": "Get Warm Point Full",
-        "parameters": {
-          "contentType": "json",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "jsonBody": "{\"ids\":[\"={{ $json.id }}\"],\"with_payload\":true,\"with_vector\":true}",
-          "method": "POST",
-          "options": {},
-          "sendBody": true,
-          "sendHeaders": true,
-          "specifyBody": "json",
-          "url": "http://qdrant:6333/collections/memories_warm/points"
-        },
-        "position": [
-          660,
-          300
-        ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
-      },
-      {
-        "id": "mark_hot_warm",
-        "name": "Mark as Hot (Warm Source)",
-        "parameters": {
-          "jsCode": "// For each retrieved Warm point, build a Hot upsert request body with rehydration metadata.\nconst now = new Date().toISOString();\nconst body = $input.first().json;\nconst points = (body.result || []).map(p => ({\n  id: p.id,\n  vector: p.vector,\n  payload: { ...p.payload, tier: 'hot', rehydrated_from: 'warm', rehydrated_at: now }\n}));\nif (points.length === 0) return [{ json: { upsertBody: { points: [] } } }];\nreturn [{ json: { upsertBody: { points } } }];"
-        },
-        "position": [
-          880,
-          300
-        ],
-        "type": "n8n-nodes-base.code",
-        "typeVersion": 2
-      },
-      {
-        "id": "upsert_hot_warm",
-        "name": "Upsert into Hot (Warm Source)",
-        "parameters": {
-          "contentType": "json",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "jsonBody": "={{ JSON.stringify($json.upsertBody) }}",
-          "method": "PUT",
-          "options": {},
-          "sendBody": true,
-          "sendHeaders": true,
-          "specifyBody": "json",
-          "url": "http://qdrant:6333/collections/memories_hot/points"
-        },
-        "position": [
-          1100,
-          300
-        ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
+        "typeVersion": 2,
+        "alwaysOutputData": true
       },
       {
         "id": "scroll_cold",
@@ -291,76 +190,47 @@
           500
         ],
         "type": "n8n-nodes-base.code",
-        "typeVersion": 2
+        "typeVersion": 2,
+        "alwaysOutputData": true
       },
       {
-        "id": "get_cold_full",
-        "name": "Get Cold Point Full",
+        "id": "move_warm",
+        "name": "Move on the Server (Warm Source)",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          660,
+          300
+        ],
         "parameters": {
-          "contentType": "json",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "jsonBody": "{\"ids\":[\"={{ $json.id }}\"],\"with_payload\":true,\"with_vector\":true}",
-          "method": "POST",
-          "options": {},
-          "sendBody": true,
-          "sendHeaders": true,
-          "specifyBody": "json",
-          "url": "http://qdrant:6333/collections/memories_cold/points"
-        },
+          "jsCode": "// >>> server requests\nconst SERVER_VERSION = '3.1.0';\nconst SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '');\nasync function askServer(path, body) {\n  let answer, why = 'gave no answer that can be read';\n  try {\n    answer = await helpers.httpRequest({ method: 'POST', url: `${SERVER}${path}`, json: true,\n      headers: { 'x-api-key': $env.GOVERNANCE_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    why = status ? `answered ${status}` : 'could not be reached';\n  }\n  if (answer !== null && typeof answer === 'object') return answer;\n  throw new Error(`The memory server at ${SERVER} ${why} (${path}). The workflow does not write to the store in its place. Check that the server runs, that it and Qdrant have the versions in the administrator guide, and that MEMORY_SERVER_URL and GOVERNANCE_API_KEY are set for n8n.`);\n}\n// `items`: { id, reason }. Goes on with what is left only while the server answers; `problem` says what the run has to report at its end.\nasync function moveOnServer(workflow, move, items) {\n  const out = { moved: 0, unchanged: 0, refused: 0, failed: 0, problem: null }, failedIds = [];\n  for (let i = 0; i < items.length; i += 50) {\n    const part = items.slice(i, i + 50);\n    let r;\n    try {\n      r = await askServer('/memory/move', { workflow, version: SERVER_VERSION, move, items: part });\n      if (!Array.isArray(r.results) || r.results.length !== part.length) throw new Error(`The memory server at ${SERVER} gave another answer than expected (/memory/move).`);\n    } catch (e) {\n      out.problem = `${move}: ${i} of ${items.length} memories were handled. ${e.message}`;\n      return out;\n    }\n    for (const k of ['moved', 'unchanged', 'refused', 'failed']) out[k] += r[k];\n    failedIds.push(...r.results.filter((x) => ['store_error', 'no_embedding'].includes(x.reason)).map((x) => `${x.id} (${x.reason})`));\n  }\n  if (failedIds.length > 0) out.problem = `${move}: ${failedIds.length} of ${items.length} memories failed, and nothing is lost: ${failedIds.slice(0, 10).join(', ')}. The next run tries them again.`;\n  return out;\n}\n// sha256 of a text in UTF-8. A Code node may not have the crypto module.\nfunction sha256(text) {\n  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;\n  const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];\n  for (let n = 2; K.length < 64; n++) {\n    let prime = true;\n    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }\n    if (!prime) continue;\n    const frac = (x) => ((x - Math.floor(x)) * 4294967296) | 0;\n    if (H.length < 8) H.push(frac(Math.sqrt(n)));\n    K.push(frac(Math.cbrt(n)));\n  }\n  bytes.push(128);\n  while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(length / 2 ** (i * 8)) & 255);\n  for (let at = 0; at < bytes.length; at += 64) {\n    const w = Array.from({ length: 16 }, (_, i) => (bytes[at + 4 * i] << 24) | (bytes[at + 4 * i + 1] << 16) | (bytes[at + 4 * i + 2] << 8) | bytes[at + 4 * i + 3]);\n    for (let i = 16; i < 64; i++) {\n      const a = w[i - 15], b = w[i - 2];\n      w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0;\n    }\n    let [a, b, c, d, e, f, g, h] = H;\n    for (let i = 0; i < 64; i++) {\n      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;\n      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;\n      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];\n    }\n    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) | 0; });\n  }\n  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');\n}\n// Stores `text`, made from `points`, only while each of them is as it was read. kind: compaction (they go), principle (they stay).\nconst deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,\n  sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });\n// <<< server requests\n\n// An empty tier gives one item without an id; the run goes on with the other tier.\nconst items = $input.all().filter((i) => i.json.id !== undefined).map((i) => ({ id: String(i.json.id), reason: 'often_used' }));\nreturn [{ json: await moveOnServer('Memory: Hot Rehydration', 'warm_to_hot', items) }];\n"
+        }
+      },
+      {
+        "id": "move_cold",
+        "name": "Move on the Server (Cold Source)",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
         "position": [
           660,
           500
         ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
+        "parameters": {
+          "jsCode": "// >>> server requests\nconst SERVER_VERSION = '3.1.0';\nconst SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '');\nasync function askServer(path, body) {\n  let answer, why = 'gave no answer that can be read';\n  try {\n    answer = await helpers.httpRequest({ method: 'POST', url: `${SERVER}${path}`, json: true,\n      headers: { 'x-api-key': $env.GOVERNANCE_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    why = status ? `answered ${status}` : 'could not be reached';\n  }\n  if (answer !== null && typeof answer === 'object') return answer;\n  throw new Error(`The memory server at ${SERVER} ${why} (${path}). The workflow does not write to the store in its place. Check that the server runs, that it and Qdrant have the versions in the administrator guide, and that MEMORY_SERVER_URL and GOVERNANCE_API_KEY are set for n8n.`);\n}\n// `items`: { id, reason }. Goes on with what is left only while the server answers; `problem` says what the run has to report at its end.\nasync function moveOnServer(workflow, move, items) {\n  const out = { moved: 0, unchanged: 0, refused: 0, failed: 0, problem: null }, failedIds = [];\n  for (let i = 0; i < items.length; i += 50) {\n    const part = items.slice(i, i + 50);\n    let r;\n    try {\n      r = await askServer('/memory/move', { workflow, version: SERVER_VERSION, move, items: part });\n      if (!Array.isArray(r.results) || r.results.length !== part.length) throw new Error(`The memory server at ${SERVER} gave another answer than expected (/memory/move).`);\n    } catch (e) {\n      out.problem = `${move}: ${i} of ${items.length} memories were handled. ${e.message}`;\n      return out;\n    }\n    for (const k of ['moved', 'unchanged', 'refused', 'failed']) out[k] += r[k];\n    failedIds.push(...r.results.filter((x) => ['store_error', 'no_embedding'].includes(x.reason)).map((x) => `${x.id} (${x.reason})`));\n  }\n  if (failedIds.length > 0) out.problem = `${move}: ${failedIds.length} of ${items.length} memories failed, and nothing is lost: ${failedIds.slice(0, 10).join(', ')}. The next run tries them again.`;\n  return out;\n}\n// sha256 of a text in UTF-8. A Code node may not have the crypto module.\nfunction sha256(text) {\n  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;\n  const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];\n  for (let n = 2; K.length < 64; n++) {\n    let prime = true;\n    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }\n    if (!prime) continue;\n    const frac = (x) => ((x - Math.floor(x)) * 4294967296) | 0;\n    if (H.length < 8) H.push(frac(Math.sqrt(n)));\n    K.push(frac(Math.cbrt(n)));\n  }\n  bytes.push(128);\n  while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(length / 2 ** (i * 8)) & 255);\n  for (let at = 0; at < bytes.length; at += 64) {\n    const w = Array.from({ length: 16 }, (_, i) => (bytes[at + 4 * i] << 24) | (bytes[at + 4 * i + 1] << 16) | (bytes[at + 4 * i + 2] << 8) | bytes[at + 4 * i + 3]);\n    for (let i = 16; i < 64; i++) {\n      const a = w[i - 15], b = w[i - 2];\n      w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0;\n    }\n    let [a, b, c, d, e, f, g, h] = H;\n    for (let i = 0; i < 64; i++) {\n      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;\n      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;\n      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];\n    }\n    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) | 0; });\n  }\n  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');\n}\n// Stores `text`, made from `points`, only while each of them is as it was read. kind: compaction (they go), principle (they stay).\nconst deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,\n  sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });\n// <<< server requests\n\n// An empty tier gives one item without an id; the run goes on with the other tier.\nconst items = $input.all().filter((i) => i.json.id !== undefined).map((i) => ({ id: String(i.json.id), reason: 'often_used' }));\nreturn [{ json: await moveOnServer('Memory: Hot Rehydration', 'cold_to_hot', items) }];\n"
+        }
       },
       {
-        "id": "mark_hot_cold",
-        "name": "Mark as Hot (Cold Source)",
-        "parameters": {
-          "jsCode": "const now = new Date().toISOString();\nconst body = $input.first().json;\nconst points = (body.result || []).map(p => ({\n  id: p.id,\n  vector: p.vector,\n  payload: { ...p.payload, tier: 'hot', rehydrated_from: 'cold', rehydrated_at: now }\n}));\nif (points.length === 0) return [{ json: { upsertBody: { points: [] } } }];\nreturn [{ json: { upsertBody: { points } } }];"
-        },
-        "position": [
-          880,
-          500
-        ],
+        "id": "end_of_run",
+        "name": "End of Run",
         "type": "n8n-nodes-base.code",
-        "typeVersion": 2
-      },
-      {
-        "id": "upsert_hot_cold",
-        "name": "Upsert into Hot (Cold Source)",
-        "parameters": {
-          "contentType": "json",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "jsonBody": "={{ JSON.stringify($json.upsertBody) }}",
-          "method": "PUT",
-          "options": {},
-          "sendBody": true,
-          "sendHeaders": true,
-          "specifyBody": "json",
-          "url": "http://qdrant:6333/collections/memories_hot/points"
-        },
+        "typeVersion": 2,
         "position": [
-          1100,
-          500
+          1210,
+          660
         ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
+        "parameters": {
+          "jsCode": "// A run in which the server did not do everything ends as failed, after the rest of it is done.\nconst problems = [];\nfor (const name of ['Move on the Server (Warm Source)', 'Move on the Server (Cold Source)']) {\n  try { const p = $(name).first().json.problem; if (p) problems.push(p); } catch {} // that part had nothing to do\n}\nif (problems.length > 0) throw new Error(problems.join(' '));\nreturn $input.all();\n"
+        }
       }
     ],
     "settings": {

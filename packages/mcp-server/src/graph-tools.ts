@@ -40,13 +40,14 @@
  * Every store access goes through GraphDeps, so the hermetic tests run on fakes and
  * src/index.ts wires the real Qdrant helpers.
  */
+import { isUnfinished } from "./stored-text.js";
 import { canonicalMemoryId, linkEmbeddingText, mapRelationship, uuid5Id } from "./memgraph-link-import.js";
 import { isQuarantined as quarantinedPayload, maskCredentials, recallUse } from "./memory-guard.js";
 import { isRetired } from "./rollback.js";
 
 /** Hidden from every graph read, as from recall: quarantined, or retired by a rollback (AMG P2 item 15). */
 function guardIsQuarantined(payload: unknown): boolean {
-  return quarantinedPayload(payload) || isRetired(payload);
+  return quarantinedPayload(payload) || isRetired(payload) || isUnfinished(payload);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

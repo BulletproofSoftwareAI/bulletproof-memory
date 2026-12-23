@@ -66,6 +66,7 @@ function matches(id: string, p: Json, filter: Json | undefined): boolean {
 /** The Qdrant REST subset the server uses, over `store`. */
 function qdrant(method: string, url: string, body: any): Json {
   const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+  if (path.endsWith("/points/vectors")) return { result: { status: "completed" } }; // vectors are not kept here
   const m = path.match(/^\/collections\/([^/]+)\/points(?:\/(scroll|delete|payload))?$/);
   if (!m) return { result: [] };
   const c = decodeURIComponent(m[1]);
@@ -85,7 +86,9 @@ function qdrant(method: string, url: string, body: any): Json {
     return { result: { status: "completed" } };
   }
   if (op === "payload") {
-    for (const id of body.points) { const p = col(c).get(id); if (p) col(c).set(id, { ...p, ...body.payload }); }
+    // By id, or every point the filter matches; a null takes the field away, as in Qdrant.
+    const ids: string[] = body.points ?? [...col(c)].filter(([id, p]) => matches(id, p, body.filter)).map(([id]) => id);
+    for (const id of ids) { const p = col(c).get(id); if (p) col(c).set(id, Object.fromEntries(Object.entries({ ...p, ...body.payload }).filter(([, v]) => v !== null))); }
     return { result: { status: "completed" } };
   }
   if (method === "PUT") {
@@ -155,6 +158,7 @@ function stubDeps(): any {
     scrollPoints: async (c: string, filter?: Json, limit = 100, offset?: string) => call("POST", `/collections/${c}/points/scroll`, { filter, limit, offset }).result.points,
     searchPoints: async () => [],
     deletePoints: async (c: string, ids: string[]) => { call("POST", `/collections/${c}/points/delete`, { points: ids }); },
+    changePayload: async (c: string, id: string, payload: Json) => { const p = col(c).get(id); if (p) col(c).set(id, Object.fromEntries(Object.entries({ ...p, ...payload }).filter(([, v]) => v !== null)) as Json); },
     updatePayload: async () => {},
     logAudit: async () => null,
     qdrantRequest: async () => ({}),

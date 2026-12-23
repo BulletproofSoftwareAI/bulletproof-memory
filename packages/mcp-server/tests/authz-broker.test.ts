@@ -295,6 +295,7 @@ describe("BPM_AUTHZ=broker: consequential operations need the broker's allow", (
   beforeEach(async () => {
     for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
     seen = []; brokerMode = "decide"; memoryDeletes = 0;
+    let openRecord: { id: string; payload: unknown } | null = null;
     await startBroker();
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
@@ -303,9 +304,13 @@ describe("BPM_AUTHZ=broker: consequential operations need the broker's allow", (
       if (url.startsWith(OLLAMA_URL)) return json({ embedding: new Array(768).fill(0.01), response: "internal" });
       let body: any = null;
       try { body = init?.body ? JSON.parse(String(init.body)) : null; } catch { body = null; }
+      if (url.includes("/open_deletes/points/delete")) { openRecord = null; return json({ result: { status: "acknowledged" } }); }
+      if (url.includes("/open_deletes/") && init?.method === "PUT") openRecord = body.points[0];
       if (/\/points\/delete/.test(url) && !url.includes("/audit_log/")) memoryDeletes++;
       if (/\/points\/scroll/.test(url)) return json({ result: { points: [], next_page_offset: null } });
       if ((init?.method ?? "GET") === "POST" && /\/collections\/[^/]+\/points(\?|$)/.test(url)) {
+        // The internal record of the delete is read back as it was stored, and is gone when it is removed.
+        if (url.includes("/open_deletes/")) return json({ result: openRecord ? [openRecord] : [] });
         return json({ result: (body?.ids ?? []).map((id: string) => ({ id, payload: { content: "x" } })) });
       }
       return json({ result: { status: "acknowledged" } });

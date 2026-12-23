@@ -7,13 +7,15 @@
  * REQ-EVO-007: Active Pruning with Explanation
  */
 
+import { DEFAULT_AUTHOR, FACT_TAGS, HEURISTIC_TAGS, PRINCIPLE_TAGS, PRUNED_BY_RULE } from "./program-text.js";
 import { createHash } from "crypto";
 // memory-polarity §5.2 rows 4-5 (REQ-POL-009, C-POL-3, REQ-POL-018): LLM-derived
 // facts and principles are stamped `generated`, inherit the most restrictive
 // source polarity, and carry the review-queue tag when a source has it.
-import { derivedGovFields, derivedPolarityFields, type PolarityT } from "./polarity.js";
+import { derivedGovFields, derivedSensitivityFields, derivedPolarityFields, type PolarityT } from "./polarity.js";
 import type { ProvenanceStatusT } from "./provenance.js";
-import { copyLineage } from "./erasure.js";
+import { copyLineage, normalizePointId, sourceLineage } from "./erasure.js";
+import { isUnfinished, settleCopy, storeDerived, storeNew, type StoreDeps } from "./stored-text.js";
 import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
@@ -25,7 +27,12 @@ export interface MemoryEnhancementDeps {
   storePoint: (collection: string, id: string, vector: number[], payload: Record<string, unknown>) => Promise<void>;
   scrollPoints: (collection: string, filter?: Record<string, unknown>, limit?: number) => Promise<unknown[]>;
   searchPoints: (collection: string, vector: number[], limit: number, threshold?: number, filter?: Record<string, unknown>) => Promise<unknown[]>;
-  deletePoints: (collection: string, ids: string[]) => Promise<void>;
+  deletePoints: (collection: string, ids: string[], only?: Record<string, unknown>) => Promise<void>;
+  /** The conditional writes (stored-text.ts). */
+  createPoint?: StoreDeps["createPoint"];
+  changePayload?: StoreDeps["changePayload"];
+  changeVector?: StoreDeps["changeVector"];
+  guard: NonNullable<StoreDeps["guard"]>;
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -116,6 +123,10 @@ export interface ConsolidationResult {
   facts: ExtractedItem[];
   principles: ExtractedItem[];
   heuristics: ExtractedItem[];
+  /** Sources that were being deleted: what was made from them was not kept. Run it again for the rest. */
+  held_back?: string[];
+  /** Principles and heuristics that were not stored: the model did not say which sources, and those it saw are of several projects. */
+  not_stored_sources_unclear?: number;
   edges_created: number;
 }
 
@@ -129,9 +140,26 @@ export interface ExtractedItem {
   provenance_status?: ProvenanceStatusT;
   /** Adversarial review H2: inherited by principles so a boost denial survives derivation. */
   requires_user_confirmation?: true;
+  gov_approval_status?: "pending_review";
+  sensitivity?: string;
   /** AMG P1 item 10: the project every source shares, carried to what is derived from it. */
   project?: string;
+  /** What its sources were built from (erasure.ts SOURCE_LINEAGE), so that a delete of an episode is seen by a heuristic too. */
+  source_lineage?: unknown;
 }
+
+/**
+ * The items a derived text is built from, by the indices the model gave. Without one, or when one of them is no index
+ * into the list, nobody knows which: then it is built from all it was shown, so that a delete of any of them finds it.
+ * Null when those are of several projects: then it is not known whose it is.
+ */
+export function sourcesNamed<T extends { project?: unknown }>(indices: unknown, items: readonly T[]): T[] | null {
+  if (Array.isArray(indices) && indices.length > 0 && indices.every((i) => Number.isInteger(i) && i >= 0 && i < items.length)) return [...new Set(indices as number[])].map((i) => items[i]);
+  return new Set(items.map((i) => (typeof i.project === "string" && i.project !== "" ? i.project : null))).size > 1 ? null : [...items];
+}
+
+/** What a text the model derived takes over from its sources: the strictest of each. */
+export const derivedFields = (sources: readonly unknown[]) => ({ ...derivedPolarityFields([...sources], "llm"), ...derivedGovFields([...sources]), ...derivedSensitivityFields([...sources]) });
 
 /**
  * AMG P1 item 10: a derived memory carries its sources' project when they all share one.
@@ -432,7 +460,7 @@ export class ProvenanceManager {
     }));
 
     return {
-      created_by: context.created_by || "claude-agent",
+      created_by: context.created_by || DEFAULT_AUTHOR,
       session_id: context.session_id,
       evidence,
       confidence_basis: context.confidence_basis || "operator_stated",
@@ -502,12 +530,10 @@ export class ProvenanceManager {
       visited.add(current.id);
 
       // Fetch the memory to get content and provenance
-      let contentPreview = "[unavailable]";
       let provenanceHash: string | null = null;
       try {
         const mem = await this.deps.getPoint("claude_memories", current.id) as { payload?: Record<string, unknown> } | null;
         if (mem?.payload) {
-          contentPreview = ((mem.payload.content as string) || "").slice(0, 120);
           if (mem.payload.provenance_hash) {
             provenanceHash = mem.payload.provenance_hash as string;
           }
@@ -518,7 +544,7 @@ export class ProvenanceManager {
         memory_id: current.id,
         edge_type: current.edge_type,
         depth: current.depth,
-        content_preview: contentPreview,
+        content_preview: "(not shown)", // the tool looks up what may be shown (index.ts previewsOf)
         provenance_hash: provenanceHash,
       });
 
@@ -552,6 +578,9 @@ export class ProvenanceManager {
 // REQ-EVO-005: Hierarchical Abstraction Layers
 // ---------------------------------------------------------------------------
 
+/** An episode to consolidate, with what is taken over from it. */
+export type SourceEpisode = { id: string; content: string; project?: string; sensitivity?: unknown; gov_approval_status?: unknown; requires_user_confirmation?: unknown };
+
 export class AbstractionEngine {
   private deps: MemoryEnhancementDeps;
 
@@ -567,6 +596,10 @@ export class AbstractionEngine {
     this.deps = deps;
   }
 
+  /** Sources found to be deleted during this run. */
+  private heldBack: string[] = [];
+  private unclear = 0;
+
   /**
    * Get the abstraction weight multiplier for a collection/tier.
    */
@@ -577,7 +610,7 @@ export class AbstractionEngine {
   /**
    * Extract facts from a set of episode memories using LLM.
    */
-  private async extractFacts(episodes: Array<{ id: string; content: string; project?: string }>): Promise<ExtractedItem[]> {
+  private async extractFacts(episodes: SourceEpisode[]): Promise<ExtractedItem[]> {
     if (episodes.length === 0) return [];
     const project = commonProject(episodes);
 
@@ -610,21 +643,24 @@ No other text.`;
             if (!embedding) continue;
 
             // §5.2 row 4: episodes carry no polarity, so a fact gets `generated`
-            // and no polarity; episodes carry no review tag, so no gov field.
-            const derived = derivedPolarityFields(episodes.map(() => undefined), "llm");
-            await this.deps.storePoint("claude_memories", id, embedding, {
+            // and no polarity.
+            const derived = derivedFields(episodes.map(({ sensitivity, gov_approval_status, requires_user_confirmation }) => ({ sensitivity, gov_approval_status, requires_user_confirmation })));
+            const held = await storeDerived(this.deps, { collection: "claude_memories", id }, embedding, {
               content: factContent,
               type: "fact",
               tier: "fact",
               abstraction_tier: "fact",
-              tags: ["consolidated", "auto-extracted"],
+              tags: FACT_TAGS,
               created_at: new Date().toISOString(),
               source_episode_ids: episodes.map(e => e.id),
               ...DERIVED_TEMPORAL,
               ...(project ? { project } : {}),
               ...derived,
-              ...derivedGovFields(episodes),
-            });
+            }, episodes.map((e) => ({ id: e.id, read: e as unknown as Record<string, unknown> })));
+            if (held.length > 0) { // every fact was made from all episodes: again, from the others
+              this.heldBack.push(...held);
+              return await this.extractFacts(episodes.filter((e) => !held.includes(normalizePointId(e.id))));
+            }
 
             // Create derived_from edges to source episodes
             for (const ep of episodes) {
@@ -650,9 +686,7 @@ No other text.`;
               content: factContent,
               source_ids: episodes.map(e => e.id),
               tier: "fact",
-              ...(derived.polarity !== undefined ? { polarity: derived.polarity } : {}),
-              provenance_status: derived.provenance_status,
-              ...(derived.requires_user_confirmation === true ? { requires_user_confirmation: true as const } : {}),
+              ...derived,
               ...(project ? { project } : {}),
             });
           }
@@ -670,7 +704,7 @@ No other text.`;
     if (facts.length < 2) return [];
 
     const fence = promptFence("fact");
-    const factSummaries = facts.map((f, i) => `${i + 1}. ${fence.wrap(f.content, 200)}`).join("\n");
+    const factSummaries = facts.map((f, i) => `${i}. ${fence.wrap(f.content, 200)}`).join("\n");
 
     const prompt = `Given these facts, derive general principles that explain or unite multiple facts. A principle is a broader rule or pattern.
 
@@ -694,36 +728,33 @@ No other text.`;
           for (const p of parsed) {
             if (!p.principle || p.principle.length < 5) continue;
 
+            const sourceFacts = sourcesNamed(p.source_indices, facts);
+            if (!sourceFacts) { this.unclear++; continue; }
             const id = this.deps.generateUUID();
             const embedding = await this.deps.generateEmbedding(p.principle);
             if (!embedding) continue;
 
-            const sourceFacts = (p.source_indices || [])
-              .filter(i => i >= 0 && i < facts.length)
-              .map(i => facts[i]);
+            const derived = derivedFields(sourceFacts);
             const sourceIds = sourceFacts.map(f => f.id);
             const project = commonProject(sourceFacts);
+            const lineage = sourceLineage(sourceFacts.map((f) => ({ id: f.id, payload: f as unknown as Record<string, unknown> })));
 
-            await this.deps.storePoint("claude_memories", id, embedding, {
+            const held = await storeDerived(this.deps, { collection: "claude_memories", id }, embedding, {
               content: p.principle,
               type: "fact",
               tier: "principle",
               abstraction_tier: "principle",
-              tags: ["consolidated", "principle", "auto-derived"],
+              tags: PRINCIPLE_TAGS,
               created_at: new Date().toISOString(),
               source_fact_ids: sourceIds,
+              ...lineage,
               ...DERIVED_TEMPORAL,
               ...(project ? { project } : {}),
               // §5.2 row 5: most restrictive source-fact polarity, always `generated`;
               // requires_user_confirmation is inherited from any source fact (H2).
-              ...derivedPolarityFields(
-                sourceFacts.map(f => ({
-                  polarity: f.polarity,
-                  provenance_status: f.provenance_status,
-                  requires_user_confirmation: f.requires_user_confirmation,
-                })), "llm"),
-              ...derivedGovFields(sourceFacts),
-            });
+              ...derived,
+            }, sourceFacts.map((f) => ({ id: f.id, read: f as unknown as Record<string, unknown> })));
+            if (held.length > 0) { this.heldBack.push(...held); continue; }
 
             // Create derived_from edges
             for (const srcId of sourceIds) {
@@ -748,7 +779,9 @@ No other text.`;
               id,
               content: p.principle,
               source_ids: sourceIds,
+              ...lineage,
               tier: "principle",
+              ...derived,
               ...(project ? { project } : {}),
             });
           }
@@ -766,7 +799,7 @@ No other text.`;
     if (principles.length < 2) return [];
 
     const fence = promptFence("principle");
-    const principleSummaries = principles.map((p, i) => `${i + 1}. ${fence.wrap(p.content, 200)}`).join("\n");
+    const principleSummaries = principles.map((p, i) => `${i}. ${fence.wrap(p.content, 200)}`).join("\n");
 
     const prompt = `Given these principles, derive actionable heuristics — quick decision rules or rules of thumb that an AI agent should follow.
 
@@ -790,27 +823,31 @@ No other text.`;
           for (const h of parsed) {
             if (!h.heuristic || h.heuristic.length < 5) continue;
 
+            const sourcePrinciples = sourcesNamed(h.source_indices, principles);
+            if (!sourcePrinciples) { this.unclear++; continue; }
             const id = this.deps.generateUUID();
             const embedding = await this.deps.generateEmbedding(h.heuristic);
             if (!embedding) continue;
 
-            const sourcePrinciples = (h.source_indices || [])
-              .filter(i => i >= 0 && i < principles.length)
-              .map(i => principles[i]);
+            const derived = derivedFields(sourcePrinciples);
             const sourceIds = sourcePrinciples.map(p => p.id);
             const project = commonProject(sourcePrinciples);
+            const lineage = sourceLineage(sourcePrinciples.map((p) => ({ id: p.id, payload: p as unknown as Record<string, unknown> })));
 
-            await this.deps.storePoint(ENHANCEMENT_COLLECTIONS.HEURISTICS, id, embedding, {
+            const held = await storeDerived(this.deps, { collection: ENHANCEMENT_COLLECTIONS.HEURISTICS, id }, embedding, {
               content: h.heuristic,
               type: "heuristic",
               tier: "heuristic",
               abstraction_tier: "heuristic",
-              tags: ["consolidated", "heuristic", "auto-derived"],
+              tags: HEURISTIC_TAGS,
               created_at: new Date().toISOString(),
               source_principle_ids: sourceIds,
+              ...lineage,
               ...DERIVED_TEMPORAL,
+              ...derived,
               ...(project ? { project } : {}),
-            });
+            }, sourcePrinciples.map((p) => ({ id: p.id, read: p as unknown as Record<string, unknown> })));
+            if (held.length > 0) { this.heldBack.push(...held); continue; }
 
             // Create derived_from edges
             for (const srcId of sourceIds) {
@@ -836,6 +873,7 @@ No other text.`;
               content: h.heuristic,
               source_ids: sourceIds,
               tier: "heuristic",
+              ...derived,
               ...(project ? { project } : {}),
             });
           }
@@ -849,8 +887,10 @@ No other text.`;
   /**
    * Full consolidation pipeline: Episodes → Facts → Principles → Heuristics
    */
-  async consolidate(episodes: Array<{ id: string; content: string; project?: string }>): Promise<ConsolidationResult> {
+  async consolidate(episodes: SourceEpisode[]): Promise<ConsolidationResult> {
     let edgesCreated = 0;
+    this.heldBack = [];
+    this.unclear = 0;
 
     // Step 1: Extract facts from episodes
     const facts = await this.extractFacts(episodes);
@@ -872,7 +912,8 @@ No other text.`;
       edges_created: edgesCreated,
     });
 
-    return { facts, principles, heuristics, edges_created: edgesCreated };
+    const held_back = [...new Set(this.heldBack)];
+    return { facts, principles, heuristics, edges_created: edgesCreated, ...(held_back.length > 0 ? { held_back } : {}), ...(this.unclear > 0 ? { not_stored_sources_unclear: this.unclear } : {}) };
   }
 }
 
@@ -1077,7 +1118,7 @@ export class PruningEngine {
       ...copyLineage(original.payload, candidateId),
       original_collection: collection,
       pruned_at: new Date().toISOString(),
-      prune_explanation: explanation || "Matched pruning criteria",
+      prune_explanation: explanation || PRUNED_BY_RULE,
       retention_expires: retentionExpires,
       cold_status: "soft_deleted",
     };
@@ -1097,10 +1138,14 @@ export class PruningEngine {
     if (!vector || vector.length === 0) {
       throw new Error(`Memory ${candidateId} has no stored vector and re-embedding failed; not pruned`);
     }
-    await this.deps.storePoint(ENHANCEMENT_COLLECTIONS.COLD, coldId, vector, coldPayload);
+    const mark = this.deps.generateUUID();
+    if (isUnfinished(original.payload) || !(await storeNew(this.deps, { id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, vector, coldPayload))) throw new Error(`Memory ${candidateId} not found: it is being moved or deleted by another job, and nothing was pruned`);
 
     // Delete from original collection
-    await this.deps.deletePoints(collection, [candidateId]);
+    if (!(await settleCopy(this.deps, { collection, id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, "move"))) {
+      if (!(await this.deps.getPoint(collection, candidateId))) throw new Error(`Memory ${candidateId} not found: it was deleted or moved by another job meanwhile, and nothing was pruned`);
+      throw new Error(`Memory ${candidateId} was changed, pinned or hidden while it was pruned: it stays, and nothing was pruned`);
+    }
 
     // Create audit event
     const auditId = await this.deps.logAudit("MEMORY_PRUNED", {
@@ -1109,8 +1154,7 @@ export class PruningEngine {
       cold_id: coldId,
       cold_collection: ENHANCEMENT_COLLECTIONS.COLD,
       retention_expires: retentionExpires,
-      prune_explanation: explanation || "Matched pruning criteria",
-      content_preview: ((original.payload?.content as string) || "").slice(0, 80),
+      prune_explanation: explanation || PRUNED_BY_RULE,
     });
 
     return {

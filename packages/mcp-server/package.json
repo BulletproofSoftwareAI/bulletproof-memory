@@ -1,6 +1,6 @@
 {
   "name": "@bulletproofsoftware/memory-mcp",
-  "version": "3.0.2",
+  "version": "3.1.0",
   "description": "MCP server for persistent, tiered agent memory with semantic recall over Qdrant + Postgres",
   "type": "module",
   "main": "dist/index.js",
@@ -30,6 +30,7 @@
     "test:watch": "vitest",
     "test:ci": "vitest run --exclude node_modules --exclude dist --exclude 'tests/memory-migration/**'",
     "test:fuzz": "vitest run tests/fuzz",
+    "test:random": "OVERLAP_EVERY=1 vitest run tests/overlap-random.test.ts",
     "eval:recall": "tsx tests/recall-eval/run.ts run",
     "eval:recall:probe": "tsx tests/recall-eval/run.ts probe",
     "eval:recall:gate": "tsx tests/recall-eval/run.ts gate",

@@ -7,6 +7,7 @@
 // Hermetic: the registered tool runs through an SDK client over an in-memory
 // transport; Qdrant and Ollama sit behind a global fetch stub on dead loopback
 // ports, and every CLAUDE_MEMORY_PG_* variable is cleared.
+import { deletedIds as idsIn } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const QDRANT_URL = "http://127.0.0.1:59969"; // never dialed: the stub intercepts
@@ -40,13 +41,29 @@ function installFetchStub(): void {
     if (coll) {
       const c = decodeURIComponent(coll[1]);
       if (coll[2] === "search") return json({ result: searched[c] ?? [] });
-      deletes.push({ collection: c, ids: body?.points });
+      deletes.push({ collection: c, ids: idsIn(body) });
       return json({ result: {} });
     }
     const put = path.match(/^\/collections\/([^/]+)\/points$/);
     if (put && (init?.method ?? "GET") === "PUT") {
       stores.push({ collection: decodeURIComponent(put[1]), points: body?.points ?? [] });
       return json({ result: {} });
+    }
+    // A point stored in this test can be read back, as in Qdrant.
+    if (put && body?.ids) {
+      const c = decodeURIComponent(put[1]);
+      const gone = deletes.filter((d) => d.collection === c).flatMap((d) => d.ids as string[]);
+      const points = [...(searched[c] ?? []), ...stores.filter((s) => s.collection === c).flatMap((s) => s.points)];
+      return json({ result: points.filter((p) => body.ids.includes(p.id) && !gone.includes(p.id)).map(({ id, payload }) => ({ id, payload })) });
+    }
+    // A payload change by condition: applied to what is stored here, and answered as Qdrant 1.20 does.
+    const set = path.match(/^\/collections\/([^/]+)\/points\/payload$/);
+    if (set) {
+      const ids = (body.filter?.must ?? []).flatMap((c: any) => c.has_id ?? []);
+      for (const p of stores.filter((s) => s.collection === decodeURIComponent(set[1])).flatMap((s) => s.points)) {
+        if (ids.includes(p.id)) p.payload = Object.fromEntries(Object.entries({ ...p.payload, ...body.payload }).filter(([, v]) => v !== null));
+      }
+      return json({ result: { operation_id: 1, status: "completed" }, status: "ok", time: 0.001 });
     }
     return json({ result: [] });
   }) as typeof fetch;

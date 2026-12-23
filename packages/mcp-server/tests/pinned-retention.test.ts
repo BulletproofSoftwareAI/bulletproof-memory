@@ -21,7 +21,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const WORKFLOWS = join(__dirname, "..", "..", "..", "workflows");
 
 type Json = Record<string, any>;
-const OLD = new Date(Date.now() - 400 * 86_400_000).toISOString();
 const PAST = new Date(Date.now() - 86_400_000).toISOString();
 
 function codeNode(file: string, name: string): string {
@@ -58,41 +57,7 @@ async function runCode(code: string, collections: Record<string, Json[]>, extra:
 }
 
 describe("n8n workflows leave pinned memories alone", () => {
-  it("active pruning does not move a pinned memory to cold", async () => {
-    const code = codeNode("memory-active-pruning-weekly-sun-5am.json", "Pruning Engine");
-    const { stored, deletedIds } = await runCode(code, {
-      claude_memories: [
-        { id: "pinned-1", payload: { content: "keep", status: "superseded", created_at: OLD, pinned: true } },
-        { id: "plain-1", payload: { content: "drop", status: "superseded", created_at: OLD } },
-      ],
-    });
-    expect(deletedIds("claude_memories")).toEqual(["plain-1"]);
-    expect(stored.filter((s) => s.collection === "memories_cold").map((s) => s.id)).toEqual(["plain-1"]);
-  });
-
-  it("hippocampal consolidation does not drain a pinned HOT memory", async () => {
-    const code = codeNode("memory-hippocampal-consolidation-daily-3am.json", "Consolidation Cycle");
-    const { deletedIds } = await runCode(code, {
-      memories_hot: [
-        { id: "pinned-cold", payload: { content: "a", created_at: OLD, recall_count: 0, pinned: true } },
-        { id: "pinned-warm", payload: { content: "b", created_at: OLD, recall_count: 5, pinned: true } },
-        { id: "plain", payload: { content: "c", created_at: OLD, recall_count: 0 } },
-      ],
-    });
-    expect(deletedIds("memories_hot")).toEqual(["plain"]);
-  });
-
-  it("tier transfer does not expire a pinned cold memory", async () => {
-    const code = codeNode("memory-tier-transfer-daily-330am.json", "Tier Transfer");
-    const { deletedIds } = await runCode(code, {
-      memories_cold: [
-        { id: "pinned", payload: { content: "a", retention_expires: PAST, pinned: true } },
-        { id: "plain", payload: { content: "b", retention_expires: PAST } },
-      ],
-    });
-    expect(deletedIds("memories_cold")).toEqual(["plain"]);
-  });
-
+  // Pruning, consolidation and tier transfer: workflows-on-server.test.ts, "a pin holds".
   it("the TTL sweep does not list a pinned memory as expired", async () => {
     const code = codeNode("memory-ttl-sweep-daily-0300-utc.json", "Filter Expired");
     const points = [
@@ -108,29 +73,9 @@ describe("n8n workflows leave pinned memories alone", () => {
 
 // ── memory-compaction-workflow (every 6 h, activated at import) ──────────────
 // The workflow summarises the oldest half of each type and then deletes the
-// originals from claude_memories. Here its own Code nodes and its Archive
-// Originals request body run over pinned + unpinned memories.
+// originals from claude_memories. Here the Code nodes that choose run over
+// pinned + unpinned memories.
 const COMPACTION = "memory-compaction-workflow.json";
-
-function httpBody(file: string, name: string): string {
-  const wf = JSON.parse(readFileSync(join(WORKFLOWS, file), "utf8"));
-  const copies = [...wf.nodes, ...(wf.activeVersion?.nodes ?? [])].filter((n: Json) => n.name === name);
-  expect(copies.length).toBe(2);
-  const bodies = new Set(copies.map((n: Json) => n.parameters.jsonBody));
-  expect(bodies.size, `${file} :: ${name} copies differ`).toBe(1);
-  return copies[0].parameters.jsonBody;
-}
-
-/** Evaluate an n8n `={{ ... }}` expression with a `$('<node>')` stub; a JSON string result is parsed. */
-function evalExpression(expr: string, nodeOutputs: Record<string, Json>): any {
-  expect(expr.startsWith("={{") && expr.endsWith("}}")).toBe(true);
-  const $ = (node: string) => {
-    if (!(node in nodeOutputs)) throw new Error(`unexpected node reference ${node}`);
-    return { first: () => ({ json: nodeOutputs[node] }) };
-  };
-  const out = vm.runInContext(expr.slice(3, -2), vm.createContext({ $, JSON }));
-  return typeof out === "string" ? JSON.parse(out) : out;
-}
 
 /** The ids a Qdrant points/delete selector removes from `points` (has_id, match.value, must/must_not). */
 function qdrantDeleteSelection(body: Json, points: Json[]): string[] {
@@ -165,7 +110,7 @@ function compactionMemories(): Json[] {
 describe("memory compaction leaves pinned memories alone", () => {
   it("Identify Clusters and Create Summary never select a pinned memory", async () => {
     const points = compactionMemories();
-    const asInput = (json: Json) => ({ $input: { first: () => ({ json }) } });
+    const asInput = (json: Json) => ({ $input: { first: () => ({ json }), all: () => [{ json }] } });
     const threshold = await runCode(codeNode(COMPACTION, "Check Compaction Threshold"), {}, asInput({ result: { points } }));
     expect(threshold.result.needsCompaction).toBe(true);
     const clusters = await runCode(codeNode(COMPACTION, "Identify Clusters"), {}, asInput(threshold.result));
@@ -176,18 +121,10 @@ describe("memory compaction leaves pinned memories alone", () => {
     // Not vacuous: the oldest unpinned half (27 of 55) is still compacted.
     expect(selected).toEqual(points.slice(5, 5 + 27).map((p) => p.id));
     const summary = await runCode(codeNode(COMPACTION, "Create Summary"), {}, asInput(clusters.result[0]));
-    expect(summary.result.originalIds).toEqual(selected);
+    expect(summary.result).toHaveLength(1);
+    expect(summary.result[0].json.memories.map((m: Json) => m.id)).toEqual(selected);
   });
-
-  it("Archive Originals does not delete an original that is pinned at delete time", () => {
-    const points = compactionMemories();
-    // m-10 was selected as unpinned, then pinned before the delete ran; m-05 stays unpinned.
-    points[10].payload.pinned = true;
-    const body = evalExpression(httpBody(COMPACTION, "Archive Originals"), {
-      "Prepare Summary Storage": { originalIds: ["m-05", "m-10", "m-11"] },
-    });
-    expect(qdrantDeleteSelection(body, points)).toEqual(["m-05", "m-11"]);
-  });
+  // One pinned while the summary is stored: workflows-on-server.test.ts, "a pin holds".
 });
 
 // ── memory_prune (PruningEngine) ─────────────────────────────────────────────

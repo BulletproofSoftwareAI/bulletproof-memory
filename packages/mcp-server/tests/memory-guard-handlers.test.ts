@@ -36,7 +36,10 @@ function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
+/** What is in quarantine: a held write is read back before it counts. */
+let heldPoints = new Map<string, Payload>();
 function installStub(): void {
+  heldPoints = new Map();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -53,8 +56,18 @@ function installStub(): void {
     const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
     const put = path.match(/^\/collections\/([^/]+)\/points$/);
     if (put && method === "PUT") {
-      for (const p of body?.points ?? []) puts.push({ collection: decodeURIComponent(put[1]), payload: p.payload });
+      for (const p of body?.points ?? []) {
+        puts.push({ collection: decodeURIComponent(put[1]), payload: p.payload });
+        if (put[1] === "memory_quarantine") heldPoints.set(String(p.id), { ...p.payload });
+      }
       return json({ result: { status: "acknowledged" } });
+    }
+    if (path === "/collections/memory_quarantine/points" && method === "POST") {
+      return json({ result: (body?.ids ?? []).filter((i: unknown) => heldPoints.has(String(i))).map((i: unknown) => ({ id: i, payload: heldPoints.get(String(i)) })) });
+    }
+    if (path === "/collections/memory_quarantine/points/payload") {
+      for (const p of heldPoints.values()) for (const [k, v] of Object.entries(body?.payload ?? {})) { if (v === null) delete p[k]; else p[k] = v; }
+      return json({ result: { status: "completed" } });
     }
     const search = path.match(/^\/collections\/([^/]+)\/points\/search$/);
     if (search) return json({ result: searchHits[decodeURIComponent(search[1])] ?? [] });

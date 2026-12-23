@@ -16,6 +16,8 @@
 // in-memory transport pair, with Qdrant and Ollama behind a global fetch stub on dead loopback
 // ports; every CLAUDE_MEMORY_PG_* variable is cleared so no pool to the live Postgres is built.
 // The engine cases use stub deps. Nothing here reaches a live service.
+import { keepingPoints } from "./helpers/kept-points.js";
+import { deletedIds } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSummaryPayload, buildClusterSummaryPayload, buildMergedPayload } from "../src/index.js";
 import { polarityBoost } from "../src/polarity.js";
@@ -163,13 +165,18 @@ function installFetchStub(): void {
     const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
     if (url.startsWith(`${OLLAMA_URL}/api/embeddings`)) return json({ embedding: new Array(768).fill(0.01) });
     if (url.startsWith(`${OLLAMA_URL}/api/generate`)) return json({ response: "internal" });
-    const coll = path.match(/^\/collections\/([^/]+)\/points(?:\/(search|delete))?$/);
+    const coll = path.match(/^\/collections\/([^/]+)\/points(?:\/(search|delete|payload))?$/);
     if (coll) {
       const c = decodeURIComponent(coll[1]);
+      if (coll[2] === "payload") { // null removes a field, as in Qdrant
+        for (const id of deletedIds(body)) for (const [k, v] of Object.entries(stub.points[c]?.[id as string] ? body.payload : {})) if (v === null) delete stub.points[c][id as string][k]; else stub.points[c][id as string][k] = v as any;
+        return json({ result: { status: "acknowledged" } });
+      }
       if (coll[2] === "search") return json({ result: stub.search[c] ?? [] });
-      if (coll[2] === "delete") { stub.deletes.push({ collection: c, ids: body?.points }); return json({ result: {} }); }
+      if (coll[2] === "delete") { stub.deletes.push({ collection: c, ids: deletedIds(body) }); for (const id of deletedIds(body)) delete stub.points[c]?.[id as string]; return json({ result: {} }); }
       if (method === "PUT") {
-        for (const p of body?.points ?? []) stub.puts.push({ collection: c, payload: p.payload });
+        // A stored point can be read back, as in Qdrant.
+        for (const p of body?.points ?? []) { stub.puts.push({ collection: c, payload: p.payload }); (stub.points[c] ??= {})[p.id] = p.payload; }
         return json({ result: { status: "acknowledged" } });
       }
       if (method === "POST" && Array.isArray(body?.ids)) {
@@ -268,6 +275,7 @@ describe("registered tools carry the derived fields (§5.2 rows 1-3)", () => {
       { id: uid(21), score: 0.95, payload: GEN_CONSTRAINT },
       { id: uid(22), score: 0.94, payload: UC_PREFERENCE },
     ];
+    stub.points.claude_memories = { [uid(21)]: GEN_CONSTRAINT, [uid(22)]: UC_PREFERENCE }; // what a search finds is there
     const res = await callTool("memory_organize", { operation: "cluster", query: "q", action: "merge", min_cluster_size: 2 });
     expect(res.isError, res.text).toBeFalsy();
     const [p] = putsTo("claude_memories");
@@ -277,7 +285,7 @@ describe("registered tools carry the derived fields (§5.2 rows 1-3)", () => {
     });
     expect(p).not.toHaveProperty("gov_approval_status");
     expect(polarityBoost(p)).toEqual({ boost: 1, reason: "ineligible:generated" });
-    expect(stub.deletes).toEqual([{ collection: "claude_memories", ids: [uid(21), uid(22)] }]);
+    expect(stub.deletes).toEqual([uid(21), uid(22)].map((id) => ({ collection: "claude_memories", ids: [id] })));   // one conditional delete each
   });
 });
 
@@ -293,7 +301,7 @@ function enhancementDeps(answers: string[]): { deps: MemoryEnhancementDeps; stor
     logAudit: async () => null, qdrantRequest: async () => ({}), generateUUID: () => uid(n++),
     getPoint: async () => null, ollamaGenerate: async () => queue.shift() ?? null, computeTemporalScore: () => 1,
   } as unknown as MemoryEnhancementDeps;
-  return { deps, stored };
+  return { deps: keepingPoints(deps), stored };
 }
 
 describe("AbstractionEngine (§5.2 rows 4-5, REQ-POL-009)", () => {
@@ -394,7 +402,7 @@ describe("HippocampalConsolidation extraction (§5.2 row 6, REQ-POL-009)", () =>
       ollamaGenerate: async () => JSON.stringify({ facts: ["Never deploy on Friday"], patterns: [], decisions: ["Use a replica"] }),
       computeTemporalScore: () => 1,
     } as unknown as FrontierDeps;
-    await new HippocampalConsolidation(deps).runConsolidationCycle();
+    await new HippocampalConsolidation(keepingPoints(deps)).runConsolidationCycle();
     const extracted = stored.filter((s) => s.collection === "memories_warm").map((s) => s.payload);
     expect(extracted).toHaveLength(2);
     for (const p of extracted) {

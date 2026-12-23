@@ -11,20 +11,20 @@
 //   memory_store (governance bridge) instead of writing Qdrant: the Code nodes run
 //   in node:vm, the bridge call is the real memory_store handler on an in-memory
 //   Qdrant, not a live n8n.
-// - mutant guards: the draft Tier Transfer delete re-checks `pinned` at delete
-//   time; the hippocampal tool skips a warm -> long-term move when the long-term
-//   read fails; exact dedup never deletes a pinned duplicate.
+// - mutant guards: the hippocampal tool skips a warm -> long-term move when the
+//   long-term read fails; exact dedup never deletes a pinned duplicate. (That tier
+//   transfer re-checks `pinned` at delete time: workflows-on-server.test.ts.)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import vm from "node:vm";
 import type { FrontierDeps } from "../src/frontier-capabilities.js";
+import { withCreate } from "./helpers/store-defaults.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WORKFLOWS = join(__dirname, "..", "..", "..", "workflows");
 const GW = "claude-memory-gateway.json";
-const TT = "memory-tier-transfer-daily-330am.json";
 const DEDUP = "memory-exact-dedup-daily-2am.json";
 
 const QDRANT_URL = "http://127.0.0.1:59969"; // never dialed: the stub intercepts
@@ -37,7 +37,6 @@ const ENV_KEYS = [
 ] as const;
 
 const OLD = new Date(Date.now() - 400 * 86_400_000).toISOString();
-const PAST = new Date(Date.now() - 86_400_000).toISOString();
 const X = "11111111-2222-4333-8444-555555555555";
 const Y = "11111111-2222-4333-8444-666666666666";
 const Z = "11111111-2222-4333-8444-777777777777";
@@ -53,15 +52,15 @@ const col = (c: string): Map<string, Json> => (store[c] ??= new Map());
 function select(filter: Json, c: string): string[] {
   const holds = (id: string, p: Json, cond: Json): boolean => {
     if ("has_id" in cond) return cond.has_id.includes(id);
-    // A nested filter, as Qdrant allows: here only must_not.
-    if ("must_not" in cond && !("key" in cond)) return !cond.must_not.some((x: Json) => holds(id, p, x));
+    // A nested filter, as Qdrant allows.
+    if (!("key" in cond) && ["must", "must_not", "should"].some((k) => k in cond)) return matches(id, p, cond);
     if ("is_empty" in cond) { const v = p?.[cond.is_empty.key]; return v === undefined || v === null || (Array.isArray(v) && v.length === 0); }
     if (typeof cond.key === "string" && cond.match && "value" in cond.match) return p?.[cond.key] === cond.match.value;
     throw new Error(`unsupported condition ${JSON.stringify(cond)}`);
   };
-  return [...col(c)].filter(([id, p]) =>
-    (filter.must ?? []).every((x: Json) => holds(id, p, x)) && !(filter.must_not ?? []).some((x: Json) => holds(id, p, x)),
-  ).map(([id]) => id);
+  const matches = (id: string, p: Json, f: Json): boolean =>
+    (f.must ?? []).every((x: Json) => holds(id, p, x)) && !(f.must_not ?? []).some((x: Json) => holds(id, p, x)) && (!f.should || f.should.some((x: Json) => holds(id, p, x)));
+  return [...col(c)].filter(([id, p]) => matches(id, p, filter)).map(([id]) => id);
 }
 
 /** The Qdrant REST subset the server and the workflows use, over `store`. */
@@ -80,7 +79,7 @@ function qdrant(method: string, url: string, body: any): Json {
     return { result: { status: "completed" } };
   }
   if (op === "payload") {
-    for (const id of body.points) { const p = col(c).get(id); if (p) col(c).set(id, { ...p, ...body.payload }); }
+    for (const id of body.points ?? select(body.filter, c)) { const p = col(c).get(id); if (p) col(c).set(id, Object.fromEntries(Object.entries({ ...p, ...body.payload }).filter(([, v]) => v !== null))); } // null removes a field, as in Qdrant
     return { result: { status: "completed" } };
   }
   if (method === "PUT") {
@@ -173,7 +172,7 @@ function evalBody(expr: string, $json: Json): Json {
 const scrollOf = (c: string) => ({ result: { points: [...col(c)].map(([id, payload]) => ({ id, payload: structuredClone(payload) })) } });
 
 function stubDeps(overrides: Json = {}): FrontierDeps {
-  return {
+  return withCreate({
     generateEmbedding: async () => [0.1, 0.2],
     storePoint: async (c: string, id: string, _v: number[], payload: Json) => {
       qdrant("PUT", `${QDRANT_URL}/collections/${c}/points`, { points: [{ id, payload }] });
@@ -182,6 +181,7 @@ function stubDeps(overrides: Json = {}): FrontierDeps {
     searchPoints: async () => [],
     deletePoints: async (c: string, ids: string[]) => { qdrant("POST", `${QDRANT_URL}/collections/${c}/points/delete`, { points: ids }); },
     updatePayload: async () => {},
+    changePayload: async (c: string, id: string, payload: Json, only: Json) => { qdrant("POST", `${QDRANT_URL}/collections/${c}/points/payload`, { payload, filter: { must: [{ has_id: [id] }, only] } }); },
     logAudit: async () => null,
     qdrantRequest: async () => ({}),
     generateUUID: () => "00000000-0000-4000-8000-0000000000aa",
@@ -190,7 +190,7 @@ function stubDeps(overrides: Json = {}): FrontierDeps {
     ollamaGenerate: async () => null,
     computeTemporalScore: () => 1,
     ...overrides,
-  } as unknown as FrontierDeps;
+  } as unknown as FrontierDeps);
 }
 
 beforeEach(() => {
@@ -245,7 +245,7 @@ describe("claude-memory-gateway store never overwrites an existing memory", () =
       { "Memory Webhook": { body: { action: "store", ...body } } });
     const storeNode = nodeOf(GW, "Store via MCP Server", copy);
     expect(storeNode.parameters.method).toBe("POST");
-    expect(storeNode.parameters.url).toBe("http://mcp-server:5681/tools/call");
+    expect(storeNode.parameters.url).toBe("={{ $env.MEMORY_SERVER_URL || 'http://mcp-server:5681' }}/tools/call");
     expect(JSON.stringify(storeNode.parameters.headerParameters)).toContain("={{ $env.GOVERNANCE_API_KEY }}");
     const call = evalBody(storeNode.parameters.jsonBody, prepared.out);
     expect(call.tool).toBe("memory_store");
@@ -367,25 +367,6 @@ describe("claude-memory-gateway store never overwrites an existing memory", () =
     const lines = compose.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("WEBHOOK_API_KEY:"));
     expect(lines).toHaveLength(1);
     expect(lines[0].startsWith("WEBHOOK_API_KEY: ${WEBHOOK_API_KEY:?")).toBe(true);
-  });
-});
-
-describe("draft Tier Transfer: the cold-expiry delete re-checks pinned at delete time", () => {
-  it("a pin set after the scan holds; an unpinned expired id is still deleted", async () => {
-    const other = "11111111-2222-4333-8444-000000000006";
-    col("memories_cold").set(X, { content: "x", retention_expires: PAST });
-    col("memories_cold").set(other, { content: "o", retention_expires: PAST });
-    let pinnedMidRun = false;
-    await runNode(nodeOf(TT, "Tier Transfer", "draft").parameters.jsCode, {}, {}, (req, body) => {
-      // pin_memory lands after the scroll and the any-tier lookup, before the delete.
-      if (!pinnedMidRun && String(req.url).endsWith("/collections/short_term_memory/points") && Array.isArray(body?.ids)) {
-        col("memories_cold").set(X, { ...col("memories_cold").get(X)!, pinned: true });
-        pinnedMidRun = true;
-      }
-    });
-    expect(pinnedMidRun).toBe(true);
-    expect(col("memories_cold").has(X)).toBe(true);
-    expect(col("memories_cold").has(other)).toBe(false);
   });
 });
 

@@ -1,0 +1,536 @@
+{
+ "about": "What counts as the text of a memory when it is deleted: each case is a memory with the text FIRST and these fields, and a question in the audit log. 'program': the question stays, because the field or the whole value is the program's. 'somebody': the question goes, whatever the value looks like. The server and the dashboard run the same cases (whose-words.test.ts, test_whose_words.py).",
+ "first": "the spare key of the boat house lies under the third flower pot on the left",
+ "program": [
+  [
+   "the policy it was screened with",
+   {
+    "guard": {
+     "policy": {
+      "sha256": "abababababababababababababababababababababababababababababababab"
+     }
+    }
+   },
+   "abababababababababababababababababababababababababababababababab"
+  ],
+  [
+   "a rule it was screened with",
+   {
+    "guard": {
+     "rules": [
+      "injection.override"
+     ]
+    }
+   },
+   "injection.override"
+  ],
+  [
+   "a rule at its release",
+   {
+    "release_screen": {
+     "rules": [
+      "injection.override"
+     ]
+    }
+   },
+   "injection.override"
+  ],
+  [
+   "the standing it asked for",
+   {
+    "requested_provenance_status": "user_confirmed"
+   },
+   "user_confirmed"
+  ],
+  [
+   "where it was held",
+   {
+    "quarantined_from": "claude_memories"
+   },
+   "in claude_memories"
+  ],
+  [
+   "how it was released",
+   {
+    "released_via": "governance-bridge"
+   },
+   "governance-bridge"
+  ],
+  [
+   "who confirmed it in the dashboard",
+   {
+    "confirmed_by": "operator:nightshift"
+   },
+   "operator:nightshift"
+  ],
+  [
+   "that it lies in the cold store",
+   {
+    "cold_status": "soft_deleted"
+   },
+   "soft_deleted"
+  ],
+  [
+   "the id of what replaced it",
+   {
+    "superseded_by": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+   },
+   "is 7c9e6679-7425-40de-944b-e07fc1f90ae7 right"
+  ],
+  [
+   "the ids it replaced",
+   {
+    "supersedes": [
+     "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    ]
+   },
+   "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "the ids it was summarized from",
+   {
+    "summarized_from": [
+     "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    ]
+   },
+   "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "the marks of a copy",
+   {
+    "copied_by": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "rev": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+   },
+   "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "the id of a rollback",
+   {
+    "retired_by_rollback": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+   },
+   "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "the ids it was merged from",
+   {
+    "merged_from": [
+     "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    ]
+   },
+   "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "the first line of a compaction in a project with a sign that counts double",
+   {
+    "is_compacted": true,
+    "project": "p🙂",
+    "content": "[COMPACTED: 3 fact memories from p🙂]\n\n1. the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "[COMPACTED: 3 fact memories from p🙂] 1. other words"
+  ],
+  [
+   "the time in last_consolidated",
+   {
+    "last_consolidated": "2026-12-22T21:00:00.000Z"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the time in noguchi_last_boost",
+   {
+    "noguchi_last_boost": "2026-12-22T21:00:00.000Z"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the time in retention_expires",
+   {
+    "retention_expires": "2026-12-22T21:00:00.000Z"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the time in last_used",
+   {
+    "last_used": "2026-12-22T21:00:00.000Z"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the time in last_recalled",
+   {
+    "last_recalled": "2026-12-22T21:00:00.000Z"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the time in unfinished_until",
+   {
+    "unfinished_until": "2026-12-22T21:00:00.000Z"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "a time of the dashboard",
+   {
+    "last_used": "2026-12-22T21:00:00.123456+00:00"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the date of a verification",
+   {
+    "verification_history": [
+     {
+      "date": "2026-12-22T21:00:00.000Z",
+      "notes": "looked at it again"
+     }
+    ]
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the reason of a workflow",
+   {
+    "prune_reason": "never_accessed"
+   },
+   "never_accessed"
+  ],
+  [
+   "the reason of a workflow for a move",
+   {
+    "transfer_reason": "low_confidence"
+   },
+   "low_confidence"
+  ],
+  [
+   "the reason of a prune that got none",
+   {
+    "prune_explanation": "Matched pruning criteria"
+   },
+   "Matched pruning criteria"
+  ],
+  [
+   "the reason of a move for its recalls",
+   {
+    "transfer_reason": "12 recalls in 30h"
+   },
+   "how many recalls in march"
+  ],
+  [
+   "the reason of a move for its age",
+   {
+    "transfer_reason": "Consolidated, age 8 days"
+   },
+   "which consolidated accounts are 8 days late"
+  ],
+  [
+   "where the consolidation has it from",
+   {
+    "source": "consolidation_extraction"
+   },
+   "consolidation_extraction"
+  ],
+  [
+   "the author when nobody names one",
+   {
+    "provenance": {
+     "created_by": "claude-agent"
+    }
+   },
+   "claude-agent"
+  ],
+  [
+   "the tags of a derived memory",
+   {
+    "tags": [
+     "consolidated",
+     "auto-extracted",
+     "auto-derived"
+    ]
+   },
+   "consolidated auto-extracted auto-derived"
+  ],
+  [
+   "the first line of a summary",
+   {
+    "is_summary": true,
+    "content": "[SUMMARIZED from 2 memories]\n\n[1] the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "[SUMMARIZED from 2 memories] [1] other words"
+  ],
+  [
+   "the first five words of a summary",
+   {
+    "is_summary": true,
+    "content": "[SUMMARIZED from 2 memories]\n\n[1] the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "[SUMMARIZED from 2 memories] [1]"
+  ],
+  [
+   "the first line of a cluster summary",
+   {
+    "is_cluster_summary": true,
+    "content": "[CLUSTER SUMMARY - 3 memories]\n\n1. the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "[CLUSTER SUMMARY - 3 memories] 1. other words"
+  ],
+  [
+   "the first line of a compaction",
+   {
+    "is_compacted": true,
+    "content": "[COMPACTED: 3 fact memories from p]\n\n1. the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "[COMPACTED: 3 fact memories from p] 1. other words"
+  ]
+ ],
+ "somebody": [
+  [
+   "a source",
+   {
+    "source": "session-analyzer"
+   },
+   "session-analyzer"
+  ],
+  [
+   "a tag",
+   {
+    "tags": [
+     "consolidated",
+     "harbour-master"
+    ]
+   },
+   "harbour-master"
+  ],
+  [
+   "a reason in words",
+   {
+    "prune_reason": "never_accessed since the summer"
+   },
+   "never_accessed since"
+  ],
+  [
+   "a field called guard inside a step",
+   {
+    "execution_trace": [
+     {
+      "guard": "watch the north gate"
+     }
+    ]
+   },
+   "watch the north gate"
+  ],
+  [
+   "a text with a time in it",
+   {
+    "notes": "at 2026-12-22T21:00:00Z the light went out"
+   },
+   "2026-12-22T21:00"
+  ],
+  [
+   "a key in the form of an id in the text",
+   {
+    "content": "the api key for the billing service is 7c9e6679-7425-40de-944b-e07fc1f90ae7"
+   },
+   "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "a note that is only such a key",
+   {
+    "notes": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+   },
+   "is 7c9e6679-7425-40de-944b-e07fc1f90ae7 right"
+  ],
+  [
+   "a tag that is such a key",
+   {
+    "tags": [
+     "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    ]
+   },
+   "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "a check that is such a key",
+   {
+    "verification_test": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+   },
+   "who uses 7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "a note that is only a time",
+   {
+    "notes": "2026-12-22T21:00:00.000Z"
+   },
+   "what happened at 2026-12-22T21:00:00.000Z"
+  ],
+  [
+   "a digest that somebody wrote down",
+   {
+    "notes": "sha256:abababababababababababababababababababababababababababababababab"
+   },
+   "abababababababababababababababababababababababababababababababab"
+  ],
+  [
+   "words in the field of a link",
+   {
+    "superseded_by": "the one about the harbour"
+   },
+   "the one about the harbour"
+  ],
+  [
+   "words in the field of a time",
+   {
+    "last_used": "on the day of the storm"
+   },
+   "on the day of the storm"
+  ],
+  [
+   "a time in a field that is none",
+   {
+    "last_verified": "2026-12-22T21:00:00.000Z"
+   },
+   "2026-12-22T21:47:11.000Z"
+  ],
+  [
+   "the label of a caller in released_by",
+   {
+    "released_by": "operator:nightshift"
+   },
+   "operator:nightshift"
+  ],
+  [
+   "the label of a caller in retired_by",
+   {
+    "retired_by": "operator:nightshift"
+   },
+   "operator:nightshift"
+  ],
+  [
+   "the label of a caller in restored_by",
+   {
+    "restored_by": "operator:nightshift"
+   },
+   "operator:nightshift"
+  ],
+  [
+   "a longer reason that begins like the program's",
+   {
+    "prune_explanation": "Matched pruning criteria: he left the firm"
+   },
+   "criteria: he left"
+  ],
+  [
+   "the program's words in another field",
+   {
+    "notes": "Matched pruning criteria"
+   },
+   "Matched pruning criteria"
+  ],
+  [
+   "the program's tag in another field",
+   {
+    "domain": "auto-extracted"
+   },
+   "auto-extracted"
+  ],
+  [
+   "the program's field deeper in",
+   {
+    "steps": [
+     {
+      "cold_status": "soft_deleted",
+      "rev": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+     }
+    ]
+   },
+   "soft_deleted 7c9e6679-7425-40de-944b-e07fc1f90ae7"
+  ],
+  [
+   "the words after the first line of a summary",
+   {
+    "is_summary": true,
+    "content": "[SUMMARIZED from 2 memories]\n\n[1] the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "the spare key of the boat house lies under the third flower pot on the left"
+  ],
+  [
+   "the short rest of a summary",
+   {
+    "is_summary": true,
+    "content": "[SUMMARIZED from 1 memories]\n\n[1] hunter2"
+   },
+   "is it [1] hunter2 now"
+  ],
+  [
+   "a first line like a summary's on a memory that is none",
+   {
+    "content": "[SUMMARIZED from 2 memories]\n\n[1] the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "[SUMMARIZED from 2 memories] [1] other words"
+  ],
+  [
+   "a first line like a compaction's on a memory that is none",
+   {
+    "content": "[COMPACTED: 3 fact memories from p]\n\n1. the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "[COMPACTED: 3 fact memories from p] 1. other words"
+  ],
+  [
+   "a reason in the program's form around a card number",
+   {
+    "transfer_reason": "4929123456781234 recalls in 0926h"
+   },
+   "card 4929123456781234"
+  ],
+  [
+   "a card number where the first line of a summary has its count",
+   {
+    "is_summary": true,
+    "content": "[SUMMARIZED from 4929123456781234 memories]\n\n[1] the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "card 4929123456781234"
+  ],
+  [
+   "the project in the first line of a compaction",
+   {
+    "is_compacted": true,
+    "project": "zebra vault seventeen",
+    "content": "[COMPACTED: 3 fact memories from zebra vault seventeen]\n\n1. the spare key of the boat house lies under the third flower pot on the left"
+   },
+   "memories from zebra vault seventeen"
+  ],
+  [
+   "words where the ids it was merged from stand",
+   {
+    "merged_from": [
+     "the one about the harbour"
+    ]
+   },
+   "the one about the harbour"
+  ],
+  [
+   "a line that only looks like the first of a summary",
+   {
+    "is_summary": true,
+    "content": "[SUMMARIZED from two memories] in the diary"
+   },
+   "summarized from two"
+  ],
+  [
+   "a line of one's own in the form of a compaction's first",
+   {
+    "content": "[COMPACTED: 3 stolen painting memories from Aunt Agatha's safe] see there"
+   },
+   "Aunt Agatha's safe"
+  ],
+  [
+   "such a line on a compaction of another type and project",
+   {
+    "is_compacted": true,
+    "content": "[COMPACTED: 3 stolen painting memories from Aunt Agatha's safe]\n\n1. see there"
+   },
+   "Aunt Agatha's safe"
+  ]
+ ]
+}

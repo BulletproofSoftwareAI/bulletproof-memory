@@ -16,6 +16,7 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
 // The workflow's Code nodes are run from the published (activeVersion) JSON.
+import { earlierSummary } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,7 +126,9 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
     q.col("claude_memories").set(X, { content: ERASED });
     const pruned = await new PruningEngine({ ...q.deps(), logAudit: auditWriter() }).executePrune(X, "claude_memories", `stale: ${ERASED}`);
     const entryId = pruned.audit_id!;
-    expect(q.col("audit_log").get(entryId)?.details).toMatchObject({ original_id: X, cold_id: pruned.cold_id, content_preview: ERASED });
+    expect(q.col("audit_log").get(entryId)?.details).toMatchObject({ original_id: X, cold_id: pruned.cold_id });
+    expect(q.col("audit_log").get(entryId)?.details).not.toHaveProperty("content_preview");
+    q.col("audit_log").get(entryId)!.details.content_preview = ERASED; // as an earlier version stored it
     q.ollamaBodies.length = 0;
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
@@ -154,9 +157,7 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
       { action: "tag_conflict", reason: `says ${ERASED}`, memory_id: X, related_id: KEEP },
       { action: "tag_duplicate", reason: "a duplicate of the kept note", memory_id: KEEP, related_id: C },
     ];
-    const summary = (await runNode("memory-daily-conflict-resolver-130am", "Summarize Results", {}, {
-      "Parse Actions": actions, "Prepare for Analysis": [{ total_memories: 3, groups: 1 }],
-    }))[0].json;
+    const summary = earlierSummary(actions); // as stored before 3.1.0
     const point = (await runNode("memory-daily-conflict-resolver-130am", "Build Audit Point", { embedding: [0.1] }, { "Summarize Results": [summary] })).json.point;
     q.col("audit_log").set(point.id, point.payload);
     q.col("claude_memories").set(X, { content: ERASED });

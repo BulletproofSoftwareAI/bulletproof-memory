@@ -15,6 +15,8 @@
 //   - derived writes carry their sources' project.
 //
 // Hermetic: Qdrant and Ollama sit behind a global fetch stub on dead loopback ports.
+import { keepingPoints } from "./helpers/kept-points.js";
+import { deletedIds } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,6 +66,11 @@ function installStub(): void {
         .map((id: string) => ({ id, payload: points[collection][id], ...(body?.with_vector ? { vector: new Array(768).fill(0.01) } : {}) }));
       return json({ result: found });
     }
+    // What is stored can be read back, changed (null removes a field) and removed, as in Qdrant.
+    const at = collection ? (points[collection] ??= {}) as Record<string, any> : {};
+    if (method === "PUT") for (const p of body?.points ?? []) if (p.payload) at[p.id] = { ...p.payload };
+    if (/\/points\/payload$/.test(path)) for (const id of deletedIds(body)) if (at[id]) at[id] = Object.fromEntries(Object.entries({ ...at[id], ...body.payload }).filter(([, v]) => v !== null));
+    if (/\/points\/delete$/.test(path)) for (const id of deletedIds(body)) delete at[id];
     if (method === "GET" && /^\/collections\/[^/]+$/.test(path)) return json({ result: { points_count: 0 } });
     return json({ result: { status: "acknowledged", operation_id: 1 } });
   }) as typeof fetch;
@@ -222,7 +229,7 @@ function enhancementDeps(answers: string[]) {
     logAudit: async () => null, qdrantRequest: async () => ({}), generateUUID: () => ID(n++),
     getPoint: async () => null, ollamaGenerate: async () => queue.shift() ?? null, computeTemporalScore: () => 1,
   } as unknown as MemoryEnhancementDeps;
-  return { deps, stored };
+  return { deps: keepingPoints(deps), stored };
 }
 const LLM = [
   JSON.stringify(["Releases are cut on Mondays", "The release host is a replica"]),

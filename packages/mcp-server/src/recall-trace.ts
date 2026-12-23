@@ -98,6 +98,9 @@ export interface WriteTraceInput {
   session_id?: string | null;
   agent_id?: string | null;
   results: TraceResultInput[];
+  /** Whether a memory among the results is being deleted, or was: asked after the row is stored. */
+  deleted?: () => Promise<boolean>;
+  digest?: (text: string) => string;
 }
 
 /**
@@ -137,6 +140,8 @@ export async function writeRecallTrace(input: WriteTraceInput): Promise<void> {
           );
         }
         await client.query("COMMIT");
+        // A delete that began before may have searched the table before this row was in it.
+        if (input.digest && await input.deleted?.()) await client.query("UPDATE audit.recall_trace SET query = $2 WHERE trace_id = $1::uuid", [input.trace_id, input.digest(input.query)]);
       } catch (e) {
         try { await client.query("ROLLBACK"); } catch { /* ignore */ }
         throw e; // caught by the outer catch -> swallowed
@@ -267,5 +272,30 @@ export async function stripRecallTraceQueries(
   } catch (err) {
     if ((err as { code?: string }).code === "42P01") return { configured: true, stripped }; // no audit.recall_trace table
     return { configured: true, stripped, error: `audit.recall_trace: ${safeBackendError(err)}` };
+  }
+}
+
+/** How long after a delete was finished a row may still have been written by a recall that had begun before. */
+const TRACE_LATE = "10 minutes";
+/**
+ * The rows of recalls that returned a memory while it was being deleted, and that ended before they had looked: their
+ * `query` is replaced as stripRecallTraceQueries does. `times`: when each delete ran (deletion-note.ts deleteTimes).
+ */
+export async function settleRecallTraces(times: ReadonlyArray<{ ids: string[]; from: string; to?: string }>, digest: (text: string) => string): Promise<void> {
+  const rows = times.flatMap((t) => t.ids.map((id) => [id, t.from, t.to ?? null] as const));
+  const configured = pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"].every((k) => !!configValue(k));
+  if (!configured || rows.length === 0) return;
+  try {
+    const found: { rows: Array<{ trace_id: string; query: string }> } = await getPool().query(
+      `SELECT DISTINCT t.trace_id::text AS trace_id, t.query FROM audit.recall_trace t
+         JOIN audit.recall_trace_result r ON r.trace_id = t.trace_id
+         JOIN unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS d(id, began, ended) ON r.memory_id = d.id
+        WHERE t.query NOT LIKE 'sha256:%' AND t.created_at >= d.began - interval '1 minute'
+          AND (d.ended IS NULL OR t.created_at <= d.ended + interval '${TRACE_LATE}')`,
+      [rows.map((r) => r[0]), rows.map((r) => r[1]), rows.map((r) => r[2])],
+    );
+    for (const row of found.rows) await getPool().query("UPDATE audit.recall_trace SET query = $2 WHERE trace_id = $1::uuid", [row.trace_id, digest(row.query)]);
+  } catch (err) {
+    if ((err as { code?: string }).code !== "42P01") throw new Error(safeBackendError(err));
   }
 }

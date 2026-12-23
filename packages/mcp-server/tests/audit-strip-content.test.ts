@@ -16,6 +16,7 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
 // The workflows' Code nodes are run from the published (activeVersion) JSON.
+import { earlierTag } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -288,11 +289,9 @@ describe("R13-F2: the walker mutants the round-9 re-verify showed unpinned", () 
 });
 
 describe("R13 gaps", () => {
-  /** The published resolver's "Tag Memory in Qdrant" request body for one parsed action. */
+  /** What the resolver stored before 3.1.0 for one parsed action. */
   function tagMemoryBody(action: Json): Json {
-    const wf = JSON.parse(readFileSync(join(WORKFLOWS, "memory-daily-conflict-resolver-130am.json"), "utf8"));
-    const expr = String(wf.activeVersion.nodes.find((n: Json) => n.name === "Tag Memory in Qdrant").parameters.jsonBody);
-    return JSON.parse(new Function("$json", `return ${expr.replace(/^=\{\{/, "").replace(/\}\}$/, "")}`)(action));
+    return earlierTag(action);
   }
 
   it("a surviving memory's conflict_reason that quotes the erased text is hashed; the memory and its other fields stay", async () => {

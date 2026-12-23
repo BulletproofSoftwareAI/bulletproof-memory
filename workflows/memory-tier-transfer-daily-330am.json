@@ -10,17 +10,6 @@
     "authors": "bulletproof-memory",
     "autosaved": false,
     "connections": {
-      "Build Long-Term Point": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Store Long-Term",
-              "type": "main"
-            }
-          ]
-        ]
-      },
       "Count Promoted": {
         "main": [
           [
@@ -38,17 +27,6 @@
             {
               "index": 0,
               "node": "Scroll Warm Memories",
-              "type": "main"
-            }
-          ]
-        ]
-      },
-      "Embed for Promote": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Build Long-Term Point",
               "type": "main"
             }
           ]
@@ -80,9 +58,16 @@
         "main": [
           [
             {
-              "index": 0,
               "node": "Delete Expired",
-              "type": "main"
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "End of Run",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -98,27 +83,9 @@
           ],
           [
             {
-              "index": 0,
-              "node": "Loop Promotable",
-              "type": "main"
-            }
-          ]
-        ]
-      },
-      "Loop Promotable": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Count Promoted",
-              "type": "main"
-            }
-          ],
-          [
-            {
-              "index": 0,
-              "node": "Embed for Promote",
-              "type": "main"
+              "node": "Move on the Server",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -156,13 +123,24 @@
           ]
         ]
       },
-      "Store Long-Term": {
+      "Move on the Server": {
         "main": [
           [
             {
-              "index": 0,
-              "node": "Loop Promotable",
-              "type": "main"
+              "node": "Count Promoted",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Delete Expired": {
+        "main": [
+          [
+            {
+              "node": "End of Run",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -285,87 +263,10 @@
         "typeVersion": 2
       },
       {
-        "id": "loop_promote",
-        "name": "Loop Promotable",
-        "parameters": {
-          "batchSize": 1
-        },
-        "position": [
-          880,
-          400
-        ],
-        "type": "n8n-nodes-base.splitInBatches",
-        "typeVersion": 3
-      },
-      {
-        "id": "embed_promote",
-        "name": "Embed for Promote",
-        "parameters": {
-          "authentication": "none",
-          "contentType": "json",
-          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:$json.content}) }}",
-          "method": "POST",
-          "options": {},
-          "sendBody": true,
-          "specifyBody": "json",
-          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
-        },
-        "position": [
-          1100,
-          400
-        ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
-      },
-      {
-        "id": "build_lt_point",
-        "name": "Build Long-Term Point",
-        "parameters": {
-          "jsCode": "const embedding = $json.embedding;\nconst mem = $('Loop Promotable').first().json;\nif (!embedding) return { json: { _skip: true } };\n\n// rollback (AMG P2 item 15): the PUT below replaces the whole payload under the same id,\n// and the snapshot it copies can predate a retirement (or its undo). Carry the\n// retirement as the source and target copies hold it NOW, never as the snapshot had it.\nconst RETIRE_FIELDS = ['status', 'retired_by_rollback', 'retired_at', 'retired_by', 'retired_reason', 'retired_request_id', 'retired_request_sha256'];\nasync function retirementNow(pairs) {\n  let found = false;\n  for (const [collection, id] of pairs) {\n    const d = await helpers.httpRequest({ method: 'POST', headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: [id], with_payload: RETIRE_FIELDS, with_vector: false }), url: `http://qdrant:6333/collections/${collection}/points`, json: true });\n    const row = (d.result || [])[0];\n    if (!row) continue;\n    found = true;\n    const p = row.payload || {};\n    if (typeof p.retired_by_rollback === 'string') return { found, fields: Object.fromEntries(RETIRE_FIELDS.filter((k) => k in p).map((k) => [k, p[k]])) };\n  }\n  return { found, fields: null };\n}\n// With no copy to compare against, keep the snapshot as it is (a missing copy is no proof\n// of an undo). Otherwise replace the snapshot's retirement with the current one, if any.\nfunction withRetirement(snapshot, now) {\n  const out = { ...snapshot };\n  if (!now.found) return out;\n  if (out.status === 'retired') delete out.status;\n  for (const k of RETIRE_FIELDS) if (k !== 'status') delete out[k];\n  return now.fields ? { ...out, ...now.fields } : out;\n}\n\n// pin_memory: Store Long-Term replaces the whole claude_memories payload under\n// this id, and the warm snapshot can predate a pin. Keep the long-term pin.\nconst existing = await helpers.httpRequest({\n  method: 'POST',\n  headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n  body: JSON.stringify({ ids: [mem.point_id], with_payload: ['pinned', 'pinned_at'], with_vector: false }),\n  url: 'http://qdrant:6333/collections/claude_memories/points',\n  json: true,\n});\nconst lt = (existing.result || [])[0];\nconst keepPin = lt?.payload?.pinned === true ? { pinned: true, pinned_at: lt.payload.pinned_at ?? null } : {};\nconst retired = await retirementNow([['memories_warm', mem.point_id], ['claude_memories', mem.point_id]]);\n\nreturn {\n  json: {\n    point: {\n      id: mem.point_id,\n      vector: embedding,\n      payload: { ...withRetirement(mem.payload, retired), ...keepPin, tier: 'long_term', promoted_at: new Date().toISOString() }\n    }\n  }\n};",
-          "mode": "runOnceForEachItem"
-        },
-        "position": [
-          1320,
-          400
-        ],
-        "type": "n8n-nodes-base.code",
-        "typeVersion": 2
-      },
-      {
-        "id": "store_lt",
-        "name": "Store Long-Term",
-        "parameters": {
-          "authentication": "none",
-          "contentType": "json",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
-          "method": "PUT",
-          "options": {},
-          "sendBody": true,
-          "sendHeaders": true,
-          "specifyBody": "json",
-          "specifyHeaders": "keypair",
-          "url": "http://qdrant:6333/collections/claude_memories/points"
-        },
-        "position": [
-          1540,
-          400
-        ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
-      },
-      {
         "id": "count_promoted",
         "name": "Count Promoted",
         "parameters": {
-          "jsCode": "const items = $('Filter Promotable').all();\nconst promoted = items.filter(i => !i.json._empty).length;\nreturn [{ json: { promoted } }];",
+          "jsCode": "const promoted = $('Move on the Server').first().json.moved;\nreturn [{ json: { promoted } }];",
           "mode": "runOnceForAllItems"
         },
         "position": [
@@ -481,6 +382,32 @@
         ],
         "type": "n8n-nodes-base.if",
         "typeVersion": 2.2
+      },
+      {
+        "id": "move_on_server",
+        "name": "Move on the Server",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          880,
+          400
+        ],
+        "parameters": {
+          "jsCode": "// >>> server requests\nconst SERVER_VERSION = '3.1.0';\nconst SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '');\nasync function askServer(path, body) {\n  let answer, why = 'gave no answer that can be read';\n  try {\n    answer = await helpers.httpRequest({ method: 'POST', url: `${SERVER}${path}`, json: true,\n      headers: { 'x-api-key': $env.GOVERNANCE_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    why = status ? `answered ${status}` : 'could not be reached';\n  }\n  if (answer !== null && typeof answer === 'object') return answer;\n  throw new Error(`The memory server at ${SERVER} ${why} (${path}). The workflow does not write to the store in its place. Check that the server runs, that it and Qdrant have the versions in the administrator guide, and that MEMORY_SERVER_URL and GOVERNANCE_API_KEY are set for n8n.`);\n}\n// `items`: { id, reason }. Goes on with what is left only while the server answers; `problem` says what the run has to report at its end.\nasync function moveOnServer(workflow, move, items) {\n  const out = { moved: 0, unchanged: 0, refused: 0, failed: 0, problem: null }, failedIds = [];\n  for (let i = 0; i < items.length; i += 50) {\n    const part = items.slice(i, i + 50);\n    let r;\n    try {\n      r = await askServer('/memory/move', { workflow, version: SERVER_VERSION, move, items: part });\n      if (!Array.isArray(r.results) || r.results.length !== part.length) throw new Error(`The memory server at ${SERVER} gave another answer than expected (/memory/move).`);\n    } catch (e) {\n      out.problem = `${move}: ${i} of ${items.length} memories were handled. ${e.message}`;\n      return out;\n    }\n    for (const k of ['moved', 'unchanged', 'refused', 'failed']) out[k] += r[k];\n    failedIds.push(...r.results.filter((x) => ['store_error', 'no_embedding'].includes(x.reason)).map((x) => `${x.id} (${x.reason})`));\n  }\n  if (failedIds.length > 0) out.problem = `${move}: ${failedIds.length} of ${items.length} memories failed, and nothing is lost: ${failedIds.slice(0, 10).join(', ')}. The next run tries them again.`;\n  return out;\n}\n// sha256 of a text in UTF-8. A Code node may not have the crypto module.\nfunction sha256(text) {\n  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;\n  const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];\n  for (let n = 2; K.length < 64; n++) {\n    let prime = true;\n    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }\n    if (!prime) continue;\n    const frac = (x) => ((x - Math.floor(x)) * 4294967296) | 0;\n    if (H.length < 8) H.push(frac(Math.sqrt(n)));\n    K.push(frac(Math.cbrt(n)));\n  }\n  bytes.push(128);\n  while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(length / 2 ** (i * 8)) & 255);\n  for (let at = 0; at < bytes.length; at += 64) {\n    const w = Array.from({ length: 16 }, (_, i) => (bytes[at + 4 * i] << 24) | (bytes[at + 4 * i + 1] << 16) | (bytes[at + 4 * i + 2] << 8) | bytes[at + 4 * i + 3]);\n    for (let i = 16; i < 64; i++) {\n      const a = w[i - 15], b = w[i - 2];\n      w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0;\n    }\n    let [a, b, c, d, e, f, g, h] = H;\n    for (let i = 0; i < 64; i++) {\n      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;\n      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;\n      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];\n    }\n    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) | 0; });\n  }\n  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');\n}\n// Stores `text`, made from `points`, only while each of them is as it was read. kind: compaction (they go), principle (they stay).\nconst deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,\n  sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });\n// <<< server requests\n\nconst items = $input.all().map((i) => ({ id: String(i.json.point_id), reason: 'aged' }));\nreturn [{ json: await moveOnServer('Memory: Tier Transfer', 'warm_to_long_term', items) }];\n"
+        }
+      },
+      {
+        "id": "end_of_run",
+        "name": "End of Run",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1980,
+          200
+        ],
+        "parameters": {
+          "jsCode": "// A run in which the server did not do everything ends as failed, after the rest of it is done.\nconst problems = [];\nfor (const name of ['Move on the Server']) {\n  try { const p = $(name).first().json.problem; if (p) problems.push(p); } catch {} // that part had nothing to do\n}\nif (problems.length > 0) throw new Error(problems.join(' '));\nreturn $input.all();\n"
+        }
       }
     ],
     "updatedAt": "2026-03-23T12:07:47.578Z",
@@ -490,11 +417,135 @@
   },
   "activeVersionId": "602d80a7-e920-406c-9a36-f4f96653ca38",
   "connections": {
-    "Schedule": {
+    "Count Promoted": {
       "main": [
         [
           {
-            "node": "Tier Transfer",
+            "index": 0,
+            "node": "Scroll Cold Memories",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Daily 3:30AM": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Scroll Warm Memories",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Filter Promotable": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Has Promotable",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Find Expired": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Has Expired",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Has Expired": {
+      "main": [
+        [
+          {
+            "node": "Delete Expired",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "End of Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Promotable": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Skip to Cold Check",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "node": "Move on the Server",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scroll Cold Memories": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Find Expired",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Scroll Warm Memories": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Filter Promotable",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Skip to Cold Check": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Scroll Cold Memories",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Move on the Server": {
+      "main": [
+        [
+          {
+            "node": "Count Promoted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Expired": {
+      "main": [
+        [
+          {
+            "node": "End of Run",
             "type": "main",
             "index": 0
           }
@@ -507,36 +558,262 @@
   "name": "Memory: Tier Transfer",
   "nodes": [
     {
-      "id": "trigger",
-      "name": "Schedule",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1.2,
-      "position": [
-        0,
-        0
-      ],
+      "id": "schedule",
+      "name": "Daily 3:30AM",
       "parameters": {
         "rule": {
           "interval": [
             {
-              "field": "cronExpression",
-              "expression": "30 3 * * *"
+              "expression": "30 3 * * *",
+              "field": "cronExpression"
             }
           ]
         }
-      }
+      },
+      "position": [
+        0,
+        300
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
     },
     {
-      "id": "code",
-      "name": "Tier Transfer",
+      "id": "scroll_warm",
+      "name": "Scroll Warm Memories",
+      "parameters": {
+        "authentication": "none",
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/memories_warm/points/scroll"
+      },
+      "position": [
+        220,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "filter_promote",
+      "name": "Filter Promotable",
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst warmMemories = response.result?.points || [];\nconst now = Date.now();\nconst promotable = [];\n\nfor (const m of warmMemories) {\n  const created = new Date(m.payload?.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  if (ageDays >= 7) {\n    promotable.push({\n      point_id: m.id,\n      content: m.payload?.content || '',\n      payload: m.payload\n    });\n  }\n}\n\nif (promotable.length === 0) {\n  return [{ json: { _empty: true, promoted: 0 } }];\n}\nreturn promotable.map(p => ({ json: { ...p, _empty: false } }));",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        440,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "has_promotable",
+      "name": "Has Promotable",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "check-empty",
+              "leftValue": "={{ $json._empty }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        660,
+        300
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "skip_promote",
+      "name": "Skip to Cold Check",
+      "parameters": {
+        "jsCode": "return [{ json: { promoted: 0 } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        880,
+        200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "count_promoted",
+      "name": "Count Promoted",
+      "parameters": {
+        "jsCode": "const promoted = $('Move on the Server').first().json.moved;\nreturn [{ json: { promoted } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        1100,
+        200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "scroll_cold",
+      "name": "Scroll Cold Memories",
+      "parameters": {
+        "authentication": "none",
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/memories_cold/points/scroll"
+      },
+      "position": [
+        1320,
+        200
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "find_expired",
+      "name": "Find Expired",
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst coldMemories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) {\n    candidates.push(m.id);\n  }\n}\n\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on\n// this cold copy. A failed lookup throws, so nothing is deleted on error.\nconst pinnedElsewhere = new Set();\nif (candidates.length > 0) {\n  for (const collection of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    const d = await helpers.httpRequest({\n      method: 'POST',\n      headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: candidates, with_payload: ['pinned'], with_vector: false }),\n      url: `http://qdrant:6333/collections/${collection}/points`,\n      json: true,\n    });\n    for (const p of d.result || []) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n}\nconst expiredIds = candidates.filter((id) => !pinnedElsewhere.has(String(id)));\n\nlet promoted;\ntry { promoted = $('Count Promoted').first().json.promoted; } catch {}\nif (promoted === undefined) try { promoted = $('Skip to Cold Check').first().json.promoted; } catch {}\nif (promoted === undefined) promoted = 0;\n\nif (expiredIds.length === 0) {\n  return [{ json: { promoted, expired: 0, expired_ids: [] } }];\n}\nreturn [{ json: { promoted, expired: expiredIds.length, expired_ids: expiredIds } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        1540,
+        200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "delete_expired",
+      "name": "Delete Expired",
+      "parameters": {
+        "authentication": "none",
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $json.expired_ids }], must_not: [{ key: 'pinned', match: { value: true } }] } }) }}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/memories_cold/points/delete"
+      },
+      "position": [
+        1760,
+        200
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "has_expired",
+      "name": "Has Expired",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "check-expired-count",
+              "leftValue": "={{ $json.expired }}",
+              "operator": {
+                "operation": "gt",
+                "type": "number"
+              },
+              "rightValue": 0
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1760,
+        100
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "move_on_server",
+      "name": "Move on the Server",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        220,
-        0
+        880,
+        400
       ],
       "parameters": {
-        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function qdrantDelete(collection, ids) {\n  // pin_memory: the delete itself re-checks `pinned`, so a pin set after the scroll holds.\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({filter: {must: [{has_id: ids}], must_not: [{key: 'pinned', match: {value: true}}]}}),\n    url: `${QDRANT_URL}/collections/${collection}/points/delete` });\n}\n\nasync function qdrantRetrieve(collection, ids, fields) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({ids, with_payload: fields, with_vector: false}), url: `${QDRANT_URL}/collections/${collection}/points`, json: true });\n  return d.result || [];\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\n// rollback (AMG P2 item 15): the PUT below replaces the whole payload under the same id,\n// and the snapshot it copies can predate a retirement (or its undo). Carry the\n// retirement as the source and target copies hold it NOW, never as the snapshot had it.\nconst RETIRE_FIELDS = ['status', 'retired_by_rollback', 'retired_at', 'retired_by', 'retired_reason', 'retired_request_id', 'retired_request_sha256'];\nasync function retirementNow(pairs) {\n  let found = false;\n  for (const [collection, id] of pairs) {\n    const d = await helpers.httpRequest({ method: 'POST', headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: [id], with_payload: RETIRE_FIELDS, with_vector: false }), url: `http://qdrant:6333/collections/${collection}/points`, json: true });\n    const row = (d.result || [])[0];\n    if (!row) continue;\n    found = true;\n    const p = row.payload || {};\n    if (typeof p.retired_by_rollback === 'string') return { found, fields: Object.fromEntries(RETIRE_FIELDS.filter((k) => k in p).map((k) => [k, p[k]])) };\n  }\n  return { found, fields: null };\n}\n// With no copy to compare against, keep the snapshot as it is (a missing copy is no proof\n// of an undo). Otherwise replace the snapshot's retirement with the current one, if any.\nfunction withRetirement(snapshot, now) {\n  const out = { ...snapshot };\n  if (!now.found) return out;\n  if (out.status === 'retired') delete out.status;\n  for (const k of RETIRE_FIELDS) if (k !== 'status') delete out[k];\n  return now.fields ? { ...out, ...now.fields } : out;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\nconst now = Date.now();\n\n// warm -> long_term (7 days old + consolidated into learnings)\nconst warmMemories = await qdrantScroll('memories_warm', null, 100);\nlet promotedToLongTerm = 0;\n\nfor (const m of warmMemories) {\n  const created = new Date(m.payload?.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  if (ageDays >= 7) {\n    const vec = await embed(m.payload?.content || '');\n    if (vec) {\n      // pin_memory: this replaces the claude_memories payload under the same id,\n      // and the warm snapshot can predate a pin. Keep the long-term pin.\n      const [lt] = await qdrantRetrieve('claude_memories', [m.id], ['pinned', 'pinned_at']);\n      const keepPin = lt?.payload?.pinned === true ? { pinned: true, pinned_at: lt.payload.pinned_at ?? null } : {};\n      const retired = await retirementNow([['memories_warm', m.id], ['claude_memories', m.id]]);\n      await qdrantStore('claude_memories', m.id, vec, {\n        ...withRetirement(m.payload, retired), ...keepPin, tier: 'long_term', promoted_at: new Date().toISOString()\n      });\n      promotedToLongTerm++;\n    }\n  }\n}\n\n// Clean expired cold memories (>90 days)\nconst coldMemories = await qdrantScroll('memories_cold', null, 100);\nconst expiredIds = [];\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) expiredIds.push(m.id);\n}\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on this cold copy.\nif (expiredIds.length) {\n  const pinnedElsewhere = new Set();\n  for (const c of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    for (const p of await qdrantRetrieve(c, expiredIds, ['pinned'])) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n  for (let i = expiredIds.length - 1; i >= 0; i--) if (pinnedElsewhere.has(String(expiredIds[i]))) expiredIds.splice(i, 1);\n}\nlet expired = 0;\nif (expiredIds.length) {\n  await qdrantDelete('memories_cold', expiredIds);\n  expired = expiredIds.length;\n}\n\nreturn [{json: {warm_to_longterm: promotedToLongTerm, cold_expired: expired}}];\n"
+        "jsCode": "// >>> server requests\nconst SERVER_VERSION = '3.1.0';\nconst SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '');\nasync function askServer(path, body) {\n  let answer, why = 'gave no answer that can be read';\n  try {\n    answer = await helpers.httpRequest({ method: 'POST', url: `${SERVER}${path}`, json: true,\n      headers: { 'x-api-key': $env.GOVERNANCE_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    why = status ? `answered ${status}` : 'could not be reached';\n  }\n  if (answer !== null && typeof answer === 'object') return answer;\n  throw new Error(`The memory server at ${SERVER} ${why} (${path}). The workflow does not write to the store in its place. Check that the server runs, that it and Qdrant have the versions in the administrator guide, and that MEMORY_SERVER_URL and GOVERNANCE_API_KEY are set for n8n.`);\n}\n// `items`: { id, reason }. Goes on with what is left only while the server answers; `problem` says what the run has to report at its end.\nasync function moveOnServer(workflow, move, items) {\n  const out = { moved: 0, unchanged: 0, refused: 0, failed: 0, problem: null }, failedIds = [];\n  for (let i = 0; i < items.length; i += 50) {\n    const part = items.slice(i, i + 50);\n    let r;\n    try {\n      r = await askServer('/memory/move', { workflow, version: SERVER_VERSION, move, items: part });\n      if (!Array.isArray(r.results) || r.results.length !== part.length) throw new Error(`The memory server at ${SERVER} gave another answer than expected (/memory/move).`);\n    } catch (e) {\n      out.problem = `${move}: ${i} of ${items.length} memories were handled. ${e.message}`;\n      return out;\n    }\n    for (const k of ['moved', 'unchanged', 'refused', 'failed']) out[k] += r[k];\n    failedIds.push(...r.results.filter((x) => ['store_error', 'no_embedding'].includes(x.reason)).map((x) => `${x.id} (${x.reason})`));\n  }\n  if (failedIds.length > 0) out.problem = `${move}: ${failedIds.length} of ${items.length} memories failed, and nothing is lost: ${failedIds.slice(0, 10).join(', ')}. The next run tries them again.`;\n  return out;\n}\n// sha256 of a text in UTF-8. A Code node may not have the crypto module.\nfunction sha256(text) {\n  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;\n  const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];\n  for (let n = 2; K.length < 64; n++) {\n    let prime = true;\n    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }\n    if (!prime) continue;\n    const frac = (x) => ((x - Math.floor(x)) * 4294967296) | 0;\n    if (H.length < 8) H.push(frac(Math.sqrt(n)));\n    K.push(frac(Math.cbrt(n)));\n  }\n  bytes.push(128);\n  while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(length / 2 ** (i * 8)) & 255);\n  for (let at = 0; at < bytes.length; at += 64) {\n    const w = Array.from({ length: 16 }, (_, i) => (bytes[at + 4 * i] << 24) | (bytes[at + 4 * i + 1] << 16) | (bytes[at + 4 * i + 2] << 8) | bytes[at + 4 * i + 3]);\n    for (let i = 16; i < 64; i++) {\n      const a = w[i - 15], b = w[i - 2];\n      w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0;\n    }\n    let [a, b, c, d, e, f, g, h] = H;\n    for (let i = 0; i < 64; i++) {\n      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;\n      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;\n      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];\n    }\n    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) | 0; });\n  }\n  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');\n}\n// Stores `text`, made from `points`, only while each of them is as it was read. kind: compaction (they go), principle (they stay).\nconst deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,\n  sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });\n// <<< server requests\n\nconst items = $input.all().map((i) => ({ id: String(i.json.point_id), reason: 'aged' }));\nreturn [{ json: await moveOnServer('Memory: Tier Transfer', 'warm_to_long_term', items) }];\n"
+      }
+    },
+    {
+      "id": "end_of_run",
+      "name": "End of Run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// A run in which the server did not do everything ends as failed, after the rest of it is done.\nconst problems = [];\nfor (const name of ['Move on the Server']) {\n  try { const p = $(name).first().json.problem; if (p) problems.push(p); } catch {} // that part had nothing to do\n}\nif (problems.length > 0) throw new Error(problems.join(' '));\nreturn $input.all();\n"
       }
     }
   ],

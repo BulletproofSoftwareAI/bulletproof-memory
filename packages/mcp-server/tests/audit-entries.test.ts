@@ -47,6 +47,9 @@ beforeEach(() => {
       if (refusing || sent.some((v) => v.length !== (size ?? 768))) return new Response(`{"status":{"error":"Wrong input: Vector dimension error"}}`, { status: 400 });
       vectors.push(...sent);
     }
+    // An entry that is there is changed in place (index.ts replaceAuditEntry).
+    if (path === `/collections/${LOG}/points/payload` && [...hanging].some((x) => String(init.body).includes(`"has_id":["${x}"]`))) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    if (size) q.sizeOf[LOG] = size;
     return inner(input, init);
   }) as typeof fetch;
   q.col(LT).set(A, { content: TEXT, created_at: "2026-12-01T00:00:00Z" });
@@ -106,8 +109,23 @@ describe("the entry of a delete", () => {
     expect(Object.keys(entry.details)).not.toContain("content_preview");
     expect(JSON.stringify([...q.col(LOG).values()])).not.toContain(TEXT);
   });
-  it("that cannot be written is said, and the delete stands", async () => {
+  it("whose note cannot be written is not complete, though the memory is gone", async () => {
     q.failingWrites.add(LOG);
+    const r = await forget();
+    expect(r.json?.success, r.text).not.toBe(true);
+    expect([r.json?.removed, r.json?.record_missing, r.json?.deleted, r.json?.still_present]).toEqual([true, true, [A], undefined]);
+    expect(r.json?.message).toMatch(/^REMOVED, BUT NOT ON RECORD.*may have left a copy.*Repeat the delete/);
+    expect(q.col(LT).size).toBe(0);
+    // Repeated, also though the memory is gone, and it finds what a move left meanwhile.
+    q.failingWrites.clear();
+    q.col("memories_hot").set(id(950), { content: TEXT, original_ids: [A] });
+    const again = await forget();
+    expect([again.json?.success, q.col("memories_hot").size]).toEqual([true, 0]);
+    expect((await forget()).json).toMatchObject({ success: true, failed: [A], message: expect.stringMatching(/their delete is on record/) });
+    expect([...q.col(LOG).values()].filter((p) => p.action === "delete_started").every((p) => p.finished_at)).toBe(true);
+  });
+  it("that cannot be written is said, and the delete stands", async () => {
+    q.failWrite = (c, _op, body) => c === LOG && Array.isArray(body.points) && body.points[0]?.payload !== undefined && body.points[0].payload.action !== "delete_started";
     const r = await forget();
     expect([r.json?.success, r.json?.audit_entries_missing, r.json?.audit_note, q.col(LT).size], r.text).toEqual([true, 1, expect.stringMatching(/^Not every audit entry/), 0]);
   });
@@ -119,6 +137,21 @@ describe("the entry of a delete", () => {
   it.each([["written", "an entry", undefined, undefined], ["not written", null, 1, expect.stringMatching(/^Not every audit entry/)]])("of a cascading delete was %s", async (_n, entry, missing, note) => {
     const r = await new DataSovereignty({ ...q.deps(), logAudit: async () => entry } as any).cascadingDelete(A, "eu" as any);
     expect([r.audit_entries_missing, r.audit_note, r.deleted_ids, q.col(LT).size]).toEqual([missing, note, [A], 0]);
+  });
+});
+
+/** Which steps run without an embedder. */
+const OFF: Array<[string, boolean, boolean]> = [["on", false, false], ["off for the change", true, false], ["off for the delete", false, true], ["off for both", true, true]];
+describe.each([[768], [1024]])("an entry of a change is written again by the delete, model size %s", (model) => {
+  it.each(OFF)("embedder %s", async (_n, change, erase) => {
+    q.size = model;
+    const { logAudit } = await import("../src/index.js");
+    q.embedDown = change;
+    expect(await logAudit("store", { memory_id: A, content_preview: TEXT })).toEqual(expect.any(String));
+    q.embedDown = erase;
+    const r = await forget();
+    expect([r.json?.success, r.json?.audit_entries_stripped, r.json?.audit_entries_missing], r.text).toEqual([true, 1, undefined]);
+    expect([q.col(LT).size, JSON.stringify([...q.col(LOG).values()]).includes(TEXT)]).toEqual([0, false]);
   });
 });
 
@@ -147,7 +180,7 @@ describe("an earlier entry with the text", () => {
   });
   it("is an error for a caller without the audit writer, and does not count as stripped", async () => {
     const r = await stripAuditText(new Set([A]), q.deps());
-    expect(r).toEqual({ stripped: 0, errors: [{ id: OLDER, error: expect.stringMatching(/could not be re-embedded/) }] });
+    expect(r).toEqual({ stripped: 0, maybe: [], errors: [{ id: OLDER, error: expect.stringMatching(/could not be re-embedded/) }] });
   });
   it("in a cascading delete", async () => {
     const { _storeAuditEntryForTests: storeAuditEntry } = await import("../src/index.js");

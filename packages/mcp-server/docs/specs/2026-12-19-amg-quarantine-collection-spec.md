@@ -26,12 +26,14 @@ A diverted write keeps no supersession lineage (`supersedes`, `previously`, `sup
 | Operation | MCP tool | Governance bridge `POST /memory/quarantine` |
 |---|---|---|
 | `list` (`limit` ≤ 500) | ids, `stored_in`, `quarantined_from`, rules, provenance, `created_at`, `content_sha256`, and `source_sha256` / `project_sha256` in place of the caller-written `source` and `project`; **no text the caller wrote** | the same with `source` and `project` as written, plus a credential-masked `preview` |
-| `release` (`id`, `actor`, `note?`) | refused: "is an operator action" | runs |
+| `release` (`id`, `actor`, `content_sha256`, `note?`) | refused: "is an operator action" | runs |
 | `reject` (`id`, `actor`, `reason`) | refused | runs |
 
 The MCP caller has no principal, and the model is the party a poisoned write targets. So a tool call can see that something was quarantined, but can neither read it back nor release it. The bridge requires `x-api-key: GOVERNANCE_API_KEY`, checked in constant time before routing.
 
 **Release**:
+
+The request names the text the operator looked at: `content_sha256` as `list` returned it. When it is missing, or the memory has another text by now, the answer is 409 and nothing changes.
 
 1. Re-runs the write screen with today's rules: `deps.screen` is the same `applyWriteGuard`. The screened content is what gets stored, so a credential an older screen missed is masked now.
 2. Records the following on the memory:
@@ -42,7 +44,7 @@ The MCP caller has no principal, and the model is the party a poisoned write tar
    - an optional `release_note`;
    - `can_use_as_instruction: false`.
 3. Re-embeds if the screen changed the content, and stores the memory to its `quarantined_from` collection. The release uses the release fields so the screen does not divert it again; the re-screen result is still recorded. If the store would land it back in quarantine, the release is refused and the memory stays.
-4. Checks the memory is still in quarantine. If a reject or an erasure removed it while the release was storing, the stored copy is taken back and the release answers 409. Otherwise it removes it from `memory_quarantine` and audits `quarantine_release` with the actor and the rules.
+4. Checks the memory is still in quarantine. If a reject or an erasure removed it while the release was storing, the stored copy is taken back and the release answers 409. Otherwise it removes it from `memory_quarantine` and audits `quarantine_release` with the actor and the rules. When one of these steps cannot be read back, the release is audited all the same, and the answer says what is not known.
 
 A release never grants trust. The memory comes back as evidence (`can_use_as_instruction: false`), and only the existing operator Confirm makes it instruction-grade.
 

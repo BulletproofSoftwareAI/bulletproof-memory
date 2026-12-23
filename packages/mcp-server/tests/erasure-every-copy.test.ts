@@ -261,14 +261,17 @@ describe("F1c: summaries built from an erased memory lose its section, or go whe
     expect(r.json.summaries_deleted?.[X]?.[0]).toMatchObject({ id: cid(10), reason: expect.stringMatching(/cannot be split/) });
   });
 
-  it("a summary whose section no longer matches the erased text is deleted rather than guessed at", async () => {
+  it("a summary made before the memory was edited loses its part by its place, and keeps the other one", async () => {
     q.col("claude_memories").set(X, { content: "original text" });
     q.col("claude_memories").set(Y, { content: "keep y" });
     const s = await callTool("memory_summarize", { memory_ids: [X, Y], tier: "long_term" });
     q.col("claude_memories").set(X, { content: SECRET }); // edited after the summary was made
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
-    expect(q.col("claude_memories").has(s.json.summary_id)).toBe(false);
+    const left = JSON.stringify(q.col("claude_memories").get(s.json.summary_id));
+    expect(left).toContain("keep y");
+    expect(left).not.toContain("original text");
+    expect(left).not.toContain(SECRET);
   });
 
   it("a rewrite that cannot be re-embedded is an error, not a success", async () => {

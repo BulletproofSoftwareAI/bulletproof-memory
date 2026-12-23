@@ -91,7 +91,7 @@ collection, time, sha256s) but loses the erased memory's text: an entry that nam
 any id field at any depth, or quoted in free text) loses the text of the object that names it, and any
 string in it equal to one of the memory's tags; and in every entry, named or not, a string at any depth
 (in lists too) is hashed when it holds any 12 consecutive characters of the memory's text (every string
-in the memory except the listed metadata keys: ids (`id`, `*_id`, `*_ids`, the copy and derived link
+in the memory except what the program wrote itself (`packages/mcp-server/docs/MCP-TOOLS.md` lists it, and the one kind of value that stays in an entry and is named instead: a UUID under an id key) and the listed metadata keys: ids (`id`, `*_id`, `*_ids`, the copy and derived link
 fields, `deleted` and `flagged_descendants`), times (`timestamp`, `time`, `*_at`, `*_date`), `*_sha256`, `collection`, `*_collection`,
 `project`, `type`, `memory_type`, `tier`, `sensitivity`, `provenance_status`, `temporal_class`, `sector`,
 `status`, `conflict_status`, `gov_approval_status`, `polarity*`; and its text before a dashboard edit;
@@ -99,12 +99,11 @@ compared after Unicode NFKC, lower case (full case folding in the dashboard) and
 equals the contradiction detector's first-5-words entity, or holds a content under 12 characters as
 whole words. The same rule hashes
 another memory's `conflict_reason` about it and matching queries in `audit.recall_trace` (the Postgres
-recall-trace sink). An error in any step, including a log or sink it cannot read whole, makes the
+recall-trace sink); other notes of other memories, and the entry
+of a dashboard edit of another memory that does not name this one, change only for a clear quote. An error in any step, including a log or sink it cannot read whole, makes the
 erasure incomplete. Not covered: a paraphrase or a model's summary in other words; text under 12
 characters (except a short content as whole words); a hyphen-less id inside free text;
-`pheromone_trails.task_context`; `recall_trace_result.ignore_reason`; text only the deleted memory
-held, after a failed step (a re-run still strips entries that name or quote the id, but the memory's
-own text went with the delete); the opt-in Postgres audit mirror; anything outside these stores; also
+`pheromone_trails.task_context`; `recall_trace_result.ignore_reason`; the words another memory uses itself; the opt-in Postgres audit mirror; anything outside these stores; also
 not Postgres cold-tier rows or the other opt-in Postgres mirrors, Memgraph or `memory_links`),
 `memory_forget`,
 `episode`, `graph_*` (link graph), `procedure` / `trajectory` (reusable how-tos),

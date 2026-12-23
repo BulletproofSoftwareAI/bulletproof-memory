@@ -21,17 +21,6 @@
           ]
         ]
       },
-      "Build Cold Point": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Store to Cold",
-              "type": "main"
-            }
-          ]
-        ]
-      },
       "Embed Audit": {
         "main": [
           [
@@ -54,17 +43,6 @@
           ]
         ]
       },
-      "Get Embedding": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Build Cold Point",
-              "type": "main"
-            }
-          ]
-        ]
-      },
       "Has Candidates": {
         "main": [
           [
@@ -76,9 +54,9 @@
           ],
           [
             {
-              "index": 0,
-              "node": "Loop Candidates",
-              "type": "main"
+              "node": "Move on the Server",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -94,41 +72,12 @@
           ]
         ]
       },
-      "Loop Candidates": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Summarize Pruned",
-              "type": "main"
-            }
-          ],
-          [
-            {
-              "index": 0,
-              "node": "Get Embedding",
-              "type": "main"
-            }
-          ]
-        ]
-      },
       "Scroll Memories": {
         "main": [
           [
             {
               "index": 0,
               "node": "Find Prune Candidates",
-              "type": "main"
-            }
-          ]
-        ]
-      },
-      "Store to Cold": {
-        "main": [
-          [
-            {
-              "index": 0,
-              "node": "Loop Candidates",
               "type": "main"
             }
           ]
@@ -152,6 +101,28 @@
               "index": 0,
               "node": "Scroll Memories",
               "type": "main"
+            }
+          ]
+        ]
+      },
+      "Move on the Server": {
+        "main": [
+          [
+            {
+              "node": "Summarize Pruned",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Store Audit": {
+        "main": [
+          [
+            {
+              "node": "End of Run",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -215,7 +186,7 @@
         "id": "find_candidates",
         "name": "Find Prune Candidates",
         "parameters": {
-          "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of memories) {\n  const payload = m.payload || {};\n  const created = new Date(payload.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  const recallCount = payload.recall_count || 0;\n  const status = payload.status || 'active';\n  const confidence = payload.confidence || 1.0;\n\n  let reason = null;\n  if (status === 'superseded') reason = 'superseded by newer memory';\n  else if (confidence < 0.2) reason = 'low confidence (' + confidence + ')';\n  else if (ageDays > 180 && recallCount === 0) reason = 'unused for ' + Math.floor(ageDays) + ' days';\n\n  if (reason) {\n    candidates.push({\n      point_id: m.id,\n      content: (payload.content || '').slice(0, 200),\n      payload: payload,\n      reason: reason,\n      ageDays: Math.floor(ageDays)\n    });\n  }\n}\n\nconst capped = candidates.slice(0, 50);\nif (capped.length === 0) {\n  return [{ json: { _empty: true, total_candidates: 0 } }];\n}\nreturn capped.map(c => ({ json: { ...c, _empty: false, total_candidates: candidates.length } }));",
+          "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of memories) {\n  const payload = m.payload || {};\n  const created = new Date(payload.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  const recallCount = payload.recall_count || 0;\n  const status = payload.status || 'active';\n  const confidence = payload.confidence || 1.0;\n\n  let reason = null, code = null; // the server takes a code, the log of the run the words\n  if (status === 'superseded') [reason, code] = ['superseded by newer memory', 'superseded'];\n  else if (confidence < 0.2) [reason, code] = ['low confidence (' + confidence + ')', 'low_confidence'];\n  else if (ageDays > 180 && recallCount === 0) [reason, code] = ['unused for ' + Math.floor(ageDays) + ' days', 'unused'];\n\n  if (reason) {\n    candidates.push({\n      point_id: m.id,\n      content: (payload.content || '').slice(0, 200),\n      payload: payload,\n      reason: reason,\n      reason_code: code,\n      ageDays: Math.floor(ageDays)\n    });\n  }\n}\n\nconst capped = candidates.slice(0, 50);\nif (capped.length === 0) {\n  return [{ json: { _empty: true, total_candidates: 0 } }];\n}\nreturn capped.map(c => ({ json: { ...c, _empty: false, total_candidates: candidates.length } }));",
           "mode": "runOnceForAllItems"
         },
         "position": [
@@ -274,87 +245,10 @@
         "typeVersion": 2
       },
       {
-        "id": "loop",
-        "name": "Loop Candidates",
-        "parameters": {
-          "batchSize": 1
-        },
-        "position": [
-          880,
-          400
-        ],
-        "type": "n8n-nodes-base.splitInBatches",
-        "typeVersion": 3
-      },
-      {
-        "id": "embed",
-        "name": "Get Embedding",
-        "parameters": {
-          "authentication": "none",
-          "contentType": "json",
-          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:$json.content}) }}",
-          "method": "POST",
-          "options": {},
-          "sendBody": true,
-          "specifyBody": "json",
-          "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
-        },
-        "position": [
-          1100,
-          400
-        ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
-      },
-      {
-        "id": "build_cold_point",
-        "name": "Build Cold Point",
-        "parameters": {
-          "jsCode": "const embedding = $json.embedding;\nconst mem = $('Loop Candidates').first().json;\nif (!embedding) return { json: { _skip: true } };\n\n// rollback (AMG P2 item 15): the PUT below replaces the whole payload under the same id,\n// and the snapshot it copies can predate a retirement (or its undo). Carry the\n// retirement as the source and target copies hold it NOW, never as the snapshot had it.\nconst RETIRE_FIELDS = ['status', 'retired_by_rollback', 'retired_at', 'retired_by', 'retired_reason', 'retired_request_id', 'retired_request_sha256'];\nasync function retirementNow(pairs) {\n  let found = false;\n  for (const [collection, id] of pairs) {\n    const d = await helpers.httpRequest({ method: 'POST', headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: [id], with_payload: RETIRE_FIELDS, with_vector: false }), url: `http://qdrant:6333/collections/${collection}/points`, json: true });\n    const row = (d.result || [])[0];\n    if (!row) continue;\n    found = true;\n    const p = row.payload || {};\n    if (typeof p.retired_by_rollback === 'string') return { found, fields: Object.fromEntries(RETIRE_FIELDS.filter((k) => k in p).map((k) => [k, p[k]])) };\n  }\n  return { found, fields: null };\n}\n// With no copy to compare against, keep the snapshot as it is (a missing copy is no proof\n// of an undo). Otherwise replace the snapshot's retirement with the current one, if any.\nfunction withRetirement(snapshot, now) {\n  const out = { ...snapshot };\n  if (!now.found) return out;\n  if (out.status === 'retired') delete out.status;\n  for (const k of RETIRE_FIELDS) if (k !== 'status') delete out[k];\n  return now.fields ? { ...out, ...now.fields } : out;\n}\n\nconst now = Date.now();\nconst retired = await retirementNow([['claude_memories', mem.point_id], ['memories_cold', mem.point_id]]);\nreturn {\n  json: {\n    point: {\n      id: mem.point_id,\n      vector: embedding,\n      payload: {\n        ...withRetirement(mem.payload, retired),\n        pruned_at: new Date().toISOString(),\n        prune_reason: mem.reason,\n        original_collection: 'claude_memories',\n        retention_expires: new Date(now + 90 * 24 * 60 * 60 * 1000).toISOString()\n      }\n    }\n  }\n};",
-          "mode": "runOnceForEachItem"
-        },
-        "position": [
-          1320,
-          400
-        ],
-        "type": "n8n-nodes-base.code",
-        "typeVersion": 2
-      },
-      {
-        "id": "store_cold",
-        "name": "Store to Cold",
-        "parameters": {
-          "authentication": "none",
-          "contentType": "json",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
-          "method": "PUT",
-          "options": {},
-          "sendBody": true,
-          "sendHeaders": true,
-          "specifyBody": "json",
-          "specifyHeaders": "keypair",
-          "url": "http://qdrant:6333/collections/memories_cold/points"
-        },
-        "position": [
-          1540,
-          400
-        ],
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2
-      },
-      {
         "id": "summarize",
         "name": "Summarize Pruned",
         "parameters": {
-          "jsCode": "const items = $('Find Prune Candidates').all();\nconst pruned = items.filter(i => !i.json._empty).length;\nconst reasons = items.slice(0, 10).map(i => i.json.reason).filter(Boolean);\nreturn [{ json: { candidates: items.length, pruned, reasons } }];",
+          "jsCode": "const items = $('Find Prune Candidates').all();\nconst pruned = $('Move on the Server').first().json.moved;\nconst reasons = items.slice(0, 10).map(i => i.json.reason).filter(Boolean);\nreturn [{ json: { candidates: items.length, pruned, reasons } }];",
           "mode": "runOnceForAllItems"
         },
         "position": [
@@ -427,6 +321,32 @@
         ],
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2
+      },
+      {
+        "id": "move_on_server",
+        "name": "Move on the Server",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          880,
+          400
+        ],
+        "parameters": {
+          "jsCode": "// >>> server requests\nconst SERVER_VERSION = '3.1.0';\nconst SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '');\nasync function askServer(path, body) {\n  let answer, why = 'gave no answer that can be read';\n  try {\n    answer = await helpers.httpRequest({ method: 'POST', url: `${SERVER}${path}`, json: true,\n      headers: { 'x-api-key': $env.GOVERNANCE_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    why = status ? `answered ${status}` : 'could not be reached';\n  }\n  if (answer !== null && typeof answer === 'object') return answer;\n  throw new Error(`The memory server at ${SERVER} ${why} (${path}). The workflow does not write to the store in its place. Check that the server runs, that it and Qdrant have the versions in the administrator guide, and that MEMORY_SERVER_URL and GOVERNANCE_API_KEY are set for n8n.`);\n}\n// `items`: { id, reason }. Goes on with what is left only while the server answers; `problem` says what the run has to report at its end.\nasync function moveOnServer(workflow, move, items) {\n  const out = { moved: 0, unchanged: 0, refused: 0, failed: 0, problem: null }, failedIds = [];\n  for (let i = 0; i < items.length; i += 50) {\n    const part = items.slice(i, i + 50);\n    let r;\n    try {\n      r = await askServer('/memory/move', { workflow, version: SERVER_VERSION, move, items: part });\n      if (!Array.isArray(r.results) || r.results.length !== part.length) throw new Error(`The memory server at ${SERVER} gave another answer than expected (/memory/move).`);\n    } catch (e) {\n      out.problem = `${move}: ${i} of ${items.length} memories were handled. ${e.message}`;\n      return out;\n    }\n    for (const k of ['moved', 'unchanged', 'refused', 'failed']) out[k] += r[k];\n    failedIds.push(...r.results.filter((x) => ['store_error', 'no_embedding'].includes(x.reason)).map((x) => `${x.id} (${x.reason})`));\n  }\n  if (failedIds.length > 0) out.problem = `${move}: ${failedIds.length} of ${items.length} memories failed, and nothing is lost: ${failedIds.slice(0, 10).join(', ')}. The next run tries them again.`;\n  return out;\n}\n// sha256 of a text in UTF-8. A Code node may not have the crypto module.\nfunction sha256(text) {\n  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;\n  const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];\n  for (let n = 2; K.length < 64; n++) {\n    let prime = true;\n    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }\n    if (!prime) continue;\n    const frac = (x) => ((x - Math.floor(x)) * 4294967296) | 0;\n    if (H.length < 8) H.push(frac(Math.sqrt(n)));\n    K.push(frac(Math.cbrt(n)));\n  }\n  bytes.push(128);\n  while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(length / 2 ** (i * 8)) & 255);\n  for (let at = 0; at < bytes.length; at += 64) {\n    const w = Array.from({ length: 16 }, (_, i) => (bytes[at + 4 * i] << 24) | (bytes[at + 4 * i + 1] << 16) | (bytes[at + 4 * i + 2] << 8) | bytes[at + 4 * i + 3]);\n    for (let i = 16; i < 64; i++) {\n      const a = w[i - 15], b = w[i - 2];\n      w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0;\n    }\n    let [a, b, c, d, e, f, g, h] = H;\n    for (let i = 0; i < 64; i++) {\n      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;\n      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;\n      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];\n    }\n    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) | 0; });\n  }\n  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');\n}\n// Stores `text`, made from `points`, only while each of them is as it was read. kind: compaction (they go), principle (they stay).\nconst deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,\n  sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });\n// <<< server requests\n\nconst items = $input.all().map((i) => ({ id: String(i.json.point_id), reason: i.json.reason_code }));\nreturn [{ json: await moveOnServer('Memory: Active Pruning', 'prune', items) }];\n"
+        }
+      },
+      {
+        "id": "end_of_run",
+        "name": "End of Run",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1980,
+          200
+        ],
+        "parameters": {
+          "jsCode": "// A run in which the server did not do everything ends as failed, after the rest of it is done.\nconst problems = [];\nfor (const name of ['Move on the Server']) {\n  try { const p = $(name).first().json.problem; if (p) problems.push(p); } catch {} // that part had nothing to do\n}\nif (problems.length > 0) throw new Error(problems.join(' '));\nreturn $input.all();\n"
+        }
       }
     ],
     "updatedAt": "2026-03-23T02:21:05.120Z",
@@ -436,11 +356,117 @@
   },
   "activeVersionId": "29c441d9-a211-427f-add2-f0f354f29b83",
   "connections": {
-    "Schedule": {
+    "Build Audit Point": {
       "main": [
         [
           {
-            "node": "Pruning Engine",
+            "index": 0,
+            "node": "Store Audit",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Embed Audit": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Build Audit Point",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Find Prune Candidates": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Has Candidates",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Has Candidates": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Log Empty",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "node": "Move on the Server",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Empty": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Embed Audit",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Scroll Memories": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Find Prune Candidates",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Summarize Pruned": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Embed Audit",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Weekly Sun 5AM": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Scroll Memories",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Move on the Server": {
+      "main": [
+        [
+          {
+            "node": "Summarize Pruned",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Audit": {
+      "main": [
+        [
+          {
+            "node": "End of Run",
             "type": "main",
             "index": 0
           }
@@ -453,36 +479,219 @@
   "name": "Memory: Active Pruning",
   "nodes": [
     {
-      "id": "trigger",
-      "name": "Schedule",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1.2,
-      "position": [
-        0,
-        0
-      ],
+      "id": "schedule",
+      "name": "Weekly Sun 5AM",
       "parameters": {
         "rule": {
           "interval": [
             {
-              "field": "cronExpression",
-              "expression": "0 5 * * 0"
+              "expression": "0 5 * * 0",
+              "field": "cronExpression"
             }
           ]
         }
-      }
+      },
+      "position": [
+        0,
+        300
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
     },
     {
-      "id": "code",
-      "name": "Pruning Engine",
+      "id": "scroll_memories",
+      "name": "Scroll Memories",
+      "parameters": {
+        "authentication": "none",
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "{\"limit\":500,\"with_payload\":true,\"with_vector\":false}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/claude_memories/points/scroll"
+      },
+      "position": [
+        220,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "find_candidates",
+      "name": "Find Prune Candidates",
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of memories) {\n  const payload = m.payload || {};\n  const created = new Date(payload.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  const recallCount = payload.recall_count || 0;\n  const status = payload.status || 'active';\n  const confidence = payload.confidence || 1.0;\n\n  let reason = null, code = null; // the server takes a code, the log of the run the words\n  if (status === 'superseded') [reason, code] = ['superseded by newer memory', 'superseded'];\n  else if (confidence < 0.2) [reason, code] = ['low confidence (' + confidence + ')', 'low_confidence'];\n  else if (ageDays > 180 && recallCount === 0) [reason, code] = ['unused for ' + Math.floor(ageDays) + ' days', 'unused'];\n\n  if (reason) {\n    candidates.push({\n      point_id: m.id,\n      content: (payload.content || '').slice(0, 200),\n      payload: payload,\n      reason: reason,\n      reason_code: code,\n      ageDays: Math.floor(ageDays)\n    });\n  }\n}\n\nconst capped = candidates.slice(0, 50);\nif (capped.length === 0) {\n  return [{ json: { _empty: true, total_candidates: 0 } }];\n}\nreturn capped.map(c => ({ json: { ...c, _empty: false, total_candidates: candidates.length } }));",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        440,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "has_candidates",
+      "name": "Has Candidates",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "check-empty",
+              "leftValue": "={{ $json._empty }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        660,
+        300
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "log_empty",
+      "name": "Log Empty",
+      "parameters": {
+        "jsCode": "return [{ json: { candidates: 0, pruned: 0, reasons: [] } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        880,
+        200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "summarize",
+      "name": "Summarize Pruned",
+      "parameters": {
+        "jsCode": "const items = $('Find Prune Candidates').all();\nconst pruned = $('Move on the Server').first().json.moved;\nconst reasons = items.slice(0, 10).map(i => i.json.reason).filter(Boolean);\nreturn [{ json: { candidates: items.length, pruned, reasons } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        1100,
+        200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "embed_audit",
+      "name": "Embed Audit",
+      "parameters": {
+        "authentication": "none",
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'pruning cycle ' + $json.pruned + ' memories pruned'}) }}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $env.OLLAMA_URL || 'http://ollama:11434' }}/api/embeddings"
+      },
+      "position": [
+        1320,
+        200
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "build_audit",
+      "name": "Build Audit Point",
+      "parameters": {
+        "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nlet summary;\ntry { summary = $('Summarize Pruned').first().json; } catch {}\nif (!summary) try { summary = $('Log Empty').first().json; } catch {}\nif (!summary) summary = { candidates: 0, pruned: 0, reasons: [] };\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: 'MEMORY_PRUNED_BATCH',\n        timestamp: new Date().toISOString(),\n        details: { candidates: summary.candidates, pruned: summary.pruned, reasons: summary.reasons },\n        sensitivity: 'internal',\n        project: 'global'\n      }\n    }\n  }\n};",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        1540,
+        200
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "store_audit",
+      "name": "Store Audit",
+      "parameters": {
+        "authentication": "none",
+        "contentType": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api-key",
+              "value": "={{ $env.QDRANT_API_KEY }}"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({points:[$json.point]}) }}",
+        "method": "PUT",
+        "options": {},
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "specifyHeaders": "keypair",
+        "url": "http://qdrant:6333/collections/audit_log/points"
+      },
+      "position": [
+        1760,
+        200
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "move_on_server",
+      "name": "Move on the Server",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        220,
-        0
+        880,
+        400
       ],
       "parameters": {
-        "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function qdrantDelete(collection, ids) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/delete` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\n// rollback (AMG P2 item 15): the PUT below replaces the whole payload under the same id,\n// and the snapshot it copies can predate a retirement (or its undo). Carry the\n// retirement as the source and target copies hold it NOW, never as the snapshot had it.\nconst RETIRE_FIELDS = ['status', 'retired_by_rollback', 'retired_at', 'retired_by', 'retired_reason', 'retired_request_id', 'retired_request_sha256'];\nasync function retirementNow(pairs) {\n  let found = false;\n  for (const [collection, id] of pairs) {\n    const d = await helpers.httpRequest({ method: 'POST', headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: [id], with_payload: RETIRE_FIELDS, with_vector: false }), url: `http://qdrant:6333/collections/${collection}/points`, json: true });\n    const row = (d.result || [])[0];\n    if (!row) continue;\n    found = true;\n    const p = row.payload || {};\n    if (typeof p.retired_by_rollback === 'string') return { found, fields: Object.fromEntries(RETIRE_FIELDS.filter((k) => k in p).map((k) => [k, p[k]])) };\n  }\n  return { found, fields: null };\n}\n// With no copy to compare against, keep the snapshot as it is (a missing copy is no proof\n// of an undo). Otherwise replace the snapshot's retirement with the current one, if any.\nfunction withRetirement(snapshot, now) {\n  const out = { ...snapshot };\n  if (!now.found) return out;\n  if (out.status === 'retired') delete out.status;\n  for (const k of RETIRE_FIELDS) if (k !== 'status') delete out[k];\n  return now.fields ? { ...out, ...now.fields } : out;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\nconst memories = await qdrantScroll('claude_memories', null, 500);\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of memories) {\n  const payload = m.payload || {};\n  const created = new Date(payload.created_at || 0).getTime();\n  const ageDays = (now - created) / (24 * 60 * 60 * 1000);\n  const recallCount = payload.recall_count || 0;\n  const status = payload.status || 'active';\n  const confidence = payload.confidence || 1.0;\n\n  // pin_memory: pinned memories persist until unpinned.\n  if (payload.pinned === true) continue;\n\n  let reason = null;\n  if (status === 'superseded') reason = 'superseded by newer memory';\n  else if (confidence < 0.2) reason = 'low confidence (' + confidence + ')';\n  else if (ageDays > 180 && recallCount === 0) reason = 'unused for ' + Math.floor(ageDays) + ' days';\n\n  if (reason) {\n    candidates.push({id: m.id, content: (payload.content || '').slice(0, 100), reason, ageDays: Math.floor(ageDays), recallCount});\n  }\n}\n\n// Soft delete: move to memories_cold\nconst prunedIds = [];\nfor (const c of candidates.slice(0, 50)) { // max 50 per run\n  const m = memories.find(m => m.id === c.id);\n  if (!m) continue;\n  const vec = await embed(m.payload?.content || '');\n  if (vec) {\n    const retired = await retirementNow([['claude_memories', m.id], ['memories_cold', m.id]]);\n    await qdrantStore('memories_cold', m.id, vec, {\n      ...withRetirement(m.payload, retired), pruned_at: new Date().toISOString(),\n      prune_reason: c.reason, original_collection: 'claude_memories',\n      retention_expires: new Date(now + 90 * 24 * 60 * 60 * 1000).toISOString()\n    });\n    prunedIds.push(m.id);\n  }\n}\n\nconst pruned = prunedIds.length;\n// Complete the move: remove pruned memories from active store (preserved in memories_cold)\nif (prunedIds.length) await qdrantDelete('claude_memories', prunedIds);\n\n// Log to audit\nconst auditVec = await embed('pruning cycle ' + pruned + ' memories pruned');\nif (auditVec) {\n  await qdrantStore('audit_log', uuid(), auditVec, {\n    action: 'MEMORY_PRUNED_BATCH', timestamp: new Date().toISOString(),\n    details: {candidates: candidates.length, pruned, reasons: candidates.slice(0,10).map(c=>c.reason)},\n    sensitivity: 'internal', project: 'global'\n  });\n}\n\nreturn [{json: {candidates: candidates.length, pruned}}];\n"
+        "jsCode": "// >>> server requests\nconst SERVER_VERSION = '3.1.0';\nconst SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '');\nasync function askServer(path, body) {\n  let answer, why = 'gave no answer that can be read';\n  try {\n    answer = await helpers.httpRequest({ method: 'POST', url: `${SERVER}${path}`, json: true,\n      headers: { 'x-api-key': $env.GOVERNANCE_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    why = status ? `answered ${status}` : 'could not be reached';\n  }\n  if (answer !== null && typeof answer === 'object') return answer;\n  throw new Error(`The memory server at ${SERVER} ${why} (${path}). The workflow does not write to the store in its place. Check that the server runs, that it and Qdrant have the versions in the administrator guide, and that MEMORY_SERVER_URL and GOVERNANCE_API_KEY are set for n8n.`);\n}\n// `items`: { id, reason }. Goes on with what is left only while the server answers; `problem` says what the run has to report at its end.\nasync function moveOnServer(workflow, move, items) {\n  const out = { moved: 0, unchanged: 0, refused: 0, failed: 0, problem: null }, failedIds = [];\n  for (let i = 0; i < items.length; i += 50) {\n    const part = items.slice(i, i + 50);\n    let r;\n    try {\n      r = await askServer('/memory/move', { workflow, version: SERVER_VERSION, move, items: part });\n      if (!Array.isArray(r.results) || r.results.length !== part.length) throw new Error(`The memory server at ${SERVER} gave another answer than expected (/memory/move).`);\n    } catch (e) {\n      out.problem = `${move}: ${i} of ${items.length} memories were handled. ${e.message}`;\n      return out;\n    }\n    for (const k of ['moved', 'unchanged', 'refused', 'failed']) out[k] += r[k];\n    failedIds.push(...r.results.filter((x) => ['store_error', 'no_embedding'].includes(x.reason)).map((x) => `${x.id} (${x.reason})`));\n  }\n  if (failedIds.length > 0) out.problem = `${move}: ${failedIds.length} of ${items.length} memories failed, and nothing is lost: ${failedIds.slice(0, 10).join(', ')}. The next run tries them again.`;\n  return out;\n}\n// sha256 of a text in UTF-8. A Code node may not have the crypto module.\nfunction sha256(text) {\n  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;\n  const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];\n  for (let n = 2; K.length < 64; n++) {\n    let prime = true;\n    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }\n    if (!prime) continue;\n    const frac = (x) => ((x - Math.floor(x)) * 4294967296) | 0;\n    if (H.length < 8) H.push(frac(Math.sqrt(n)));\n    K.push(frac(Math.cbrt(n)));\n  }\n  bytes.push(128);\n  while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(length / 2 ** (i * 8)) & 255);\n  for (let at = 0; at < bytes.length; at += 64) {\n    const w = Array.from({ length: 16 }, (_, i) => (bytes[at + 4 * i] << 24) | (bytes[at + 4 * i + 1] << 16) | (bytes[at + 4 * i + 2] << 8) | bytes[at + 4 * i + 3]);\n    for (let i = 16; i < 64; i++) {\n      const a = w[i - 15], b = w[i - 2];\n      w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0;\n    }\n    let [a, b, c, d, e, f, g, h] = H;\n    for (let i = 0; i < 64; i++) {\n      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;\n      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;\n      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];\n    }\n    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) | 0; });\n  }\n  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');\n}\n// Stores `text`, made from `points`, only while each of them is as it was read. kind: compaction (they go), principle (they stay).\nconst deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,\n  sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });\n// <<< server requests\n\nconst items = $input.all().map((i) => ({ id: String(i.json.point_id), reason: i.json.reason_code }));\nreturn [{ json: await moveOnServer('Memory: Active Pruning', 'prune', items) }];\n"
+      }
+    },
+    {
+      "id": "end_of_run",
+      "name": "End of Run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// A run in which the server did not do everything ends as failed, after the rest of it is done.\nconst problems = [];\nfor (const name of ['Move on the Server']) {\n  try { const p = $(name).first().json.problem; if (p) problems.push(p); } catch {} // that part had nothing to do\n}\nif (problems.length > 0) throw new Error(problems.join(' '));\nreturn $input.all();\n"
       }
     }
   ],

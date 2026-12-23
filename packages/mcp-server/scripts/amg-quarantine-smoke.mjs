@@ -80,7 +80,9 @@ check("fresh-process recall returns the ordinary memory (control)", during.inclu
 await session(withBridge, async () => {
   check("bridge is up", await bridgeUp());
   check("wrong key is refused", (await quarantine({ operation: "list" }, "wrong")).status === 401);
-  const r = await quarantine({ operation: "release", id: pid, actor: "smoke:operator", note: "smoke" });
+  const seen = (await quarantine({ operation: "list" })).body.items?.find((i) => i.id === pid)?.content_sha256;
+  check("a release that does not name the text is refused", (await quarantine({ operation: "release", id: pid, actor: "smoke:operator" })).status === 409);
+  const r = await quarantine({ operation: "release", id: pid, actor: "smoke:operator", content_sha256: seen, note: "smoke" });
   check("operator release answers 200, re-screened", r.status === 200 && r.body.release_screen?.outcome === "quarantine", JSON.stringify(r.body).slice(0, 300));
 });
 const moved = await holds("claude_memories", pid);

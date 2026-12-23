@@ -17,6 +17,7 @@
  * superseding it would overwrite its status and a supersession undo would revive it.
  */
 
+import { normalizePointId, withoutPreview } from "./erasure.js";
 import { isRetired } from "./rollback.js";
 
 export const MAX_SUPERSEDES = 10;
@@ -24,7 +25,8 @@ export const PREVIEW_CHARS = 200;
 const TRUSTED_PROVENANCE = new Set(["user_confirmed", "imported"]);
 const QDRANT_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
 
-export interface PreviouslyEntry { id: string; preview: string; superseded_at: string }
+/** `preview` is not stored any more: recall looks it up (index.ts previewsOf). One from an earlier version stays until its memory is deleted. */
+export interface PreviouslyEntry { id: string; preview?: string; superseded_at: string }
 
 export interface SupersessionDeps {
   /** Current payload per id from the highest-priority store (null = not found anywhere). */
@@ -35,7 +37,24 @@ export interface SupersessionDeps {
   deleteKeysEverywhere(id: string, keys: string[]): Promise<number>;
   /** Write a memory_links edge. Must not throw for a link failure that leaves the retirement valid. */
   writeLink(sourceId: string, targetId: string, edgeType: "supersedes"): Promise<void>;
+  /** Which of these memories are being deleted or were (deletion-note.ts). */
+  deleted?(ids: string[]): Promise<ReadonlySet<string>>;
   now(): string;
+}
+
+/** The entries as they may be stored: without the preview of a memory that is deleted. */
+async function mayKeep(deps: SupersessionDeps, entries: PreviouslyEntry[]): Promise<PreviouslyEntry[]> {
+  const ids = entries.filter((e) => e.preview !== undefined).map((e) => e.id);
+  const gone = ids.length > 0 && deps.deleted ? await deps.deleted(ids) : new Set<string>();
+  return entries.map((e) => (gone.has(normalizePointId(e.id)) ? withoutPreview(e) : e));
+}
+/** Store the list, and once more when one of its memories was deleted meanwhile. */
+async function storePreviously(deps: SupersessionDeps, id: string, fields: Record<string, unknown>, list: PreviouslyEntry[]): Promise<number> {
+  const first = await mayKeep(deps, list);
+  const copies = await deps.updateEverywhere(id, { ...fields, previously: first });
+  const then = await mayKeep(deps, first);
+  if (JSON.stringify(then) !== JSON.stringify(first)) await deps.updateEverywhere(id, { previously: then });
+  return copies;
 }
 
 export function normalizeSupersedes(value: string | string[] | undefined | null): string[] {
@@ -108,7 +127,6 @@ export async function planSupersession(
   const at = deps.now();
   const previously: PreviouslyEntry[] = retire.map((t) => ({
     id: t,
-    preview: String(current.get(t)!.content ?? "").slice(0, PREVIEW_CHARS),
     superseded_at: at,
   }));
   const payloadFields: Record<string, unknown> = {};
@@ -160,7 +178,8 @@ export async function linkExisting(deps: SupersessionDeps, newId: string, oldIds
     fields.supersession_pending = pending;
   }
   let copies = 0;
-  if (Object.keys(fields).length) copies += await deps.updateEverywhere(newId, fields);
+  if (Array.isArray(fields.previously)) copies += await storePreviously(deps, newId, fields, fields.previously as PreviouslyEntry[]);
+  else if (Object.keys(fields).length) copies += await deps.updateEverywhere(newId, fields);
   if (pending.length === 0 && priorPending.length > 0) copies += await deps.deleteKeysEverywhere(newId, ["supersession_pending"]);
   const applied = await applySupersession(deps, newId, plan);
   return { retired: applied.retired, pending, copies_updated: copies + applied.copies_updated };
@@ -180,7 +199,7 @@ export async function undoSupersession(deps: SupersessionDeps, oldId: string): P
     if (succ) {
       const sup = (Array.isArray(succ.supersedes) ? succ.supersedes.map(String) : []).filter((x) => x !== oldId);
       const prev = (Array.isArray(succ.previously) ? succ.previously as PreviouslyEntry[] : []).filter((p) => p.id !== oldId);
-      if (sup.length) copies += await deps.updateEverywhere(successor, { supersedes: sup, previously: prev });
+      if (sup.length) copies += await storePreviously(deps, successor, { supersedes: sup }, prev);
       else copies += await deps.deleteKeysEverywhere(successor, ["supersedes", "previously"]);
     }
   }

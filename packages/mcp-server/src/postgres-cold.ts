@@ -276,24 +276,26 @@ export async function touchColdAccess(qdrantId: string): Promise<void> {
 
 /**
  * Delete a cold memory row by qdrant_id (used by recall's expiration sweep).
- * Fire-and-forget; failures swallowed.
+ * True when a row was deleted; an error is logged and counts as no.
  */
-export async function deleteColdRow(qdrantId: string): Promise<void> {
+export async function deleteColdRow(qdrantId: string): Promise<boolean> {
   try {
     const p = getPool();
     const client = await p.connect();
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
-      await client.query(
+      const res = await client.query(
         `DELETE FROM memory.memories_cold WHERE qdrant_id = $1`,
         [qdrantId]
       );
+      return (res.rowCount ?? 0) > 0;
     } finally {
       client.release();
     }
   } catch (err) {
     const e = err as Error;
     process.stderr.write(`[postgres-cold][delete][${qdrantId}] ${safeBackendError(e)}\n`);
+    return false;
   }
 }
 

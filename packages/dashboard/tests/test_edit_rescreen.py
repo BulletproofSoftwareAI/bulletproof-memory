@@ -17,6 +17,8 @@ import pytest
 from fastapi.testclient import TestClient
 from itsdangerous import URLSafeTimedSerializer
 
+from test_delete_erasure import _matches
+
 MID = "bbbbbbbb-3333-4ccc-8ddd-eeeeeeeeeeee"
 GOV = "http://mcp-server:5681"
 MASK = "[REDACTED:github_token]"
@@ -49,13 +51,18 @@ def env(monkeypatch):
                 raise RuntimeError("404")
             return {"result": {"id": parts[3], "payload": dict(store[coll][parts[3]])}, "status": "ok"}
         if method == "POST" and parts[2:] == ["points", "payload"]:
-            for i in body["points"]:
-                store[coll][i].update(body["payload"])
+            for i in [i for i, p in store[coll].items() if _matches(i, p, body["filter"])]:
+                store[coll][i] = {k: v for k, v in {**store[coll][i], **body["payload"]}.items() if v is not None}  # null removes a field
             writes.append(body["payload"])
             return {"result": {"status": "acknowledged"}, "status": "ok"}
         if method == "PUT" and parts[2:] == ["points", "vectors"]:
             vectors.append(body)
             return {"result": {"status": "acknowledged"}, "status": "ok"}
+        if method == "POST" and parts[2:] == ["points"]:
+            return {"result": [{"id": i, "payload": dict(store.get(coll, {})[i])} for i in body["ids"] if i in store.get(coll, {})], "status": "ok"}
+        if method == "POST" and parts[2:] == ["points", "delete"]:
+            for i in [i for i, p in store[coll].items() if _matches(i, p, body["filter"])]:
+                del store[coll][i]
         return {"result": [], "status": "ok"}
 
     async def fake_embed(text):
@@ -64,6 +71,8 @@ def env(monkeypatch):
 
     async def record_audit(*a, **k):
         audits.append(a)
+        store.setdefault("audit_log", {})[a[6]] = {"details": dict(a[5] or {})}
+        return True
 
     # The bridge: each test sets answer(request) -> httpx.Response.
     bridge = {"answer": lambda req: httpx.Response(200, json={
@@ -83,7 +92,8 @@ def env(monkeypatch):
     cookie = URLSafeTimedSerializer(session_key).dumps(main.DASH_USER)
 
     def put(body, mid=MID):
-        return client.put(f"/api/memories/{mid}", json=body, cookies={"session": cookie})
+        seen = {"content_sha256": main._content_sha256(store["claude_memories"].get(mid) or {})}  # the page was loaded just now
+        return client.put(f"/api/memories/{mid}", json={**seen, **body}, cookies={"session": cookie})
 
     return {"main": main, "store": store, "writes": writes, "vectors": vectors, "embedded": embedded,
             "screens": screens, "audits": audits, "bridge": bridge, "put": put, "gov_key": gov_key}
@@ -118,7 +128,7 @@ def test_new_content_is_screened_masked_stored_and_embedded_and_trust_is_voided(
     assert r.json()["note"].startswith("Edited text is evidence only")
     assert r.json()["quarantined"] is False
     assert r.json()["guard_outcome"] == "allow"
-    assert [a[0] for a in env["audits"]] == ["edit"]
+    assert [a[0] for a in env["audits"]] == ["edit"] and [e["details"] for e in env["store"]["audit_log"].values()] == [{}]  # stored: its outcome is known
 
 
 def test_a_quarantine_verdict_is_stored(env):
@@ -142,7 +152,7 @@ def test_a_quarantine_on_the_old_text_is_lifted_when_the_new_text_screens_clean(
     r = env["put"]({"content": "A clean rewrite."})
     assert r.status_code == 200, r.text
     p = env["store"]["claude_memories"][MID]
-    assert p["quarantine_status"] is None
+    assert "quarantine_status" not in p  # null removes a field
     assert "requested_provenance_status" not in p  # observed was not a trust grant
     assert p["can_use_as_instruction"] is False
 
@@ -230,3 +240,36 @@ def test_a_policy_block_refuses_the_edit_with_422_and_writes_nothing(env):
     assert "Nothing was changed" in r.json()["error"]
     assert env["writes"] == [] and env["vectors"] == [] and env["embedded"] == []
     assert env["store"]["claude_memories"][MID] == before
+
+
+# ── An edit applies to the text that was read ─────────
+LT = "claude_memories"
+
+
+def _before_the_write(env, monkeypatch, act):
+    """Run act() just before the first payload write is applied."""
+    main, ran = env["main"], []
+    real = main.qdrant_request
+
+    async def request(method, path, body=None, *a, **k):
+        if not ran and path.startswith(f"/collections/{LT}/points/payload"):
+            ran.append(1)
+            act()
+        return await real(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+
+
+@pytest.mark.parametrize("act, code, said, audits", [
+    pytest.param(lambda s: s[LT][MID].update(content="somebody else's edit"), 409, "probably not saved", 1, id="edited"),
+    pytest.param(lambda s: s[LT][MID].update(quarantine_status="quarantined"), 409, "probably not saved", 1, id="held"),
+    pytest.param(lambda s: s[LT][MID].update(retired_by_rollback="rb-1"), 409, "probably not saved", 1, id="retired"),
+    pytest.param(lambda s: s[LT].pop(MID), 404, "removed or merged while you edited it", 1, id="removed"),
+])
+def test_an_edit_does_not_write_over_a_change_it_did_not_read(env, monkeypatch, act, code, said, audits):
+    _seed(env)
+    store = env["store"]
+    _before_the_write(env, monkeypatch, lambda: act(store))
+    r = env["put"]({"tags": ["mine"]})
+    assert r.status_code == code and said in r.text, r.text
+    assert [e["details"] for e in store["audit_log"].values()] == [{"outcome": "unknown"}] * audits  # written before the edit, and removed when it was not stored
+    assert store[LT].get(MID, {}).get("tags") != ["mine"] and (MID in store[LT]) == (code == 409)

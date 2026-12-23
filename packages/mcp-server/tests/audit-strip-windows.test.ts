@@ -13,6 +13,7 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts)
 // and a fake pg Pool. The workflows' Code nodes run from the published JSON.
+import { earlierSummary, earlierTag } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,23 +75,14 @@ async function runNode(workflow: string, node: string, $json: Json, items: Recor
   return new AsyncFunction("$json", "$", "$input", code)($json, $, { first: () => ({ json: inp }), all: () => [{ json: inp }] });
 }
 
-/** The published resolver's "Tag Memory in Qdrant" request body (the repo's own workflow expression). */
-function tagMemoryBody(action: Json): Json {
-  const wf = JSON.parse(readFileSync(join(WORKFLOWS, "memory-daily-conflict-resolver-130am.json"), "utf8"));
-  const expr = String(wf.activeVersion.nodes.find((n: Json) => n.name === "Tag Memory in Qdrant").parameters.jsonBody);
-  return JSON.parse(new Function("$json", `return ${expr.replace(/^=\{\{/, "").replace(/\}\}$/, "")}`)(action));
-}
-
-/** The published conflict resolver from the model's answer: Parse Actions, Tag Memory, Summarize Results, Build Audit Point. */
+/** What the resolver stored before 3.1.0 for a model's answer, put into an audit entry by its Build Audit Point. */
 async function conflictResolver(modelActions: Json[]) {
   const wfn = "memory-daily-conflict-resolver-130am";
-  const parsed = await runNode(wfn, "Parse Actions", {}, {}, { message: { content: JSON.stringify(modelActions) } });
-  const items = parsed.map((i: Json) => i.json);
-  for (const a of items) {
-    const b = tagMemoryBody(a);
+  for (const a of modelActions) {
+    const b = earlierTag(a);
     for (const pid of b.points) q.col("claude_memories").set(pid, { ...q.col("claude_memories").get(pid), ...b.payload });
   }
-  const summary = (await runNode(wfn, "Summarize Results", {}, { "Parse Actions": items, "Prepare for Analysis": [{ total_memories: 3, groups: 1 }] }))[0].json;
+  const summary = earlierSummary(modelActions);
   const point = (await runNode(wfn, "Build Audit Point", { embedding: [0.1] }, { "Summarize Results": [summary] })).json.point;
   q.col("audit_log").set(point.id, point.payload);
   return point;
@@ -157,7 +149,7 @@ describe("R14 honesty: no erasure answers success unless every step read and wro
 
   it("T20: memory_forget's conflict-reason scan fails", async () => {
     setup();
-    q.failScroll = (c, body) => c === "claude_memories" && JSON.stringify(body?.filter ?? null).includes("conflict_related_id");
+    q.failScroll = (c, body) => c === "claude_memories" && JSON.stringify(body?.filter ?? null).includes("conflict_reason");
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(false);
     expect(r.json.errors).toEqual(expect.arrayContaining([expect.objectContaining({ id: "*", error: expect.stringMatching(/500|error/i) })]));
@@ -165,7 +157,7 @@ describe("R14 honesty: no erasure answers success unless every step read and wro
 
   it("T21: cascading_delete's conflict-reason scan fails", async () => {
     setup();
-    q.failScroll = (c, body) => c === "claude_memories" && JSON.stringify(body?.filter ?? null).includes("conflict_related_id");
+    q.failScroll = (c, body) => c === "claude_memories" && JSON.stringify(body?.filter ?? null).includes("conflict_reason");
     const { DataSovereignty } = await import("../src/advanced-memory.js");
     const res = await new DataSovereignty(q.deps()).cascadingDelete(X, "eu");
     expect(res.gdpr_compliant).toBe(false);
@@ -225,7 +217,7 @@ describe("R14 audit.recall_trace (the default-on Postgres sink)", () => {
     q.col("claude_memories").set(X, { content: XT });
     let seen: ((s: string) => boolean) | null = null;
     const { DataSovereignty } = await import("../src/advanced-memory.js");
-    const res = await new DataSovereignty({ ...q.deps(), stripRecallTrace: async (m: (s: string) => boolean) => { seen = m; return { configured: true, stripped: 1 }; } }).cascadingDelete(X, "eu");
+    const res = await new DataSovereignty({ ...q.deps(), stripRecallTrace: async (m: (s: string) => boolean) => { const first = !seen; seen = m; return { configured: true, stripped: first ? 1 : 0 }; } }).cascadingDelete(X, "eu");
     expect(res.gdpr_compliant, JSON.stringify(res.errors)).toBe(true);
     expect(res.recall_traces_stripped).toBe(1);
     expect(seen!("is orange-kettle-41 still valid")).toBe(true);
@@ -249,12 +241,14 @@ describe("R14 the window rule", () => {
     expect(holding("orange-kettle-41")).toEqual([]);
   });
 
-  it("T24: the conflict-reason scan honours conflict_related_id: a reason on another pair is kept", async () => {
+  it("T24: a reason on another pair goes too when it quotes the memory, and stays when it does not", async () => {
     q.col("claude_memories").set(X, { content: XT });
     q.col("claude_memories").set(A, { content: "keep", conflict_reason: "quotes the vault passphrase is orange-kettle-41", conflict_related_id: OTHER });
+    q.col("claude_memories").set(OTHER, { content: "keep b", conflict_reason: "both name a day", conflict_related_id: OTHER });
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
-    expect(q.col("claude_memories").get(A)!.conflict_reason).toBe("quotes the vault passphrase is orange-kettle-41");
+    expect(q.col("claude_memories").get(A)!.conflict_reason).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(q.col("claude_memories").get(OTHER)!.conflict_reason).toBe("both name a day");
   });
 
   it("RV10-1c: the detector stores a model's entity without quote marks; it is hashed", async () => {

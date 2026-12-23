@@ -14,7 +14,9 @@
 import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorBenchmarkRuns } from "./postgres-mirror.js";
+import { normalizePointId } from "./erasure.js";
 import { promptFence } from "./prompt-fence.js";
+import { COPIED_BY, isUnfinished, storeDerived, type StoreDeps } from "./stored-text.js";
 import { checkOllamaPin } from "./model-pin.js";
 
 // Upper bound on one Ollama generate request: generous, since a cold model load is slow.
@@ -34,6 +36,12 @@ export interface DxToolingDeps {
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   generateUUID: () => string;
   ollamaGenerate: (prompt: string) => Promise<string | null>;
+  /** Whether recall itself could return this memory with include_superseded (index.ts). */
+  mayShow: (payload: Record<string, unknown>) => boolean;
+  /** The texts of these memories as they are now, by id; null for a deleted one, no entry for one that may not be shown. */
+  lookUpTexts: (ids: string[]) => Promise<ReadonlyMap<string, string | null>>;
+  /** For a text built from memories (stored-text.ts storeDerived). */
+  storeDeps: StoreDeps;
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +144,8 @@ export interface CausalAnalysis {
   divergence_assessment: string;
   counterfactual_outcome: string;
   confidence: number;
+  /** The analysis is not kept: these memories were deleted while it was made. */
+  left_out_being_deleted?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -834,7 +844,7 @@ export class CausalDebugger {
     for (const memId of params.recalled_memory_ids) {
       const filter = { must: [{ key: "id_str", match: { value: memId } }] };
       const points = await this.deps.scrollPoints(collection, filter, 1);
-      if (points.length > 0) {
+      if (points.length > 0 && this.deps.mayShow((points[0] as { payload: Record<string, unknown> }).payload)) {
         const p = points[0] as { payload: Record<string, unknown> };
         memoriesInContext.push({
           id: memId,
@@ -906,7 +916,12 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     const embeddingText = `causal analysis ${params.decision_point} ${params.query_used}`;
     const embedding = await this.deps.generateEmbedding(embeddingText);
     if (embedding) {
-      await this.deps.storePoint(DX_COLLECTIONS.CAUSAL_ANALYSIS, analysisId, embedding, analysis as unknown as Record<string, unknown>);
+      // Ids only: the texts are looked up when the analysis is read (withTexts). The assessment was written from them.
+      const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => rest);
+      const gone = await storeDerived(this.deps.storeDeps, { collection: DX_COLLECTIONS.CAUSAL_ANALYSIS, id: analysisId }, embedding,
+        { ...analysis, memories_in_context: ids(memoriesInContext), memories_available_not_recalled: ids(alternativeMemories) },
+        [...memoriesInContext, ...alternativeMemories].map((m) => ({ id: m.id, read: undefined })));
+      if (gone.length > 0) analysis.left_out_being_deleted = gone;
     }
 
     await this.deps.logAudit("causal_analysis", {
@@ -938,7 +953,7 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     for (const r of results) {
       const point = r as { id: string; score: number; payload: Record<string, unknown> };
       const pointId = point.payload?.id_str as string || point.id;
-      if (!excludeIds.includes(pointId)) {
+      if (!excludeIds.includes(pointId) && this.deps.mayShow(point.payload ?? {})) {
         alternatives.push({
           id: pointId,
           content: (point.payload?.content as string) || "",
@@ -949,6 +964,18 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     }
 
     return alternatives;
+  }
+
+  /** A stored analysis with the texts its memories have now. A text stored by an earlier version is not used. */
+  private async withTexts(stored: CausalAnalysis): Promise<CausalAnalysis> {
+    const { [COPIED_BY]: _mark, ...analysis } = stored as CausalAnalysis & Record<string, unknown>;
+    const lists = [stored.memories_in_context ?? [], stored.memories_available_not_recalled ?? []];
+    const texts = await this.deps.lookUpTexts([...new Set(lists.flat().map((m) => normalizePointId(m.id)))]);
+    const filled = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => {
+      const text = texts.get(normalizePointId(m.id));
+      return { ...m, content: text === null ? "(deleted)" : text ?? "(not available)" };
+    });
+    return { ...(analysis as unknown as CausalAnalysis), memories_in_context: filled(stored.memories_in_context ?? []), memories_available_not_recalled: filled(stored.memories_available_not_recalled ?? []) };
   }
 
   /**
@@ -969,16 +996,15 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     const filter = { must: [{ key: "id", match: { value: params.original_analysis_id } }] };
     const analyses = await this.deps.scrollPoints(DX_COLLECTIONS.CAUSAL_ANALYSIS, filter, 1);
 
-    const originalAnalysis = analyses.length > 0
-      ? (analyses[0] as { payload: CausalAnalysis }).payload
-      : null;
+    const stored = (analyses[0] as { payload: CausalAnalysis } | undefined)?.payload;
+    const originalAnalysis = stored && !isUnfinished(stored) ? await this.withTexts(stored) : null;
 
     // Gather counterfactual memory set
     const counterfactualMemories: Array<{ id: string; content: string }> = [];
     for (const memId of params.include_memory_ids) {
       const memFilter = { must: [{ key: "id_str", match: { value: memId } }] };
       const points = await this.deps.scrollPoints("claude_memories", memFilter, 1);
-      if (points.length > 0) {
+      if (points.length > 0 && this.deps.mayShow((points[0] as { payload: Record<string, unknown> }).payload)) {
         const p = points[0] as { payload: Record<string, unknown> };
         counterfactualMemories.push({
           id: memId,
