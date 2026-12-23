@@ -86,6 +86,7 @@ jobs:
         # Hermetic subset only — see ci.yml: the memory-migration suites require the
         # live tiered backend and cannot run on a runner.
         run: npm run test:ci
+        env: { TEST_TIMEOUT_MS: '60000' } # as in ci.yml: a runner is slower than a workstation
 
       - name: Verify package version matches release tag
         # Guards against publishing a version that does not correspond to the
