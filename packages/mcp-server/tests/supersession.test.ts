@@ -63,13 +63,13 @@ describe("planSupersession", () => {
     await expect(planSupersession(deps, OLD, "observed", OLD)).rejects.toBeInstanceOf(SupersessionError);
   });
 
-  it("builds supersedes and a previously preview", async () => {
+  it("builds supersedes and previously", async () => {
     const { deps } = fakeDeps({ [OLD]: { content: "Mortgage rate 6.1%".padEnd(300, ".") } });
     const plan = (await planSupersession(deps, OLD, "observed"))!;
     expect(plan.retire).toEqual([OLD]);
     expect(plan.payloadFields.supersedes).toEqual([OLD]);
-    const prev = plan.payloadFields.previously as Array<{ preview: string }>;
-    expect(prev[0].preview).toHaveLength(200);
+    // The preview is not stored: recall looks it up (tests/quoted-text.test.ts).
+    expect(plan.payloadFields.previously).toEqual([{ id: OLD, superseded_at: expect.any(String) }]);
   });
 
   it("trust rule: an untrusted memory cannot retire an instruction-grade one", async () => {

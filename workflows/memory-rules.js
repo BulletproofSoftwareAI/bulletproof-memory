@@ -1,0 +1,119 @@
+// The rules every workflow follows that changes memories. n8n Code nodes cannot import a file, so this block stands
+// word for word in each of them, between the two markers; tests/workflow-memory-rules.test.ts compares them.
+// >>> memory rules
+const RULES_VERSION = '3.1.0';
+const store = (method, path, body) => helpers.httpRequest({ method, url: `http://qdrant:6333/collections/${path}`,
+  headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body), json: true });
+const isMissing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);
+const plainId = (v) => {
+  const hex = String(v).trim().toLowerCase().replace(/^urn:uuid:/, '').replace(/[{}-]/g, '');
+  return /^[0-9a-f]{32}$/.test(hex) ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : String(v);
+};
+// A delete notes what it deletes before it begins (audit_log, delete_started). Of these ids: which, and when it began.
+// A log that does not exist has no notes. One that cannot be read is an error: then nothing may be changed.
+async function deleteNotes(ids) {
+  const notes = new Map(), wanted = new Set(ids.map(plainId)), all = [...wanted];
+  for (let i = 0; i < all.length; i += 200) {
+    for (let offset = null; ;) {
+      const body = { limit: 1000, with_payload: true, with_vector: false, filter: { must: [
+        { key: 'action', match: { value: 'delete_started' } }, { key: 'details.memory_ids', match: { any: all.slice(i, i + 200) } } ] } };
+      if (offset !== null) body.offset = offset;
+      let page;
+      try { page = (await store('POST', 'audit_log/points/scroll', body)).result || {}; } catch (e) { if (isMissing(e)) return notes; throw e; }
+      for (const p of page.points || []) for (const id of p.payload?.details?.memory_ids || []) {
+        const at = Date.parse(p.payload.started_at);
+        if (wanted.has(plainId(id)) && !(notes.get(plainId(id)) >= at)) notes.set(plainId(id), at);
+      }
+      offset = page.next_page_offset ?? null;
+      if (offset === null) break;
+    }
+  }
+  return notes;
+}
+// A memory made after the delete began, under the same id, is a new one.
+const isBeingDeleted = (notes, id, payload) => notes.has(plainId(id)) && !(Date.parse(payload?.created_at) > notes.get(plainId(id)));
+// The condition that a memory is as it was read, and not pinned since. The store checks it as it writes.
+const asRead = (point) => ({ must: [{ has_id: [point.id] }, ...['content', 'text', 'updated_at', 'copied_by', 'expires_at', 'unfinished_until', 'retired_by_rollback'].map((key) => {
+  const v = point.payload?.[key];
+  return v === undefined || v === null ? { is_empty: { key } } : { key, match: { value: v } };
+})], must_not: [{ key: 'pinned', match: { value: true } }] });
+// One record per workflow of the version that ran last, for the operator. Where n8n may not write to that collection, only the log of the run says so.
+async function reportRun(id, workflow) {
+  const put = () => store('PUT', 'workflow_runs/points?wait=true', { points: [{ id, vector: [1, 0, 0, 0], payload: { workflow, version: RULES_VERSION, ran_at: new Date().toISOString() } }] });
+  try {
+    try { await put(); } catch (e) { if (!isMissing(e)) throw e; await store('PUT', 'workflow_runs', { vectors: { size: 4, distance: 'Dot' } }); await put(); }
+  } catch (e) { console.log(`workflow_runs: ${e.message}`); }
+}
+// <<< memory rules
+
+// How a workflow lets the memory server copy a memory or store a text made from memories. The same: word for word in
+// each Code node that uses it. The workflow chooses, the server writes. Without the server nothing is written.
+// >>> server requests
+const SERVER_VERSION = '3.1.0';
+const SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\/+$/, '');
+async function askServer(path, body) {
+  let answer, why = 'gave no answer that can be read';
+  try {
+    answer = await helpers.httpRequest({ method: 'POST', url: `${SERVER}${path}`, json: true,
+      headers: { 'x-api-key': $env.GOVERNANCE_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (e) {
+    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);
+    why = status ? `answered ${status}` : 'could not be reached';
+  }
+  if (answer !== null && typeof answer === 'object') return answer;
+  throw new Error(`The memory server at ${SERVER} ${why} (${path}). The workflow does not write to the store in its place. Check that the server runs, that it and Qdrant have the versions in the administrator guide, and that MEMORY_SERVER_URL and GOVERNANCE_API_KEY are set for n8n.`);
+}
+// `items`: { id, reason }. Goes on with what is left only while the server answers; `problem` says what the run has to report at its end.
+async function moveOnServer(workflow, move, items) {
+  const out = { moved: 0, unchanged: 0, refused: 0, failed: 0, problem: null }, failedIds = [];
+  for (let i = 0; i < items.length; i += 50) {
+    const part = items.slice(i, i + 50);
+    let r;
+    try {
+      r = await askServer('/memory/move', { workflow, version: SERVER_VERSION, move, items: part });
+      if (!Array.isArray(r.results) || r.results.length !== part.length) throw new Error(`The memory server at ${SERVER} gave another answer than expected (/memory/move).`);
+    } catch (e) {
+      out.problem = `${move}: ${i} of ${items.length} memories were handled. ${e.message}`;
+      return out;
+    }
+    for (const k of ['moved', 'unchanged', 'refused', 'failed']) out[k] += r[k];
+    failedIds.push(...r.results.filter((x) => ['store_error', 'no_embedding'].includes(x.reason)).map((x) => `${x.id} (${x.reason})`));
+  }
+  if (failedIds.length > 0) out.problem = `${move}: ${failedIds.length} of ${items.length} memories failed, and nothing is lost: ${failedIds.slice(0, 10).join(', ')}. The next run tries them again.`;
+  return out;
+}
+// sha256 of a text in UTF-8. A Code node may not have the crypto module.
+function sha256(text) {
+  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;
+  const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];
+  for (let n = 2; K.length < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+    if (!prime) continue;
+    const frac = (x) => ((x - Math.floor(x)) * 4294967296) | 0;
+    if (H.length < 8) H.push(frac(Math.sqrt(n)));
+    K.push(frac(Math.cbrt(n)));
+  }
+  bytes.push(128);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(length / 2 ** (i * 8)) & 255);
+  for (let at = 0; at < bytes.length; at += 64) {
+    const w = Array.from({ length: 16 }, (_, i) => (bytes[at + 4 * i] << 24) | (bytes[at + 4 * i + 1] << 16) | (bytes[at + 4 * i + 2] << 8) | bytes[at + 4 * i + 3]);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15], b = w[i - 2];
+      w[i] = (w[i - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + w[i - 7] + (rot(b, 17) ^ rot(b, 19) ^ (b >>> 10))) | 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      [h, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];
+    }
+    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) | 0; });
+  }
+  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+// Stores `text`, made from `points`, only while each of them is as it was read. kind: compaction (they go), principle (they stay).
+const deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,
+  sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });
+// <<< server requests

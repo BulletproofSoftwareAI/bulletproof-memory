@@ -373,7 +373,8 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   data_sovereignty: rule((a) => (a.operation === "filter" ? "read" : a.operation === "tag" ? "write" : "forget")),
   memory_quarantine: rule((a) => (a.operation === "list" ? "read" : "quarantine")),
   // link and undo retire or restore memories by id, in any project.
-  memory_supersede: rule((a) => (a.operation === "history" || a.operation === "candidates" ? "read" : "write"), "none",
+  // history and candidates show memories: the same scope as recall.
+  memory_supersede: rule((a) => (a.operation === "history" || a.operation === "candidates" ? "read" : "write"), (a) => (a.operation === "history" || a.operation === "candidates" ? "active" : "none"),
     (a) => a.operation !== "history" && a.operation !== "candidates"),
   memory_provenance: rule((a) => (a.operation === "trace" ? "read" : "write")),
   // resolve retires the losing memory by id, in any project.

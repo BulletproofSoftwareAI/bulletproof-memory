@@ -13,7 +13,9 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
-import { AUDIT_ENTRY_MISSING, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyLineage, normalizePointId, anyFieldSet, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { COPIED_BY, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
+import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
 // ---------------------------------------------------------------------------
@@ -50,7 +52,12 @@ export interface AdvancedMemoryDeps {
   /** `offset` is inclusive (Qdrant scroll pages by point id). */
   scrollPoints: (collection: string, filter?: Record<string, unknown>, limit?: number, offset?: string | number) => Promise<unknown[]>;
   searchPoints: (collection: string, vector: number[], limit: number, threshold?: number, filter?: Record<string, unknown>) => Promise<unknown[]>;
-  deletePoints: (collection: string, ids: string[]) => Promise<void>;
+  deletePoints: (collection: string, ids: string[], only?: Record<string, unknown>) => Promise<void>;
+  /** The conditional writes (stored-text.ts). */
+  createPoint?: StoreDeps["createPoint"];
+  changePayload?: StoreDeps["changePayload"];
+  changeVector?: StoreDeps["changeVector"];
+  guard: NonNullable<StoreDeps["guard"]>;
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -59,6 +66,10 @@ export interface AdvancedMemoryDeps {
   ollamaGenerate: (prompt: string) => Promise<string | null>;
   /** Store an audit entry, also without an embedding (index.ts storeAuditEntry). */
   storeAuditEntry: (id: string, embedding: number[] | null, entry: Record<string, unknown>) => Promise<void>;
+  /** Replace an audit entry only while it is as it was read (index.ts replaceAuditEntry). */
+  replaceAuditEntry?: (id: string, embedding: number[] | null, read: Record<string, unknown>, entry: Record<string, unknown>) => Promise<boolean>;
+  /** Change a stored memory's text, only while it is as it was read (index.ts rewriteStored). */
+  rewriteStored?: (collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]) => Promise<boolean | "held">;
   /**
    * Erasure of the recall-trace sink (recall-trace.ts stripRecallTraceQueries):
    * hash every audit.recall_trace query `matches` accepts. Absent: no sink.
@@ -272,16 +283,17 @@ export class PredictivePreloader {
               String(memPoint.payload.content || memPoint.payload.text || "")
             );
             if (wmEmbedding) {
-              await this.deps.storePoint("working_memory", wmId, wmEmbedding, {
+              const mine = this.deps.generateUUID();
+              if (isUnfinished(memPoint.payload) || !(await storeNew(this.deps, { id: String(memId), read: memPoint.payload }, { collection: "working_memory", id: wmId, mine }, wmEmbedding, {
                 ...memPoint.payload,
                 // Names the memory copied, so an erasure of it finds this copy.
-                ...copyLineage(memPoint.payload, memId),
+                ...copyOfLiving(memPoint.payload, memId),
                 source_memory_id: memId,
                 preloaded_by_pattern: payload.id,
                 preloaded_at: new Date().toISOString(),
                 expires_at: new Date(Date.now() + 3600000).toISOString(),
-              });
-              preloadedIds.push(wmId);
+              }))) continue;
+              if (await settleCopy(this.deps, { collection: "claude_memories", id: String(memId), read: memPoint.payload }, { collection: "working_memory", id: wmId, mine }, "copy")) preloadedIds.push(wmId);
             }
           }
         } catch {
@@ -303,15 +315,16 @@ export class PredictivePreloader {
             String(rPayload.content || rPayload.text || "query result")
           );
           if (wmEmbedding) {
-            await this.deps.storePoint("working_memory", wmId, wmEmbedding, {
+            const mine = this.deps.generateUUID();
+            if (r.id === undefined || !(await storeNew(this.deps, { id: r.id, read: rPayload }, { collection: "working_memory", id: wmId, mine }, wmEmbedding, {
               ...rPayload,
-              ...(r.id !== undefined ? copyLineage(rPayload, r.id) : {}),
+              ...(r.id !== undefined ? copyOfLiving(rPayload, r.id) : {}),
               source_query: query,
               preloaded_by_pattern: payload.id,
               preloaded_at: new Date().toISOString(),
               expires_at: new Date(Date.now() + 3600000).toISOString(),
-            });
-            preloadedIds.push(wmId);
+            }).catch(notStartedYet))) continue;
+            if (r.id === undefined || await settleCopy(this.deps, { collection: "claude_memories", id: r.id, read: rPayload }, { collection: "working_memory", id: wmId, mine }, "copy")) preloadedIds.push(wmId);
           }
         }
       }
@@ -628,14 +641,20 @@ export class FederationManager {
         if (localTs > existingTs) {
           // The target point now holds this memory's text: it records the source.
           const intoOther = normalizePointId(existing[0].id) !== normalizePointId(mem.id);
-          await this.deps.updatePayload(collection, [String(existing[0].id)], intoOther ? { ...syncPayload, ...copyLineage(memPayload, mem.id) } : syncPayload);
-          conflictsResolved++;
+          const read = existing[0].payload ?? {};
+          const wrote = this.deps.generateUUID();
+          const next = { ...read, ...syncPayload, [COPIED_BY]: wrote, ...(intoOther ? copyOfLiving(memPayload, mem.id) : {}) };
+          if (await this.deps.rewriteStored!(collection, String(existing[0].id), read, next, existingEmb) === true) { // else edited meanwhile (the edit stays), or held in quarantine
+            if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: existing[0].id, wrote }, "over");
+            conflictsResolved++;
+          }
         }
       } else {
         // New memory - store it
         const newId = this.deps.generateUUID();
-        await this.deps.storePoint(collection, newId, existingEmb, { ...syncPayload, ...copyLineage(memPayload, mem.id) });
-        memoriesSent++;
+        const mine = this.deps.generateUUID();
+        if (isUnfinished(memPayload) || !(await storeNew(this.deps, { id: mem.id, read: memPayload }, { collection, id: newId, mine }, existingEmb, { ...syncPayload, ...copyOfLiving(memPayload, mem.id) }).catch(notStartedYet))) continue;
+        if (await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: newId, mine }, "copy")) memoriesSent++;
       }
     }
 
@@ -751,6 +770,8 @@ export interface ErrorPattern {
   frequency: number;
   last_occurred: string;
   mitigation: string;
+  /** The learnings and trajectories it was read from. */
+  source_ids: string[];
 }
 
 export interface SuccessRateResult {
@@ -859,6 +880,8 @@ export class SelfAssessment {
         assessEmbedding,
         {
           ...readiness,
+          // Ids only: the text stays in the learning or trajectory it comes from.
+          error_patterns: errorPatterns.map(({ pattern: _pattern, mitigation: _mitigation, ...rest }) => rest),
           assessed_at: new Date().toISOString(),
         }
       );
@@ -977,7 +1000,7 @@ export class SelfAssessment {
     ) as any[];
 
     // Aggregate error patterns
-    const patternMap = new Map<string, { count: number; lastOccurred: string; mitigation: string }>();
+    const patternMap = new Map<string, { count: number; lastOccurred: string; mitigation: string; ids: string[] }>();
 
     for (const traj of failedTrajectories) {
       const p = traj.payload || {};
@@ -988,9 +1011,11 @@ export class SelfAssessment {
       const ts = String(p.created_at || p.timestamp || "");
       if (existing) {
         existing.count++;
+        existing.ids.push(String(traj.id));
         if (ts > existing.lastOccurred) existing.lastOccurred = ts;
       } else {
         patternMap.set(normalized, {
+          ids: [String(traj.id)],
           count: 1,
           lastOccurred: ts,
           mitigation: String(p.mitigation || p.lesson || "Review trajectory for details"),
@@ -1005,6 +1030,7 @@ export class SelfAssessment {
         const content = String(p.content || p.text || "").slice(0, 100);
         if (content && !patternMap.has(content.toLowerCase())) {
           patternMap.set(content.toLowerCase(), {
+            ids: [String(learn.id)],
             count: 1,
             lastOccurred: String(p.created_at || p.timestamp || ""),
             mitigation: String(p.resolution || p.lesson || "See learning entry for details"),
@@ -1021,6 +1047,7 @@ export class SelfAssessment {
         frequency: data.count,
         last_occurred: data.lastOccurred,
         mitigation: data.mitigation,
+        source_ids: data.ids,
       }));
   }
 }
@@ -1059,8 +1086,18 @@ export interface CascadingDeleteResult {
   /** Set, with audit_note, when the audit entry of this delete could not be confirmed as written. */
   audit_entries_missing?: number;
   audit_note?: string;
-  /** Other memories' conflict_reason values hashed (erasure.ts stripConflictReasons), when any. */
+  /** Other memories' conflict_reason values hashed (erasure.ts stripNotes), when any. */
   conflict_reasons_stripped?: number;
+  /** Other memories that kept a preview of this one from an earlier version (erasure.ts stripPreviews), when any. */
+  previews_stripped?: number;
+  /** The ids of which nothing was removed yet, when any. */
+  not_started?: string[];
+  /** What an incomplete delete still has to do; repeat it. */
+  unfinished?: string;
+  /** Records of causal_debug and self_assess that lost a text of this memory (erasure.ts stripToolRecords), when any. */
+  tool_records_stripped?: number;
+  /** Records of self_assess that hold a short text this memory had too: too short to be certain, so it was left. */
+  self_assessments_to_check?: string[];
   /** audit.recall_trace queries hashed, when the sink is configured. */
   recall_traces_stripped?: number;
   /**
@@ -1104,12 +1141,14 @@ export class DataSovereignty {
    * offset is inclusive, so the repeated first point of each later page is
    * skipped; a page that adds nothing new ends the walk.
    */
+  /** Every point that matches. A collection that does not exist has none; any other error is thrown. */
   private async scrollAllPages(collection: string, filter: Record<string, unknown>, pageSize = 100): Promise<any[]> {
     const out: any[] = [];
     const ids = new Set<string>();
     let offset: string | number | undefined;
     for (let guard = 0; guard < 10_000; guard++) {
-      const page = await this.deps.scrollPoints(collection, filter, pageSize, offset) as any[];
+      const page = await this.deps.scrollPoints(collection, filter, pageSize, offset)
+        .catch((err: unknown) => { if (isMissingCollection(err)) return []; throw err; }) as any[];
       let added = 0;
       for (const p of page) {
         const k = String(p?.id);
@@ -1264,8 +1303,13 @@ export class DataSovereignty {
     // 2. Erase the root, then each descendant, everywhere (and rewrite or
     // delete the summaries built from them).
     const ed: ErasureDeps = {
+      storeAuditEntry: this.deps.storeAuditEntry,
+      replaceAuditEntry: this.deps.replaceAuditEntry,
       getPoint: (c, id) => this.deps.getPoint(c, id as string),
-      deletePoints: (c, ids) => this.deps.deletePoints(c, ids as string[]),
+      deletePoints: (c, ids, only) => this.deps.deletePoints(c, ids as string[], only),
+      rewriteStored: this.deps.rewriteStored,
+      changePayload: this.deps.changePayload,
+      createCollection: async (name, size, distance) => { await this.deps.qdrantRequest("PUT", `/collections/${name}`, { vectors: { size, distance } }); },
       scrollPoints: (c, f, l, o) => this.deps.scrollPoints(c, f, l, o),
       generateEmbedding: (t) => this.deps.generateEmbedding(t),
       storePoint: (c, id, v, p) => this.deps.storePoint(c, id as string, v, p),
@@ -1278,12 +1322,13 @@ export class DataSovereignty {
       throw new Error(`Memory ${memoryId} not found`);
     }
     const erasures: ErasureResult[] = [root];
-    for (const descId of flaggedDescendants) erasures.push(await eraseMemory(descId, ed, collections));
+    // Nothing of the root was removed: what is derived from it stays with it, for the repeat.
+    if (!root.not_started) for (const descId of flaggedDescendants) erasures.push(await eraseMemory(descId, ed, collections));
 
     // 3. Also delete their sovereignty zone records: every record is read and
     // its memory_id compared in canonical form (records written before 1.1.10
     // hold the id as the caller spelled it).
-    const zoneTargets = new Set([root.root_id, ...flaggedDescendants]);
+    const zoneTargets = new Set(erasures.filter((e) => !e.not_started).map((e) => e.root_id));
     const zoneRecords = await this.scrollAllPages(ADVANCED_COLLECTIONS.SOVEREIGNTY_ZONES, anyFieldSet(["memory_id"]));
     const zoneIds = zoneRecords
       .filter((z: any) => (typeof z.payload?.memory_id === "string" || typeof z.payload?.memory_id === "number") && zoneTargets.has(normalizePointId(z.payload.memory_id)))
@@ -1292,28 +1337,13 @@ export class DataSovereignty {
       await this.deps.deletePoints(ADVANCED_COLLECTIONS.SOVEREIGNTY_ZONES, zoneIds.slice(i, i + 100));
     }
 
-    // 4. Strip text, keep records, by id and by text: earlier audit entries,
-    // other memories' conflict reasons and the recall-trace sink. The texts are
-    // every erased copy's text fields plus the pre-edit texts the audit log holds.
-    const strippedIds = new Set([...zoneTargets, ...erasures.flatMap((e) => [...e.erased, ...e.derived].map((p) => p.id))]);
-    const scroll = (c: string, f?: Record<string, unknown>, l?: number, o?: string | number) => this.deps.scrollPoints(c, f, l, o);
-    const preEdit = await preEditTexts(strippedIds, { scrollPoints: scroll });
-    const texts = [...erasedTexts(erasures), ...preEdit.texts];
-    const auditStrip = await stripAuditText(
-      strippedIds,
-      { scrollPoints: scroll, generateEmbedding: (t) => this.deps.generateEmbedding(t), storePoint: (c, id, v, p) => this.deps.storePoint(c, id, v, p), storeAuditEntry: this.deps.storeAuditEntry },
-      "audit_log",
-      texts,
-    );
-    const reasons = await stripConflictReasons(
-      strippedIds,
-      texts,
-      { scrollPoints: scroll, updatePayload: (c, ids, p) => this.deps.updatePayload(c, ids.map(String), p) },
-      collections.filter((c) => !erasures.some((e) => e.errors.some((x) => x.collection_name === c.name))),
-    );
-    const traces = this.deps.stripRecallTrace
-      ? await this.deps.stripRecallTrace(erasedTextMatcher(strippedIds, texts), textDigest)
-      : { configured: false, stripped: 0 };
+    // 4. The quotes in other records, by id and by text; then the internal record of each erasure goes (erasure.ts finishErasure).
+    const quotes = await finishErasure(erasures, {
+      getPoint: (c, id) => this.deps.getPoint(c, id as string), scrollPoints: (c, f, l, o) => this.deps.scrollPoints(c, f, l, o), changePayload: this.deps.changePayload,
+      deletePoints: ed.deletePoints, createCollection: ed.createCollection,
+      updatePayload: (c, ids, p) => this.deps.updatePayload(c, ids.map(String), p), generateEmbedding: (t) => this.deps.generateEmbedding(t),
+      storePoint: (c, id, v, p) => this.deps.storePoint(c, id as string, v, p), storeAuditEntry: this.deps.storeAuditEntry, replaceAuditEntry: this.deps.replaceAuditEntry, stripRecallTrace: this.deps.stripRecallTrace,
+    }, collections, false, zoneTargets);
 
     const deletedIds = erasures.filter((e) => e.erased.length > 0 || e.derived.length > 0).map((e) => e.root_id);
     const summariesRewritten = erasures.flatMap((e) => e.derived.filter((d) => d.action === "rewritten").map((d) => ({ collection: d.collection_name, id: d.id, memory_id: e.root_id })));
@@ -1322,13 +1352,11 @@ export class DataSovereignty {
     const stillPresent = erasures.flatMap((e) => e.still_present.map((p) => ({ collection: p.collection_name, id: p.id, memory_id: e.root_id })));
     const errors = [
       ...erasures.flatMap((e) => e.errors.map((p) => ({ collection: p.collection_name, id: p.id, error: p.error, memory_id: e.root_id }))),
-      ...auditStrip.errors.map((e) => ({ collection: "audit_log", id: e.id, error: e.error, memory_id: root.root_id })),
-      ...reasons.errors.map((e) => ({ collection: e.collection, id: e.id, error: e.error, memory_id: root.root_id })),
-      ...(preEdit.error ? [{ collection: "audit_log", id: "*", error: preEdit.error, memory_id: root.root_id }] : []),
-      ...(traces.error ? [{ collection: "audit.recall_trace", id: "*", error: traces.error, memory_id: root.root_id }] : []),
+      ...quotes.errors.map((e) => ({ collection: e.collection, id: e.id, error: e.error, memory_id: root.root_id })),
     ];
     const complete = stillPresent.length === 0 && errors.length === 0;
 
+    const more = deleteNotes(erasures, quotes);
     const result: CascadingDeleteResult = {
       root_id: memoryId,
       jurisdiction,
@@ -1340,9 +1368,14 @@ export class DataSovereignty {
       total_affected: deletedIds.length,
       still_present: stillPresent,
       errors,
-      audit_entries_stripped: auditStrip.stripped,
-      ...(reasons.stripped > 0 ? { conflict_reasons_stripped: reasons.stripped } : {}),
-      ...(traces.configured ? { recall_traces_stripped: traces.stripped } : {}),
+      audit_entries_stripped: quotes.audit_entries_stripped,
+      ...(quotes.conflict_reasons_stripped > 0 ? { conflict_reasons_stripped: quotes.conflict_reasons_stripped } : {}),
+      ...(quotes.previews_stripped > 0 ? { previews_stripped: quotes.previews_stripped } : {}),
+      ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),
+      ...(quotes.to_check.length > 0 ? { self_assessments_to_check: quotes.to_check } : {}),
+      ...(quotes.recall_traces.configured ? { recall_traces_stripped: quotes.recall_traces.stripped } : {}),
+      ...(erasures.some((e) => e.not_started) ? { not_started: erasures.filter((e) => e.not_started).map((e) => e.root_id), unfinished: NOTHING_REMOVED } : more.fields.merged_to_check ? { unfinished: more.text } : !complete && stillPresent.length === 0 ? { unfinished: unfinishedText(errors) } : {}),
+      ...more.fields,
       imported_links_not_followed: importedNotFollowed.slice(0, IMPORTED_NOT_FOLLOWED_SHOWN),
       imported_links_not_followed_count: importedNotFollowed.length,
       gdpr_compliant: jurisdiction === "eu" && complete,

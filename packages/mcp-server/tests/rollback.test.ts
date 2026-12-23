@@ -50,6 +50,7 @@ const post = (body: unknown, key: string | null = KEY): Promise<{ status: number
     const data = JSON.stringify(body);
     const req = httpRequest(`${base}/memory/rollback`, {
       method: "POST",
+      agent: false, // its own connection: one from the pool may be closed by the server just now, as idle
       headers: { "content-type": "application/json", "content-length": Buffer.byteLength(data), ...(key === null ? {} : { "x-api-key": key }) },
     }, (res) => {
       const chunks: Buffer[] = [];

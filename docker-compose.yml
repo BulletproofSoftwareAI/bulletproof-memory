@@ -35,7 +35,7 @@
 # release image, pinned by digest (built from this repo's release tag). One image line, which
 # the release rewrites to that release's own digest (scripts/render-release-compose.sh).
 x-mcp-server-image: &mcp-server-image
-  image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.0.1@sha256:620141935f80ea3e74f7a3583f3260aee5c984f328399c4ba36d614af86e78a9
+  image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.0.2@sha256:f07674c05965f6b404d44d189f9e21795789c7b9ee38a9553efa4361ad8b473e
 
 services:
   qdrant:
@@ -107,6 +107,8 @@ services:
       # The governance workflows call mcp-server:5681 with this key (x-api-key).
       # Must equal the mcp-server value below; the bridge does not accept QDRANT_API_KEY.
       GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # Where the workflows reach the memory server. Set MEMORY_SERVER_URL in .env when it runs elsewhere.
+      MEMORY_SERVER_URL: ${MEMORY_SERVER_URL:-http://mcp-server:5681}
       # Ollama endpoint and embedding model the workflows use (same values as mcp-server).
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
@@ -250,7 +252,7 @@ services:
 
   dashboard:
     # The published release image, pinned by digest (built from this repo's release tag).
-    image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.0.1@sha256:c9eb62b221cad53de9d428aad3d0abd874f06ce3f252f31f5f121ec0e3a7b196
+    image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.0.2@sha256:45e1c39793299cc6ff5664160b4effe5595f988586b700cb8610387f4d5145ec
     restart: unless-stopped
     environment:
       QDRANT_URL: http://qdrant:6333

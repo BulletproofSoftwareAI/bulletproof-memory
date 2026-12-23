@@ -1,0 +1,213 @@
+// The workflows write to the store themselves, so they follow the server's rules: leave a memory alone that is being
+// deleted, change or remove one only as it was read, keep no text of it, and say which version ran.
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { noteEntry, noteId } from "../src/deletion-note.js";
+import { createQdrantStub, QDRANT_URL, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
+
+type Json = Record<string, any>;
+const file = (name: string) => fileURLToPath(new URL(`../../../workflows/${name}`, import.meta.url));
+const load = (name: string): Json => JSON.parse(readFileSync(file(name), "utf8"));
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const [A, B, C] = [id(901), id(902), id(903)], LT = "claude_memories", PAST = "2020-01-01T00:00:00Z", OLD = "2019-01-01T00:00:00.000Z";
+let q: QdrantStub;
+beforeEach(() => { q = createQdrantStub(); q.install(); });
+afterEach(() => q.restore());
+
+/** Runs the nodes of a published workflow in the given order, each on what the one before gave. */
+const nodes = (wf: Json) => (wf.activeVersion?.nodes ?? wf.nodes) as Json[];
+const request = async (o: Json) => {
+  const url = String(o.url).replace("http://qdrant:6333", QDRANT_URL);
+  const r = await fetch(url, { method: o.method, body: typeof o.body === "string" ? o.body : JSON.stringify(o.body) });
+  const body = await r.json();
+  if (!r.ok) throw Object.assign(new Error(`Request failed with status code ${r.status}`), { statusCode: r.status, response: { status: r.status } });
+  return body;
+};
+async function run(wf: Json, name: string, input: Json, seen: Record<string, Json> = {}): Promise<Json[]> {
+  const n = nodes(wf).find((x) => x.name === name)!;
+  const ctx: Json = { $json: input, $env: { QDRANT_API_KEY: "k" }, helpers: { httpRequest: request }, console, $input: { first: () => ({ json: input }), all: () => (Array.isArray(input) ? input : [input]).map((json: Json) => ({ json })) }, $: (x: string) => ({ first: () => ({ json: seen[x] }) }) };
+  if (n.type.endsWith(".code")) return (await vm.runInNewContext(`(async () => {${n.parameters.jsCode}\n})()`, ctx)).map((x: Json) => x.json);
+  const expr = (s: string) => (s.startsWith("=") ? s.slice(1).replace(/\{\{([\s\S]+?)\}\}/g, (_m, e) => { const v = vm.runInNewContext(e, ctx); return typeof v === "string" ? v : JSON.stringify(v); }) : s);
+  return [await request({ method: n.parameters.method, url: expr(n.parameters.url), body: expr(n.parameters.jsonBody) })];
+}
+const note = (x: string, at = new Date().toISOString()) => q.col("audit_log").set(noteId(x), noteEntry(x, [x], at));
+
+describe("ttl sweep", () => {
+  const wf = load("memory-ttl-sweep-daily-0300-utc.json");
+  const sweep = async (between: () => void = () => {}) => {
+    const each = { collection: LT };
+    const [found] = await run(wf, "Scroll Collection", each);
+    const [filtered] = await run(wf, "Filter Expired", found, { "Each Collection": each });
+    between();
+    if (filtered.count > 0) await run(wf, "Delete Expired", filtered);
+    return filtered;
+  };
+  beforeEach(() => { q.col(LT).set(A, { content: "one", expires_at: PAST, created_at: OLD }).set(B, { content: "two", expires_at: PAST, created_at: OLD }).set(C, { content: "three", created_at: OLD }); });
+  it("removes what has expired", async () => {
+    await sweep();
+    expect([...q.col(LT).keys()]).toEqual([C]);
+  });
+  it("leaves one that is being deleted: the delete needs its text", async () => {
+    note(A);
+    await sweep();
+    expect([...q.col(LT).keys()]).toEqual([A, C]);
+  });
+  it("removes one made after a delete under the same id", async () => {
+    note(A, "2018-01-01T00:00:00Z");
+    await sweep();
+    expect([...q.col(LT).keys()]).toEqual([C]);
+  });
+  it("leaves one that got more time, or was pinned or edited, since it was read", async () => {
+    await sweep(() => { q.col(LT).get(A)!.expires_at = "2999-01-01T00:00:00Z"; q.col(LT).get(B)!.pinned = true; });
+    expect([...q.col(LT).keys()]).toEqual([A, B, C]);
+    delete q.col(LT).get(B)!.pinned; q.col(LT).get(A)!.expires_at = PAST;
+    await sweep(() => { q.col(LT).get(A)!.content = "edited"; });
+    expect([...q.col(LT).keys()]).toEqual([A, C]);
+  });
+  it("removes nothing when the notes cannot be read", async () => {
+    q.failRead = (c) => c === "audit_log";
+    await expect(sweep()).rejects.toThrow(/500/);
+    expect(q.col(LT).size).toBe(3);
+  });
+  it("passes on no text of a memory", async () => {
+    expect(JSON.stringify(await sweep())).not.toMatch(/"preview"/);
+  });
+  it("says which version ran, once per workflow, also when nobody has yet", async () => {
+    q.missing.add("workflow_runs");
+    for (let i = 0; i < 2; i++) await run(wf, "List Collections", {});
+    expect([...q.col("workflow_runs").values()]).toEqual([{ workflow: wf.name, version: "3.1.0", ran_at: expect.any(String) }]);
+  });
+});
+
+describe("exact dedup", () => {
+  const wf = load("memory-exact-dedup-daily-2am.json"), SAME = "the same words twice in the store", S = id(904);
+  const cycle = async () => (await run(wf, "Dedup Cycle", {}))[0];
+  beforeEach(() => { q.col(LT).set(A, { content: SAME, tags: ["x", "y"], created_at: OLD }).set(B, { content: SAME, created_at: OLD }).set(C, { content: "another", created_at: OLD }); });
+  it("keeps the richest copy, which records the id of the other", async () => {
+    const r = await cycle();
+    expect([[...q.col(LT).keys()], r.deleted[LT], r.errors]).toEqual([[A, C], 1, []]);
+    expect(q.col(LT).get(A)?.original_ids).toEqual([B]);
+  });
+  it("a delete of the one that stays finds what was built from the other", async () => {
+    q.col(LT).set(S, { content: `[1] ${SAME}`, is_summary: true, summarized_from: [B], created_at: OLD });
+    await cycle();
+    const { eraseMemory, ALL_ERASURE_COLLECTIONS } = await import("../src/erasure.js");
+    await eraseMemory(A, q.deps(), [...ALL_ERASURE_COLLECTIONS]);
+    expect(JSON.stringify([...q.col(LT)])).not.toContain(SAME);
+  });
+  it.each([["the one that would go", B], ["the one that would stay", A]])("changes nothing while %s is being deleted", async (_n, x) => {
+    note(x);
+    await cycle();
+    expect([q.col(LT).size, q.col(LT).get(A)?.original_ids]).toEqual([3, undefined]);
+  });
+  it.each([["unfinished_until", "2999-01-01T00:00:00Z"], ["retired_by_rollback", "rb"], ["quarantine_status", "quarantined"]])("does not count one with %s", async (k, v) => {
+    q.col(LT).get(A)![k] = v;
+    await cycle();
+    expect(q.col(LT).size).toBe(3);
+  });
+  it.each([["edited", { content: "edited" }], ["pinned", { pinned: true }]])("leaves one that was %s meanwhile, and says so", async (_n, change) => {
+    let done = false;
+    q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; Object.assign(q.col(LT).get(B)!, change); } };
+    const r = await cycle();
+    expect([done, q.col(LT).size, r.deleted[LT], r.errors.length]).toEqual([true, 3, 0, 1]);
+  });
+  it("removes nothing when the one that stays was edited or removed meanwhile", async () => {
+    for (const gone of [false, true]) {
+      let done = false;
+      q.onChange = (c, op) => { if (!done && c === LT && op === "payload") { done = true; if (gone) q.col(LT).delete(A); else q.col(LT).get(A)!.content = "edited"; } };
+      await cycle();
+      expect([done, q.col(LT).has(B)]).toEqual([true, true]);
+      q.col(LT).set(A, { content: SAME, tags: ["x", "y"], created_at: OLD });
+    }
+  });
+});
+
+describe("daily conflict resolver", () => {
+  const wf = load("memory-daily-conflict-resolver-130am.json"), TEXT = "the vault code of the north door is blue";
+  const resolve = async (actions: Json[], between: () => void = () => {}) => {
+    const [scan] = await run(wf, "Scroll All Memories", {});
+    const [prep] = await run(wf, "Prepare for Analysis", scan);
+    between();
+    const parsed = await run(wf, "Parse Actions", { message: { content: JSON.stringify(actions) } });
+    const tags: Json[] = [];
+    for (const a of parsed.filter((x) => !x._empty)) tags.push(...await run(wf, "Tag Memory in Qdrant", a, { "Scroll All Memories": scan }));
+    const [sum] = await run(wf, "Summarize Results", tags, { "Prepare for Analysis": prep });
+    return { scan, prep, sum };
+  };
+  const conflict = (x: string, more: Json = {}) => ({ action: "tag_conflict", memory_id: x, reason: `it says ${TEXT}`, related_id: B, confidence: "high", ...more });
+  beforeEach(() => { q.col(LT).set(A, { content: TEXT, created_at: OLD }).set(B, { content: "another", created_at: OLD }).set(C, { content: "a third", created_at: OLD }); });
+  it("tags the memory with ids only, and the audit entry has none of its words", async () => {
+    const { sum } = await resolve([conflict(A)]);
+    expect(q.col(LT).get(A)).toMatchObject({ conflict_status: "tag_conflict", conflict_reason: `tag_conflict: compare with ${B}`, conflict_related_id: B });
+    expect([sum.total_tagged, sum.skipped, sum.details]).toEqual([1, 0, [`tag_conflict: ${A}`]]);
+  });
+  it.each([["retired_by_rollback", "rb"], ["quarantine_status", "quarantined"], ["unfinished_until", "2999-01-01T00:00:00Z"]])("does not read one with %s, and skips it when it gets that meanwhile", async (k, v) => {
+    const { sum } = await resolve([conflict(A)], () => { q.col(LT).get(A)![k] = v; });
+    if (k !== "quarantine_status") expect([sum.skipped, q.col(LT).get(A)?.conflict_status]).toEqual([1, undefined]);
+    expect(JSON.stringify((await resolve([])).prep)).not.toContain(TEXT);
+  });
+  it("skips one that is edited or deleted meanwhile, and an id it has not read", async () => {
+    const { sum } = await resolve([conflict(A), conflict(C), conflict(id(999))], () => { q.col(LT).get(A)!.content = "edited"; note(C); });
+    expect([sum.total_tagged, sum.skipped, [...q.col(LT).values()].some((p) => p.conflict_status)]).toEqual([0, 3, false]);
+  });
+  it("reads every page", async () => {
+    for (let i = 0; i < 1100; i++) q.col(LT).set(id(10_000 + i), { content: `number ${i}`, created_at: OLD });
+    expect((await resolve([])).prep.total_memories).toBe(1103);
+  });
+  it("asks the model about at most 100 memories at a time, each once, and says that batches were not compared", async () => {
+    for (let i = 0; i < 247; i++) q.col(LT).set(id(10_000 + i), { content: `number ${i} `.padEnd(900, "x"), project: i % 2 ? "one" : "two", created_at: OLD });
+    const [scan] = await run(wf, "Scroll All Memories", {});
+    const batches = await run(wf, "Prepare for Analysis", scan), ids = batches.map((b) => [...String(b.prompt).matchAll(/^\[([0-9a-f-]{36})\]/gm)].map((m) => m[1]));
+    expect(batches.map((b) => [b.batch, b.batches, b.total_memories])).toEqual([[1, 3, 250], [2, 3, 250], [3, 3, 250]]);
+    expect(ids.map((x) => x.length)).toEqual([100, 100, 50]);
+    expect(new Set(ids.flat()).size).toBe(250);
+    for (const b of batches) { expect(String(b.prompt).length).toBeLessThan(50_000); expect(b.prompt).toMatch(/--- (one|two|global)\/unknown ---/); }
+    const model = (list: unknown) => ({ message: { content: typeof list === "string" ? list : JSON.stringify(list) } });
+    const parsed = await run(wf, "Parse Actions", [model([conflict(A)]), model("I cannot say"), model([{ ...conflict(C), action: "tag_duplicate" }])]);
+    expect(parsed.map((p) => [p.memory_id, p.unreadable_answers])).toEqual([[A, 1], [C, 1]]);
+    const [sum] = await run(wf, "Summarize Results", [{ action: "tag_conflict", memory_id: A, tagged: true }], { "Prepare for Analysis": batches[0]! });
+    expect(sum).toMatchObject({ total_memories_scanned: 250, batches: 3, not_compared: "memories in different batches were not compared with each other" });
+    const [clean] = await run(wf, "Log Clean", { unreadable_answers: 1 }, { "Prepare for Analysis": batches[0]! });
+    expect(clean).toMatchObject({ batches: 3, unreadable_answers: 1, not_compared: "memories in different batches were not compared with each other" });
+  });
+  it("fails visibly when no answer of the model can be read", async () => {
+    await expect(run(wf, "Parse Actions", [{ message: { content: "no" } }, { message: { content: "[oops" } }])).rejects.toThrow(/no JSON list in any of 2 answer/);
+    expect(await run(wf, "Parse Actions", [{ message: { content: "[]" } }])).toEqual([{ _empty: true, total_actions: 0, filtered_out: 0, unreadable_answers: 0 }]);
+  });
+});
+
+describe("the address of the memory server", () => {
+  const uses = readdirSync(file("")).filter((x) => x.endsWith(".json")).flatMap((f) => { const wf = load(f); return [...(wf.nodes ?? []), ...(wf.activeVersion?.nodes ?? [])].filter((n: Json) => JSON.stringify(n.parameters).includes("5681")).map((n: Json) => ({ f, n })); });
+  const ADDRESS = /\$env\.MEMORY_SERVER_URL \|\| 'http:\/\/mcp-server:5681'/g;
+  it("is read from one setting in every workflow, with the container as the default", () => {
+    expect(uses.length).toBeGreaterThan(12);
+    for (const { f, n } of uses) expect(JSON.stringify(n.parameters).replace(ADDRESS, ""), `${f} ${n.name}`).not.toContain("5681");
+    const compose = readFileSync(fileURLToPath(new URL("../../../docker-compose.yml", import.meta.url)), "utf8");
+    expect(compose).toContain("MEMORY_SERVER_URL: ${MEMORY_SERVER_URL:-http://mcp-server:5681}");
+  });
+  it.each([[undefined, "http://mcp-server:5681"], ["http://10.0.0.7:9000", "http://10.0.0.7:9000"]])("set to %s, a call goes to %s", (set, base) => {
+    for (const { n } of uses.filter(({ n }) => n.parameters.url)) {
+      const url = String(n.parameters.url).slice(1).replace(/\{\{([\s\S]+?)\}\}/g, (_m, e) => vm.runInNewContext(e, { $env: { MEMORY_SERVER_URL: set } }));
+      expect(url).toMatch(new RegExp(`^${base.replace(/[.]/g, "\\.")}/(tools/call|guard/screen)$`));
+    }
+  });
+});
+
+describe("the shared block", () => {
+  it("stands word for word in every workflow that uses it", () => {
+    const own = readFileSync(file("memory-rules.js"), "utf8"), block = own.slice(own.indexOf("// >>> memory rules"), own.indexOf("// <<< memory rules"));
+    const used: string[] = [];
+    for (const f of readdirSync(file("")).filter((x) => x.endsWith(".json"))) {
+      const wf = load(f);
+      for (const n of [...(wf.nodes ?? []), ...(wf.activeVersion?.nodes ?? [])]) {
+        const code = String(n.parameters?.jsCode ?? "");
+        if (!code.includes("memory rules")) continue;
+        expect(code.includes(block), `${f} ${n.name}`).toBe(true);
+        used.push(f);
+      }
+    }
+    expect([...new Set(used)]).toEqual(["memory-daily-conflict-resolver-130am.json", "memory-exact-dedup-daily-2am.json", "memory-ttl-sweep-daily-0300-utc.json"]);
+  });
+});

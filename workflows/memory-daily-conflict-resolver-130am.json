@@ -37,31 +37,14 @@
       {
         "id": "scroll_memories",
         "name": "Scroll All Memories",
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2,
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
         "position": [
           220,
           300
         ],
         "parameters": {
-          "method": "POST",
-          "url": "http://qdrant:6333/collections/claude_memories/points/scroll",
-          "authentication": "none",
-          "sendHeaders": true,
-          "specifyHeaders": "keypair",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "sendBody": true,
-          "contentType": "json",
-          "specifyBody": "json",
-          "jsonBody": "{\"limit\":500,\"with_payload\":true,\"with_vector\":false}",
-          "options": {}
+          "jsCode": "// >>> memory rules\nconst RULES_VERSION = '3.1.0';\nconst store = (method, path, body) => helpers.httpRequest({ method, url: `http://qdrant:6333/collections/${path}`,\n  headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body), json: true });\nconst isMissing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\nconst plainId = (v) => {\n  const hex = String(v).trim().toLowerCase().replace(/^urn:uuid:/, '').replace(/[{}-]/g, '');\n  return /^[0-9a-f]{32}$/.test(hex) ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : String(v);\n};\n// A delete notes what it deletes before it begins (audit_log, delete_started). Of these ids: which, and when it began.\n// A log that does not exist has no notes. One that cannot be read is an error: then nothing may be changed.\nasync function deleteNotes(ids) {\n  const notes = new Map(), wanted = new Set(ids.map(plainId)), all = [...wanted];\n  for (let i = 0; i < all.length; i += 200) {\n    for (let offset = null; ;) {\n      const body = { limit: 1000, with_payload: true, with_vector: false, filter: { must: [\n        { key: 'action', match: { value: 'delete_started' } }, { key: 'details.memory_ids', match: { any: all.slice(i, i + 200) } } ] } };\n      if (offset !== null) body.offset = offset;\n      let page;\n      try { page = (await store('POST', 'audit_log/points/scroll', body)).result || {}; } catch (e) { if (isMissing(e)) return notes; throw e; }\n      for (const p of page.points || []) for (const id of p.payload?.details?.memory_ids || []) {\n        const at = Date.parse(p.payload.started_at);\n        if (wanted.has(plainId(id)) && !(notes.get(plainId(id)) >= at)) notes.set(plainId(id), at);\n      }\n      offset = page.next_page_offset ?? null;\n      if (offset === null) break;\n    }\n  }\n  return notes;\n}\n// A memory made after the delete began, under the same id, is a new one.\nconst isBeingDeleted = (notes, id, payload) => notes.has(plainId(id)) && !(Date.parse(payload?.created_at) > notes.get(plainId(id)));\n// The condition that a memory is as it was read, and not pinned since. The store checks it as it writes.\nconst asRead = (point) => ({ must: [{ has_id: [point.id] }, ...['content', 'text', 'updated_at', 'copied_by', 'expires_at', 'unfinished_until', 'retired_by_rollback'].map((key) => {\n  const v = point.payload?.[key];\n  return v === undefined || v === null ? { is_empty: { key } } : { key, match: { value: v } };\n})], must_not: [{ key: 'pinned', match: { value: true } }] });\n// One record per workflow of the version that ran last, for the operator. Where n8n may not write to that collection, only the log of the run says so.\nasync function reportRun(id, workflow) {\n  const put = () => store('PUT', 'workflow_runs/points?wait=true', { points: [{ id, vector: [1, 0, 0, 0], payload: { workflow, version: RULES_VERSION, ran_at: new Date().toISOString() } }] });\n  try {\n    try { await put(); } catch (e) { if (!isMissing(e)) throw e; await store('PUT', 'workflow_runs', { vectors: { size: 4, distance: 'Dot' } }); await put(); }\n  } catch (e) { console.log(`workflow_runs: ${e.message}`); }\n}\n// <<< memory rules\nawait reportRun('398bab2e-8d13-56fd-9a2d-21f358214287', \"Memory: Daily Conflict Resolver (1:30AM)\");\n// Every page, without the memories recall does not show and those that are being deleted.\nconst points = [];\nfor (let offset = null; ;) {\n  const body = { limit: 500, with_payload: true, with_vector: false };\n  if (offset !== null) body.offset = offset;\n  const page = (await store('POST', 'claude_memories/points/scroll', body)).result || {};\n  points.push(...(page.points || []));\n  offset = page.next_page_offset ?? null;\n  if (offset === null) break;\n}\nconst shown = points.filter((p) => !p.payload?.retired_by_rollback && p.payload?.quarantine_status !== 'quarantined' && !p.payload?.unfinished_until);\nconst notes = await deleteNotes(shown.map((p) => p.id));\nreturn [{ json: { result: { points: shown.filter((p) => !isBeingDeleted(notes, p.id, p.payload)) } } }];\n"
         }
       },
       {
@@ -75,7 +58,7 @@
         ],
         "parameters": {
           "mode": "runOnceForAllItems",
-          "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nif (!memories.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\n\nconst groups = {};\nfor (const m of memories) {\n  const p = m.payload || {};\n  if (p.status === 'pruned' || p.status === 'archived') continue;\n  const key = (p.project || 'global') + '/' + (p.type || 'unknown');\n  if (!groups[key]) groups[key] = [];\n  groups[key].push({\n    id: m.id,\n    content: (p.content || '').slice(0, 400),\n    type: p.type,\n    project: p.project || 'global',\n    created: p.created_at,\n    tags: (p.tags || []).join(','),\n    status: p.status || 'active',\n    relevance: p.relevance_score || 1.0\n  });\n}\n\nlet prompt = 'You are a memory hygiene analyst for a persistent AI memory system. Below are memories grouped by project/type.\\n\\n';\nprompt += 'Find HIGH CONFIDENCE issues only:\\n';\nprompt += '1. CONTRADICTIONS: Two memories that directly conflict about the same topic\\n';\nprompt += '2. DUPLICATES: Memories saying essentially the same thing (not just related)\\n';\nprompt += '3. SUPERSEDED: Older memories made obsolete by newer ones on the same topic\\n\\n';\n\nlet activeCount = 0;\nfor (const [group, mems] of Object.entries(groups)) {\n  prompt += `--- ${group} (${mems.length}) ---\\n`;\n  for (const m of mems) {\n    prompt += `[${m.id}] (${m.created || '?'} | rel:${m.relevance}) ${m.content}\\n`;\n    activeCount++;\n  }\n  prompt += '\\n';\n}\n\nprompt += '\\nRespond with ONLY a JSON array. Each element:\\n';\nprompt += '{\"action\":\"tag_outdated\"|\"tag_duplicate\"|\"tag_conflict\",\"memory_id\":\"<id>\",\"reason\":\"<brief explanation>\",\"related_id\":\"<id of the newer/conflicting memory>\",\"confidence\":\"high\"|\"medium\"}\\n';\nprompt += 'Only include HIGH confidence findings. If nothing found, return []\\n';\nprompt += 'For duplicates, tag the OLDER one. For conflicts, tag the one that appears wrong or outdated.';\n\nreturn [{ json: { _empty: false, prompt, total_memories: activeCount, groups: Object.keys(groups).length } }];"
+          "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nif (!memories.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\n\n// The model sees at most this many memories at a time: more would not fit, and what does not fit is cut off unseen.\nconst BATCH = 100;\n\nconst groups = {};\nfor (const m of memories) {\n  const p = m.payload || {};\n  if (p.status === 'pruned' || p.status === 'archived') continue;\n  const key = (p.project || 'global') + '/' + (p.type || 'unknown');\n  if (!groups[key]) groups[key] = [];\n  groups[key].push({\n    id: m.id,\n    content: (p.content || '').slice(0, 400),\n    type: p.type,\n    project: p.project || 'global',\n    created: p.created_at,\n    tags: (p.tags || []).join(','),\n    status: p.status || 'active',\n    relevance: p.relevance_score || 1.0\n  });\n}\n\nconst intro = 'You are a memory hygiene analyst for a persistent AI memory system. Below are memories grouped by project/type.\\n\\n'\n  + 'Find HIGH CONFIDENCE issues only:\\n'\n  + '1. CONTRADICTIONS: Two memories that directly conflict about the same topic\\n'\n  + '2. DUPLICATES: Memories saying essentially the same thing (not just related)\\n'\n  + '3. SUPERSEDED: Older memories made obsolete by newer ones on the same topic\\n\\n';\nconst outro = '\\nRespond with ONLY a JSON array. Each element:\\n'\n  + '{\"action\":\"tag_outdated\"|\"tag_duplicate\"|\"tag_conflict\",\"memory_id\":\"<id>\",\"related_id\":\"<id of the newer/conflicting memory>\",\"confidence\":\"high\"|\"medium\"}\\n'\n  + 'Only include HIGH confidence findings. If nothing found, return []\\n'\n  + 'For duplicates, tag the OLDER one. For conflicts, tag the one that appears wrong or outdated.';\n\n// Group after group, so that memories of one project and type stay together as far as the size allows.\nconst lines = Object.entries(groups).flatMap(([group, mems]) => mems.map((m) => ({ group, text: `[${m.id}] (${m.created || '?'} | rel:${m.relevance}) ${m.content}\\n` })));\nif (!lines.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\nconst batches = [];\nfor (let i = 0; i < lines.length; i += BATCH) batches.push(lines.slice(i, i + BATCH));\nconst about = { _empty: false, total_memories: lines.length, groups: Object.keys(groups).length, batches: batches.length };\nreturn batches.map((batch, i) => {\n  let prompt = intro, last = null;\n  for (const l of batch) {\n    if (l.group !== last) prompt += `${last === null ? '' : '\\n'}--- ${l.group} ---\\n`;\n    last = l.group;\n    prompt += l.text;\n  }\n  return { json: { ...about, batch: i + 1, prompt: prompt + outro } };\n});\n"
         }
       },
       {
@@ -144,7 +127,7 @@
           "sendBody": true,
           "contentType": "json",
           "specifyBody": "json",
-          "jsonBody": "={{ JSON.stringify({model:($env.MEMORY_LLM_MODEL || 'llama3.2:3b'), stream:false, think:false, messages:[{role:'user', content:$json.prompt}]}) }}",
+          "jsonBody": "={{ JSON.stringify({model:($env.MEMORY_LLM_MODEL || 'llama3.2:3b'), stream:false, think:false, options:{num_ctx:16384}, messages:[{role:'user', content:$json.prompt}]}) }}",
           "options": {
             "timeout": 300000
           }
@@ -161,7 +144,7 @@
         ],
         "parameters": {
           "mode": "runOnceForAllItems",
-          "jsCode": "const response = $input.first().json;\nconst text = response.message?.content || '[]';\n\nlet actions = [];\ntry {\n  const match = text.match(/\\[[\\s\\S]*\\]/);\n  if (match) actions = JSON.parse(match[0]);\n} catch (e) {\n  return [{ json: { _empty: true, error: e.message, raw: text.slice(0, 500), total_actions: 0 } }];\n}\n\nif (!actions.length) {\n  return [{ json: { _empty: true, total_actions: 0 } }];\n}\n\n// Filter to high confidence only\nconst highConf = actions.filter(a => a.confidence !== 'low');\nif (!highConf.length) {\n  return [{ json: { _empty: true, total_actions: 0, filtered_out: actions.length } }];\n}\n\nreturn highConf.map(a => ({\n  json: { ...a, _empty: false, total_actions: highConf.length }\n}));"
+          "jsCode": "// One answer per batch. Only what to tag and why in one word is used; the model's own explanation is dropped.\nconst answers = $input.all().map((i) => i.json);\nlet unreadable = 0;\nconst actions = answers.flatMap((response) => {\n  try {\n    const list = JSON.parse(((response.message?.content || '[]').match(/\\[[\\s\\S]*\\]/) || ['null'])[0]);\n    if (Array.isArray(list)) return list.filter((a) => a && typeof a === 'object');\n  } catch (e) { /* counted below */ }\n  unreadable++;\n  return [];\n});\n// None of them could be read: that is a failed run, not a clean one.\nif (unreadable === answers.length) throw new Error(`the model gave no JSON list in any of ${answers.length} answer(s); nothing was tagged`);\n\n// Filter to high confidence only\nconst highConf = actions.filter((a) => a.confidence !== 'low');\nif (!highConf.length) return [{ json: { _empty: true, total_actions: 0, filtered_out: actions.length, unreadable_answers: unreadable } }];\nreturn highConf.map((a) => ({ json: { ...a, _empty: false, total_actions: highConf.length, unreadable_answers: unreadable } }));\n"
         }
       },
       {
@@ -209,7 +192,7 @@
         ],
         "parameters": {
           "mode": "runOnceForAllItems",
-          "jsCode": "const prep = $('Prepare for Analysis').first().json;\nreturn [{ json: { status: 'clean', total_memories: prep.total_memories, conflicts: 0, duplicates: 0, outdated: 0 } }];"
+          "jsCode": "const prep = $('Prepare for Analysis').first().json;\nreturn [{ json: { status: 'clean', total_memories: prep.total_memories, batches: prep.batches, unreadable_answers: $input.first().json.unreadable_answers || 0,\n  ...(prep.batches > 1 ? { not_compared: 'memories in different batches were not compared with each other' } : {}),\n  conflicts: 0, duplicates: 0, outdated: 0 } }];\n"
         }
       },
       {
@@ -228,31 +211,14 @@
       {
         "id": "tag_memory",
         "name": "Tag Memory in Qdrant",
-        "type": "n8n-nodes-base.httpRequest",
-        "typeVersion": 4.2,
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
         "position": [
           1760,
           500
         ],
         "parameters": {
-          "method": "POST",
-          "url": "http://qdrant:6333/collections/claude_memories/points/payload",
-          "authentication": "none",
-          "sendHeaders": true,
-          "specifyHeaders": "keypair",
-          "headerParameters": {
-            "parameters": [
-              {
-                "name": "api-key",
-                "value": "={{ $env.QDRANT_API_KEY }}"
-              }
-            ]
-          },
-          "sendBody": true,
-          "contentType": "json",
-          "specifyBody": "json",
-          "jsonBody": "={{ JSON.stringify({payload:{conflict_status:$json.action,conflict_reason:$json.reason,conflict_related_id:$json.related_id || null,conflict_detected_at:new Date().toISOString(),conflict_confidence:$json.confidence || 'high'},points:[$json.memory_id]}) }}",
-          "options": {}
+          "jsCode": "// >>> memory rules\nconst RULES_VERSION = '3.1.0';\nconst store = (method, path, body) => helpers.httpRequest({ method, url: `http://qdrant:6333/collections/${path}`,\n  headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body), json: true });\nconst isMissing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\nconst plainId = (v) => {\n  const hex = String(v).trim().toLowerCase().replace(/^urn:uuid:/, '').replace(/[{}-]/g, '');\n  return /^[0-9a-f]{32}$/.test(hex) ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : String(v);\n};\n// A delete notes what it deletes before it begins (audit_log, delete_started). Of these ids: which, and when it began.\n// A log that does not exist has no notes. One that cannot be read is an error: then nothing may be changed.\nasync function deleteNotes(ids) {\n  const notes = new Map(), wanted = new Set(ids.map(plainId)), all = [...wanted];\n  for (let i = 0; i < all.length; i += 200) {\n    for (let offset = null; ;) {\n      const body = { limit: 1000, with_payload: true, with_vector: false, filter: { must: [\n        { key: 'action', match: { value: 'delete_started' } }, { key: 'details.memory_ids', match: { any: all.slice(i, i + 200) } } ] } };\n      if (offset !== null) body.offset = offset;\n      let page;\n      try { page = (await store('POST', 'audit_log/points/scroll', body)).result || {}; } catch (e) { if (isMissing(e)) return notes; throw e; }\n      for (const p of page.points || []) for (const id of p.payload?.details?.memory_ids || []) {\n        const at = Date.parse(p.payload.started_at);\n        if (wanted.has(plainId(id)) && !(notes.get(plainId(id)) >= at)) notes.set(plainId(id), at);\n      }\n      offset = page.next_page_offset ?? null;\n      if (offset === null) break;\n    }\n  }\n  return notes;\n}\n// A memory made after the delete began, under the same id, is a new one.\nconst isBeingDeleted = (notes, id, payload) => notes.has(plainId(id)) && !(Date.parse(payload?.created_at) > notes.get(plainId(id)));\n// The condition that a memory is as it was read, and not pinned since. The store checks it as it writes.\nconst asRead = (point) => ({ must: [{ has_id: [point.id] }, ...['content', 'text', 'updated_at', 'copied_by', 'expires_at', 'unfinished_until', 'retired_by_rollback'].map((key) => {\n  const v = point.payload?.[key];\n  return v === undefined || v === null ? { is_empty: { key } } : { key, match: { value: v } };\n})], must_not: [{ key: 'pinned', match: { value: true } }] });\n// One record per workflow of the version that ran last, for the operator. Where n8n may not write to that collection, only the log of the run says so.\nasync function reportRun(id, workflow) {\n  const put = () => store('PUT', 'workflow_runs/points?wait=true', { points: [{ id, vector: [1, 0, 0, 0], payload: { workflow, version: RULES_VERSION, ran_at: new Date().toISOString() } }] });\n  try {\n    try { await put(); } catch (e) { if (!isMissing(e)) throw e; await store('PUT', 'workflow_runs', { vectors: { size: 4, distance: 'Dot' } }); await put(); }\n  } catch (e) { console.log(`workflow_runs: ${e.message}`); }\n}\n// <<< memory rules\n// Only ids are stored, never the model's words: they can hold the text of a memory. A memory is tagged only while it\n// is as it was read; one that is hidden, changed or being deleted by now is skipped, and so is an id nobody read.\nconst a = $input.first().json;\nconst read = new Map($('Scroll All Memories').first().json.result.points.map((p) => [plainId(p.id), p]));\nconst point = read.get(plainId(a.memory_id)), related = read.get(plainId(a.related_id));\nconst known = ['tag_outdated', 'tag_duplicate', 'tag_conflict'].includes(a.action);\nlet tagged = false;\nif (point && known && !isBeingDeleted(await deleteNotes([point.id]), point.id, point.payload)) {\n  const at = new Date().toISOString();\n  await store('POST', 'claude_memories/points/payload?wait=true', { filter: { must: asRead(point).must }, payload: {\n    conflict_status: a.action, conflict_reason: related ? `${a.action}: compare with ${related.id}` : a.action,\n    conflict_related_id: related ? related.id : null, conflict_detected_at: at, conflict_confidence: a.confidence === 'medium' ? 'medium' : 'high' } });\n  const now = ((await store('POST', 'claude_memories/points', { ids: [point.id], with_payload: ['conflict_detected_at'], with_vector: false })).result || [])[0];\n  tagged = now?.payload?.conflict_detected_at === at;\n}\nreturn [{ json: { action: known ? a.action : 'unknown', memory_id: point ? point.id : null, tagged } }];\n"
         }
       },
       {
@@ -265,8 +231,7 @@
           300
         ],
         "parameters": {
-          "mode": "runOnceForAllItems",
-          "jsCode": "const actions = $('Parse Actions').all().filter(i => !i.json._empty);\nconst prep = $('Prepare for Analysis').first().json;\n\nconst conflicts = actions.filter(a => a.json.action === 'tag_conflict').length;\nconst duplicates = actions.filter(a => a.json.action === 'tag_duplicate').length;\nconst outdated = actions.filter(a => a.json.action === 'tag_outdated').length;\n\nconst details = actions.slice(0, 20).map(a => `${a.json.action}: ${a.json.reason} [${a.json.memory_id}]`);\n\nreturn [{ json: {\n  status: 'resolved',\n  total_memories_scanned: prep.total_memories,\n  groups_analyzed: prep.groups,\n  conflicts_found: conflicts,\n  duplicates_found: duplicates,\n  outdated_found: outdated,\n  total_tagged: actions.length,\n  details\n} }];"
+          "jsCode": "const prep = $('Prepare for Analysis').first().json;\nconst results = $input.all().map((i) => i.json);\nconst tagged = results.filter((r) => r.tagged);\nconst count = (action) => tagged.filter((r) => r.action === action).length;\n\nreturn [{ json: {\n  status: 'resolved',\n  total_memories_scanned: prep.total_memories,\n  groups_analyzed: prep.groups,\n  batches: prep.batches,\n  ...(prep.batches > 1 ? { not_compared: 'memories in different batches were not compared with each other' } : {}),\n  conflicts_found: count('tag_conflict'),\n  duplicates_found: count('tag_duplicate'),\n  outdated_found: count('tag_outdated'),\n  total_tagged: tagged.length,\n  skipped: results.length - tagged.length,\n  details: tagged.slice(0, 20).map((r) => `${r.action}: ${r.memory_id}`)\n} }];\n"
         }
       },
       {
@@ -723,31 +688,14 @@
     {
       "id": "scroll_memories",
       "name": "Scroll All Memories",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
         220,
         300
       ],
       "parameters": {
-        "method": "POST",
-        "url": "http://qdrant:6333/collections/claude_memories/points/scroll",
-        "authentication": "none",
-        "sendHeaders": true,
-        "specifyHeaders": "keypair",
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "api-key",
-              "value": "={{ $env.QDRANT_API_KEY }}"
-            }
-          ]
-        },
-        "sendBody": true,
-        "contentType": "json",
-        "specifyBody": "json",
-        "jsonBody": "{\"limit\":500,\"with_payload\":true,\"with_vector\":false}",
-        "options": {}
+        "jsCode": "// >>> memory rules\nconst RULES_VERSION = '3.1.0';\nconst store = (method, path, body) => helpers.httpRequest({ method, url: `http://qdrant:6333/collections/${path}`,\n  headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body), json: true });\nconst isMissing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\nconst plainId = (v) => {\n  const hex = String(v).trim().toLowerCase().replace(/^urn:uuid:/, '').replace(/[{}-]/g, '');\n  return /^[0-9a-f]{32}$/.test(hex) ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : String(v);\n};\n// A delete notes what it deletes before it begins (audit_log, delete_started). Of these ids: which, and when it began.\n// A log that does not exist has no notes. One that cannot be read is an error: then nothing may be changed.\nasync function deleteNotes(ids) {\n  const notes = new Map(), wanted = new Set(ids.map(plainId)), all = [...wanted];\n  for (let i = 0; i < all.length; i += 200) {\n    for (let offset = null; ;) {\n      const body = { limit: 1000, with_payload: true, with_vector: false, filter: { must: [\n        { key: 'action', match: { value: 'delete_started' } }, { key: 'details.memory_ids', match: { any: all.slice(i, i + 200) } } ] } };\n      if (offset !== null) body.offset = offset;\n      let page;\n      try { page = (await store('POST', 'audit_log/points/scroll', body)).result || {}; } catch (e) { if (isMissing(e)) return notes; throw e; }\n      for (const p of page.points || []) for (const id of p.payload?.details?.memory_ids || []) {\n        const at = Date.parse(p.payload.started_at);\n        if (wanted.has(plainId(id)) && !(notes.get(plainId(id)) >= at)) notes.set(plainId(id), at);\n      }\n      offset = page.next_page_offset ?? null;\n      if (offset === null) break;\n    }\n  }\n  return notes;\n}\n// A memory made after the delete began, under the same id, is a new one.\nconst isBeingDeleted = (notes, id, payload) => notes.has(plainId(id)) && !(Date.parse(payload?.created_at) > notes.get(plainId(id)));\n// The condition that a memory is as it was read, and not pinned since. The store checks it as it writes.\nconst asRead = (point) => ({ must: [{ has_id: [point.id] }, ...['content', 'text', 'updated_at', 'copied_by', 'expires_at', 'unfinished_until', 'retired_by_rollback'].map((key) => {\n  const v = point.payload?.[key];\n  return v === undefined || v === null ? { is_empty: { key } } : { key, match: { value: v } };\n})], must_not: [{ key: 'pinned', match: { value: true } }] });\n// One record per workflow of the version that ran last, for the operator. Where n8n may not write to that collection, only the log of the run says so.\nasync function reportRun(id, workflow) {\n  const put = () => store('PUT', 'workflow_runs/points?wait=true', { points: [{ id, vector: [1, 0, 0, 0], payload: { workflow, version: RULES_VERSION, ran_at: new Date().toISOString() } }] });\n  try {\n    try { await put(); } catch (e) { if (!isMissing(e)) throw e; await store('PUT', 'workflow_runs', { vectors: { size: 4, distance: 'Dot' } }); await put(); }\n  } catch (e) { console.log(`workflow_runs: ${e.message}`); }\n}\n// <<< memory rules\nawait reportRun('398bab2e-8d13-56fd-9a2d-21f358214287', \"Memory: Daily Conflict Resolver (1:30AM)\");\n// Every page, without the memories recall does not show and those that are being deleted.\nconst points = [];\nfor (let offset = null; ;) {\n  const body = { limit: 500, with_payload: true, with_vector: false };\n  if (offset !== null) body.offset = offset;\n  const page = (await store('POST', 'claude_memories/points/scroll', body)).result || {};\n  points.push(...(page.points || []));\n  offset = page.next_page_offset ?? null;\n  if (offset === null) break;\n}\nconst shown = points.filter((p) => !p.payload?.retired_by_rollback && p.payload?.quarantine_status !== 'quarantined' && !p.payload?.unfinished_until);\nconst notes = await deleteNotes(shown.map((p) => p.id));\nreturn [{ json: { result: { points: shown.filter((p) => !isBeingDeleted(notes, p.id, p.payload)) } } }];\n"
       }
     },
     {
@@ -761,7 +709,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nif (!memories.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\n\nconst groups = {};\nfor (const m of memories) {\n  const p = m.payload || {};\n  if (p.status === 'pruned' || p.status === 'archived') continue;\n  const key = (p.project || 'global') + '/' + (p.type || 'unknown');\n  if (!groups[key]) groups[key] = [];\n  groups[key].push({\n    id: m.id,\n    content: (p.content || '').slice(0, 400),\n    type: p.type,\n    project: p.project || 'global',\n    created: p.created_at,\n    tags: (p.tags || []).join(','),\n    status: p.status || 'active',\n    relevance: p.relevance_score || 1.0\n  });\n}\n\nlet prompt = 'You are a memory hygiene analyst for a persistent AI memory system. Below are memories grouped by project/type.\\n\\n';\nprompt += 'Find HIGH CONFIDENCE issues only:\\n';\nprompt += '1. CONTRADICTIONS: Two memories that directly conflict about the same topic\\n';\nprompt += '2. DUPLICATES: Memories saying essentially the same thing (not just related)\\n';\nprompt += '3. SUPERSEDED: Older memories made obsolete by newer ones on the same topic\\n\\n';\n\nlet activeCount = 0;\nfor (const [group, mems] of Object.entries(groups)) {\n  prompt += `--- ${group} (${mems.length}) ---\\n`;\n  for (const m of mems) {\n    prompt += `[${m.id}] (${m.created || '?'} | rel:${m.relevance}) ${m.content}\\n`;\n    activeCount++;\n  }\n  prompt += '\\n';\n}\n\nprompt += '\\nRespond with ONLY a JSON array. Each element:\\n';\nprompt += '{\"action\":\"tag_outdated\"|\"tag_duplicate\"|\"tag_conflict\",\"memory_id\":\"<id>\",\"reason\":\"<brief explanation>\",\"related_id\":\"<id of the newer/conflicting memory>\",\"confidence\":\"high\"|\"medium\"}\\n';\nprompt += 'Only include HIGH confidence findings. If nothing found, return []\\n';\nprompt += 'For duplicates, tag the OLDER one. For conflicts, tag the one that appears wrong or outdated.';\n\nreturn [{ json: { _empty: false, prompt, total_memories: activeCount, groups: Object.keys(groups).length } }];"
+        "jsCode": "const response = $input.first().json;\nconst memories = response.result?.points || [];\nif (!memories.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\n\n// The model sees at most this many memories at a time: more would not fit, and what does not fit is cut off unseen.\nconst BATCH = 100;\n\nconst groups = {};\nfor (const m of memories) {\n  const p = m.payload || {};\n  if (p.status === 'pruned' || p.status === 'archived') continue;\n  const key = (p.project || 'global') + '/' + (p.type || 'unknown');\n  if (!groups[key]) groups[key] = [];\n  groups[key].push({\n    id: m.id,\n    content: (p.content || '').slice(0, 400),\n    type: p.type,\n    project: p.project || 'global',\n    created: p.created_at,\n    tags: (p.tags || []).join(','),\n    status: p.status || 'active',\n    relevance: p.relevance_score || 1.0\n  });\n}\n\nconst intro = 'You are a memory hygiene analyst for a persistent AI memory system. Below are memories grouped by project/type.\\n\\n'\n  + 'Find HIGH CONFIDENCE issues only:\\n'\n  + '1. CONTRADICTIONS: Two memories that directly conflict about the same topic\\n'\n  + '2. DUPLICATES: Memories saying essentially the same thing (not just related)\\n'\n  + '3. SUPERSEDED: Older memories made obsolete by newer ones on the same topic\\n\\n';\nconst outro = '\\nRespond with ONLY a JSON array. Each element:\\n'\n  + '{\"action\":\"tag_outdated\"|\"tag_duplicate\"|\"tag_conflict\",\"memory_id\":\"<id>\",\"related_id\":\"<id of the newer/conflicting memory>\",\"confidence\":\"high\"|\"medium\"}\\n'\n  + 'Only include HIGH confidence findings. If nothing found, return []\\n'\n  + 'For duplicates, tag the OLDER one. For conflicts, tag the one that appears wrong or outdated.';\n\n// Group after group, so that memories of one project and type stay together as far as the size allows.\nconst lines = Object.entries(groups).flatMap(([group, mems]) => mems.map((m) => ({ group, text: `[${m.id}] (${m.created || '?'} | rel:${m.relevance}) ${m.content}\\n` })));\nif (!lines.length) return [{ json: { _empty: true, prompt: '', total_memories: 0 } }];\nconst batches = [];\nfor (let i = 0; i < lines.length; i += BATCH) batches.push(lines.slice(i, i + BATCH));\nconst about = { _empty: false, total_memories: lines.length, groups: Object.keys(groups).length, batches: batches.length };\nreturn batches.map((batch, i) => {\n  let prompt = intro, last = null;\n  for (const l of batch) {\n    if (l.group !== last) prompt += `${last === null ? '' : '\\n'}--- ${l.group} ---\\n`;\n    last = l.group;\n    prompt += l.text;\n  }\n  return { json: { ...about, batch: i + 1, prompt: prompt + outro } };\n});\n"
       }
     },
     {
@@ -830,7 +778,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({model:($env.MEMORY_LLM_MODEL || 'llama3.2:3b'), stream:false, think:false, messages:[{role:'user', content:$json.prompt}]}) }}",
+        "jsonBody": "={{ JSON.stringify({model:($env.MEMORY_LLM_MODEL || 'llama3.2:3b'), stream:false, think:false, options:{num_ctx:16384}, messages:[{role:'user', content:$json.prompt}]}) }}",
         "options": {
           "timeout": 300000
         }
@@ -847,7 +795,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const response = $input.first().json;\nconst text = response.message?.content || '[]';\n\nlet actions = [];\ntry {\n  const match = text.match(/\\[[\\s\\S]*\\]/);\n  if (match) actions = JSON.parse(match[0]);\n} catch (e) {\n  return [{ json: { _empty: true, error: e.message, raw: text.slice(0, 500), total_actions: 0 } }];\n}\n\nif (!actions.length) {\n  return [{ json: { _empty: true, total_actions: 0 } }];\n}\n\n// Filter to high confidence only\nconst highConf = actions.filter(a => a.confidence !== 'low');\nif (!highConf.length) {\n  return [{ json: { _empty: true, total_actions: 0, filtered_out: actions.length } }];\n}\n\nreturn highConf.map(a => ({\n  json: { ...a, _empty: false, total_actions: highConf.length }\n}));"
+        "jsCode": "// One answer per batch. Only what to tag and why in one word is used; the model's own explanation is dropped.\nconst answers = $input.all().map((i) => i.json);\nlet unreadable = 0;\nconst actions = answers.flatMap((response) => {\n  try {\n    const list = JSON.parse(((response.message?.content || '[]').match(/\\[[\\s\\S]*\\]/) || ['null'])[0]);\n    if (Array.isArray(list)) return list.filter((a) => a && typeof a === 'object');\n  } catch (e) { /* counted below */ }\n  unreadable++;\n  return [];\n});\n// None of them could be read: that is a failed run, not a clean one.\nif (unreadable === answers.length) throw new Error(`the model gave no JSON list in any of ${answers.length} answer(s); nothing was tagged`);\n\n// Filter to high confidence only\nconst highConf = actions.filter((a) => a.confidence !== 'low');\nif (!highConf.length) return [{ json: { _empty: true, total_actions: 0, filtered_out: actions.length, unreadable_answers: unreadable } }];\nreturn highConf.map((a) => ({ json: { ...a, _empty: false, total_actions: highConf.length, unreadable_answers: unreadable } }));\n"
       }
     },
     {
@@ -895,7 +843,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const prep = $('Prepare for Analysis').first().json;\nreturn [{ json: { status: 'clean', total_memories: prep.total_memories, conflicts: 0, duplicates: 0, outdated: 0 } }];"
+        "jsCode": "const prep = $('Prepare for Analysis').first().json;\nreturn [{ json: { status: 'clean', total_memories: prep.total_memories, batches: prep.batches, unreadable_answers: $input.first().json.unreadable_answers || 0,\n  ...(prep.batches > 1 ? { not_compared: 'memories in different batches were not compared with each other' } : {}),\n  conflicts: 0, duplicates: 0, outdated: 0 } }];\n"
       }
     },
     {
@@ -914,31 +862,14 @@
     {
       "id": "tag_memory",
       "name": "Tag Memory in Qdrant",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
         1760,
         500
       ],
       "parameters": {
-        "method": "POST",
-        "url": "http://qdrant:6333/collections/claude_memories/points/payload",
-        "authentication": "none",
-        "sendHeaders": true,
-        "specifyHeaders": "keypair",
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "api-key",
-              "value": "={{ $env.QDRANT_API_KEY }}"
-            }
-          ]
-        },
-        "sendBody": true,
-        "contentType": "json",
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({payload:{conflict_status:$json.action,conflict_reason:$json.reason,conflict_related_id:$json.related_id || null,conflict_detected_at:new Date().toISOString(),conflict_confidence:$json.confidence || 'high'},points:[$json.memory_id]}) }}",
-        "options": {}
+        "jsCode": "// >>> memory rules\nconst RULES_VERSION = '3.1.0';\nconst store = (method, path, body) => helpers.httpRequest({ method, url: `http://qdrant:6333/collections/${path}`,\n  headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body), json: true });\nconst isMissing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\nconst plainId = (v) => {\n  const hex = String(v).trim().toLowerCase().replace(/^urn:uuid:/, '').replace(/[{}-]/g, '');\n  return /^[0-9a-f]{32}$/.test(hex) ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : String(v);\n};\n// A delete notes what it deletes before it begins (audit_log, delete_started). Of these ids: which, and when it began.\n// A log that does not exist has no notes. One that cannot be read is an error: then nothing may be changed.\nasync function deleteNotes(ids) {\n  const notes = new Map(), wanted = new Set(ids.map(plainId)), all = [...wanted];\n  for (let i = 0; i < all.length; i += 200) {\n    for (let offset = null; ;) {\n      const body = { limit: 1000, with_payload: true, with_vector: false, filter: { must: [\n        { key: 'action', match: { value: 'delete_started' } }, { key: 'details.memory_ids', match: { any: all.slice(i, i + 200) } } ] } };\n      if (offset !== null) body.offset = offset;\n      let page;\n      try { page = (await store('POST', 'audit_log/points/scroll', body)).result || {}; } catch (e) { if (isMissing(e)) return notes; throw e; }\n      for (const p of page.points || []) for (const id of p.payload?.details?.memory_ids || []) {\n        const at = Date.parse(p.payload.started_at);\n        if (wanted.has(plainId(id)) && !(notes.get(plainId(id)) >= at)) notes.set(plainId(id), at);\n      }\n      offset = page.next_page_offset ?? null;\n      if (offset === null) break;\n    }\n  }\n  return notes;\n}\n// A memory made after the delete began, under the same id, is a new one.\nconst isBeingDeleted = (notes, id, payload) => notes.has(plainId(id)) && !(Date.parse(payload?.created_at) > notes.get(plainId(id)));\n// The condition that a memory is as it was read, and not pinned since. The store checks it as it writes.\nconst asRead = (point) => ({ must: [{ has_id: [point.id] }, ...['content', 'text', 'updated_at', 'copied_by', 'expires_at', 'unfinished_until', 'retired_by_rollback'].map((key) => {\n  const v = point.payload?.[key];\n  return v === undefined || v === null ? { is_empty: { key } } : { key, match: { value: v } };\n})], must_not: [{ key: 'pinned', match: { value: true } }] });\n// One record per workflow of the version that ran last, for the operator. Where n8n may not write to that collection, only the log of the run says so.\nasync function reportRun(id, workflow) {\n  const put = () => store('PUT', 'workflow_runs/points?wait=true', { points: [{ id, vector: [1, 0, 0, 0], payload: { workflow, version: RULES_VERSION, ran_at: new Date().toISOString() } }] });\n  try {\n    try { await put(); } catch (e) { if (!isMissing(e)) throw e; await store('PUT', 'workflow_runs', { vectors: { size: 4, distance: 'Dot' } }); await put(); }\n  } catch (e) { console.log(`workflow_runs: ${e.message}`); }\n}\n// <<< memory rules\n// Only ids are stored, never the model's words: they can hold the text of a memory. A memory is tagged only while it\n// is as it was read; one that is hidden, changed or being deleted by now is skipped, and so is an id nobody read.\nconst a = $input.first().json;\nconst read = new Map($('Scroll All Memories').first().json.result.points.map((p) => [plainId(p.id), p]));\nconst point = read.get(plainId(a.memory_id)), related = read.get(plainId(a.related_id));\nconst known = ['tag_outdated', 'tag_duplicate', 'tag_conflict'].includes(a.action);\nlet tagged = false;\nif (point && known && !isBeingDeleted(await deleteNotes([point.id]), point.id, point.payload)) {\n  const at = new Date().toISOString();\n  await store('POST', 'claude_memories/points/payload?wait=true', { filter: { must: asRead(point).must }, payload: {\n    conflict_status: a.action, conflict_reason: related ? `${a.action}: compare with ${related.id}` : a.action,\n    conflict_related_id: related ? related.id : null, conflict_detected_at: at, conflict_confidence: a.confidence === 'medium' ? 'medium' : 'high' } });\n  const now = ((await store('POST', 'claude_memories/points', { ids: [point.id], with_payload: ['conflict_detected_at'], with_vector: false })).result || [])[0];\n  tagged = now?.payload?.conflict_detected_at === at;\n}\nreturn [{ json: { action: known ? a.action : 'unknown', memory_id: point ? point.id : null, tagged } }];\n"
       }
     },
     {
@@ -951,8 +882,7 @@
         300
       ],
       "parameters": {
-        "mode": "runOnceForAllItems",
-        "jsCode": "const actions = $('Parse Actions').all().filter(i => !i.json._empty);\nconst prep = $('Prepare for Analysis').first().json;\n\nconst conflicts = actions.filter(a => a.json.action === 'tag_conflict').length;\nconst duplicates = actions.filter(a => a.json.action === 'tag_duplicate').length;\nconst outdated = actions.filter(a => a.json.action === 'tag_outdated').length;\n\nconst details = actions.slice(0, 20).map(a => `${a.json.action}: ${a.json.reason} [${a.json.memory_id}]`);\n\nreturn [{ json: {\n  status: 'resolved',\n  total_memories_scanned: prep.total_memories,\n  groups_analyzed: prep.groups,\n  conflicts_found: conflicts,\n  duplicates_found: duplicates,\n  outdated_found: outdated,\n  total_tagged: actions.length,\n  details\n} }];"
+        "jsCode": "const prep = $('Prepare for Analysis').first().json;\nconst results = $input.all().map((i) => i.json);\nconst tagged = results.filter((r) => r.tagged);\nconst count = (action) => tagged.filter((r) => r.action === action).length;\n\nreturn [{ json: {\n  status: 'resolved',\n  total_memories_scanned: prep.total_memories,\n  groups_analyzed: prep.groups,\n  batches: prep.batches,\n  ...(prep.batches > 1 ? { not_compared: 'memories in different batches were not compared with each other' } : {}),\n  conflicts_found: count('tag_conflict'),\n  duplicates_found: count('tag_duplicate'),\n  outdated_found: count('tag_outdated'),\n  total_tagged: tagged.length,\n  skipped: results.length - tagged.length,\n  details: tagged.slice(0, 20).map((r) => `${r.action}: ${r.memory_id}`)\n} }];\n"
       }
     },
     {

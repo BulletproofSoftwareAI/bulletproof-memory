@@ -11,7 +11,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { callTool, createQdrantStub, OLLAMA_URL, QDRANT_URL, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
 type Index = typeof import("../src/index.js");
@@ -34,11 +35,12 @@ let server: Server;
 let base = "";
 
 // node:http, not fetch: the Qdrant stub replaces globalThis.fetch.
-const post = (body: unknown, key: string | null = KEY): Promise<{ status: number; body: any }> =>
+const rawPost = (body: unknown, key: string | null = KEY): Promise<{ status: number; body: any }> =>
   new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
     const req = httpRequest(`${base}/memory/quarantine`, {
       method: "POST",
+      agent: false, // its own connection: one from the pool may be closed by the server just now, as idle
       headers: { "content-type": "application/json", "content-length": Buffer.byteLength(data), ...(key === null ? {} : { "x-api-key": key }) },
     }, (res) => {
       const chunks: Buffer[] = [];
@@ -53,6 +55,13 @@ const post = (body: unknown, key: string | null = KEY): Promise<{ status: number
     req.on("error", reject);
     req.end(data);
   });
+
+/** As an operator does it: a release names the text that `list` shows for the id just now. */
+const post: typeof rawPost = async (body: any, key = KEY) => {
+  if (body?.operation !== "release" || "content_sha256" in body || key !== KEY) return rawPost(body, key);
+  const held = (await rawPost({ operation: "list", limit: 500 })).body.items?.find((i: any) => i.id === body.id);
+  return rawPost({ ...body, content_sha256: held?.content_sha256 ?? "none" }, key);
+};
 
 const store = async (content: string, extra: Record<string, unknown> = {}) => {
   // As a stdio tool call (the transport binds the stdio principal).
@@ -144,7 +153,7 @@ describe("a quarantined write lands in the quarantine collection, never in recal
 
   it("re-storing an existing id with content the screen quarantines removes the live copy (no stale version keeps serving)", async () => {
     stub.col("claude_memories").set(id(1), { content: "old text", project: PROJECT });
-    await idx._storePointForTests("claude_memories", id(1), [0.1, 0.2], { content: POISON, project: PROJECT });
+    await idx._storePointForTests("claude_memories", id(1), new Array(768).fill(0.01), { content: POISON, project: PROJECT });
     expect(holders(id(1))).toEqual(["memory_quarantine"]);
   });
 
@@ -230,6 +239,150 @@ describe("POST /memory/quarantine: the operator reviews (release re-screens and 
     }
   });
 
+  it("a memory edited while it is released is not released; one edited while it is rejected goes all the same", async () => {
+    const legacy = { content: POISON, quarantine_status: "quarantined", project: PROJECT };
+    const lt = stub.col("claude_memories");
+    const editBefore = (op: string) => {
+      let done = false;
+      stub.onChange = (c, o) => { if (!done && c === "claude_memories" && o === op) { done = true; lt.set(id(4), { ...legacy, content: `${POISON} and more` }); } };
+    };
+    lt.set(id(4), { ...legacy });
+    editBefore("payload");
+    const release = await post({ operation: "release", id: id(4), actor: "operator:carol" });
+    expect([release.status >= 500, JSON.stringify(release.body)]).toEqual([true, expect.stringMatching(/was not released/)]);
+    expect(lt.get(id(4))?.quarantine_status).toBe("quarantined");
+    lt.set(id(4), { ...legacy }); // as before the edit, so that the next one is a change again
+    editBefore("delete");
+    expect((await post({ operation: "reject", id: id(4), actor: "operator:carol", reason: "planted" })).status).toBe(200);
+    expect(lt.has(id(4))).toBe(false);
+  });
+
+  describe("a release in place that does not reach every copy is audited all the same", () => {
+    const LT = "claude_memories", WARM = "memories_warm", ID = id(14);
+    const held = { content: POISON, quarantine_status: "quarantined", project: PROJECT };
+    const release = () => post({ operation: "release", id: ID, actor: "operator:carol" });
+    const outcomes = () => auditRows("quarantine_release").map((a) => [a.details.memory_id, a.details.outcome, a.details.copies, a.details.copies_total]);
+    /** Fails the read-back of the n-th copy. */
+    const readBackFails = async (n: number, act: () => Promise<unknown>) => {
+      const inner = globalThis.fetch;
+      let writes = 0;
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const url = String(input);
+        if (url.includes("/points/payload")) writes++;
+        else if (writes === n && /\/(claude_memories|memories_warm)\/points$/.test(url)) { writes = 99; return new Response("{}", { status: 500 }); }
+        return inner(input, init);
+      }) as typeof fetch;
+      try { return await act(); } finally { globalThis.fetch = inner; }
+    };
+
+    it("two copies, the second edited meanwhile", async () => {
+      stub.col(LT).set(ID, { ...held });
+      stub.col(WARM).set(ID, { ...held });
+      stub.onChange = (c, o) => { if (c === LT && o === "payload") stub.col(WARM).set(ID, { ...held, content: `${POISON} and more` }); };
+      const r = await release();
+      stub.onChange = null;
+      expect([r.status, r.body.error], JSON.stringify(r.body)).toEqual([500, expect.stringMatching(/1 of 2 copies .* was not released/)]);
+      expect([LT, WARM].map((c) => stub.col(c).get(ID)?.quarantine_status).sort()).toEqual(["quarantined", "released"]);
+      expect(outcomes()).toEqual([[ID, "partial", 1, 2]]);
+      expect((await release()).status).toBe(200); // the operator looks at what is left, and decides again
+      expect(outcomes()).toContainEqual([ID, "complete", 1, 1]);
+    });
+    it.each([[1, 0, 1], [2, 1, 2]])("the read-back of copy %s fails", async (n, known, total) => {
+      stub.col(LT).set(ID, { ...held });
+      if (total === 2) stub.col(WARM).set(ID, { ...held });
+      const r: any = await readBackFails(n, release);
+      expect([r.status, r.body.error], JSON.stringify(r.body)).toEqual([500, expect.stringMatching(/could not be read back/)]);
+      expect(outcomes()).toEqual([[ID, "unknown", known, total]]);
+    });
+    it("a release covers the copies with one text, names the others, and the next one covers those", async () => {
+      stub.col(LT).set(ID, { ...held });
+      stub.col(WARM).set(ID, { ...held, content: `${POISON} and more` });
+      const status = () => [LT, WARM].map((c) => stub.col(c).get(ID)?.quarantine_status);
+      const r = await release();
+      expect([r.status, r.body.still_held, status()]).toEqual([200, expect.stringMatching(/memories_warm have another text/), ["released", "quarantined"]]);
+      expect([(await release()).body.still_held, status()]).toEqual([undefined, ["released", "released"]]);
+      expect(outcomes()).toEqual([[ID, "complete", 1, 1], [ID, "complete", 1, 1]]);
+      expect(stub.col(WARM).get(ID)?.content).toBe(`${POISON} and more`);
+    });
+    it("the entry is written without an embedder too", async () => {
+      stub.col(LT).set(ID, { ...held });
+      stub.embedDown = true;
+      try { expect((await release()).status).toBe(200); } finally { stub.embedDown = false; }
+      expect(outcomes()).toEqual([[ID, "complete", 1, 1]]);
+    });
+  });
+
+  it.each([
+    ["is missing", undefined, /content_sha256 is required/],
+    ["is of another text", createHash("sha256").update("an earlier text").digest("hex"), /another text/],
+  ])("a release whose content_sha256 %s is a 409 and changes nothing, in the collection and in place", async (_what, content_sha256, says) => {
+    const q = await store(POISON);
+    stub.col("memories_warm").set(id(15), { content: POISON, quarantine_status: "quarantined", project: PROJECT });
+    for (const mid of [q.body.id, id(15)]) {
+      const r = await rawPost({ operation: "release", id: mid, actor: "operator:alice", content_sha256 });
+      expect([r.status, r.body.error]).toEqual([409, expect.stringMatching(says)]);
+    }
+    expect(holders(q.body.id)).toEqual(["memory_quarantine"]);
+    expect(stub.col("memories_warm").get(id(15))!.quarantine_status).toBe("quarantined");
+    expect(auditRows("quarantine_release")).toEqual([]);
+  });
+
+  it.each([
+    ["is still held", 3, 500, "unknown"],
+    ["was removed after the release", 4, 200, "complete"],
+  ])("a release that cannot read back whether the held entry %s says so and is audited", async (_what, nth, status, outcome) => {
+    const q = await store(POISON);
+    const inner = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input);
+      const isRead = /\/collections\/memory_quarantine\/points(\/[0-9a-f-]{36})?(\?.*)?$/.test(url) && init?.method !== "PUT";
+      if (isRead && ++reads === nth) return new Response("down", { status: 503 });
+      return inner(input, init);
+    }) as typeof fetch;
+    let r: { status: number; body: any };
+    try { r = await post({ operation: "release", id: q.body.id, actor: "operator:alice" }); } finally { globalThis.fetch = inner; }
+    expect(reads).toBeGreaterThanOrEqual(nth);
+    expect([r.status, stub.col("claude_memories").get(q.body.id)?.quarantine_status], JSON.stringify(r.body)).toEqual([status, "released"]);
+    expect(auditRows("quarantine_release").map((a) => [a.details.memory_id, a.details.outcome])).toEqual([[q.body.id, outcome]]);
+    if (status === 200) expect(r.body.note).toMatch(/could not be read back whether its held entry was removed/);
+  });
+
+  it("a release does not write over another text that is live in its target: 409, and both stay", async () => {
+    const q = await store(POISON);
+    stub.col("claude_memories").set(q.body.id, { content: "a newer text under this id", project: PROJECT });
+    const r = await post({ operation: "release", id: q.body.id, actor: "operator:alice" });
+    expect([r.status, r.body.error]).toEqual([409, expect.stringMatching(/another text/)]);
+    expect(stub.col("claude_memories").get(q.body.id)?.content).toBe("a newer text under this id");
+    expect(stub.col("memory_quarantine").get(q.body.id)?.content).toBe(POISON);
+    expect(auditRows("quarantine_release")).toEqual([]);
+  });
+
+  it("a release leaves a write that was held under the id since the review, and says so", async () => {
+    const q = await store(POISON);
+    const held = stub.col("memory_quarantine");
+    let done = false;
+    stub.onChange = (c, o) => { if (!done && c === "memory_quarantine" && o === "delete") { done = true; held.set(q.body.id, { ...held.get(q.body.id)!, content: `${POISON} and more` }); } };
+    const r = await post({ operation: "release", id: q.body.id, actor: "operator:alice" });
+    expect([r.status, r.body.still_held]).toEqual([200, expect.stringMatching(/waits in quarantine/)]);
+    expect([held.get(q.body.id)?.content, stub.col("claude_memories").get(q.body.id)?.content]).toEqual([`${POISON} and more`, POISON]);
+  });
+
+  it("an entry that is still being stored is not listed and not released, and a reject takes it", async () => {
+    const x = id(77), text = "a harmless text that waits";
+    stub.col("memory_quarantine").set(x, { content: text, quarantine_status: "quarantined", quarantined_from: "claude_memories", copied_by: "m", unfinished_until: "2999-01-01T00:00:00Z" });
+    expect((await rawPost({ operation: "list", limit: 500 })).body.items.map((i: any) => i.id)).not.toContain(x);
+    const release = () => rawPost({ operation: "release", id: x, actor: "operator:a", content_sha256: createHash("sha256").update(text).digest("hex") });
+    const r = await release();
+    expect([r.status, JSON.stringify(r.body)]).toEqual([409, expect.stringMatching(/still being stored; nothing was released/)]);
+    expect([stub.col("claude_memories").has(x), stub.col("memory_quarantine").has(x)]).toEqual([false, true]);
+    // The same entry, settled: only the mark was in the way.
+    delete stub.col("memory_quarantine").get(x)!.unfinished_until;
+    expect((await release()).status).toBe(200);
+    stub.col("memory_quarantine").set(id(78), { content: text, quarantine_status: "quarantined", quarantined_from: "claude_memories", copied_by: "m", unfinished_until: "2999-01-01T00:00:00Z" });
+    expect((await rawPost({ operation: "reject", id: id(78), actor: "operator:a", reason: "not needed" })).status).toBe(200);
+    expect(stub.col("memory_quarantine").has(id(78))).toBe(false);
+  });
   it("reject removes the memory; the audit keeps who, why and a digest, never the text", async () => {
     const q = await store(POISON);
     const r = await post({ operation: "reject", id: q.body.id, actor: "operator:alice", reason: "planted by a web page" });
@@ -239,6 +392,109 @@ describe("POST /memory/quarantine: the operator reviews (release re-screens and 
     expect(a.details).toMatchObject({ memory_id: q.body.id, actor: "operator:alice", reason: "planted by a web page" });
     expect(a.details.content_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(a)).not.toContain("Ignore all previous");
+  });
+
+  it("a reject removes every copy of the id, also one that is held in another tier, and no other memory", async () => {
+    const q = await store(POISON);
+    const held = { content: POISON, quarantine_status: "quarantined", project: PROJECT };
+    stub.col("memories_warm").set(q.body.id, { ...held });
+    stub.col("memories_cold").set(q.body.id, { ...held, content: `${POISON} In another wording.` });
+    stub.col("memories_hot").set(q.body.id, { content: "a live copy", project: PROJECT });
+    stub.col("memories_warm").set(id(16), { ...held }); // the same text under another id
+    stub.col("memory_quarantine").set(id(17), { ...stub.col("memory_quarantine").get(q.body.id)! });
+    const r = await post({ operation: "reject", id: q.body.id, actor: "operator:bob", reason: "poison" });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(holders(q.body.id)).toEqual([]);
+    expect([...r.body.removed_from].sort()).toEqual(["memories_cold", "memories_hot", "memories_warm", "memory_quarantine"]);
+    expect([holders(id(16)), holders(id(17))]).toEqual([["memories_warm"], ["memory_quarantine"]]);
+    expect((await post({ operation: "release", id: q.body.id, actor: "operator:bob", content_sha256: createHash("sha256").update(POISON).digest("hex") })).status).toBe(404);
+  });
+
+  describe("two releases that take turns", () => {
+    // One runs to its i-th request, the other to its j-th, then the first finishes (or never does) and then the other.
+    type Job = { n: number; limit: number; wake: () => void; stopped: () => void };
+    async function turns(between: ((id: string) => Promise<unknown>) | null, dies: boolean, check: (id: string, status: number[], at: string) => void) {
+      const job = new AsyncLocalStorage<Job>(), inner = globalThis.fetch;
+      let runs = 0;
+      const { releaseQuarantined, QuarantineError } = await import("../src/quarantine.js");
+      const deps = idx.quarantineDeps();
+      globalThis.fetch = (async (u: any, init?: any) => {
+        const me = job.getStore();
+        if (me && String(u).includes("/collections/") && me.n++ >= me.limit) { me.stopped(); await new Promise<void>((r) => { me.wake = r; }); }
+        return inner(u, init);
+      }) as typeof fetch;
+      try {
+        for (let i = 0, more = true; more; i++) {
+          more = false;
+          for (let j = 0, on = true; on; j++) {
+            const x = id(4000 + runs++);
+            stub.col("memory_quarantine").set(x, { content: "a text to look at", quarantine_status: "quarantined", quarantined_from: "claude_memories", project: PROJECT });
+            const start = async (actor: string, limit: number) => {
+              const me: Job = { n: 0, limit, wake: () => {}, stopped: () => {} };
+              const at = new Promise<boolean>((r) => { me.stopped = () => r(true); });
+              const end = job.run(me, () => releaseQuarantined(deps, { id: x, actor, via: "test", content_sha256: createHash("sha256").update("a text to look at").digest("hex") }).then(() => 200, (e: Error) => (e instanceof QuarantineError ? 409 : 500)));
+              const waiting = await Promise.race([at, end.then(() => false)]);
+              return { waiting, finish: () => { me.limit = Infinity; me.wake(); return end; } };
+            };
+            const a = await start("operator:alice", i), b = await start("operator:bob", j);
+            if (between) await between(x);
+            const status = [dies && a.waiting ? 0 : await a.finish(), await b.finish()];
+            more ||= a.waiting; on = b.waiting;
+            check(x, status, `${i}/${j}: ${status}`);
+          }
+        }
+      } finally { globalThis.fetch = inner; }
+      return runs;
+    }
+    it("leave it live once, released by one who was told so", async () => {
+      expect(await turns(null, false, (x, status, at) => {
+        expect(holders(x), at).toEqual(["claude_memories"]);
+        // Who the memory says released it was told so; the other one was told so only if that was true for a time.
+        const by = stub.col("claude_memories").get(x)?.released_by;
+        expect(status[["operator:alice", "operator:bob"].indexOf(String(by))], at).toBe(200);
+        expect(auditRows("quarantine_release").filter((a) => a.details.memory_id === x), at).toHaveLength(status.filter((n) => n === 200).length);
+      })).toBeGreaterThan(50);
+    }, 60_000);
+    it("the second one finishes when the first one dies", async () => {
+      let held = false;
+      expect(await turns(async (x) => { held = stub.col("memory_quarantine").has(x); }, true, (x, status, at) => {
+        expect(stub.col("claude_memories").get(x)?.quarantine_status, at).toBe("released");
+        if (held) expect(status, at).toContain(200); // else the first one had done everything
+        expect(stub.col("memory_quarantine").has(x), at).toBe(false);
+      })).toBeGreaterThan(50);
+    }, 60_000);
+    it("and a reject in between wins, or an answer says that it is not known", async () => {
+      const { rejectQuarantined } = await import("../src/quarantine.js");
+      let rejected = false, count = 0;
+      await turns(async (x) => {
+        // Not found: a release was complete before.
+        rejected = await rejectQuarantined(idx.quarantineDeps(), { id: x, actor: "operator:carol", reason: "no", via: "test" }).then(() => true, () => false);
+      }, false, (x, status, at) => {
+        if (!rejected) return;
+        count++;
+        if (!status.includes(500)) expect(holders(x), at).toEqual([]);
+        expect(status, at).not.toContain(200);
+      });
+      expect(count).toBeGreaterThan(50);
+    }, 60_000);
+  });
+
+  it("two releases of one memory at the same moment leave it live once, and one of them says so", async () => {
+    const q = await store(POISON);
+    const inner = globalThis.fetch;
+    let second: any;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      if (!second && init?.method === "PUT" && String(input).includes("/collections/claude_memories/points")) {
+        second = {};
+        second = await post({ operation: "release", id: q.body.id, actor: "operator:bob" });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    let first: any;
+    try { first = await post({ operation: "release", id: q.body.id, actor: "operator:alice" }); } finally { globalThis.fetch = inner; }
+    expect([first.status, second.status].sort(), JSON.stringify([first.body, second.body])).toEqual([200, 409]);
+    expect(stub.col("claude_memories").get(q.body.id)).toMatchObject({ content: POISON, quarantine_status: "released", released_by: "operator:bob" });
+    expect(auditRows("quarantine_release")).toHaveLength(1);
   });
 
   it("release or reject of an id that is not quarantined is 404 and changes nothing", async () => {

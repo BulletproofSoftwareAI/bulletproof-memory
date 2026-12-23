@@ -105,10 +105,12 @@ function installFetchStub(opts: StubOptions = {}): void {
     }
     const retrieve = path.match(/^\/collections\/([^/]+)\/points$/);
     if (retrieve && method === 'POST' && Array.isArray(body?.ids)) {
-      const pts = (opts.retrieve?.[decodeURIComponent(retrieve[1])] ?? []).filter((p) => body.ids.includes(p.id));
+      const c = decodeURIComponent(retrieve[1]);   // a hit can be read back, as in Qdrant
+      const pts = [...(opts.retrieve?.[c] ?? []), ...(opts.hits?.[c] ?? [])].filter((p, i, all) => body.ids.includes(p.id) && all.findIndex((x) => x.id === p.id) === i);
       return json({ result: pts });
     }
     if (method === 'GET' && /^\/collections\/[^/]+$/.test(path)) return json({ result: { points_count: 25 } });
+    if (method === 'GET' && path === '/') return json({ version: '1.20.0' });
     // Writes (upserts, payload updates, deletes): answered benignly and RECORDED.
     return json({ result: { status: 'acknowledged' } });
   }) as typeof fetch;
@@ -119,6 +121,7 @@ function isRead(c: Call): boolean {
   if (c.url.startsWith(`${OLLAMA_URL}/api/embeddings`)) return true;
   if (c.url.startsWith(`${RERANK_URL}/rerank`)) return true;
   if (c.method === 'POST' && /\/points\/(search|scroll)$/.test(c.path)) return true;
+  if (c.method === 'GET' && c.path === '/') return true;                                       // the store's version
   if (c.method === 'GET' && /^\/collections\/[^/]+$/.test(c.path)) return true;            // points_count
   if (c.method === 'POST' && /^\/collections\/[^/]+\/points$/.test(c.path) && Array.isArray(c.body?.ids)
     && !('payload' in (c.body ?? {})) && !('points' in (c.body ?? {}))) return true;          // retrieve by id

@@ -61,7 +61,10 @@ jobs:
         run: npm run contract:check -- --base-ref HEAD^1
       # Hermetic subset: tests/memory-migration/** are integration suites that need a
       # live Qdrant/Postgres/Memgraph and run against a real stack, not on a runner.
+      # A runner is about four times slower than a workstation: the longest tests that go through
+      # every step of two overlapping deletes need more than the default 10 s.
       - run: npm run test:ci
+        env: { TEST_TIMEOUT_MS: '60000' }
 
   dashboard:
     # The whole packages/dashboard suite, on the runner itself with actions/setup-python

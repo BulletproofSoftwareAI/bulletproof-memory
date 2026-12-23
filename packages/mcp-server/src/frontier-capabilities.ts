@@ -9,12 +9,14 @@
  * REQ-EVO-057: The Meta-Agent
  */
 
+import { CONSOLIDATION_SOURCE, movedForAge, movedForRecalls } from "./program-text.js";
 import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorConsolidationCycles } from "./postgres-mirror.js";
 // memory-polarity §5.2 row 6 (REQ-POL-009, C-POL-3): LLM-extracted items are `generated`.
 import { derivedPolarityFields } from "./polarity.js";
-import { copyLineage } from "./erasure.js";
+import { copyLineage, normalizePointId } from "./erasure.js";
+import { isUnfinished, removeAsRead, settleCopy, storeDerived, storeNew, storeOver, type StoreDeps } from "./stored-text.js";
 import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
@@ -26,7 +28,12 @@ export interface FrontierDeps {
   storePoint: (collection: string, id: string, vector: number[], payload: Record<string, unknown>) => Promise<void>;
   scrollPoints: (collection: string, filter?: Record<string, unknown>, limit?: number) => Promise<unknown[]>;
   searchPoints: (collection: string, vector: number[], limit: number, threshold?: number, filter?: Record<string, unknown>) => Promise<unknown[]>;
-  deletePoints: (collection: string, ids: string[]) => Promise<void>;
+  deletePoints: (collection: string, ids: string[], only?: Record<string, unknown>) => Promise<void>;
+  /** The conditional writes (stored-text.ts). */
+  createPoint?: StoreDeps["createPoint"];
+  changePayload?: StoreDeps["changePayload"];
+  changeVector?: StoreDeps["changeVector"];
+  guard: NonNullable<StoreDeps["guard"]>;
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -184,6 +191,11 @@ export interface ConsolidationCycle {
   pruned: number;
   reorganized: number;
   tier_transfers: TierTransferRecord[];
+  /** Memories that were due and stay for the next run, and why the last of them was refused. */
+  not_moved?: number;
+  not_moved_reason?: string;
+  /** Episodes that were being deleted: nothing extracted from them was kept, and the others were read again. */
+  held_back?: string[];
 }
 
 export interface TierTransferRecord {
@@ -1152,10 +1164,11 @@ export class HippocampalConsolidation {
 
     // Phase 2: Extraction - Use LLM to extract facts and patterns from episodes
     cycle.current_phase = "extraction";
-    if (recentEpisodes.length > 0) {
+    let toRead = recentEpisodes.slice(0, 20);
+    for (let again = toRead.length > 0; again;) {
+      again = false;
       const fence = promptFence("episode record");
-      const episodeSummaries = recentEpisodes
-        .slice(0, 20)
+      const episodeSummaries = toRead
         .map((e) => {
           const p = e.payload || {};
           return (p.content as string || p.summary as string || "").slice(0, 200);
@@ -1166,7 +1179,7 @@ export class HippocampalConsolidation {
 
       // The episodes the extraction reads, recorded on each extracted item so an
       // erasure of an episode also removes what was extracted from it.
-      const extractedFrom = recentEpisodes.slice(0, 20)
+      const extractedFrom = toRead
         .filter((e) => { const p = e.payload || {}; return String(p.content || p.summary || "").length > 0; })
         .map((e) => String(e.id));
 
@@ -1208,18 +1221,26 @@ Respond with a JSON object:
                 if (!emb) continue;
 
                 const memId = this.deps.generateUUID();
-                await this.deps.storePoint("memories_warm", memId, emb, {
+                const held = await storeDerived(this.deps, { collection: "memories_warm", id: memId }, emb, {
                   content: item,
                   type: "fact",
                   tier: "warm",
-                  source: "consolidation_extraction",
+                  source: CONSOLIDATION_SOURCE,
                   consolidation_cycle_id: id,
                   source_episode_ids: extractedFrom,
                   created_at: new Date().toISOString(),
                   recall_count: 0,
                   // No tagged sources: `generated`, no polarity, no gov field.
                   ...derivedPolarityFields([], "llm"),
-                });
+                }, toRead.filter((e) => extractedFrom.includes(String(e.id))).map((e) => ({ id: e.id, read: e.payload })));
+                if (held.length > 0) {
+                  // An episode is being deleted, and every item was made from all of them: again, from the others.
+                  cycle.held_back = [...(cycle.held_back ?? []), ...held];
+                  cycle.extractions = 0;
+                  toRead = toRead.filter((e) => !held.includes(normalizePointId(e.id)));
+                  again = toRead.length > 0;
+                  break;
+                }
               }
             }
           } catch {
@@ -1273,11 +1294,11 @@ Respond with a JSON object:
       const recallCount = (payload.recall_count as number) || 0;
 
       // Stage #9b: skip pinned memories entirely (operator-deliberate retention).
-      if (payload.pinned === true) continue;
+      if (payload.pinned === true || isUnfinished(payload)) continue;
 
       // Hot -> pruned: older than 48h and never recalled
       if (ageHours > this.HOT_TO_PRUNED_HOURS && recallCount === 0) {
-        await this.deps.deletePoints("memories_hot", [hot.id]).catch(() => {});
+        if (!(await removeAsRead(this.deps, "memories_hot", hot.id, payload).catch(() => false))) continue; // edited or pinned since: next time
         cycle.pruned++;
         cycle.tier_transfers.push({
           memory_id: hot.id,
@@ -1293,6 +1314,13 @@ Respond with a JSON object:
     // Phase 5: Reorganization - Tier transfers based on access patterns
     cycle.current_phase = "reorganization";
 
+    // One that cannot be moved now does not end the cycle: it stays, and the record says so.
+    const stays = (err: unknown): false => {
+      cycle.not_moved = (cycle.not_moved ?? 0) + 1;
+      cycle.not_moved_reason = err instanceof Error ? err.message : String(err);
+      return false;
+    };
+
     // Hot -> Warm: older than 24h with >= 2 recalls
     for (const hot of hotMemories) {
       const payload = hot.payload || {};
@@ -1303,7 +1331,7 @@ Respond with a JSON object:
       const recallCount = (payload.recall_count as number) || 0;
 
       // Stage #9b: skip pinned memories entirely (operator-deliberate retention).
-      if (payload.pinned === true) continue;
+      if (payload.pinned === true || isUnfinished(payload)) continue;
 
       if (ageHours > this.HOT_TO_WARM_HOURS && recallCount >= this.MIN_RECALLS_FOR_WARM) {
         // Move to warm
@@ -1311,16 +1339,17 @@ Respond with a JSON object:
         const emb = await this.deps.generateEmbedding(content);
         if (!emb) continue;
 
-        const warmId = hot.id;
-        await this.deps.storePoint("memories_warm", warmId, emb, {
+        const warmId = hot.id, mark = this.deps.generateUUID();
+        const stored = await storeOver(this.deps, "memories_warm", warmId, emb, {
           ...payload,
           tier: "warm",
           transferred_from: "hot",
-          transfer_reason: `${recallCount} recalls in ${Math.round(ageHours)}h`,
+          transfer_reason: movedForRecalls(recallCount, Math.round(ageHours)),
           transferred_at: new Date().toISOString(),
-        });
+        }, mark).catch(stays);
+        if (!stored) continue; // the target has another text under this id
 
-        await this.deps.deletePoints("memories_hot", [hot.id]).catch(() => {});
+        if (!(await settleCopy(this.deps, { collection: "memories_hot", id: hot.id, read: payload }, { collection: "memories_warm", id: warmId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
         cycle.reorganized++;
         cycle.tier_transfers.push({
           memory_id: hot.id,
@@ -1335,6 +1364,7 @@ Respond with a JSON object:
     // Warm -> Long-term: older than 7 days with consolidation
     for (const warm of warmMemories) {
       const payload = warm.payload || {};
+      if (isUnfinished(payload)) continue; // another job is just moving it
       const createdAt = payload.created_at as string;
       if (!createdAt) continue;
 
@@ -1359,16 +1389,18 @@ Respond with a JSON object:
         const keepPin = existing?.payload?.pinned === true
           ? { pinned: true, pinned_at: existing.payload.pinned_at ?? null }
           : {};
-        await this.deps.storePoint("claude_memories", ltId, emb, {
+        const mark = this.deps.generateUUID();
+        const stored = await storeOver(this.deps, "claude_memories", ltId, emb, {
           ...payload,
           ...keepPin,
           tier: "long_term",
           transferred_from: "warm",
-          transfer_reason: `Consolidated, age ${Math.round(ageDays)} days`,
+          transfer_reason: movedForAge(Math.round(ageDays)),
           transferred_at: new Date().toISOString(),
-        });
+        }, mark).catch(stays);
+        if (!stored) continue; // the target has another text under this id
 
-        await this.deps.deletePoints("memories_warm", [warm.id]).catch(() => {});
+        if (!(await settleCopy(this.deps, { collection: "memories_warm", id: warm.id, read: payload }, { collection: "claude_memories", id: ltId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
         cycle.reorganized++;
         cycle.tier_transfers.push({
           memory_id: warm.id,
@@ -1403,6 +1435,7 @@ Respond with a JSON object:
       pruned: cycle.pruned,
       reorganized: cycle.reorganized,
       tier_transfers: cycle.tier_transfers.length,
+      ...(cycle.not_moved ? { not_moved: cycle.not_moved, not_moved_reason: cycle.not_moved_reason } : {}),
     });
 
     return cycle;
@@ -1426,6 +1459,7 @@ Respond with a JSON object:
 
     const fromCollection = tierCollections[fromTier];
     const toCollection = tierCollections[toTier];
+    if (toTier === "pruned" && fromTier === "pruned") throw new Error(`Memory ${memoryId} is already in ${toCollection}`); // one point: the move would remove it
 
     // Retrieve the memory from its current tier
     const point = await this.deps.getPoint(fromCollection, memoryId, true)
@@ -1436,6 +1470,7 @@ Respond with a JSON object:
     }
 
     const payload = point.payload || {};
+    if (isUnfinished(payload)) throw new Error(`Memory ${memoryId} is just being moved by another job; try again`);
     // pin_memory: a pinned memory stays where it is until it is unpinned. A move
     // re-creates it under a new id (or in memories_cold, which recall does not
     // search) and deletes the source, so refuse before writing anything.
@@ -1454,7 +1489,7 @@ Respond with a JSON object:
 
     // Store in destination
     const newId = toTier === "pruned" ? memoryId : this.deps.generateUUID();
-    await this.deps.storePoint(toCollection, newId, vector, {
+    const copy = {
       ...payload,
       tier: toTier,
       transferred_from: fromTier,
@@ -1463,10 +1498,23 @@ Respond with a JSON object:
       // The copy names its source and every id before it, so an erasure of any
       // of them finds it after the source is deleted below (erasure.ts).
       ...copyLineage(payload, memoryId),
-    });
+    };
+    const mark = this.deps.generateUUID();
+    let mine: string | undefined = mark;
+    const deleted = () => new Error(`Memory ${memoryId} not found: it is being deleted, and nothing was moved`);
+    if (toTier !== "pruned") {
+      if (!(await storeNew(this.deps, { id: memoryId, read: payload }, { collection: toCollection, id: newId, mine: mark }, vector, copy))) throw deleted();
+    } else {
+      const stored = await storeOver(this.deps, toCollection, newId, vector, copy, mark);
+      if (!stored) throw new Error(`Memory ${memoryId} was not moved: ${toCollection} has another text under this id, or it was changed meanwhile`);
+      mine = stored === "made" ? mark : undefined;
+    }
 
     // Remove from source
-    await this.deps.deletePoints(fromCollection, [memoryId]);
+    if (!(await settleCopy(this.deps, { collection: fromCollection, id: memoryId, read: payload }, { collection: toCollection, id: newId, mine, wrote: mark }, "move"))) {
+      if (!(await this.deps.getPoint(fromCollection, memoryId))) throw new Error(`Memory ${memoryId} not found: it was deleted or moved by another job meanwhile, and nothing was moved`);
+      throw new Error(`Memory ${memoryId} was changed, pinned or hidden while it was moved: it stays in ${fromCollection}, ${toTier === "pruned" ? `and ${toCollection} has a copy of it as it is now` : "and nothing was moved"}`);
+    }
 
     const record: TierTransferRecord = {
       memory_id: memoryId,

@@ -72,9 +72,12 @@ const document = {
 };
 
 const fetched = [];
+const sent = [];
 const alerts = [];
-async function fetch(url) {
+const confirms = []; // "__yes": n answers only the first n with yes
+async function fetch(url, init) {
   fetched.push(String(url));
+  if (init?.body) sent.push({ url: String(url), body: String(init.body) });
   const key = Object.keys(responses).filter((k) => !k.startsWith("__") && String(url).startsWith(k))
     .sort((a, b) => b.length - a.length)[0];
   if (key === undefined) throw new Error("unexpected fetch " + url);
@@ -92,7 +95,7 @@ const layoutPath = new URL("../app/templates/layout.html", import.meta.url);
 const layoutScripts = inlineScripts(readFileSync(layoutPath, "utf8"), "layout.html");
 const helpers = layoutScripts.find((s) => s.includes("function storesLine"));
 if (!helpers) throw new Error("layout.html has no helper <script> with storesLine");
-const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: "", alert: (t) => alerts.push(String(t)), confirm: () => true, READ_ONLY: responses.__read_only === true,
+const ctx = vm.createContext({ document, fetch, console, encodeURIComponent, URLSearchParams, JSON, Object, String, Array, setTimeout, setInterval: () => 0, BASE: responses.__base ?? "", alert: (t) => alerts.push(String(t)), confirm: (t) => { confirms.push(String(t)); return confirms.length <= (responses.__yes ?? Infinity); }, READ_ONLY: responses.__read_only === true,
   // Chart.js is a vendored script, not run here: a stub that draws nothing.
   Chart: Object.assign(function Chart() {}, { defaults: {} }) });
 vm.runInContext(helpers, ctx, { filename: "layout.html" });
@@ -118,4 +121,4 @@ for (const n of all) {
   if (n._text) texts.push(n._text);
   if (n._title) texts.push(n._title);
 }
-console.log(JSON.stringify({ html_sinks: htmlSinks, texts, fetched, alerts, elements: all.length }));
+console.log(JSON.stringify({ html_sinks: htmlSinks, texts, fetched, sent, alerts, confirms, elements: all.length }));

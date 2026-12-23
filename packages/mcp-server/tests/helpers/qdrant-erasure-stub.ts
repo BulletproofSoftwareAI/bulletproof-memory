@@ -11,10 +11,12 @@
 //   and `match.any` matches when the field (or any element) is one of the values;
 // - scroll returns points in id order, honours `limit`, `offset` is inclusive, and
 //   next_page_offset names the first point of the next page (null on the last);
-// - payload set and payload delete select points by id list or by filter.
+// - payload set, replace (PUT) and delete select points by id list or by filter,
+//   evaluated when the write is applied.
 // The fetch stub also answers Ollama embedding requests.
 import { vi } from "vitest";
 
+import { ONLY_IF_ABSENT } from "../../src/stored-text.js";
 export type Json = Record<string, any>;
 
 export const QDRANT_URL = "http://127.0.0.1:59969"; // never dialed: the stub intercepts
@@ -64,10 +66,15 @@ export interface QdrantStub {
   sticky: Set<string>;
   /** Collections whose point writes (PUT) are accepted (200) but do not stick. */
   stickyWrites: Set<string>;
-  /** Search hits per collection: ids returned by /points/search with score 0.9. */
+  /** Search hits per collection: ids returned by /points/search with score 0.9, in this order (`limit` and `offset` apply). */
   searchHits: Record<string, string[]>;
+  /** What GET / answers as the version of the store. */
+  version: string;
   /** Called after every accepted delete. */
   onDelete: ((collection: string, ids: string[]) => void) | null;
+  /** Vector size of every collection, and of an embedding; `sizeOf` names the collections that differ. A write of another length answers 400, as in Qdrant. */
+  size: number;
+  sizeOf: Record<string, number>;
   /** Score of every search hit (default 0.9). */
   searchScore: number;
   /** When true, Ollama answers 500 (generateEmbedding returns null). */
@@ -86,6 +93,16 @@ export interface QdrantStub {
   failingReads: Set<string>;
   /** Called after every accepted point write (PUT). */
   onWrite: ((collection: string, ids: string[]) => void) | null;
+  /** Called when a whole-payload replacement arrives, before its filter is evaluated. */
+  onOverwrite: ((collection: string) => void) | null;
+  /** The points whose vector was replaced, as "collection/id" (an update_filter that no longer matches replaces none). */
+  vectorWrites: string[];
+  /** Called when a point write, payload write, vector write or delete arrives, before it is evaluated: a test can change the store in between. */
+  onChange: ((collection: string, op: string, body: any) => void) | null;
+  /** Called for every read of points (by id, scroll); when it returns true, that read answers 500. */
+  failRead: ((collection: string) => boolean) | null;
+  /** Called for every write (points, payload, vectors, delete); when it returns true, that write answers 500 and is not applied. */
+  failWrite: ((collection: string, op: string, body: any) => boolean) | null;
   /** When it returns true for a scroll (collection, body), that scroll answers 500. */
   failScroll: ((collection: string, body: any) => boolean) | null;
   /** Deps for the directly instantiated engines, raising errors as qdrantRequest does. */
@@ -99,9 +116,10 @@ export function createQdrantStub(): QdrantStub {
   const col = (c: string): Map<string, Json> => (store[c] ??= new Map());
   const s: QdrantStub = {
     store, col,
-    missing: new Set(), failing: new Set(), badRequest: new Set(), sticky: new Set(), stickyWrites: new Set(),
-    searchHits: {}, searchScore: 0.9, onDelete: null, embedDown: false, onEmbed: null, calls: [],
-    urls: [], ollamaBodies: [], failingWrites: new Set(), failingReads: new Set(), onWrite: null, failScroll: null,
+    // The internal collection of an unfinished delete is made by the first one that needs it (open-delete.ts).
+    missing: new Set(["open_deletes"]), failing: new Set(), badRequest: new Set(), sticky: new Set(), stickyWrites: new Set(),
+    size: 768, sizeOf: { open_deletes: 4 }, searchHits: {}, searchScore: 0.9, version: "1.20.0", onDelete: null, embedDown: false, onEmbed: null, calls: [],
+    urls: [], ollamaBodies: [], failingWrites: new Set(), failingReads: new Set(), onWrite: null, onOverwrite: null, onChange: null, failRead: null, failWrite: null, failScroll: null, vectorWrites: [],
     deps: () => deps(),
     install, restore,
   };
@@ -109,21 +127,31 @@ export function createQdrantStub(): QdrantStub {
   const fieldHolds = (v: unknown, pred: (x: unknown) => boolean) =>
     Array.isArray(v) ? v.some(pred) : pred(v);
 
-  /** A payload value by key; a dotted key reads a nested object, as Qdrant does. */
-  const at = (p: Json | undefined, key: string): unknown =>
-    key.split(".").reduce<unknown>((v, k) => (v && typeof v === "object" ? (v as Json)[k] : undefined), p);
+  /** A payload value by key; a dotted key reads a nested object, and `list[]` every element of a list, as Qdrant does. */
+  const at = (p: unknown, key: string): unknown => {
+    const [k, ...rest] = key.split(".");
+    const v = p && typeof p === "object" ? (p as Json)[k.replace("[]", "")] : undefined;
+    if (rest.length === 0) return v;
+    return k.endsWith("[]") ? (Array.isArray(v) ? v.flatMap((x) => at(x, rest.join("."))) : undefined) : at(v, rest.join("."));
+  };
 
   function matches(id: string, p: Json, filter: Json | undefined): boolean {
     if (!filter) return true;
     const holds = (cond: Json): boolean => {
       if ("must" in cond || "should" in cond || "must_not" in cond) return matches(id, p, cond);
       if ("has_id" in cond) return cond.has_id.map(canon).includes(id);
+      if (cond.nested) { const v = at(p, cond.nested.key); return Array.isArray(v) && v.some((x) => matches(id, x as Json, cond.nested.filter)); } // one element meets all of it
       if (typeof cond.key === "string" && cond.range) {
         const v = at(p, cond.key);
         if (v === undefined || v === null) return false;
         const r = cond.range;
         return (r.gte === undefined || v >= r.gte) && (r.gt === undefined || v > r.gt)
           && (r.lte === undefined || v <= r.lte) && (r.lt === undefined || v < r.lt);
+      }
+      if (typeof cond.key === "string" && cond.values_count) { // measured on 1.12.6, 1.16.3 and 1.20.0
+        const v = at(p, cond.key);
+        const n = Array.isArray(v) ? v.length : v === undefined || v === null ? 0 : 1;
+        return n >= (cond.values_count.gte ?? 0) && n <= (cond.values_count.lte ?? Infinity);
       }
       if ("is_empty" in cond) { const v = at(p, cond.is_empty.key); return v === undefined || v === null || (Array.isArray(v) && v.length === 0); }
       if (typeof cond.key === "string" && cond.match && "value" in cond.match) return fieldHolds(at(p, cond.key), (x) => x === cond.match.value);
@@ -139,11 +167,26 @@ export function createQdrantStub(): QdrantStub {
       && !(filter.must_not ?? []).some(holds);
   }
 
+  const sizeOf = (c: string) => s.sizeOf[c] ?? s.size;
+  const all = (c: string): Array<[string, Json]> => [...col(c)];
+  const get = (c: string, id: string) => col(c).get(id);
+  const has = (c: string, id: string) => get(c, id) !== undefined;
+  const set = (c: string, id: string, p: Json) => { col(c).set(id, p); };
+  const remove = (c: string, id: string) => col(c).delete(id);
+
   function qdrant(method: string, url: string, body: any): Json {
     const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
     s.calls.push(`${method} ${path}`);
     s.urls.push(`${method} ${url.replace(/^https?:\/\/[^/]+/, "")}`);
-    const m = path.match(/^\/collections\/([^/]+)\/points(?:\/(scroll|delete|payload|search|payload\/delete))?$/);
+    const m = path.match(/^\/collections\/([^/]+)\/points(?:\/(scroll|delete|payload|search|vectors|payload\/delete))?$/);
+    const info = path.match(/^\/collections\/([^/]+)$/);
+    if (info && method === "PUT") { s.missing.delete(info[1]); if (body?.vectors?.size) s.sizeOf[info[1]] = body.vectors.size; return { result: true }; }
+    if (info && method === "GET") {
+      if (s.missing.has(info[1])) throw new QdrantStubError(404, `{"status":{"error":"Not found: Collection \`${info[1]}\` doesn't exist!"}}`);
+      if (s.failing.has(info[1]) || s.failRead?.(info[1])) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
+      return { result: { points_count: all(info[1]).length, config: { params: { vectors: { size: sizeOf(info[1]), distance: "Cosine" } } } } };
+    }
+    if (path === "/") return { title: "qdrant", version: s.version };
     if (!m) return { result: [] };
     const c = decodeURIComponent(m[1]);
     const op = m[2] ?? "";
@@ -154,12 +197,19 @@ export function createQdrantStub(): QdrantStub {
       for (const id of list) if (!isValidId(id)) throw new QdrantStubError(400, `{"status":{"error":"Unable to parse point id ${String(id)}"}}`);
       return list.map(canon);
     };
+    if ((op === "scroll" || (op === "" && method === "POST")) && s.failRead?.(c)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
+    if ((["delete", "payload", "vectors", "payload/delete"].includes(op) || (op === "" && method === "PUT")) && s.failWrite?.(c, op || "put", body)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
+    if (method === "PUT" && (op === "" || op === "vectors")) for (const p of body.points) {
+      if (Array.isArray(p.vector) && p.vector.length !== sizeOf(c)) throw new QdrantStubError(400, `{"status":{"error":"Wrong input: Vector dimension error: expected dim: ${sizeOf(c)}, got ${p.vector.length}"}}`);
+    }
+    if (["delete", "payload", "vectors"].includes(op) || (op === "" && method === "PUT")) s.onChange?.(c, op || "put", body);
     if (op === "search") {
-      return { result: (s.searchHits[c] ?? []).filter((id) => col(c).has(id)).map((id) => ({ id: outId(id), score: s.searchScore, payload: structuredClone(col(c).get(id)) })) };
+      const from = body?.offset ?? 0;
+      return { result: (s.searchHits[c] ?? []).filter((id) => has(c, id)).slice(from, from + (body?.limit ?? 10)).map((id) => ({ id: outId(id), score: s.searchScore, payload: structuredClone(get(c, id)) })) };
     }
     if (op === "scroll") {
       if (s.failScroll?.(c, body)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
-      let pts = [...col(c)].filter(([id, p]) => matches(id, p, body?.filter)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      let pts = all(c).filter(([id, p]) => matches(id, p, body?.filter)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       if (body?.offset !== undefined && body?.offset !== null) {
         const off = canon(body.offset);
         pts = pts.filter(([id]) => id >= off);
@@ -170,37 +220,59 @@ export function createQdrantStub(): QdrantStub {
     }
     if (op === "delete") {
       const del: string[] = Array.isArray(body.points) ? ids(body.points)
-        : [...col(c)].filter(([id, p]) => matches(id, p, body.filter)).map(([id]) => id);
-      if (!s.sticky.has(c)) for (const id of del) col(c).delete(id);
+        : all(c).filter(([id, p]) => matches(id, p, body.filter)).map(([id]) => id);
+      if (!s.sticky.has(c)) for (const id of del) remove(c, id);
       s.onDelete?.(c, del);
       return { result: { status: "completed" } };
     }
     // Points are selected by id list or, as Qdrant also allows, by filter.
     const selected = (): string[] => Array.isArray(body.points) ? ids(body.points)
-      : [...col(c)].filter(([id, p]) => matches(id, p, body.filter)).map(([id]) => id);
+      : all(c).filter(([id, p]) => matches(id, p, body.filter)).map(([id]) => id);
+    // Vectors are not kept here. A point that does not exist is an error, as in Qdrant.
+    if (op === "vectors") {
+      for (const p of body.points) {
+        if (!has(c, ids([p.id])[0])) throw new QdrantStubError(404, `{"status":{"error":"Not found: No point with id ${String(p.id)} found"}}`);
+        if (matches(ids([p.id])[0], get(c, ids([p.id])[0])!, body.update_filter)) s.vectorWrites.push(`${c}/${ids([p.id])[0]}`);
+      }
+      return { result: { status: "completed" } };
+    }
+    // PUT replaces the whole payload of the points selected when the write is APPLIED (after
+    // onOverwrite): one whose filter no longer matches changes nothing, creates nothing and
+    // still answers 200, as measured on qdrant v1.20.0.
+    if (op === "payload" && method === "PUT") {
+      if (s.failingWrites.has(c)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
+      s.onOverwrite?.(c);
+      if (!s.stickyWrites.has(c)) for (const id of selected()) if (has(c, id)) set(c, id, structuredClone(body.payload));
+      return { result: { status: "completed" } };
+    }
     if (op === "payload") {
-      for (const id of selected()) { const p = col(c).get(id); if (p) col(c).set(id, { ...p, ...body.payload }); }
+      if (s.failingWrites.has(c)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
+      // A field set to null is removed, as measured on 1.12.6, 1.16.3 and 1.20.0.
+      if (!s.stickyWrites.has(c)) for (const id of selected()) {
+        const p = get(c, id);
+        if (p) set(c, id, Object.fromEntries(Object.entries({ ...p, ...body.payload }).filter(([k, v]) => v !== null || !(k in (body.payload ?? {})))));
+      }
       return { result: { status: "completed" } };
     }
     if (op === "payload/delete") {
       for (const id of selected()) {
-        const p = col(c).get(id);
-        if (p) col(c).set(id, Object.fromEntries(Object.entries(p).filter(([k]) => !body.keys.includes(k))));
+        const p = get(c, id);
+        if (p) set(c, id, Object.fromEntries(Object.entries(p).filter(([k]) => !body.keys.includes(k))));
       }
       return { result: { status: "completed" } };
     }
     if (method === "PUT") {
       if (s.failingWrites.has(c)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
       const put = body.points.map((p: Json) => [ids([p.id])[0], structuredClone(p.payload ?? {})] as const);
-      if (!s.stickyWrites.has(c)) for (const [id, payload] of put) col(c).set(id, payload);
+      if (!s.stickyWrites.has(c)) for (const [id, payload] of put) if (!body.update_filter || !get(c, id) || matches(id, get(c, id)!, body.update_filter)) set(c, id, payload); // Qdrant 1.16: a missing point is made whatever the filter says
       s.onWrite?.(c, put.map(([id]: readonly [string, Json]) => id));
       return { result: { status: "completed" } };
     }
     if (Array.isArray(body?.ids)) {
       if (s.failingReads.has(c)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
       return {
-        result: ids(body.ids).filter((id) => col(c).has(id)).map((id) => ({
-          id: outId(id), payload: structuredClone(col(c).get(id)), ...(body.with_vector ? { vector: [0.1, 0.2] } : {}),
+        result: ids(body.ids).filter((id) => has(c, id)).map((id) => ({
+          id: outId(id), payload: structuredClone(get(c, id)), ...(body.with_vector ? { vector: new Array(sizeOf(c)).fill(0.01) } : {}),
         })),
       };
     }
@@ -218,7 +290,7 @@ export function createQdrantStub(): QdrantStub {
       if (url.startsWith(`${OLLAMA_URL}/`)) {
         s.ollamaBodies.push(body ?? {});
         s.onEmbed?.();
-        return s.embedDown ? json({ error: "down" }, 500) : json({ embedding: new Array(768).fill(0.01) });
+        return s.embedDown ? json({ error: "down" }, 500) : json({ embedding: new Array(s.size).fill(0.01) });
       }
       try {
         return json(qdrant(init?.method ?? "GET", url, body));
@@ -241,15 +313,22 @@ export function createQdrantStub(): QdrantStub {
       }
     };
     return {
-      generateEmbedding: async () => (s.embedDown ? null : [0.1, 0.2]),
-      storePoint: async (c: string, id: string, _v: number[], payload: Json) => { call("PUT", `/collections/${c}/points`, { points: [{ id, payload }] }); },
+      generateEmbedding: async () => (s.embedDown ? null : new Array(s.size).fill(0.01)),
+      storePoint: async (c: string, id: string, vector: number[], payload: Json) => { call("PUT", `/collections/${c}/points`, { points: [{ id, vector, payload }] }); },
       scrollPoints: async (c: string, filter?: Json, limit = 100, offset?: string | number) =>
         call("POST", `/collections/${c}/points/scroll`, { filter, limit, ...(offset !== undefined ? { offset } : {}) }).result.points,
       searchPoints: async (c: string) => call("POST", `/collections/${c}/points/search`, {}).result,
-      deletePoints: async (c: string, ids: string[]) => { call("POST", `/collections/${c}/points/delete`, { points: ids }); },
+      deletePoints: async (c: string, ids: string[], only?: Json) => {
+        call("POST", `/collections/${c}/points/delete`, only ? { filter: { must: [{ has_id: ids }, only] } } : { points: ids });
+      },
       updatePayload: async (c: string, ids: string[], payload: Json) => { call("POST", `/collections/${c}/points/payload`, { points: ids, payload }); },
-      logAudit: async () => null,
-      qdrantRequest: async () => ({}),
+      createPoint: async (c: string, id: string, vector: number[], payload: Json) => { call("PUT", `/collections/${c}/points`, { points: [{ id, vector, payload }], update_filter: ONLY_IF_ABSENT }); return true; },
+      createCollection: async (c: string, size: number, distance: string) => { call("PUT", `/collections/${c}`, { vectors: { size, distance } }); },
+      changePayload: async (c: string, id: string, payload: Json, only: Json) => { call("POST", `/collections/${c}/points/payload`, { payload, filter: { must: [{ has_id: [id] }, only] } }); },
+      changeVector: async (c: string, id: string, vector: number[], only: Json) => { call("PUT", `/collections/${c}/points/vectors`, { points: [{ id, vector }], update_filter: only }); },
+      rewriteStored: async (c: string, id: string, read: Json, next: Json) => (await import("../../src/stored-text.js")).changeStored(deps(), c, id, read, next),
+      logAudit: async () => "an entry", // null: it could not be written
+      qdrantRequest: async (method: string, path: string, body?: Json) => call(method, path, body),
       generateUUID: () => `00000000-0000-4000-8000-${String(++uuidSeq).padStart(12, "0")}`,
       getPoint: async (c: string, id: string, withVector = false) =>
         call("POST", `/collections/${c}/points`, { ids: [id], with_vector: withVector }).result[0] ?? null,

@@ -91,6 +91,32 @@ Notable safety-relevant workflows: `memory-drm-canary` (integrity canary),
 `memory-red-team-scan` (adversarial), `memory-formal-verify`, and `memory-ttl-sweep`
 (expiry).
 
+**Where the workflows reach the memory server.** One setting, `MEMORY_SERVER_URL` in `.env` (default `http://mcp-server:5681`, the container of this stack). Set it when the server runs elsewhere, then run `docker compose up -d n8n`. Test it from inside n8n with a call that changes nothing:
+
+```bash
+docker compose exec n8n node -e 'fetch(process.env.MEMORY_SERVER_URL + "/governance/health", { headers: { "x-api-key": process.env.GOVERNANCE_API_KEY } }).then(async (r) => console.log(r.status, await r.text()), (e) => console.log("not reachable:", e.cause?.code ?? e.message))'
+```
+
+`200` and a line of JSON: it works. `401` or `403`: the keys of n8n and the server differ. `not reachable`: check the address, and that the server listens on an address n8n can reach (`mcp-server` in a compose network, not `127.0.0.1`).
+
+**Six workflows have the memory server write for them:** tier transfer, active pruning, hippocampal consolidation, hot rehydration, compaction and hierarchical abstraction. The workflow chooses the memories, the server copies them or stores the summary. n8n needs `MEMORY_SERVER_URL` and `GOVERNANCE_API_KEY` for that; with an access policy, the principal of that key needs `read`, `write`, `all_projects` and `global_write`, and `forget` for compaction, which removes the originals.
+
+When one of them shows as failed in n8n, its message says why:
+
+| Message | What to do |
+|---|---|
+| `could not be reached`, `answered 401` or `403` | The address or the key: run the test above. |
+| `answered 500` | The store or the embedding model did not answer; the server's log has the reason. |
+| `answered 503` | Qdrant is older than 1.16 or its version cannot be read; see `moves` in the answer of the test above. |
+| `... memories failed, and nothing is lost` | A delete was running, or the store or the embedding model did not answer (the server's log has the reason). The original is where it was; its copy may be there already. The next run tries them again. |
+| `Not compacted: ... refused`, `Not stored: ... refused` | A memory it was made from changed meanwhile, or is held or being deleted. The next run reads them again. If it stays, look for a delete that is not finished: `memory_forget` with `mode: "search"` lists it. |
+| `put its summary ... into quarantine`, `its summary is in quarantine already` | The originals are still there. One of the memories in the summary trips the write screen; the message names the ids of all of them. Look at these memories, and pin, change or delete the one that trips it: then the next summary is made without it. (The list of held memories shows only the first 300 characters of the summary.) Releasing or rejecting the summary does not end it. A run stores one summary and tries at most five: a held or refused one does not keep the next one waiting, but five of them do, and so does one that gets no usable answer (`answered 500`, for example); what comes after them waits for as long as that lasts. A summary that is in quarantine already is not put there again and is not one of the five, as long as it is among the first 500 entries of the list and the screen masked nothing in it; otherwise each run adds an entry for it, up to five in a run. |
+| `It is not known whether the summary was stored ...` | The server gave no answer, or one that does not say (`answered 500`). Look for a memory that begins with `[COMPACTED:` and is as old as the run: if it is there, its originals may be gone. |
+
+The other workflows that change memories (exact dedup, conflict resolver, TTL sweep, and the expiry in tier transfer) write to Qdrant themselves.
+
+**The daily conflict resolver** asks the local model about at most 100 memories at a time. Memories of one project and type stay together as far as that allows; two memories in different batches are not compared. The audit entry of a run says how many were read, in how many batches, and how many answers of the model could not be read. The model's own explanation is not kept.
+
 ---
 
 ## Backups
@@ -125,6 +151,12 @@ Restore:
 gunzip -c backups/postgres-YYYY-MM-DD.sql.gz \
   | docker compose exec -T postgres psql -U "${MEMPG_USER:-memory}" "${MEMPG_DB:-memory}"
 ```
+
+**After restoring Qdrant:** a backup made before a delete brings the memory back. If the record of
+the delete (`delete_started` in `audit_log`) is still there, a memory older than that delete, or one
+without `created_at`, still counts as being deleted: recall finds it, but it is not moved, copied or
+put into a summary. To remove it, delete it again. To keep it, store its text as a new memory and
+delete the old one.
 
 Store backups off-box. Test a restore periodically — an untested backup is a hope, not a
 plan.
@@ -192,6 +224,14 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
 - The `init/*` scripts are idempotent — safe to re-run.
 - Re-run `workflows/import-workflows.sh` if a release adds/changes workflows.
 - **Back up first** (above) before any major version bump of Qdrant or Postgres.
+- **Qdrant 1.16 or later is required** (the shipped compose file has 1.20.0). The server makes and changes copies under a condition that older versions do not check. With an older version, or while the version cannot be read, it does not copy or move a memory under its own id and refuses a quarantine release; the memory stays where it is. A version that could not be read is asked again on the next try. The log line starts with `[store]`, and `moves` in `GET /governance/health` says what to do. The key the server and the dashboard use must be allowed to create collections: `open_deletes`, `memory_quarantine` and `audit_log` are made when they are first needed. Without that right a delete answers `not_started`, unless `open_deletes` was made beforehand (vector size 4, distance `Dot`).
+- **While a delete is at work, no move and no copy of a memory is started.** One that has started already goes on, and compares its copy with the memory once more after writing it. A tool answers "a delete is running", a scheduled job takes the memory at its next run, a recall answers as usual but does not promote, and preload and federation leave the memory out. Summaries, merges and releases look only at the memories they use. A delete that takes long says once a minute that it is still at work; one that has not done so for ten minutes was broken off and holds up nothing (a repeat starts the ten minutes again). Repeat it to finish it. One limit: a new note that is added to a memory in the few milliseconds between the last look at it and its removal from the old place can be lost. And do not merge memories with `memory_organize` while they are being deleted: see "Known limits" of 3.1.0 in the changelog.
+- **Deleting a summary or a merged memory does not delete the memories it was made from.** Their texts can still be in other summaries and notes. The answer names them (`sources_not_deleted`); delete them by id to remove those texts too. A merge removes its originals, so they may be gone already, but an id it lists can still be deleted: its part goes from the merged memory and from what quotes it. If you want to delete both, delete the originals first: after the merged memory is gone nothing says any more what an original said.
+- **Held texts are compared with the record of finished deletes** at the start of the server, once an hour and before each `memory_forget` delete. One that belongs to a deleted memory is removed; a held summary loses only that part. A held text whose parts cannot be told apart is named in the log (`[store]`, "reject it") and stays until it is rejected. A delete in the dashboard and `cascading_delete` do not start this look; it follows within the hour. In the same step the notes in several copies of one memory are compared: where a delete has replaced a note by its digest in one copy, it is replaced in the others too.
+- **A delete can name a merged memory it could not split** (`merged_to_check`). That happens with merges made before 3.1.0 whose text can be divided in more than one way, when it is the last place that has the text of the deleted memory or of another one. Nothing is removed from it. Store the part you want to keep as a new memory, delete the merged memory, and repeat the delete. Do not edit the merged memory instead.
+- **A delete can say that a text is no longer available.** It was started before, stopped before it had read the text, and by now neither the memory nor its text is there. Quotes in other records cannot be looked for then. Search for words from it and delete what you find. The answer says this once, and the delete is closed; it is not in the list of unfinished ones any more.
+- **A delete can name notes of other memories that may quote the deleted one** (`may_quote`: memory and field, for a place in the audit log also `entry_id`; not the text). The list can also hold audit entries: the entry of an edit of another memory, and an entry in which a UUID from the deleted text stands under an id key. A note belongs to its own memory, so it changes only for a clear quote; everything else stays. A quote of a text that was made from several memories (a summary, a merge, also in the wording it had before an edit) stays as well: the words can be those of a memory you still have. Look at the notes that are named, and delete or change the memory they belong to if the words should go. A quote of fewer than 20 characters in a row can stay without being named. `may_quote_count` is the full count; the list shows the first 50.
+- **A delete can name another delete that is not finished and still keeps text of the memory** (`kept_for_unfinished`). Repeat that one.
 
 ---
 
@@ -734,7 +774,7 @@ a test keeps the two in step), with no collection management and no `memory_quar
 `MEMORY_JOURNAL_QDRANT_API_KEY` is read-only. The tokens do not expire; rotating
 `QDRANT_API_KEY` invalidates them, and a re-run of the script mints new ones. Limits: a
 collection-scoped token can still snapshot the collections it holds, and n8n can still write
-`claude_memories` directly (the tier, TTL and compaction workflows do); the journal cycle is
+`claude_memories` directly (the dedup, conflict resolver and TTL workflows do); the journal cycle is
 what catches a trusted memory planted that way.
 
 **The journal cycle** (`memory-journal` service): runs `memory-journal-cli cycle` every
@@ -921,7 +961,9 @@ The dashboard surfaces backend health and tier distribution visually at `/`.
 | Dashboard 500s on a page | Postgres tier not reachable | `docker compose logs postgres dashboard`; confirm `postgres` healthy. |
 | Workflows not running | workflows inactive / keys not in the n8n environment | Open n8n UI and activate the workflows; check `docker compose exec n8n env` lists `QDRANT_API_KEY` and `GOVERNANCE_API_KEY` (the governance workflows get `401` without the latter). |
 | Container unhealthy after upgrade | Image/schema mismatch | `bash init/run-init.sh` and `bash packages/mcp-server/db/apply-schema.sh --compose`; check `docker compose logs <service>`. |
-| An action has no audit entry | The entry could not be written, or Qdrant did not confirm it | `memory_forget`, `data_sovereignty` `cascading_delete` and the dashboard's delete say so (`audit_entries_missing`); the delete stands. The server counts every failure in `bpm_audit_write_failures_total` on the governance bridge's `/metrics` (since the server started) and writes a security event to stderr; the dashboard writes a warning to its log. Check that Qdrant accepts writes to `audit_log`. |
+| An action has no audit entry | The entry could not be written, or Qdrant did not confirm it | `memory_forget`, `data_sovereignty` `cascading_delete` and the dashboard's delete say so (`audit_entries_missing`); the delete stands. The dashboard refuses an edit whose entry cannot be written: it answers 503, nothing is saved, and the edit can be repeated. For a confirm or a release the dashboard answers 502 and says so; the server's release still answers with success. The server counts every failure in `bpm_audit_write_failures_total` on the governance bridge's `/metrics` (since the server started) and writes a security event to stderr; the dashboard writes a warning to its log. Check that Qdrant accepts writes to `audit_log`. |
+| Edit, confirm or release answers 409 "another text" or "content_sha256 is required" | The memory was changed after the page was loaded, or a script does not send the new required field | Load the memory again and look at it. A script sends the `content_sha256` that `GET /api/memories` (dashboard) or `list` (`POST /memory/quarantine`) returned with the text. |
+| Confirm or release names copies with another text | Two tiers hold different texts under one id | A decision covers the copies with the text that was read. Look at the named copies: a repeated release covers the next text. A copy of a confirmed memory keeps its own trust until a promotion replaces it. |
 | Disk filling up | Vector/transcript growth; recall traces | `memory-active-pruning` frees nothing: it adds `memories_cold` copies and deletes no original. What frees space: `memory_forget` (deletes the named memory), `memory_organize` `operation: "prune"` with `dry_run: false` (deletes matching long-term memories, pinned ones skipped), and an active `memory-ttl-sweep` (deletes unpinned memories past `expires_at`). `memory_prune` moves a memory into `memories_cold`, so its space comes back only when cold-tier expiry deletes the copy after 90 days. Prune old backups. Recall traces (`audit.recall_trace*`) are never pruned automatically: run `SELECT audit.prune_recall_traces(90);` periodically. |
 
 ---

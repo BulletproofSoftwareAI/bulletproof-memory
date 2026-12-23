@@ -119,7 +119,7 @@
           "sendBody": true,
           "sendHeaders": true,
           "specifyBody": "json",
-          "url": "http://mcp-server:5681/tools/call"
+          "url": "={{ $env.MEMORY_SERVER_URL || 'http://mcp-server:5681' }}/tools/call"
         },
         "position": [
           440,

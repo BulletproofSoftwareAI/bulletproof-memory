@@ -11,6 +11,7 @@
 // the reranker behind a global fetch stub that RECORDS every request, COLD on
 // postgres-cold's setPoolForTests seam (recording SQL text AND parameters), recall-trace on
 // its own recording pool, and every CLAUDE_MEMORY_PG_* variable cleared.
+import { deletedIds } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool } from 'pg';
 
@@ -63,6 +64,7 @@ let calls: Call[] = [];
 
 function installFetchStub(opts: StubOptions = {}): void {
   calls = [];
+  const gone = new Set<string>(); // a deleted point is not read back, as in Qdrant
   const json = (body: unknown): Response =>
     new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
@@ -91,10 +93,12 @@ function installFetchStub(opts: StubOptions = {}): void {
     }
     const retrieve = path.match(/^\/collections\/([^/]+)\/points$/);
     if (retrieve && method === 'POST' && Array.isArray(body?.ids)) {
-      const pts = (opts.retrieve?.[decodeURIComponent(retrieve[1])] ?? []).filter((p) => body.ids.includes(p.id));
+      const c = decodeURIComponent(retrieve[1]);   // a hit can be read back, as in Qdrant
+      const pts = (opts.retrieve?.[c] ?? opts.hits?.[c] ?? []).filter((p) => body.ids.includes(p.id) && !gone.has(`${c}/${p.id}`));
       return json({ result: pts });
     }
     if (method === 'GET' && /^\/collections\/[^/]+$/.test(path)) return json({ result: { points_count: 25 } });
+    if (/\/points\/delete$/.test(path)) for (const id of deletedIds(body)) gone.add(`${decodeURIComponent(path.split('/')[2])}/${id}`);
     // Writes (upserts, payload updates, deletes): answered benignly and RECORDED.
     return json({ result: { status: 'acknowledged' } });
   }) as typeof fetch;
@@ -103,7 +107,7 @@ function installFetchStub(opts: StubOptions = {}): void {
 /** Ids sent in Qdrant point deletes, per collection. */
 const qdrantDeletes = (): Array<[string, string]> =>
   calls.filter((c) => c.method === 'POST' && /\/points\/delete$/.test(c.path))
-    .flatMap((c) => (c.body?.points ?? []).map((id: string) => [decodeURIComponent(c.path.split('/')[2]), id] as [string, string]));
+    .flatMap((c) => deletedIds(c.body).map((id: string) => [decodeURIComponent(c.path.split('/')[2]), id] as [string, string]));
 
 /** memory_id of every default-path "expire" audit point written to the audit collection. */
 const expireAuditIds = (): string[] =>
@@ -119,7 +123,7 @@ function recordingPool(rows: Hit[] = []): { pool: Pool; queries: Array<{ text: s
     query: async (text: string, params: unknown[] = []) => {
       queries.push({ text: String(text), params });
       return /FROM memory\.memories_cold/.test(text) && /^\s*SELECT/i.test(text)
-        ? { rows, rowCount: rows.length } : { rows: [], rowCount: 0 };
+        ? ((found) => ({ rows: found, rowCount: found.length }))(/WHERE qdrant_id = \$1/.test(text) ? rows.filter((r) => r.id === params[0]) : rows) : { rows: [], rowCount: /^\s*DELETE/i.test(text) ? rows.filter((r) => r.id === params[0]).length : 0 };
     },
     release: () => { /* no-op */ },
   };
@@ -147,9 +151,9 @@ async function load(coldRows: Hit[] | null = null) {
   return { index, coldQueries: cold.queries };
 }
 
-/** Postgres COLD row deletes (deleteColdRow), by qdrant_id. */
+/** Postgres COLD row deletes (the cold tier's delete), by qdrant_id. */
 const coldDeletes = (q: Array<{ text: string; params: unknown[] }>): unknown[] =>
-  q.filter((x) => /DELETE FROM memory\.memories_cold/.test(x.text)).map((x) => x.params[0]);
+  q.filter((x) => /DELETE FROM memory\.memories_cold/.test(x.text)).flatMap((x) => x.params[0] as string[]);
 
 interface Mem { id: string; tier: string; payload: Payload }
 interface RecallResponse { success: boolean; strategy: string; memories: Mem[] }

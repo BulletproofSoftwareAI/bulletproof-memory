@@ -6,6 +6,7 @@ the memory collections, records who and when plus the sha256 of the content it
 was made on, is audited, and refuses the wrong state. Unauthenticated calls and
 read-only mode are refused.
 """
+import asyncio
 import hashlib
 import importlib
 import secrets
@@ -14,6 +15,7 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 from itsdangerous import URLSafeTimedSerializer
+from test_delete_erasure import _matches
 
 MID = "aaaaaaaa-2222-4ccc-8ddd-eeeeeeeeeeee"
 MEMORY_COLLECTIONS = [
@@ -34,17 +36,21 @@ def env(monkeypatch):
 
     store = {c: {} for c in MEMORY_COLLECTIONS}
     writes = []
+    on_write = []  # what somebody else does just before a write is applied
 
     async def fake_qdrant(method, path, body=None):
         parts = path.split("?")[0].strip("/").split("/")
         coll = parts[1] if len(parts) > 1 else ""
         if coll not in store:
-            return {"status": {"error": f"Collection `{coll}` doesn't exist!"}, "time": 0.0}
+            return {"status": {"error": f"Not found: Collection `{coll}` doesn't exist!"}, "time": 0.0}
         if method == "POST" and parts[2:] == ["points"]:
             return {"result": [{"id": i, "payload": dict(store[coll][i])} for i in body["ids"] if i in store[coll]], "status": "ok"}
         if method == "POST" and parts[2:] == ["points", "payload"]:
-            for i in body["points"]:
-                store[coll][i].update(body["payload"])
+            if on_write:
+                on_write.pop()()
+            for i, p in store[coll].items():
+                if _matches(i, p, body["filter"]):
+                    p.update(body["payload"])
             writes.append((coll, body))
             return {"result": {"status": "acknowledged"}, "status": "ok"}
         return {"result": [], "status": "ok"}
@@ -53,6 +59,7 @@ def env(monkeypatch):
 
     async def record_audit(*a, **k):
         audits.append(a)
+        return True
 
     monkeypatch.setattr(main, "qdrant_request", fake_qdrant)
     monkeypatch.setattr(main, "_log_audit", record_audit)
@@ -60,10 +67,12 @@ def env(monkeypatch):
     cookie = URLSafeTimedSerializer(key).dumps(main.DASH_USER)
 
     def post(action, mid=MID, signed_in=True):
-        return client.post(f"/api/memories/{mid}/{action}", json={},
+        held = [p for c in store.values() for i, p in c.items() if i == mid]
+        first = next((p for p in held if action == "confirm" or p.get("quarantine_status") == "quarantined"), {})
+        return client.post(f"/api/memories/{mid}/{action}", json={"content_sha256": main._content_sha256(first)},
                            cookies={"session": cookie} if signed_in else {})
 
-    return {"main": main, "store": store, "writes": writes, "audits": audits, "post": post}
+    return {"main": main, "store": store, "writes": writes, "audits": audits, "post": post, "on_write": on_write}
 
 
 def sha(text):
@@ -173,3 +182,117 @@ def test_read_only_mode_refuses_both(monkeypatch, env, action):
     r = env["post"](action)
     assert r.status_code == 403
     assert env["writes"] == [] and env["audits"] == []
+
+
+@pytest.mark.parametrize("action, was, by", [("release", {"quarantine_status": "quarantined"}, "released_by"), ("confirm", {}, "confirmed_by")])
+def test_a_decision_covers_the_copies_with_the_text_that_was_read(env, action, was, by):
+    store = env["store"]
+    store["claude_memories"][MID] = {"content": "the reviewed text", **was}
+    store["memories_warm"][MID] = {"content": "the text of another copy", **was}
+    r = env["post"](action)
+    assert r.status_code == 200 and r.json()["copies"] == 1 and "memories_warm have another text" in r.json()["note"], r.text
+    assert by in store["claude_memories"][MID]
+    assert store["memories_warm"][MID] == {"content": "the text of another copy", **was}
+
+
+def test_a_confirm_waits_for_the_release_of_a_copy_with_the_same_text_only(env):
+    store = env["store"]
+    store["claude_memories"][MID] = {"content": "the reviewed text"}
+    store["memories_warm"][MID] = {"content": "the text of another copy", "quarantine_status": "quarantined"}
+    assert env["post"]("confirm").status_code == 200
+    store["memories_warm"][MID]["content"] = "the reviewed text"
+    assert env["post"]("confirm").status_code == 409
+
+
+LT, WARM = "claude_memories", "memories_warm"
+DECISIONS = [("release", {"quarantine_status": "quarantined"}, "released_by"), ("confirm", {}, "confirmed_by")]
+
+
+def _read_back(env, monkeypatch, hook):
+    """hook(n) runs before the n-th read-back of a decision (from 1)."""
+    real, n = env["main"]._stored, []
+
+    async def stored(coll, pid):
+        n.append(coll)
+        hook(len(n))
+        return await real(coll, pid)
+    monkeypatch.setattr(env["main"], "_stored", stored)
+
+
+def _outcomes(env):
+    return [(a[0], a[2], a[5]) for a in env["audits"]]
+
+
+@pytest.mark.parametrize("action, was, by", DECISIONS)
+def test_a_decision_that_reached_one_of_two_copies_is_audited(env, monkeypatch, action, was, by):
+    store = env["store"]
+    for c in (LT, WARM):
+        store[c][MID] = {"content": "the reviewed text", **was}
+    _read_back(env, monkeypatch, lambda n: store[WARM][MID].update(content="edited since") if n == 1 else None)
+    r = env["post"](action)
+    assert r.status_code == 409 and "1 of 2 copies" in r.text, r.text
+    assert [by in store[c][MID] for c in (LT, WARM)] == [True, False]
+    assert _outcomes(env) == [(action, LT, {"outcome": "partial", "copies": 1, "copies_total": 2})]
+    r = env["post"](action)  # a confirm leaves the other text; a release is now a decision on what is still held
+    assert r.status_code == 200 and (by in store[WARM][MID]) == (action == "release"), r.text
+
+
+@pytest.mark.parametrize("action, was, by", DECISIONS)
+@pytest.mark.parametrize("copies, fails_at, known", [((LT,), 1, 0), ((LT, WARM), 1, 0), ((LT, WARM), 2, 1)])
+def test_a_decision_that_could_not_be_read_back_is_audited_as_unknown(env, monkeypatch, action, was, by, copies, fails_at, known):
+    store = env["store"]
+    for c in copies:
+        store[c][MID] = {"content": "the reviewed text", **was}
+
+    def down(n):
+        if n == fails_at:
+            raise env["main"].StoreReadError("down")
+    _read_back(env, monkeypatch, down)
+    r = env["post"](action)
+    assert r.status_code == 502, r.text
+    assert _outcomes(env) == [(action, LT, {"outcome": "unknown", "copies": known, "copies_total": len(copies)})]
+    # A repeat reaches the copies the decision has not reached.
+    left = [c for c in copies if by not in store[c][MID]]
+    r = env["post"](action)
+    assert r.status_code == (409 if action == "release" and not left else 200), r.text
+    assert all(by in store[c][MID] for c in copies)
+
+
+def test_a_release_handles_the_copy_that_is_still_quarantined(env):
+    env["store"][LT][MID] = {"content": "the reviewed text", "quarantine_status": "released", "released_by": "before"}
+    env["store"][WARM][MID] = {"content": "the reviewed text", "quarantine_status": "quarantined"}
+    r = env["post"]("confirm")
+    assert r.status_code == 409 and "quarantined" in r.text, r.text
+    r = env["post"]("release")
+    assert r.status_code == 200, r.text
+    assert [env["store"][c][MID]["quarantine_status"] for c in (LT, WARM)] == ["released", "released"]
+    assert env["store"][LT][MID]["released_by"] == "before"
+    assert _outcomes(env) == [("release", WARM, {"outcome": "complete", "copies": 1, "copies_total": 1})]
+
+
+@pytest.mark.parametrize("action, was, by", DECISIONS)
+def test_a_decision_without_an_audit_entry_is_said(env, monkeypatch, action, was, by):
+    async def no(*_a, **_k):
+        return False
+    monkeypatch.setattr(env["main"], "_log_audit", no)
+    env["store"][LT][MID] = {"content": "the reviewed text", **was}
+    r = env["post"](action)
+    assert r.status_code == 502 and "audit entry could not be written" in r.text, r.text
+
+
+@pytest.mark.parametrize("action", ["release", "confirm"])
+def test_the_entry_of_a_decision_is_written_without_an_embedder(monkeypatch, action):
+    main, sent = importlib.import_module("main"), []
+
+    async def none(_text):
+        return None
+
+    async def request(method, path, body=None):
+        sent.append((method, path, body))
+        return {"result": {"config": {"params": {"vectors": {"size": 4}}}}, "status": "ok"} if method == "GET" else {"result": [], "status": "ok"}
+    monkeypatch.setattr(main, "embed_text", none)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    assert asyncio.run(main._log_audit(action, MID, LT, {"content": "c"}, {}, {"outcome": "partial", "copies": 1, "copies_total": 2})) is True
+    (point,) = next(b for m, p, b in sent if m == "PUT")["points"]
+    assert point["vector"] == [1.0, 0.0, 0.0, 0.0]
+    assert point["payload"]["details"].items() >= {"outcome": "partial", "copies": 1, "copies_total": 2}.items()

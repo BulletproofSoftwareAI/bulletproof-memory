@@ -288,6 +288,7 @@ export function a2aHarness(options: HarnessOptions = {}): A2AHarness {
 
   const deps: AdvancedMemoryDeps = {
     storeAuditEntry: async () => {},
+    guard: { hold: async () => false, report: () => {} },
     generateEmbedding: async () => embedding,
     storePoint: async (collection, id, vector, payload) => {
       if (options.storePointError) throw new Error(options.storePointError);

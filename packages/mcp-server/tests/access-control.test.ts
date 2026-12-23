@@ -10,6 +10,7 @@
 //
 // Hermetic: Qdrant and Ollama sit behind a fetch stub on dead loopback ports; bridge keys are
 // random per run; every CLAUDE_MEMORY_PG_* variable is cleared.
+import { deletedIds } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -62,9 +63,16 @@ function installStub(): void {
     if (/\/points\/count$/.test(path)) return json({ result: { count: 0 } });
     // Retrieve by id: every id asked for exists (so an erasure finds something to delete).
     if (method === "POST" && /^\/collections\/[^/]+\/points$/.test(path)) {
-      return json({ result: (body?.ids ?? []).map((id: string) => ({ id, payload: { content: "alpha one", project: retrieveProject } })) });
+      // A point stored in this test is read back as it was stored.
+      const stored = new Map(calls.filter((c) => c.collection === collection && c.method === "PUT").flatMap((c) => (c.body?.points ?? []).map((p: any) => [p.id, p.payload])));
+      // ... with the changes made to it since.
+      for (const c of calls) if (c.collection === collection && /\/points\/payload$/.test(c.path)) {
+        for (const id of c.body?.points ?? deletedIds(c.body)) if (stored.has(id)) stored.set(id, { ...stored.get(id), ...c.body.payload });
+      }
+      const gone = new Set(calls.filter((c) => c.collection === collection && /\/points\/delete$/.test(c.path)).flatMap((c) => deletedIds(c.body)));
+      return json({ result: (body?.ids ?? []).filter((id: string) => !gone.has(id)).map((id: string) => ({ id, payload: stored.get(id) ?? { content: "alpha one", project: retrieveProject } })) });
     }
-    if (method === "GET" && /^\/collections\/[^/]+$/.test(path)) return json({ result: { points_count: 0 } });
+    if (method === "GET" && /^\/collections\/[^/]+$/.test(path)) return json({ result: { points_count: 0, config: { params: { vectors: { size: 768 } } } } });
     return json({ result: { status: "acknowledged", operation_id: 1 } });
   }) as typeof fetch;
 }

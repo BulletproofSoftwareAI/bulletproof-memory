@@ -56,6 +56,11 @@ def is_collection_listing(res) -> bool:
     return isinstance(result, dict) and isinstance(result.get("collections"), list)
 
 
+# Collections only the server's and this page's own code may read: no list shows them and no request may name them.
+# The MCP server has the same list (open-delete.ts INTERNAL_COLLECTIONS).
+INTERNAL_COLLECTIONS = ("memory_quarantine", "open_deletes")
+
+
 async def list_collections(qreq, cat_map: dict, listing: dict | None = None) -> list[dict]:
     """List live Qdrant collections with counts, vector size, and category.
 
@@ -69,7 +74,7 @@ async def list_collections(qreq, cat_map: dict, listing: dict | None = None) -> 
     out = []
     for c in cols:
         name = c.get("name")
-        if not name:
+        if not name or name in INTERNAL_COLLECTIONS:
             continue
         try:
             cr = await qreq("POST", f"/collections/{name}/points/count", {"exact": True})

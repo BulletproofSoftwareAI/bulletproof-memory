@@ -49,6 +49,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 function installStub(): void {
+  const held = new Map<string, Record<string, unknown>>();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
     if (!url.startsWith(QDRANT_URL) && !url.startsWith(OLLAMA_URL) && !url.startsWith(RERANK_URL)) return realFetch(input, init);
@@ -75,8 +76,19 @@ function installStub(): void {
     if (put && method === "PUT") {
       const collection = decodeURIComponent(put[1]);
       if (collection === "audit_log" && auditPutStatus !== 200) return json({ status: { error: "boom" } }, auditPutStatus);
-      for (const p of body?.points ?? []) puts.push({ collection, payload: p.payload });
+      for (const p of body?.points ?? []) {
+        puts.push({ collection, payload: p.payload });
+        if (collection === "memory_quarantine") held.set(String(p.id), { ...p.payload });
+      }
       return json({ result: { status: "acknowledged" } });
+    }
+    // What is in quarantine: a held write is read back before it counts.
+    if (path === "/collections/memory_quarantine/points" && method === "POST") {
+      return json({ result: (body?.ids ?? []).filter((i: unknown) => held.has(String(i))).map((i: unknown) => ({ id: i, payload: held.get(String(i)) })) });
+    }
+    if (path === "/collections/memory_quarantine/points/payload") {
+      for (const p of held.values()) for (const [k, v] of Object.entries(body?.payload ?? {})) { if (v === null) delete p[k]; else p[k] = v; }
+      return json({ result: { status: "completed" } });
     }
     if (/\/points\/search$/.test(path)) return json({ result: [] });
     if (/\/points\/scroll$/.test(path)) return json({ result: { points: [] } });

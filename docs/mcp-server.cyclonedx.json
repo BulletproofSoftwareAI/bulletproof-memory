@@ -3,7 +3,7 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 8,
+  "version": 9,
   "metadata": {
     "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
@@ -58,6 +58,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "2.0.0 (2026-12-11): npm cross-spawn 7.0.6 -> 7.1.2; pypi uvicorn 0.54.0 -> 0.55.0; pypi httpx 0.28.1 -> 0.29.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "3.1.0 (2026-12-23): pypi fastapi 0.165.0 -> 0.166.0; pypi uvicorn 0.55.0 -> 0.56.0. Entries edited from PyPI; not a fresh Trivy run."
       }
     ]
   },
@@ -4137,11 +4141,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/fastapi@0.165.0",
+      "bom-ref": "pkg:pypi/fastapi@0.166.0",
       "type": "library",
       "name": "fastapi",
-      "version": "0.165.0",
-      "purl": "pkg:pypi/fastapi@0.165.0",
+      "version": "0.166.0",
+      "purl": "pkg:pypi/fastapi@0.166.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4149,17 +4153,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:fastapi-0.165.0-py3-none-any.whl"
+          "value": "pypi:fastapi-0.166.0-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:fastapi-0.165.0 info"
+          "value": "pypi:fastapi-0.166.0 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b"
+          "content": "1fe7c83e328de6931066ac4c46eb442a5591ea4aa7232373d61cc61e606b0011"
         }
       ],
       "licenses": [
@@ -4321,11 +4325,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/uvicorn@0.55.0",
+      "bom-ref": "pkg:pypi/uvicorn@0.56.0",
       "type": "library",
       "name": "uvicorn",
-      "version": "0.55.0",
-      "purl": "pkg:pypi/uvicorn@0.55.0",
+      "version": "0.56.0",
+      "purl": "pkg:pypi/uvicorn@0.56.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4333,17 +4337,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:uvicorn-0.55.0-py3-none-any.whl"
+          "value": "pypi:uvicorn-0.56.0-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:uvicorn-0.55.0 info"
+          "value": "pypi:uvicorn-0.56.0 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d"
+          "content": "978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d"
         }
       ],
       "licenses": [
@@ -4367,13 +4371,13 @@
       "ref": "3043bfb7-c411-432f-8cf8-5e09cac59ceb",
       "dependsOn": [
         "pkg:pypi/asyncpg@0.32.0",
-        "pkg:pypi/fastapi@0.165.0",
+        "pkg:pypi/fastapi@0.166.0",
         "pkg:pypi/httpx@0.29.0",
         "pkg:pypi/itsdangerous@2.2.0",
         "pkg:pypi/jinja2@3.1.6",
         "pkg:pypi/python-multipart@0.0.34",
         "pkg:pypi/pyyaml@6.0.4",
-        "pkg:pypi/uvicorn@0.55.0"
+        "pkg:pypi/uvicorn@0.56.0"
       ]
     },
     {
@@ -5095,7 +5099,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/fastapi@0.165.0",
+      "ref": "pkg:pypi/fastapi@0.166.0",
       "dependsOn": []
     },
     {
@@ -5119,7 +5123,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/uvicorn@0.55.0",
+      "ref": "pkg:pypi/uvicorn@0.56.0",
       "dependsOn": []
     }
   ],

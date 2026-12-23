@@ -164,7 +164,7 @@ describe("DRM canary and schedules use the stack, not one operator's host", () =
 
   it("the canary recalls through the governance bridge with the governance key", () => {
     const p = node("Run Canary Cases").parameters as Json;
-    expect(p.url).toBe("http://mcp-server:5681/tools/call");
+    expect(p.url).toBe("={{ $env.MEMORY_SERVER_URL || 'http://mcp-server:5681' }}/tools/call");
     expect(JSON.stringify(p.headerParameters)).toContain("$env.GOVERNANCE_API_KEY");
   });
 

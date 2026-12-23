@@ -18,8 +18,8 @@ the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC
 | `memory-exact-dedup` | 02:00 | Remove exact-duplicate memories |
 | `memory-predictive-pattern-extraction` | 02:00 | Mine predictive patterns |
 | `memory-ttl-sweep` | 03:00 UTC | Expire TTL'd memories |
-| `memory-hippocampal-consolidation` | 03:00 | Reads long-term memories (`claude_memories`) and copies each, under the same id, to `memories_warm` (accessed 2+ times, older than 24 h) or `memories_cold` (never accessed, older than 7 days; the copy has no `retention_expires`, so cold-tier expiry never deletes it), then sets `tier`/`tiered_at` on the original. Copies keep `pinned`. Deletes nothing |
-| `memory-tier-transfer` | 03:30 | Copy week-old warm memories to long-term under the same id (the warm copy stays; the write replaces the long-term payload but keeps a pin already on it); cold-tier expiry deletes `memories_cold` copies past their 90-day `retention_expires`, except an id pinned in any tier collection (an active-pruning copy's original stays in its tier) |
+| `memory-hippocampal-consolidation` | 03:00 | Reads long-term memories (`claude_memories`) and copies each, under the same id, to `memories_warm` (accessed 2+ times, older than 24 h) or `memories_cold` (never accessed, older than 7 days; a copy it makes has no `retention_expires`, so cold-tier expiry never deletes it, and one that pruning made before keeps its expiry), then sets `tier`/`tiered_at` on the original. The server copies; a copy in warm keeps `pinned`, a pinned memory is not copied to cold. Deletes nothing |
+| `memory-tier-transfer` | 03:30 | Copy week-old warm memories to long-term under the same id (the server copies; the warm copy stays, and a long-term copy with the same text stays as it is); cold-tier expiry deletes `memories_cold` copies past their 90-day `retention_expires`, except an id pinned in any tier collection (an active-pruning copy's original stays in its tier) |
 | `memory-stigmergy-decay` | 04:00 | Decay stigmergic pheromone trails |
 | `memory-stigmergy-auto-reinforce` | 04:30 | Reinforce active trails |
 | `memory-world-model-sync` | 05:00 | Sync the world-model collection |
@@ -31,15 +31,15 @@ the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `memory-compaction-workflow` | every 6 h (schedule trigger, `hoursInterval: 6`) | In each project with more than 50 memories in `claude_memories`, takes the oldest half of every type with 5+ members, stores one summary (each memory truncated to 200 characters) and **deletes the originals**. Pinned memories are skipped. Deactivate it in the n8n UI if you do not want this. |
+| `memory-compaction-workflow` | every 6 h (schedule trigger, `hoursInterval: 6`) | Reads the first 1,000 memories of `claude_memories`. Of one type with 5+ members, in one project with more than 50 of them, it takes the oldest half (at most 50), has the server store one summary (each memory truncated to 200 characters) and **deletes the originals**. One summary per run; when the server holds or refuses one, the run goes on with the next, tries at most five and ends as failed. A search by meaning sees the first 6,000 characters of a summary, as before; the stored text is whole. Memories that are pinned, held, hidden or not settled are skipped. Deactivate it in the n8n UI if you do not want this. |
 
 ## Weekly
 
 | Workflow | ~Time | Purpose |
 |----------|-------|---------|
-| `memory-hot-rehydration` | Sun 02:00 | Rehydrate the hot tier |
+| `memory-hot-rehydration` | Sun 02:00 | The server copies the 20 most used of the first 500 warm memories and the 10 most used of the first 500 cold ones to `memories_hot` |
 | `memory-memory-organize-clusters` | Sun 02:30 | Re-cluster memories |
-| `memory-active-pruning` | Sun 05:00 | Copy stale/low-value memories (superseded, confidence < 0.2, or > 180 days with 0 recalls; pinned ones included) to `memories_cold` with a 90-day `retention_expires`. Deletes nothing: the original stays in its tier and stays recallable |
+| `memory-active-pruning` | Sun 05:00 | Copy stale/low-value memories (superseded, confidence < 0.2, or > 180 days with 0 recalls; not pinned ones) to `memories_cold`; the server copies, with a 90-day `retention_expires`. A copy with the same text that is there already stays as it is, with or without an expiry. Deletes nothing: the original stays in its tier and stays recallable |
 | `memory-benchmark-auto-record` | Sun 06:00 | Record memory-quality benchmarks |
 | `memory-drm-canary` | Mon 03:00 | DRM canary integrity check |
 | `memory-permission-review` | Mon 06:00 | Review memory permissions |
@@ -50,7 +50,7 @@ the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC
 | `memory-semantic-diff` | Thu 03:00 | Semantic diff of memory changes |
 | `memory-formal-verify` | Sat 04:00 | Formal verification sweep |
 | `memory-compliance-dashboard` | Fri 07:00 | Refresh compliance dashboard |
-| `memory-hierarchical-abstraction-llm` | Sun 04:00 | LLM-driven abstraction (local Ollama) |
+| `memory-hierarchical-abstraction-llm` | Sun 04:00 | Reads the first 200 learnings. In each project with 3 or more of them from the past 7 days, has the server store one principle in `procedures` that begins with their texts |
 | `memory-skill-discovery` | Sun 06:00 | Discover reusable skills from trajectories |
 | `memory-benchmark-regression` | Mon 07:00 | Benchmark regression check |
 

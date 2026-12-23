@@ -57,12 +57,15 @@ def _field_holds(v, pred):
     return any(pred(x) for x in v) if isinstance(v, list) else pred(v)
 
 
-def _at(payload, key):
-    """A payload value by key; a dotted key reads a nested object, as Qdrant does."""
-    v = payload
-    for k in key.split("."):
-        v = v.get(k) if isinstance(v, dict) else None
-    return v
+def _at(p, key):
+    """A payload value by key; a dotted key reads a nested object, and `list[]` every element of a list, as Qdrant does."""
+    k, _, rest = key.partition(".")
+    v = p.get(k.replace("[]", "")) if isinstance(p, dict) else None
+    if not rest:
+        return v
+    if k.endswith("[]"):
+        return [x for e in v for x in [_at(e, rest)] if x is not None] if isinstance(v, list) else None
+    return _at(v, rest)
 
 
 def _holds(pid, payload, cond):
@@ -70,10 +73,16 @@ def _holds(pid, payload, cond):
         return _matches(pid, payload, cond)
     if "has_id" in cond:
         return pid in [canon(i) for i in cond["has_id"]]
+    if "nested" in cond:
+        held = _at(payload, cond["nested"]["key"])
+        return isinstance(held, list) and any(_matches(pid, e, cond["nested"]["filter"]) for e in held)
     if "is_empty" in cond:
         v = _at(payload, cond["is_empty"]["key"])
         return v is None or v == []
     v = _at(payload, cond["key"])
+    if "values_count" in cond:
+        n = len(v) if isinstance(v, list) else 0 if v is None else 1
+        return cond["values_count"].get("gte", 0) <= n <= cond["values_count"].get("lte", n)
     m = cond["match"]
     if "value" in m:
         return _field_holds(v, lambda x: x == m["value"] and type(x) is type(m["value"]))
@@ -112,6 +121,9 @@ def env(monkeypatch):
                 raise AssertionError(f"Qdrant would refuse point id {i!r}")
         return [canon(i) for i in lst]
 
+    def chosen(body, pts):
+        return [i for i, p in list(pts.items()) if _matches(i, p, body["filter"])] if "filter" in body else ids_of(body.get("points", []))
+
     async def fake_qdrant(method, path, body=None, *a, **k):
         state["calls"].append(f"{method} {path}")
         parts = path.split("?")[0].strip("/").split("/")
@@ -135,13 +147,17 @@ def env(monkeypatch):
                                "next_page_offset": None}, "status": "ok"}
         if method == "POST" and rest == ["points", "delete"]:
             if c not in state["sticky"]:
-                for i in ids_of(body.get("points", [])):
+                for i in chosen(body, pts):
                     pts.pop(i, None)
             return {"result": {"status": "completed"}, "status": "ok"}
         if method == "POST" and rest == ["points", "payload"]:
-            for i in ids_of(body.get("points", [])):
-                if i in pts:
-                    pts[i].update(json.loads(json.dumps(body["payload"])))
+            if c in state.get("refused_writes", ()):
+                return err("Service internal error")
+            for i in chosen(body, pts) if c not in state["sticky_writes"] else ():
+                if i in pts:  # null removes a field, as in Qdrant
+                    pts[i] = {k: v for k, v in {**pts[i], **json.loads(json.dumps(body["payload"]))}.items() if v is not None}
+            return {"result": {"status": "completed"}, "status": "ok"}
+        if method == "PUT" and rest == ["points", "vectors"]:
             return {"result": {"status": "completed"}, "status": "ok"}
         if method == "PUT" and rest == ["points"]:
             if c in state.get("refused_writes", ()):
@@ -322,7 +338,8 @@ def test_delete_audit_entries_hold_a_digest_not_the_text(env):
     store["memories_warm"][C1] = {"content": SECRET, "original_id": X}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    entries = list(store["audit_log"].values())
+    assert SECRET not in json.dumps(store["audit_log"])
+    entries = [e for e in store["audit_log"].values() if e["action"] != "delete_started"]  # its note is in test_delete_note.py
     assert sorted(e["details"]["memory_id"] for e in entries) == sorted([X, C1])
     for e in entries:
         assert SECRET not in json.dumps(e)
@@ -812,7 +829,7 @@ def test_r13_a_surviving_memorys_conflict_reason_quoting_the_erased_text_is_hash
                                            "conflict_reason": f"sha256:{_h(reason)}", "conflict_related_id": X}
     assert store["claude_memories"][C1]["conflict_reason"] == "same wording"
     # Both rewrites wait until Qdrant has applied them.
-    assert [c for c in env["state"]["calls"] if "/points/payload" in c] == ["POST /collections/claude_memories/points/payload?wait=true"]
+    assert [c for c in env["state"]["calls"] if "claude_memories/points/payload" in c] == ["POST /collections/claude_memories/points/payload?wait=true"]
 
 
 def test_r13_d8_the_audit_rewrite_waits_until_it_is_applied(env):
@@ -822,8 +839,9 @@ def test_r13_d8_the_audit_rewrite_waits_until_it_is_applied(env):
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert r.json()["audit_entries_stripped"] == 1
-    # The one stripped entry is rewritten with wait=true (the delete's own new entries are plain writes).
-    assert [c for c in env["state"]["calls"] if c == "PUT /collections/audit_log/points?wait=true"] == ["PUT /collections/audit_log/points?wait=true"]
+    # The one stripped entry is changed in place with wait=true, its vector too, and the note is written with it at the start, and changed in place when the text is on record and at the end (the delete's own new entries are plain writes).
+    writes = [c for c in env["state"]["calls"] if c.startswith(("PUT /collections/audit_log/points", "POST /collections/audit_log/points/payload")) and c != "PUT /collections/audit_log/points"]
+    assert sorted(writes) == [*["POST /collections/audit_log/points/payload?wait=true"] * 3, "PUT /collections/audit_log/points/vectors?wait=true", "PUT /collections/audit_log/points?wait=true"]
 
 
 # ── Round 14 (1.1.16): honest errors, the window rule, every text field ──────
@@ -853,19 +871,21 @@ def test_r14_an_audit_scan_that_fails_makes_the_delete_incomplete(env, nth):
 
 def test_r14_d14_a_conflict_reason_scan_that_fails_makes_the_delete_incomplete(env):
     _setup14(env)
-    env["state"]["fail_scroll"] = lambda c, body: c == "claude_memories" and "conflict_related_id" in json.dumps(body.get("filter"))
+    env["state"]["fail_scroll"] = lambda c, body: c == "claude_memories" and "conflict_reason" in json.dumps(body.get("filter"))
     r = env["delete"](X)
     assert r.status_code == 500, r.text
     assert any(e["collection"] == "claude_memories" and e["id"] == "*" for e in r.json()["errors"])
 
 
-def test_r14_d18_the_conflict_reason_scan_honours_conflict_related_id(env):
+def test_r14_d18_a_reason_on_another_pair_goes_when_it_quotes_the_memory_and_stays_when_it_does_not(env):
     store = _setup14(env)
     store["claude_memories"][Y] = {"content": "keep", "conflict_reason": "quotes the vault passphrase is orange-kettle-41",
                                    "conflict_related_id": C1}
+    store["claude_memories"][C1] = {"content": "keep too", "conflict_reason": "both name a day", "conflict_related_id": Y}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["claude_memories"][Y]["conflict_reason"] == "quotes the vault passphrase is orange-kettle-41"
+    assert store["claude_memories"][Y]["conflict_reason"] == f"sha256:{_h('quotes the vault passphrase is orange-kettle-41')}"
+    assert store["claude_memories"][C1]["conflict_reason"] == "both name a day"
 
 
 def test_r14_rv10d_1a_a_middle_passage_in_a_list_string_and_a_conflict_reason_is_hashed(env):
@@ -1186,3 +1206,13 @@ def test_r15_m17_a_recall_trace_query_quoting_the_erased_id_is_hashed(env, monke
     assert r.json()["recall_traces_stripped"] == 1
     assert rows[cid(3000)] == f"sha256:{_h(q1)}"
     assert rows[cid(3001)] == q2
+
+
+@pytest.mark.parametrize("marks", [{}, {"quarantine_status": "quarantined"}])
+def test_copies_that_read_differently_can_be_deleted(env, marks):
+    store = env["store"]
+    store["claude_memories"][X] = {"content": SECRET, **marks}
+    store["memories_warm"][X] = {"content": "another text under the same id", **marks}
+    r = env["delete"](X)
+    assert r.status_code == 200, r.text
+    assert X not in store["claude_memories"] and X not in store["memories_warm"]

@@ -511,6 +511,16 @@ export function derivedGovFields(sourcePayloads: unknown[]): { gov_approval_stat
     ? { gov_approval_status: "pending_review" } : {};
 }
 
+/** The levels of index.ts SensitivityLevel, the strictest last. */
+const SENSITIVITY_ORDER = ["public", "internal", "sensitive", "restricted"];
+
+/** A derived memory is as sensitive as the strictest of its sources that says how sensitive it is. */
+export function derivedSensitivityFields(sourcePayloads: unknown[]): { sensitivity?: string } {
+  const list = Array.isArray(sourcePayloads) ? sourcePayloads : [];
+  const top = Math.max(-1, ...list.map((p) => SENSITIVITY_ORDER.indexOf(String(asRecord(p).sensitivity))));
+  return top >= 0 ? { sensitivity: SENSITIVITY_ORDER[top] } : {};
+}
+
 // ── 2.2.11 Fallback-rate metric (REQ-POL-017) ──────────────────────────────
 interface WindowEntry { source: "ollama" | "regex"; reason?: PolarityFallbackReason }
 let statsTotal = 0;

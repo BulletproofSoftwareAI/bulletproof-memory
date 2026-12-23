@@ -1,0 +1,89 @@
+{
+ "about": "A piece of a deleted text in a note and in the log entry of an edit of another memory: named from 20 characters in a row, wherever it was cut out; not removed. Each row: what it is, the deleted text, the piece, whether the place is named. Server and dashboard run the same rows (whose-words.test.ts, test_whose_words.py).",
+ "rows": [
+  [
+   "a key with hyphens",
+   "the licence is X7KQ2-9MWPL-4TRB8-HV3ND-66QZA until May",
+   "KQ2-9MWPL-4TRB8-HV3N",
+   true
+  ],
+  [
+   "most of a key in the form of an id",
+   "the door code is 7c9e6679-7425-40de-944b-e07fc1f90ae7 for the harbour",
+   "9e6679-7425-40de-944b-e07fc1f90a",
+   true
+  ],
+  [
+   "a path",
+   "see /srv/finance/2026/ledgers/harbour/q3.csv for the sums",
+   "nance/2026/ledgers/harb",
+   true
+  ],
+  [
+   "an address",
+   "it is on https://intranet.example.org/wiki/pages/harbour-office-keys since May",
+   "ranet.example.org/wiki/pages/harbour-off",
+   true
+  ],
+  [
+   "Chinese with its punctuation",
+   "床前明月光，疑是地上霜。举头望明月，低头思故乡。春眠不觉晓，处处闻啼鸟。夜来风雨声，花落知多少。",
+   "月光，疑是地上霜。举头望明月，低头思故乡。春眠不",
+   true
+  ],
+  [
+   "Japanese with its punctuation",
+   "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた。",
+   "である。名前はまだ無い。どこで生れたかとんと見当がつか",
+   true
+  ],
+  [
+   "two long words cut in the middle",
+   "the lighthouse keeper remembered everything about that night",
+   "ghthouse keeper remembe",
+   true
+  ],
+  [
+   "words over a line break and wide gaps",
+   "the spare key\nof the boat   house lies\tunder the pot",
+   "key of the boat house li",
+   true
+  ],
+  [
+   "capital letters where the text has small ones",
+   "Harbour Office Ledger Number Seven is in the safe",
+   "ARBOUR OFFICE LEDGER NUMB",
+   true
+  ],
+  [
+   "exactly 20 characters inside longer words",
+   "tokenAbCdEfGhIjKlMnOpQrStUvWxYz0123456789 opens the gate",
+   "AbCdEfGhIjKlMnOpQrSt",
+   true
+  ],
+  [
+   "19 characters, which is under the limit",
+   "tokenAbCdEfGhIjKlMnOpQrStUvWxYz0123456789 opens the gate",
+   "AbCdEfGhIjKlMnOpQrS",
+   false
+  ],
+  [
+   "other words",
+   "the spare key of the boat house lies under the third flower pot on the left",
+   "a key is hidden near some plants by the water",
+   false
+  ],
+  [
+   "20 signs of the kind that JavaScript stores in two units",
+   "𠀀𠀁𠀂𠀃𠀄𠀅𠀆𠀇𠀈𠀉𠀊𠀋𠀌𠀍𠀎𠀏𠀐𠀑𠀒𠀓𠀔𠀕𠀖𠀗𠀘𠀙𠀚𠀛𠀜𠀝",
+   "𠀅𠀆𠀇𠀈𠀉𠀊𠀋𠀌𠀍𠀎𠀏𠀐𠀑𠀒𠀓𠀔𠀕𠀖𠀗𠀘",
+   true
+  ],
+  [
+   "15 such signs, which are 30 units and still under the limit",
+   "𠀀𠀁𠀂𠀃𠀄𠀅𠀆𠀇𠀈𠀉𠀊𠀋𠀌𠀍𠀎𠀏𠀐𠀑𠀒𠀓𠀔𠀕𠀖𠀗𠀘𠀙𠀚𠀛𠀜𠀝",
+   "𠀅𠀆𠀇𠀈𠀉𠀊𠀋𠀌𠀍𠀎𠀏𠀐𠀑𠀒𠀓",
+   false
+  ]
+ ]
+}

@@ -2,6 +2,7 @@
 // stored or caller text fences it (src/prompt-fence.ts). Unit behaviour of the
 // fence, then the prompts themselves, driven through each class's deps with a
 // stub ollamaGenerate that records what it was sent.
+import { keepingPoints } from "./helpers/kept-points.js";
 import { describe, expect, it } from "vitest";
 import { promptFence, stripNonce } from "../src/prompt-fence.js";
 import { AbstractionEngine, ContradictionDetector, type MemoryEnhancementDeps } from "../src/memory-enhancements.js";
@@ -131,7 +132,7 @@ describe("AbstractionEngine prompts are fenced", () => {
       if (p.includes("derive actionable heuristics")) return "[]";
       return JSON.stringify([plant("FACT1"), plant("FACT2")]);
     }, prompts);
-    await new AbstractionEngine(deps).consolidate([
+    await new AbstractionEngine(keepingPoints(deps)).consolidate([
       { id: "e1", content: plant("EPISODE1") },
       { id: "e2", content: plant("EPISODE2") },
     ]);
@@ -159,6 +160,7 @@ describe("dx-tooling CausalDebugger prompt is fenced", () => {
       logAudit: async () => null,
       generateUUID: () => "00000000-0000-4000-8000-000000000001",
       ollamaGenerate: async (prompt: string) => { prompts.push(prompt); return null; },
+      mayShow: () => true, lookUpTexts: async () => new Map(), storeDeps: keepingPoints({ storePoint: noop }) as any,
     };
     await new CausalDebugger(deps).analyzeDecision({
       decision_point: plant("DECISION"),

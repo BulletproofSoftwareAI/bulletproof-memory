@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { DEFAULT_AUTHOR } from "./program-text.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -127,7 +128,7 @@ import {
 import {
   ContradictionDetector,
   ProvenanceManager,
-  AbstractionEngine,
+  AbstractionEngine, type SourceEpisode,
   PruningEngine,
   ENHANCEMENT_COLLECTIONS,
   type ContradictionResult,
@@ -291,7 +292,11 @@ import {
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
 import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
-import { AUDIT_ENTRY_MISSING, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, stripConflictReasons, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { deleteTimes, isBeingDeleted, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
+import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
+import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
+import { UNSETTLED, settleEntries, settleEntry, textOf, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
 // A tool error: our own validation messages pass; a remote's (BackendError) is already
@@ -302,7 +307,7 @@ function safeToolError(err: unknown): string {
   return safeBackendError(err);
 }
 import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
-import { writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
+import { settleRecallTraces, writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
 import {
   JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createStoreReader, defaultAnchorFile,
   getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
@@ -310,7 +315,7 @@ import {
 } from "./memory-journal.js";
 import {
   SupersessionError, applySupersession, linkExisting, planSupersession,
-  undoSupersession, type SupersessionDeps,
+  undoSupersession, PREVIEW_CHARS as SUPERSEDED_PREVIEW_CHARS, type SupersessionDeps,
 } from "./supersession.js";
 import {
   RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired,
@@ -1329,6 +1334,8 @@ async function storePoint(
 
 /** How a writer reached storePoint, for the guard decision it records. */
 export interface StoreContext {
+  /** Only if there is no point with this id (conditionalUpserts). */
+  onlyIfAbsent?: true;
   /** The path that wrote (store_point when unset). */
   writer?: string;
   /**
@@ -1339,6 +1346,8 @@ export interface StoreContext {
   ingress?: boolean;
   /** Findings the writer decided before the screen (the provenance cap). */
   trace?: GuardTraceEntry[];
+  /** The write changes this stored point: when it is held in quarantine, the point goes only as it was read, and else nothing is saved. */
+  read?: Record<string, unknown>;
 }
 
 /** A write the guard policy blocks: nothing was stored. The message names findings, never content. */
@@ -1361,6 +1370,102 @@ function appliedFor(guard: GuardRecord, landed: string): GuardApplied {
   return guard.outcome === "restrict" ? "restricted" : "stored";
 }
 
+/** What a conditional write reads and writes with (stored-text.ts). */
+const STORE_TOO_OLD = "Qdrant is older than 1.16: memories are not copied or moved under their own id, and a quarantine release is refused. Update Qdrant to 1.16 or later.";
+const STORE_UNREAD = "Qdrant's version could not be read: memories are not copied or moved under their own id until it can be, and the next try asks again. Check that Qdrant answers at QDRANT_URL and accepts QDRANT_API_KEY.";
+/** Whether the store evaluates update_filter on an upsert (Qdrant 1.16). Asked until it has answered once; unknown counts as no, for this try only. */
+let conditionalUpsertsKnown: boolean | null = null;
+async function conditionalUpserts(): Promise<boolean> {
+  if (conditionalUpsertsKnown !== null) return conditionalUpsertsKnown;
+  const version = await qdrantRequest("GET", "/").then((r) => String((r as { version?: unknown })?.version ?? ""), () => "");
+  const m = /^v?(\d+)\.(\d+)\./.exec(version);
+  if (!m) { console.error(`[store] ${STORE_UNREAD}`); return false; }
+  conditionalUpsertsKnown = Number(m[1]) > 1 || (Number(m[1]) === 1 && Number(m[2]) >= 16);
+  if (!conditionalUpsertsKnown) console.error(`[store] version ${version}: ${STORE_TOO_OLD}`);
+  return conditionalUpsertsKnown;
+}
+/** For the health output: whether memories can be copied and moved, and what to do when not. */
+export async function movesHealth(): Promise<{ ok: boolean; detail?: string }> {
+  const ok = await Promise.race([conditionalUpserts(), new Promise<boolean>((r) => { setTimeout(() => r(false), 2000).unref(); })]);
+  return ok ? { ok } : { ok, detail: conditionalUpsertsKnown === false ? STORE_TOO_OLD : STORE_UNREAD };
+}
+
+const storeDeps: StoreDeps & Required<Pick<StoreDeps, "guard">> = {
+  getPoint: (c, id) => getPoint(c, id),
+  storePoint: (c, id, vector, payload) => storePoint(c, id, vector, payload),
+  deletePoints: (c, ids, only) => deletePoints(c, ids, only),
+  scrollPoints: (c, filter, limit, offset) => scrollPoints(c, filter, limit, offset),
+  createCollection: (name, size, distance) => createCollection(name, size, distance),
+  generateEmbedding: (text) => generateEmbedding(text),
+  createPoint: async (c, id, vector, payload) => {
+    if (!(await conditionalUpserts())) return false;
+    await storePointLanded(c, id, vector, payload, { onlyIfAbsent: true });
+    return true;
+  },
+  changePayload: (c, id, fields, only) => changePayload(c, id, fields, only),
+  changeVector: (c, id, vector, only) => qdrantRequest("PUT", `/collections/${c}/points/vectors?wait=true`, { points: [{ id, vector }], update_filter: only }).then(() => {}),
+  guard: {
+    hold: (c, id, vector, payload, read) => storePointLanded(c, id, vector, payload, { read }).then(() => true, (err: unknown) => {
+      if (err instanceof Error && err.message === CHANGED_MEANWHILE) return false;
+      throw err;
+    }),
+    report: (c, id, screened) => { if (screened.guard) reportGuardDecision(screened, {}, c, id, appliedFor(screened.guard, c), c); },
+  },
+};
+
+/** Set payload fields of one point while it matches `only`: Qdrant evaluates that as it applies the write, and never makes a point. */
+async function changePayload(collection: string, id: string | number, fields: Record<string, unknown>, only: Record<string, unknown>): Promise<void> {
+  await qdrantRequest("POST", `/collections/${collection}/points/payload?wait=true`, { payload: fields, filter: { must: [{ has_id: [id] }, only] } });
+  if (JOURNALED_COLLECTIONS.has(collection) && touchesCanonicalField(fields)) scheduleJournalSync([String(id)]);
+}
+
+/**
+ * Change a stored memory that was read: only the fields that differ, only while nobody changed it
+ * since (false when somebody did, and then nothing was written), and never making a point. `next`
+ * has another text; a point without a content field gets a new REV_FIELD. A text the screen holds
+ * back goes to quarantine as a store's would ("held"), under the same condition.
+ */
+async function rewriteStored(collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]): Promise<boolean | "held"> {
+  if (typeof next.content !== "string") next = { ...next, [REV_FIELD]: generateUUID() };
+  const screened = applyWriteGuard(collection, next);
+  if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
+    const embedding = vector ?? await generateEmbedding(String(next.name ?? next.task ?? ""));
+    if (!embedding) throw new Error("Failed to generate embedding");
+    await storePointLanded(collection, id, embedding, next, { read });
+    return "held";
+  }
+  const { payload } = screened;
+  const fields = Object.fromEntries(Object.entries(payload).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(read[k])));
+  await changePayload(collection, id, fields, asRead(read));
+  const now = (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload;
+  if (!now || JSON.stringify(asRead(now)) !== JSON.stringify(asRead(payload))) return false;
+  if (screened.guard) reportGuardDecision(screened, {}, collection, id, appliedFor(screened.guard, collection), collection);
+  if (vector) await storeDeps.changeVector!(collection, id, vector, asRead(payload))
+    .catch((err: unknown) => console.error(`[store] ${collection}/${id} was updated, but search still ranks it by its earlier text:`, err instanceof Error ? err.message : err));
+  return true;
+}
+
+/** AMG P2 items 11-12: one security event per guard decision, with its trace. */
+function reportGuardDecision(screened: ReturnType<typeof applyWriteGuard>, ctx: StoreContext, collection: string, id: string | number, applied: GuardApplied, landedIn?: string): void {
+  const g = screened.guard;
+  if (!g) return;
+  const trace = [...(ctx.trace ?? []), ...g.trace];
+  emitGuardDecision({
+    writer: ctx.writer ?? "store_point", collection, point_id: String(id),
+    ...(landedIn ? { landed_in: landedIn } : {}),
+    action: strongest(trace.map((t) => t.action)), outcome: g.outcome, applied, mode: g.mode,
+    policy: g.policy, trace, content_sha256: contentSha256(screened.payload.content),
+  });
+}
+
+const CHANGED_MEANWHILE = "It was changed or removed meanwhile, and nothing was saved: read it again and repeat";
+/** rewriteStored for a tool call: throws when the update is not what is stored, and returns what the answer says when the screen held the update back. */
+async function saveUpdate(...args: Parameters<typeof rewriteStored>): Promise<{ quarantined?: true; note?: string }> {
+  const saved = await rewriteStored(...args);
+  if (!saved) throw new Error("It was changed or removed meanwhile, so this update is probably not saved: read it again before you repeat it");
+  return saved === "held" ? { quarantined: true, note: "The write screen held the updated entry back: it is in quarantine and is not read until an operator releases it" } : {};
+}
+
 /** storePoint, answering the collection the point landed in (the quarantine collection when the screen quarantined it). */
 async function storePointLanded(
   collection: string,
@@ -1378,18 +1483,7 @@ async function storePointLanded(
   // (memory-guard.ts: quarantine / restrict / credential masking).
   const screened = applyWriteGuard(collection, payload);
   const guarded = screened.payload;
-  // AMG P2 items 11-12: one security event per guard decision, with its trace.
-  const decide = (applied: GuardApplied, landedIn?: string): void => {
-    const g = screened.guard;
-    if (!g) return;
-    const trace = [...(ctx.trace ?? []), ...g.trace];
-    emitGuardDecision({
-      writer: ctx.writer ?? "store_point", collection, point_id: String(id),
-      ...(landedIn ? { landed_in: landedIn } : {}),
-      action: strongest(trace.map((t) => t.action)), outcome: g.outcome, applied, mode: g.mode,
-      policy: g.policy, trace, content_sha256: contentSha256(guarded.content),
-    });
-  };
+  const decide = (applied: GuardApplied, landedIn?: string): void => reportGuardDecision(screened, ctx, collection, id, applied, landedIn);
   // A write the policy blocks: an ingress writer refuses it (nothing is stored);
   // anything else holds it in quarantine below (applyWriteGuard marked it so).
   if (screened.blocked && ctx.ingress) {
@@ -1409,24 +1503,81 @@ async function storePointLanded(
       quarantined_from: collection,
       quarantined_at: new Date().toISOString(),
     });
-    await putQuarantinePoint(id, vector, q);
-    // An earlier copy of this id in the target must not keep serving: the new
-    // content replaces it, as the upsert would have.
-    await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
-      points: [qdrantPointId(normalizePointId(id))],
-    }).catch((err: unknown) => {
-      if (!(err instanceof BackendError && err.status === 404)) throw err;
-    });
+    await holdText(collection, id, vector, q, ctx);
     if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync([String(id)]);
     decide("quarantined", COLLECTIONS.QUARANTINE);
     return COLLECTIONS.QUARANTINE;
   }
   await qdrantRequest("PUT", `/collections/${collection}/points?wait=true`, {
     points: [{ id, vector, payload: canonicalizeIdFields(collection, guarded) }],
+    ...(ctx.onlyIfAbsent ? { update_filter: ONLY_IF_ABSENT } : {}),
   });
   if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync([String(id)]);
   if (screened.guard) decide(appliedFor(screened.guard, collection), collection);
   return collection;
+}
+
+/**
+ * Put a text the write screen holds back into quarantine, in place of the point it was made from. The held copy is
+ * UNFINISHED (unless an earlier entry waits there), so nobody can release it, until the notes of the memory and of what it is built from have been looked
+ * at: a delete that began before has its note there, one that begins later finds the copy. Only when it is settled and
+ * read back does the point it replaces go. Otherwise it is taken back, an earlier entry under the id is put back, and
+ * this throws. A caller that stores an UNFINISHED copy of its own settles it itself (stored-text.ts).
+ */
+async function holdText(collection: string, id: string | number, vector: number[], q: Record<string, unknown>, ctx: StoreContext): Promise<void> {
+  type Fields = Record<string, unknown>;
+  const Q = COLLECTIONS.QUARANTINE, callerSettles = isUnfinished(q);
+  const held = async () => (await getPoint(Q, id).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as { payload?: Fields } | null)?.payload;
+  const earlier = await held();
+  if (earlier && ctx.onlyIfAbsent) return; // the entry that waits under this id stays
+  // Its source stays where it is, so nothing is lost by waiting. Written over the entry, an unfinished copy would take it along when its mover breaks off.
+  if (earlier && callerSettles) throw new Error(`an earlier text waits in quarantine under the id ${normalizePointId(id)}: release or reject it first`);
+  const given = q[COPIED_BY], mark = typeof given === "string" && given !== ctx.read?.[COPIED_BY] ? given : generateUUID();
+  const mine = { key: COPIED_BY, match: { value: mark } };
+  const pending: Fields = { ...q, [COPIED_BY]: mark, ...(callerSettles || earlier ? {} : { [UNFINISHED]: unfinishedUntil() }) };
+  const turnInto = (from: Fields, to: Fields): Fields => Object.fromEntries([...new Set([...Object.keys(from), ...Object.keys(to)])]
+    .filter((k) => JSON.stringify(from[k]) !== JSON.stringify(to[k])).map((k) => [k, to[k] ?? null])); // null removes the field
+  const doomed = async () => {
+    if (await isBeingDeleted({ getPoint }, id, ctx.read ?? q)) return true;
+    for (const source of namedIds(q, DERIVED_LINK_FIELDS)) if (await partIsGoing({ getPoint }, source, q.created_at)) return true; // else it finds its part here
+    return false;
+  };
+  const takeBack = async () => {
+    if (earlier && !(await isBeingDeleted({ getPoint }, id, earlier))) {
+      await changePayload(Q, id, turnInto(pending, earlier), mine);
+      if (await isBeingDeleted({ getPoint }, id, earlier)) await removeAsRead(storeDeps, Q, id, earlier);
+    } else await deletePoints(Q, [id], { must: [mine] });
+    if ((await held())?.[COPIED_BY] === mark) throw new Error(`${Q}/${normalizePointId(id)} could not be taken back: look at it`);
+  };
+  // In place of an entry that waits it is written in one step: whoever breaks off leaves the earlier text or this one.
+  if (earlier && await doomed()) throw new Error(CHANGED_MEANWHILE);
+  if (earlier) await changePayload(Q, id, turnInto(earlier, pending), { must: [asRead(earlier), isOrLacks(earlier, COPIED_BY)] });
+  else await putQuarantinePoint(id, vector, pending, await conditionalUpserts());
+  if ((await held())?.[COPIED_BY] !== mark) throw new Error(CHANGED_MEANWHILE);
+  try {
+    if (!callerSettles) {
+      if (await doomed()) throw new Error(CHANGED_MEANWHILE);
+      await changePayload(Q, id, { [UNFINISHED]: null }, mine);
+      const now = await held();
+      if (now?.[COPIED_BY] !== mark || isUnfinished(now)) throw new Error(CHANGED_MEANWHILE);
+    }
+    // An earlier copy of this id in the target must not keep serving: the new
+    // content replaces it, as the upsert would have.
+    if (ctx.read) {
+      if (!(await removeAsRead(storeDeps, collection, id, ctx.read))) throw new Error(CHANGED_MEANWHILE);
+    } else await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
+      points: [qdrantPointId(normalizePointId(id))],
+    }).catch((err: unknown) => {
+      if (!(err instanceof BackendError && err.status === 404)) throw err;
+    });
+  } catch (err) {
+    await takeBack();
+    throw err;
+  }
+  // A delete may have taken both since.
+  if ((await held())?.[COPIED_BY] !== mark) throw new Error(CHANGED_MEANWHILE);
+  if (earlier) await storeDeps.changeVector!(Q, id, vector, mine)
+    .catch((err: unknown) => console.error(`[store] ${Q}/${id} is held with the vector of its earlier text:`, err instanceof Error ? err.message : err));
 }
 
 /**
@@ -1460,17 +1611,21 @@ registerGauge("bpm_guard_policy_valid", "1 when the guard policy loaded, 0 when 
   return [{ labels: { policy: p.name, sha256: p.sha256.slice(0, 12) }, value: p.error ? 0 : 1 }];
 });
 
+/** Test seam: recall's own writes. */
+export const _defaultRecallWritesForTests = { upsertHot: (...a: Parameters<typeof DEFAULT_RECALL_WRITES.upsertHot>) => DEFAULT_RECALL_WRITES.upsertHot(...a) };
 /** Test seam: storePoint as every server writer calls it. */
 export const _storePointForTests = storePointLanded;
 export const _storeAuditEntryForTests = (...a: Parameters<typeof storeAuditEntry>) => storeAuditEntry(...a);
+export const _storeDepsForTests = storeDeps;
 /** For tests: the one Qdrant request helper, to prove its path checks directly. */
 export const _qdrantRequestForTests = qdrantRequest;
 
 // The quarantine collection is created by store-init; a deployment initialised
 // before it existed gets it on the first quarantined write.
-async function putQuarantinePoint(id: string | number, vector: number[], payload: Record<string, unknown>): Promise<void> {
+async function putQuarantinePoint(id: string | number, vector: number[], payload: Record<string, unknown>, onlyIfAbsent: boolean): Promise<void> {
   const put = () => qdrantRequest("PUT", `/collections/${COLLECTIONS.QUARANTINE}/points?wait=true`, {
     points: [{ id, vector, payload }],
+    ...(onlyIfAbsent ? { update_filter: ONLY_IF_ABSENT } : {}),
   });
   try {
     await put();
@@ -1498,7 +1653,8 @@ async function searchPoints(
   if (filter) body.filter = filter;
 
   const result = await qdrantRequest("POST", `/collections/${collection}/points/search`, body) as { result: unknown[] };
-  return result.result || [];
+  // A copy that its mover has not settled yet is not a memory (stored-text.ts UNFINISHED): its source is still there.
+  return (result.result || []).filter((p) => !isUnfinished((p as { payload?: unknown }).payload));
 }
 
 // The point-id shapes Qdrant accepts: a UUID or an unsigned integer. Anything
@@ -1554,10 +1710,10 @@ export async function getPointsByIds(
 }
 
 // Helper to delete points (wait=true: the erasure's re-read must see the delete applied)
-async function deletePoints(collection: string, ids: Array<string | number>): Promise<void> {
-  await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
-    points: ids,
-  });
+// With `only`, a point is deleted only while it matches that condition, checked as Qdrant deletes.
+async function deletePoints(collection: string, ids: Array<string | number>, only?: Record<string, unknown>): Promise<void> {
+  await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`,
+    only ? { filter: { must: [{ has_id: ids }, only] } } : { points: ids });
   if (JOURNALED_COLLECTIONS.has(collection)) scheduleJournalSync(ids.map(String));
 }
 
@@ -1669,9 +1825,55 @@ function supersessionDeps(): SupersessionDeps {
         created_at: new Date().toISOString(),
       });
     },
+    async deleted(ids) {
+      const gone = new Set<string>();
+      for (const x of ids) if (await isBeingDeleted({ getPoint }, x, undefined)) gone.add(normalizePointId(x));
+      return gone;
+    },
     now: () => new Date().toISOString(),
   };
 }
+
+/** Whether recall itself could return this memory with include_superseded: not a hidden, held, expired or unsettled one, and none of another project. */
+const mayShow = (p: Record<string, unknown>, inScope: (payload: Record<string, unknown>) => boolean): boolean =>
+  !isRetired(p) && !isQuarantined(p) && !isUnfinished(p) && !isExpired({ payload: p } as Parameters<typeof isExpired>[0]) && inScope(p);
+const inProject = (project?: string, all?: boolean) => (p: Record<string, unknown>): boolean => all === true || p.project === (project || ACTIVE_PROJECT) || p.project === "global";
+
+/**
+ * The texts of these memories as they are now, by id: null for one that is deleted, and no entry for one that may not
+ * be shown (mayShow) or could not be read. One that was moved is found by the id it had. Everything that shows a memory
+ * another record names goes through here.
+ */
+async function lookUpTexts(wanted: readonly string[], inScope: (payload: Record<string, unknown>) => boolean): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>(), ids = [...new Set(wanted.map(normalizePointId))];
+  if (ids.length === 0) return out;
+  try {
+    const found = new Map(await memoryStoreReader().readCurrent(ids));
+    const moved = ids.filter((id) => !found.get(id));
+    let all = true;
+    for (const c of moved.length > 0 ? GUARDED_COLLECTIONS : []) {
+      const points = await scrollPoints(c, { should: ["original_id", "original_ids"].map((key) => ({ key, match: { any: moved } })) }, 100).catch((err: unknown) => { if (!isMissingCollection(err)) all = false; return []; }) as Array<{ payload?: Record<string, unknown> }>;
+      for (const p of points) for (const id of namedIds(p.payload, ["original_id", "original_ids"])) if (moved.includes(id) && !found.get(id)) found.set(id, p.payload ?? null);
+    }
+    for (const id of ids) {
+      const p = found.get(id);
+      if (!p) { if (all) out.set(id, null); } else if (typeof p.content === "string" && mayShow(p, inScope)) out.set(id, maskCredentials(p.content).text);
+    }
+  } catch (err) { console.error("The texts of named memories could not be read:", err instanceof Error ? safeBackendError(err) : err); }
+  return out;
+}
+/** The start of the text of each of these memories, or why there is none. */
+async function previewsOf(ids: readonly string[], inScope: (payload: Record<string, unknown>) => boolean, chars: number): Promise<(id: string) => string> {
+  const texts = await lookUpTexts(ids, inScope);
+  return (id) => { const t = texts.get(normalizePointId(id)); return t === null ? "(deleted)" : t?.slice(0, chars) ?? "(not shown)"; };
+}
+/** memory_provenance trace: what is downstream of a memory, with the texts that may be shown. */
+export async function provenanceTrace(manager: Pick<ProvenanceManager, "forwardTrace">, memoryId: string): Promise<ImpactResult> {
+  const result = await manager.forwardTrace(memoryId), preview = await previewsOf(result.downstream.map((d) => d.memory_id), inProject(), 120);
+  return { ...result, downstream: result.downstream.map((d) => ({ ...d, content_preview: preview(d.memory_id) })) };
+}
+const withPreviews = (payload: Record<string, unknown>, shown: ReadonlyMap<string, string | null>): Record<string, unknown> => (replacedBy(payload).length === 0 ? payload
+  : { ...payload, previously: replacedBy(payload).map((e) => { const text = shown.get(normalizePointId(e.id)); return { ...withoutPreview(e), ...(typeof text === "string" ? { preview: text.slice(0, SUPERSEDED_PREVIEW_CHARS) } : {}) }; }) });
 
 // ── Rollback (AMG P2 item 15; spec 2026-12-19-amg-rollback-spec.md) ───────
 // Paged scroll for a rollback selection: matching points up to `cap`, and whether
@@ -1771,8 +1973,17 @@ function rollbackDeps(): RollbackDeps {
   };
 }
 
+/** An operator rejected the id, whatever it reads by now: it is read again until it is gone. */
+async function removeWhatever(collection: string, id: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    const now = await getPoint(collection, qdrantPointId(id)) as { payload?: Record<string, unknown> } | null;
+    if (!now || await removeAsRead(storeDeps, collection, qdrantPointId(id), now.payload)) return;
+    if (tries === MAX_TRIES) throw new Error(`${collection}/${id} kept changing and stays; try again`);
+  }
+}
+
 // ── Quarantine review (AMG P2 item 5; spec 2026-12-19-amg-quarantine-collection-spec.md) ──
-function quarantineDeps(): QuarantineDeps {
+export function quarantineDeps(): QuarantineDeps {
   const pid = (id: string) => qdrantPointId(normalizePointId(id));
   const missingCollection = (err: unknown) => err instanceof BackendError && err.status === 404;
   return {
@@ -1786,7 +1997,7 @@ function quarantineDeps(): QuarantineDeps {
     async listQuarantined(limit) {
       try {
         const pts = await scrollPoints(COLLECTIONS.QUARANTINE, undefined, limit) as Array<{ id: unknown; payload?: Record<string, unknown> }>;
-        return pts.map((p) => ({ id: String(p.id), payload: p.payload ?? {} }));
+        return pts.filter((p) => !isUnfinished(p.payload)).map((p) => ({ id: String(p.id), payload: p.payload ?? {} }));
       } catch (err) { if (missingCollection(err)) return []; throw err; }
     },
     async legacyCopies(id) {
@@ -1822,23 +2033,57 @@ function quarantineDeps(): QuarantineDeps {
     },
     screen: (collection, payload) => applyWriteGuard(collection, payload),
     embed: (text) => generateEmbedding(text),
-    store: (collection, id, vector, payload) => storePointLanded(collection, pid(id), vector, payload),
-    removeQuarantined: (id) => deletePoints(COLLECTIONS.QUARANTINE, [pid(id)]),
+    canCreate: conditionalUpserts,
+    mark: generateUUID,
+    async claim(id, read, mark) {
+      await changePayload(COLLECTIONS.QUARANTINE, pid(id), { [COPIED_BY]: mark }, asRead(read));
+      return (await getPoint(COLLECTIONS.QUARANTINE, id) as { payload?: Record<string, unknown> } | null)?.payload?.[COPIED_BY] === mark;
+    },
+    create: (collection, id, vector, payload) => storePointLanded(collection, pid(id), vector, payload, { onlyIfAbsent: true }),
+    getCopy: async (collection, id) => (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload ?? null,
+    // Raw payload set, as setOnCopies: the caller screened the content.
+    takeOver: (collection, id, read, fields) => changePayload(collection, pid(id), fields, {
+      must: [asRead(read), read[COPIED_BY] === undefined ? { is_empty: { key: COPIED_BY } } : { key: COPIED_BY, match: { value: read[COPIED_BY] } }],
+    }),
+    beingDeleted: (id, payload) => isBeingDeleted({ getPoint }, id, payload),
+    settle: (collection, id, mark) => changePayload(collection, pid(id), { [UNFINISHED]: null }, { must: [{ key: COPIED_BY, match: { value: mark } }] }),
+    async takeBack(collection, id, mark) {
+      const copy = (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload;
+      if (!copy) return true;
+      if (copy[COPIED_BY] !== mark) return false;
+      if (await removeAsRead(storeDeps, collection, pid(id), copy, mark)) return true;
+      const left = (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload;
+      if (left?.[COPIED_BY] === mark) throw new Error(`the copy in ${collection} was changed meanwhile`);
+      return !left;
+    },
+    removeQuarantined: async (id, read, mark) => {
+      if (read) return removeAsRead(storeDeps, COLLECTIONS.QUARANTINE, pid(id), read, mark);
+      await removeWhatever(COLLECTIONS.QUARANTINE, id);
+      return true;
+    },
     async setOnCopies(id, copies, fields) {
       // Raw payload set: the caller screened the content; a second screen would re-quarantine.
+      let done = 0, outcome: "complete" | "partial" | "unknown" = "complete";
       for (const c of copies) {
-        await qdrantRequest("POST", `/collections/${c.collection}/points/payload?wait=true`, { payload: fields, points: [pid(id)] });
+        const now = await changePayload(c.collection, pid(id), fields, asRead(c.payload))
+          .then(() => getPoint(c.collection, pid(id))).catch(() => undefined) as { payload?: Record<string, unknown> } | null | undefined;
+        if (now?.payload?.released_at !== fields.released_at) { outcome = now === undefined ? "unknown" : "partial"; break; }
+        done++;
       }
       if (copies.some((c) => JOURNALED_COLLECTIONS.has(c.collection))) scheduleJournalSync([id]);
+      return { outcome, copies: done };
     },
     async removeCopies(id, copies) {
-      for (const c of copies) await deletePoints(c.collection, [pid(id)]);
+      for (const { collection } of copies) await removeWhatever(collection, id);
     },
     audit: async (action, details) => { await logAudit(action, details); },
     now: () => new Date().toISOString(),
   };
 }
 
+const createCollection = async (name: string, size: number, distance: string): Promise<void> => {
+  await qdrantRequest("PUT", `/collections/${name}`, { vectors: { size, distance } });
+};
 async function ensureCollection(name: string, size: number = 768): Promise<void> {
   try {
     await qdrantRequest("GET", `/collections/${name}`);
@@ -1856,8 +2101,20 @@ async function neutralVector(collection: string): Promise<number[]> {
   return Array.from({ length: typeof size === "number" ? size : 768 }, (_, i) => (i === 0 ? 1 : 0));
 }
 
-/** Store an audit entry. Without an embedding, or with one of another size than the collection has, it gets the neutral vector. */
+/**
+ * Store an audit entry. Without an embedding, or with one of another size than the collection has, it gets the neutral
+ * vector. A collection that does not exist is made as at the start of the server.
+ */
 async function storeAuditEntry(id: string, embedding: number[] | null, entry: Record<string, unknown>): Promise<void> {
+  try {
+    await putAuditEntry(id, embedding, entry);
+  } catch (err) {
+    if (!isMissingCollection(err)) throw err;
+    await ensureCollection(COLLECTIONS.AUDIT_LOG).catch(() => {}); // another writer may just have made it
+    await putAuditEntry(id, embedding, entry);
+  }
+}
+async function putAuditEntry(id: string, embedding: number[] | null, entry: Record<string, unknown>): Promise<void> {
   let neutral: number[] | undefined;
   if (embedding) {
     const refused = await storePoint(COLLECTIONS.AUDIT_LOG, id, embedding, entry).then(() => null, (err: unknown) => ({ err }));
@@ -1870,11 +2127,28 @@ async function storeAuditEntry(id: string, embedding: number[] | null, entry: Re
   await storePoint(COLLECTIONS.AUDIT_LOG, id, neutral ?? await neutralVector(COLLECTIONS.AUDIT_LOG), entry);
 }
 
+/** Replace an audit entry only while it is as it was `read`; false when somebody changed or removed it since. */
+async function replaceAuditEntry(id: string, embedding: number[] | null, read: Record<string, unknown>, entry: Record<string, unknown>): Promise<boolean> {
+  const fields: Record<string, unknown> = {};
+  for (const k of new Set([...Object.keys(read), ...Object.keys(entry)])) if (JSON.stringify(read[k]) !== JSON.stringify(entry[k])) fields[k] = entry[k] ?? null;
+  await changePayload(COLLECTIONS.AUDIT_LOG, id, fields, { must: [asRead(read), isOrLacks(read, "text_erased_at"), isOrLacks(read, "finished_at")] });
+  const now = (await getPoint(COLLECTIONS.AUDIT_LOG, id) as { payload?: Record<string, unknown> } | null)?.payload;
+  if (!now || !sameEntry(now, entry)) return false;
+  const put = (vector: number[]) => storeDeps.changeVector!(COLLECTIONS.AUDIT_LOG, id, vector, asRead(entry));
+  const neutral = () => neutralVector(COLLECTIONS.AUDIT_LOG);
+  // Another size than the collection has is answered with a 400 (putAuditEntry).
+  await (embedding ? put(embedding).catch(async (err: unknown) => { if (!(err instanceof Error && err.message.startsWith("Qdrant error: 400 "))) throw err; await put(await neutral()); }) : put(await neutral()));
+  return true;
+}
+const settleDeps = { getPoint, deletePoints, createCollection, scrollPoints: (c: string, f?: any, l?: number, o?: any) => scrollPoints(c, f, l, o), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changePayload };
+
+/** `read`: the memories whose text the caller had when it made `details`, as far as `details` does not name them. */
 export async function logAudit(
   action: string,
   details: Record<string, unknown>,
   sensitivity: string = "internal",
-  project: string = ACTIVE_PROJECT
+  project: string = ACTIVE_PROJECT,
+  read: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }> = [],
 ): Promise<string | null> {
   try {
     const contentPreview = typeof details.content_preview === "string"
@@ -1884,14 +2158,11 @@ export async function logAudit(
 
     const id = generateUUID();
     const ts = new Date().toISOString();
-    await storeAuditEntry(id, embedding, {
-      action,
-      timestamp: ts,
-      session_id: SESSION_ID,
-      project,
-      sensitivity,
-      details,
-    });
+    const about = textOf(action, details, read);
+    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
+    await storeAuditEntry(id, embedding, entry);
+    if (about.length > 0) await settleEntry(settleDeps, id, entry, read)
+      .catch((err: unknown) => console.error("An audit entry could not be compared with the deletes at work; it is looked at again within the hour:", err instanceof Error ? err.message : err));
     // The Postgres mirror (append-only; content-free by default whenever Postgres
     // is configured, the full record under STAGE_8_DUAL_WRITE). Non-fatal, counted.
     const mirrored = await mirrorAuditLog(id, {
@@ -2323,14 +2594,14 @@ export function namesQuarantineCollection(args: unknown): boolean {
   // Allowlist: a collection argument must be a plain name, and not the quarantine collection.
   // Anything with path syntax (/, %, ?, #) is refused too, so no encoding trick reaches it.
   const hit = (v: unknown): boolean => {
-    if (typeof v === "string") return v !== "" && (!COLLECTION_NAME.test(v) || v.toLowerCase() === COLLECTIONS.QUARANTINE);
+    if (typeof v === "string") return v !== "" && (!COLLECTION_NAME.test(v) || INTERNAL_COLLECTIONS.includes(v.toLowerCase()));
     return Array.isArray(v) && v.some(hit);
   };
   return Object.entries(args as Record<string, unknown>).some(([k, v]) => /collection/i.test(k) && hit(v));
 }
 const QUARANTINE_ARG_REFUSAL = {
   isError: true,
-  content: [{ type: "text" as const, text: `Error: ${COLLECTIONS.QUARANTINE} is not readable or writable by tools; use memory_quarantine (list) — release and reject are operator actions on the governance bridge.` }],
+  content: [{ type: "text" as const, text: `Error: an internal collection (${INTERNAL_COLLECTIONS.join(", ")}) is not readable or writable by tools; for quarantined memories use memory_quarantine (list) — release and reject are operator actions on the governance bridge.` }],
 };
 const refuseQuarantineArgs = (handler: (...a: any[]) => any) =>
   (args: unknown, ...more: any[]) => (namesQuarantineCollection(args) ? QUARANTINE_ARG_REFUSAL : handler(args, ...more));
@@ -4278,7 +4549,7 @@ const RERANK_UNCONFIGURED_REASONS = new Set([
 const unconfiguredTiersWarned = new Set<string>();
 
 /** A point about to be copied into memories_hot by recall's auto-promote. */
-export interface RecallHotPoint { id: string; vector: unknown; payload: Record<string, unknown> }
+export interface RecallHotPoint { /** The collection it is copied from, and its payload as it was read there. */ from: string; read: Record<string, unknown>; id: string; vector: unknown; payload: Record<string, unknown> }
 /** A COLD hit about to be re-embedded and copied into memories_warm (copy, not move). */
 export interface RecallColdPromotion { id: string; promoted_at: string }
 /** One returned result, as recorded in the session recall history that warms coactivation. */
@@ -4293,15 +4564,16 @@ export interface RecallSessionHit { id: string; tier: string }
  */
 export interface RecallDeps {
   writes?: {                                                     // every write the recall path makes
-    /** access_count / last_accessed_at (and verify_top's verification fields). */
+    /** access_count / last_accessed_at. */
     updatePayload?: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
+    addVerification?: (collection: string, id: string, read: Record<string, unknown>, date: string, notes: string | null) => Promise<unknown>; // verify_top
     upsertHot?: (point: RecallHotPoint) => Promise<void>;             // auto-promote at access_count >= 5
     copyColdToWarm?: (row: RecallColdPromotion) => Promise<void>;     // COLD hit → memories_warm
     touchColdAccess?: (id: string) => Promise<void>;                  // COLD access counter (Postgres)
     recordCoactivation?: (hits: RecallSessionHit[]) => Promise<void>; // session recall history
     writeTrace?: (trace: Parameters<typeof writeRecallTrace>[0]) => Promise<void>;
-    logAudit?: (action: string, details: Record<string, unknown>, sensitivity?: string) => Promise<unknown>;
-    deleteExpired?: (tier: string, id: string) => Promise<void>;     // expired results
+    logAudit?: (action: string, details: Record<string, unknown>, sensitivity?: string, read?: Parameters<typeof logAudit>[4]) => Promise<unknown>;
+    deleteExpired?: (tier: string, id: string) => Promise<boolean | void>;     // expired results
   };
   scoring?: { polarityBoost?: boolean; polarityOverfetch?: boolean };   // both default true
 }
@@ -4358,8 +4630,12 @@ function fireAndForget(task: () => Promise<unknown>): void {
 /** Today's recall writes, unchanged; the defaults of RecallDeps.writes. */
 const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
   updatePayload,
+  addVerification: (...a) => addVerification(storeDeps, ...a),
   upsertHot: async (point) => {
-    await storePoint(COLLECTIONS.HOT, point.id, point.vector as number[], point.payload);
+    const mark = generateUUID();
+    const stored = await storeOver(storeDeps, COLLECTIONS.HOT, point.id, point.vector as number[], point.payload, mark);
+    // Only a copy this recall made goes when its source is gone.
+    if (stored) await settleCopy(storeDeps, { collection: point.from, id: point.id, read: point.read }, { collection: COLLECTIONS.HOT, id: point.id, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, stored === "made" ? "copy" : "over");
     // Stage #9 REQ-S0-001: invalidate HOT count cache so next recall re-checks
     invalidateCollectionSizeCache(COLLECTIONS.HOT);
   },
@@ -4373,7 +4649,7 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
     // Rollback (AMG P2 item 15): the row was read before the embed and this PUT replaces the
     // whole warm payload, so carry the retirement as the cold row and the warm copy hold it now.
     const [fresh, warm] = await Promise.all([getColdRow(id), getPoint(COLLECTIONS.WARM, id, false) as Promise<{ payload?: Record<string, unknown> } | null>]);
-    if (!fresh) return; // erased meanwhile
+    if (!fresh || fresh.content !== row.content) return; // erased or edited meanwhile
     const warmPayload = {
       ...carryRetirement(row.payload, [fresh.payload, warm?.payload ?? null]),
       tier: "warm",
@@ -4381,7 +4657,16 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
       promoted_at,
       content: row.content,
     };
-    await storePoint(COLLECTIONS.WARM, id, emb, warmPayload);
+    const mark = generateUUID(), stored = await storeOver(storeDeps, COLLECTIONS.WARM, id, emb, warmPayload, mark);
+    if (!stored) return;
+    // The source is the Postgres row: settled like every other copy, with the row read in its place.
+    const ROW = "memory.memories_cold";
+    const read = (r: { payload: Record<string, unknown>; content: string }) => ({ ...r.payload, content: r.content });
+    await settleCopy({ ...storeDeps, getPoint: async (c: string, x: any) => {
+      if (c !== ROW) return getPoint(c, x);
+      const now = await getColdRow(id);
+      return now?.content ? { id, payload: read(now as { payload: Record<string, unknown>; content: string }) } : null;
+    } }, { collection: ROW, id, read: read(fresh as { payload: Record<string, unknown>; content: string }) }, { collection: COLLECTIONS.WARM, id, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, stored === "made" ? "copy" : "over");
   },
   touchColdAccess,
   // Option 5: Track recalled IDs for Noguchi self-organizing; E3 recency drives coactivation.
@@ -4398,11 +4683,15 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
     }
   },
   writeTrace: writeRecallTrace,
-  logAudit: (action, details, sensitivity) => logAudit(action, details, sensitivity),
+  logAudit: (action, details, sensitivity, read) => logAudit(action, details, sensitivity, undefined, read),
   deleteExpired: async (tier, id) => {
     // Stage #11: cold rows live in Postgres now.
     if (tier === "cold") return deleteColdRow(id);
-    return deletePoints(RECALL_TIER_TO_COLLECTION[tier] ?? COLLECTIONS.LONG_TERM, [id]);
+    // Read again: it may have been edited or pinned since.
+    const collection = RECALL_TIER_TO_COLLECTION[tier] ?? COLLECTIONS.LONG_TERM;
+    const now = await getPoint(collection, id) as { payload?: Record<string, unknown> } | null;
+    if (now?.payload && now.payload.pinned !== true && isExpired(now)) return removeAsRead(storeDeps, collection, id, now.payload);
+    return false;
   },
 };
 
@@ -4694,12 +4983,14 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       for (const expired of expiredResults) {
         // §4.5: through writes.deleteExpired (default: cold → Postgres row, else the tier's
         // Qdrant collection, LONG_TERM for an unknown tier, exactly as before).
-        fireAndForget(() => writes.deleteExpired(expired.tier, expired.id));
-        fireAndForget(() => writes.logAudit("expire", {
-          memory_id: expired.id,
-          sensitivity: expired.payload?.sensitivity || "unknown",
-          age_days: Math.floor((Date.now() - new Date(expired.payload?.created_at).getTime()) / 86400000),
-        }, expired.payload?.sensitivity || "unknown"));
+        fireAndForget(async () => {
+          if (await writes.deleteExpired(expired.tier, expired.id) === false) return; // it stays, or could not be removed
+          await writes.logAudit("expire", {
+            memory_id: expired.id,
+            sensitivity: expired.payload?.sensitivity || "unknown",
+            age_days: Math.floor((Date.now() - new Date(expired.payload?.created_at).getTime()) / 86400000),
+          }, expired.payload?.sensitivity || "unknown");
+        });
       }
 
       await writes.logAudit("recall", {
@@ -4713,7 +5004,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
         degraded: degraded.map((d) => `${d.component}:${d.status}`).join(","),
         top_score: validResults.length > 0 ? (validResults[0] as any).score : null,
         project_filter: args.include_all_projects ? "all" : (args.project || ACTIVE_PROJECT),
-      });
+      }, undefined, validResults as any[]);
 
       // Option 1: LRU Access Tracking — fire-and-forget update access_count and last_accessed_at
       // Option 2: Auto-promote to hot tier after 5+ accesses
@@ -4751,7 +5042,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
             const point = await getPoint(collection, r.id, true) as any;
             if (!point?.vector) return;
             const hotPayload = { ...point.payload, tier: "hot", promoted_from: r.tier, promoted_at: now };
-            await writes.upsertHot({ id: r.id, vector: point.vector, payload: hotPayload });
+            await writes.upsertHot({ id: r.id, vector: point.vector, payload: hotPayload, from: collection, read: point.payload });
           });
         }
       }
@@ -4777,13 +5068,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
             finalResults[0] = { ...top, verification: { verdict: "unverified", reasons: failed } };
           } else if (mem) {
             const verifiedAt = new Date().toISOString();
-            const verificationHistory = mem.payload?.verification_history || [];
-            verificationHistory.push({ date: verifiedAt, notes: `verify_top via memory_recall query: ${args.query.slice(0, 120)}` });
-            while (verificationHistory.length > 5) verificationHistory.shift();
-            await writes.updatePayload(topCollection, [top.id], {
-              last_verified_date: verifiedAt,
-              verification_history: verificationHistory,
-            });
+            await writes.addVerification(topCollection, top.id, mem.payload ?? {}, verifiedAt, "verify_top via memory_recall");
             const updatedPayload = { ...mem.payload, last_verified_date: verifiedAt };
             const new_temporal_score = computeTemporalScore(updatedPayload);
             finalResults[0] = { ...top, verification: { verdict: "pass", verified_at: verifiedAt, new_temporal_score, checks: VERIFY_TOP_CHECKS } };
@@ -4811,6 +5096,8 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
                  : (typeof r.score === "number" ? r.score : null),
           tier: r.tier ?? null,
         })),
+        deleted: async () => (await Promise.all((finalResults as any[]).map((r) => isBeingDeleted({ getPoint }, r.id, r.payload)))).includes(true),
+        digest: textDigest,
       }));
 
       // `degraded` is omitted only when NOTHING is degraded AND every configured component
@@ -4824,10 +5111,11 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       // ASI06 P0 (C3): every result says how it may be used, and credentials never
       // leave the server in recalled text (a memory stored before the write screen
       // existed can still hold one).
+      const previews = await lookUpTexts((finalResults as any[]).flatMap((r) => replacedBy(r.payload).map((e) => String(e.id))), inProject(args.project, args.include_all_projects));
       const labelled = (finalResults as any[]).map((r) => {
         const content = r.payload?.content;
         const payload = typeof content === "string"
-          ? { ...r.payload, content: maskCredentials(content).text }
+          ? { ...withPreviews(r.payload, previews), content: maskCredentials(content).text }
           : r.payload;
         return { ...r, payload, use: recallUse(r.payload) };
       });
@@ -5216,7 +5504,7 @@ server.tool(
 
             // Check expiration
             if (point.payload?.expires_at && new Date(point.payload.expires_at) < new Date()) {
-              await deletePoints(COLLECTIONS.WORKING, [keyToUUID(`scratch_${key}`)]);
+              await removeAsRead(storeDeps, COLLECTIONS.WORKING, keyToUUID(`scratch_${key}`), point.payload);
               throw new Error("Scratch has expired");
             }
 
@@ -5238,7 +5526,9 @@ server.tool(
 
         case "delete": {
           if (!key) throw new Error("Key required for delete");
-          await deletePoints(COLLECTIONS.WORKING, [keyToUUID(`scratch_${key}`)]);
+          const scratch = keyToUUID(`scratch_${key}`);
+          const point = await getPoint(COLLECTIONS.WORKING, scratch) as { payload?: Record<string, unknown> } | null;
+          if (point && !(await removeAsRead(storeDeps, COLLECTIONS.WORKING, scratch, point.payload))) throw new Error("The scratch was written again meanwhile and stays; delete it again if it must go");
           return {
             content: [{
               type: "text" as const,
@@ -5269,10 +5559,8 @@ server.tool(
             ? { must: [{ key: "task_id", match: { value: task_id } }] }
             : undefined;
           const points = await scrollPoints(COLLECTIONS.WORKING, filter, 1000);
-          const ids = points.map((p: any) => p.id);
-          if (ids.length > 0) {
-            await deletePoints(COLLECTIONS.WORKING, ids);
-          }
+          const ids: string[] = []; // an entry written since the read is a new one, and stays
+          for (const p of points as any[]) if (await removeAsRead(storeDeps, COLLECTIONS.WORKING, p.id, p.payload)) ids.push(p.id);
           return {
             content: [{
               type: "text" as const,
@@ -5385,10 +5673,14 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
     // Store in destination. The new id records the source (copyLineage), so an
     // erasure of the source id also finds this copy, even if the delete below fails.
     const newId = generateUUID();
-    await storePoint(destCollection, newId, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) });
+    const mark = generateUUID();
+    if (isUnfinished(point.payload) || !(await storeNew(storeDeps, { id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) }))) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
 
     // Delete from source
-    await deletePoints(sourceCollection, [memory_id]);
+    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, "move"))) {
+      if (!(await getPoint(sourceCollection, memory_id))) throw new Error("Memory not found: it was deleted or moved by another job meanwhile, and nothing was promoted");
+      throw new Error("The memory was changed, pinned or hidden meanwhile: it stays where it is, and nothing was promoted. Try again");
+    }
 
     return {
       content: [{
@@ -5438,6 +5730,7 @@ export function buildSummaryPayload(input: {
     content: input.summary,
     type: "context",
     summarized_from: input.memory_ids,
+    ...sourceLineage(input.memory_ids.map((id, i) => ({ id, payload: input.sourcePayloads[i] as Record<string, unknown> | undefined }))),
     created_at: input.now,
     tier: input.tier,
     is_summary: true,
@@ -5462,6 +5755,7 @@ export function buildClusterSummaryPayload(input: {
     type: "context",
     is_cluster_summary: true,
     member_ids: input.candidates.map((c) => c.id),
+    ...sourceLineage(input.candidates as Array<{ id: unknown; payload?: Record<string, unknown> }>),
     created_at: input.now,
     tier: "long_term",
     ...derivedPolarityFields(sources, "concat"),
@@ -5475,11 +5769,13 @@ export function buildMergedPayload(input: {
   now: string;
 }): Record<string, unknown> {
   const sources = candidatePayloads(input.candidates);
+  const from = mergedSources(input.candidates as Array<{ id: unknown; payload?: Record<string, unknown> }>);
   return {
     content: input.merged,
     type: "context",
     is_merged: true,
-    source_ids: input.candidates.map((c) => c.id),
+    source_ids: from.map((c) => c.id),
+    ...sourceLineage(from),
     created_at: input.now,
     tier: "long_term",
     ...derivedPolarityFields(sources, "concat"),
@@ -5509,7 +5805,7 @@ server.tool(
         const id = normalizePointId(rawId);
         try {
           const point = await getPoint(collection, id) as any;
-          if (point?.payload?.content) sources.push({ id, content: point.payload.content, payload: point.payload });
+          if (point?.payload?.content && !isUnfinished(point.payload)) sources.push({ id, content: point.payload.content, payload: point.payload });
         } catch {
           // Skip missing memories
         }
@@ -5527,6 +5823,7 @@ server.tool(
       // is left (each pass drops at least one source, so this ends).
       const newId = generateUUID();
       let kept = sources;
+      const heldBack: string[] = []; // being deleted: left out
       for (;;) {
         const summary = buildSectioned(SUMMARY_FORMAT, kept.map((s) => s.content));
         const embedding = await generateEmbedding(summary);
@@ -5535,9 +5832,16 @@ server.tool(
           throw new Error("Failed to generate embedding");
         }
         try {
-          await storePoint(collection, newId, embedding, buildSummaryPayload({
+          const held = await storeDerived(storeDeps, { collection, id: newId }, embedding, { ...buildSummaryPayload({
             summary, memory_ids: kept.map((s) => s.id), tier, sourcePayloads: kept.map((s) => s.payload), now: new Date().toISOString(),
-          }));
+          }), ...sectionDigests(kept, kept.map((s) => s.content)) }, kept.map((s) => ({ id: s.id, read: s.payload })));
+          if (held.length > 0) {
+            heldBack.push(...held);
+            if (kept !== sources) await deletePoints(collection, [newId]);
+            kept = kept.filter((s) => !held.includes(normalizePointId(s.id)));
+            if (kept.length === 0) throw new Error("every source is being deleted; no summary was kept");
+            continue;
+          }
         } catch (err) {
           // A failed rewrite must not leave the previous pass's summary, which
           // may hold the text of a source erased since.
@@ -5569,6 +5873,7 @@ server.tool(
             success: true,
             summary_id: newId,
             source_count: kept.length,
+            ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}),
             message: "Memories summarized (originals preserved)",
           }, null, 2),
         }],
@@ -5646,7 +5951,7 @@ server.tool(
           const point = await getPoint(COLLECTIONS.EPISODES, args.episode_id) as any;
           if (!point) throw new Error("Episode not found");
 
-          const payload = point.payload || {};
+          const payload = structuredClone(point.payload || {});
 
           // Merge arrays
           if (args.agents_invoked) {
@@ -5669,7 +5974,7 @@ server.tool(
           const embedding = await generateEmbedding(contextText);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          await storePoint(COLLECTIONS.EPISODES, args.episode_id, embedding, payload);
+          const held = await saveUpdate(COLLECTIONS.EPISODES, args.episode_id, point.payload || {}, payload, embedding);
           // Stage #13 dual-write (flag-gated, non-fatal). Update path: ON CONFLICT
           // DO NOTHING in Postgres means we won't overwrite a row that already exists.
           // For now we accept that the Postgres row reflects state-at-start; final
@@ -5680,7 +5985,7 @@ server.tool(
           return {
             content: [{
               type: "text" as const,
-              text: JSON.stringify({ success: true, episode_id: args.episode_id, message: "Episode updated" }, null, 2),
+              text: JSON.stringify({ success: true, episode_id: args.episode_id, message: "Episode updated", ...held }, null, 2),
             }],
           };
         }
@@ -5691,9 +5996,9 @@ server.tool(
           const point = await getPoint(COLLECTIONS.EPISODES, args.episode_id) as any;
           if (!point) throw new Error("Episode not found");
 
-          const payload = point.payload || {};
+          const payload = structuredClone(point.payload || {});
           payload.status = args.outcome || "completed";
-          payload.completed_at = new Date().toISOString();
+          payload.completed_at = payload.updated_at = new Date().toISOString();
           payload.duration_ms = new Date().getTime() - new Date(payload.started_at).getTime();
 
           if (args.learnings) {
@@ -5704,7 +6009,7 @@ server.tool(
           const embedding = await generateEmbedding(contextText);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          await storePoint(COLLECTIONS.EPISODES, args.episode_id, embedding, payload);
+          const held = await saveUpdate(COLLECTIONS.EPISODES, args.episode_id, point.payload || {}, payload, embedding);
           // Stage #13 dual-write (flag-gated, non-fatal). On completion the row
           // may already exist (from `start`) — ON CONFLICT DO NOTHING preserves it.
           await mirrorEpisode(args.episode_id, payload).catch(() => {});
@@ -5717,6 +6022,7 @@ server.tool(
                 episode_id: args.episode_id,
                 status: payload.status,
                 duration_ms: payload.duration_ms,
+                ...held,
               }, null, 2),
             }],
           };
@@ -6153,10 +6459,7 @@ server.tool(
           procedure.times_used = (procedure.times_used || 0) + 1;
           procedure.last_used = new Date().toISOString();
 
-          const embedding = await generateEmbedding(`${procedure.name} ${procedure.task_type}`);
-          if (embedding) {
-            await storePoint(COLLECTIONS.PROCEDURES, args.procedure_id, embedding, procedure);
-          }
+          await updatePayload(COLLECTIONS.PROCEDURES, [args.procedure_id], { times_used: procedure.times_used, last_used: procedure.last_used });
 
           return {
             content: [{
@@ -6176,7 +6479,7 @@ server.tool(
           const point = await getPoint(COLLECTIONS.PROCEDURES, args.procedure_id) as any;
           if (!point) throw new Error("Procedure not found");
 
-          const procedure = point.payload;
+          const procedure = structuredClone(point.payload);
 
           if (args.success !== undefined) {
             if (args.success) {
@@ -6207,10 +6510,7 @@ server.tool(
 
           procedure.updated_at = new Date().toISOString();
 
-          const embedding = await generateEmbedding(`${procedure.name} ${procedure.task_type}`);
-          if (embedding) {
-            await storePoint(COLLECTIONS.PROCEDURES, args.procedure_id, embedding, procedure);
-          }
+          const held = await saveUpdate(COLLECTIONS.PROCEDURES, args.procedure_id, point.payload, procedure);
 
           return {
             content: [{
@@ -6220,6 +6520,7 @@ server.tool(
                 procedure_id: args.procedure_id,
                 status: procedure.status,
                 success_rate: totalUses > 0 ? (successRate * 100).toFixed(0) + "%" : "N/A",
+                ...held,
               }, null, 2),
             }],
           };
@@ -6400,11 +6701,7 @@ server.tool(
             // Update recall count
             traj.times_recalled = (traj.times_recalled || 0) + 1;
             traj.last_recalled = new Date().toISOString();
-
-            const trajEmbedding = await generateEmbedding(`${traj.task_description} ${traj.task_type}`);
-            if (trajEmbedding) {
-              await storePoint(COLLECTIONS.TRAJECTORIES, results[i].id, trajEmbedding, traj);
-            }
+            await updatePayload(COLLECTIONS.TRAJECTORIES, [results[i].id], { times_recalled: traj.times_recalled, last_recalled: traj.last_recalled });
           }
 
           return {
@@ -6439,10 +6736,7 @@ server.tool(
           traj.helpfulness_score = (oldScore * oldCount + newValue) / traj.helpfulness_count;
           traj.updated_at = new Date().toISOString();
 
-          const embedding = await generateEmbedding(`${traj.task_description} ${traj.task_type}`);
-          if (embedding) {
-            await storePoint(COLLECTIONS.TRAJECTORIES, args.trajectory_id, embedding, traj);
-          }
+          await updatePayload(COLLECTIONS.TRAJECTORIES, [args.trajectory_id], { helpfulness_count: traj.helpfulness_count, helpfulness_score: traj.helpfulness_score, updated_at: traj.updated_at });
 
           return {
             content: [{
@@ -6668,17 +6962,24 @@ server.tool(
           if (args.action === "summarize") {
             if (clusterProjects.length > 1) return crossProjectRefusal("summarize");
             // Create summary (simple concatenation - in production, use LLM)
-            const contents = candidates.map((c: any) => c.payload?.content).filter(Boolean);
-            const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
-
-            const summaryEmbedding = await generateEmbedding(summary);
-            if (!summaryEmbedding) throw new Error("Failed to generate summary embedding");
-
             const summaryId = generateUUID();
-            await storePoint(COLLECTIONS.LONG_TERM, summaryId, summaryEmbedding, {
-              ...buildClusterSummaryPayload({ summary, candidates, now: new Date().toISOString() }),
-              ...(ownProject ? { project: ownProject } : {}),
-            });
+            let members = candidates as any[];
+            const heldBack: string[] = []; // being deleted: left out
+            for (;;) {
+              if (members.length === 0) throw new Error("every memory of the cluster is being deleted; no summary was kept");
+              const contents = members.map((c: any) => c.payload?.content).filter(Boolean);
+              const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
+              const summaryEmbedding = await generateEmbedding(summary);
+              if (!summaryEmbedding) throw new Error("Failed to generate summary embedding");
+              const held = await storeDerived(storeDeps, { collection: COLLECTIONS.LONG_TERM, id: summaryId }, summaryEmbedding, {
+                ...buildClusterSummaryPayload({ summary, candidates: members, now: new Date().toISOString() }),
+                ...sectionDigests(members, contents),
+                ...(ownProject ? { project: ownProject } : {}),
+              }, members.map((c) => ({ id: c.id, read: c.payload })));
+              if (held.length === 0) break;
+              heldBack.push(...held);
+              members = members.filter((c) => !held.includes(normalizePointId(c.id)));
+            }
 
             return {
               content: [{
@@ -6687,7 +6988,8 @@ server.tool(
                   success: true,
                   action: "summarize",
                   summary_id: summaryId,
-                  members_summarized: candidates.length,
+                  members_summarized: members.length,
+                  ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}),
                   message: "Cluster summarized. Original memories preserved.",
                 }, null, 2),
               }],
@@ -6698,7 +7000,7 @@ server.tool(
             // Merge into single memory, delete originals. pin_memory: pinned
             // memories persist until unpinned, so they are never merged or
             // deleted.
-            const mergeable = candidates.filter((c: any) => c.payload?.pinned !== true);
+            let mergeable = candidates.filter((c: any) => c.payload?.pinned !== true);
             const pinnedSkipped = candidates.length - mergeable.length;
 
             if (mergeable.length < 2) {
@@ -6722,30 +7024,63 @@ server.tool(
             if (mergeProjects.size > 1) return crossProjectRefusal("merge");
             const mergeProject = [...mergeProjects][0] ?? undefined;
 
-            const contents = mergeable.map((c: any) => c.payload?.content).filter(Boolean);
-            const merged = buildSectioned(MERGED_FORMAT, contents);
-
-            const mergedEmbedding = await generateEmbedding(merged);
-            if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
-
-            const mergedId = generateUUID();
-            await storePoint(COLLECTIONS.LONG_TERM, mergedId, mergedEmbedding, {
-              ...buildMergedPayload({ merged, candidates: mergeable, now: new Date().toISOString() }),
+            const mergeOf = (sources: any[]) => ({
+              ...buildMergedPayload({ merged: buildSectioned(MERGED_FORMAT, sources.map((c) => c.payload?.content).filter(Boolean)), candidates: sources, now: new Date().toISOString() }),
+              ...sectionDigests(mergedSources(sources), sources.map((c) => c.payload?.content).filter(Boolean)),
               ...(mergeProject ? { project: mergeProject } : {}),
-            });
+            } as Record<string, unknown>);
+            const mergedId = generateUUID(), heldBack: string[] = []; // being deleted: left out
+            for (;;) {
+              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} being deleted. Nothing was merged; run it again`);
+              const merge = mergeOf(mergeable);
+              const mergedEmbedding = await generateEmbedding(String(merge.content));
+              if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
+              const held = await storeDerived(storeDeps, { collection: COLLECTIONS.LONG_TERM, id: mergedId }, mergedEmbedding, merge, mergeable.map((c: any) => ({ id: c.id, read: c.payload })));
+              if (held.length === 0) break;
+              heldBack.push(...held);
+              mergeable = mergeable.filter((c: any) => !held.includes(normalizePointId(c.id)));
+            }
 
-            // Delete originals
-            const idsToDelete = mergeable.map((c: any) => c.id);
-            await deletePoints(COLLECTIONS.LONG_TERM, idsToDelete);
+            // Delete the originals. One that was edited, pinned or hidden meanwhile stays, one that is gone
+            // was deleted or moved by another job, and the merge is made again from those this call removed.
+            const gone: any[] = [], changed: string[] = [], missing: string[] = [];
+            for (const c of mergeable as any[]) {
+              if (!(await getPoint(COLLECTIONS.LONG_TERM, c.id))) missing.push(String(c.id));
+              else if (await removeAsRead(storeDeps, COLLECTIONS.LONG_TERM, c.id, c.payload)) gone.push(c);
+              else changed.push(String(c.id));
+            }
+            const idsToDelete = gone.map((c) => String(c.id));
+            const namedSources = (cs: any[]): string[] => mergedSources(cs).map((c) => normalizePointId(c.id));
+            if (changed.length + missing.length > 0) {
+              const keep = new Set(namedSources(gone));
+              let settled = false;
+              // A delete may rewrite the merge at the same time: then it is read again.
+              for (let tries = 0; !settled && tries < MAX_TRIES; tries++) {
+                const stored = (await getPoint(COLLECTIONS.LONG_TERM, mergedId) as { payload?: Record<string, unknown> } | null)?.payload;
+                const named = Array.isArray(stored?.source_ids) ? stored.source_ids.map(normalizePointId) : [];
+                // Still the text this merge, or a delete, gave it? An edit by somebody else stays.
+                const written = applyWriteGuard(COLLECTIONS.LONG_TERM, mergeOf(mergeable.filter((c: any) => namedSources([c]).some((x) => named.includes(x))))).payload.content;
+                if (!stored || (keep.size > 0 && named.length > 0 && named.every((x) => keep.has(x))) || stored.content !== written) settled = true;
+                else if (keep.size === 0) settled = await removeAsRead(storeDeps, COLLECTIONS.LONG_TERM, mergedId, stored);
+                else {
+                  const again = canonicalizeIdFields(COLLECTIONS.LONG_TERM, { ...Object.fromEntries(Object.keys(stored).map((k) => [k, null])), ...mergeOf(gone) });
+                  settled = await rewriteStored(COLLECTIONS.LONG_TERM, mergedId, stored, again, await generateEmbedding(String(again.content)) ?? undefined) !== false;
+                }
+              }
+              if (!settled) throw new Error(`the merge ${mergedId} kept changing while it was made and may have the earlier text of ${[...changed, ...missing].join(", ")}: look at it`);
+            }
 
             return {
               content: [{
                 type: "text" as const,
                 text: JSON.stringify({
-                  success: true,
+                  success: idsToDelete.length > 0,
                   action: "merge",
-                  merged_id: mergedId,
+                  ...(idsToDelete.length > 0 ? { merged_id: mergedId } : {}),
                   memories_merged: idsToDelete.length,
+                  ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}),
+                  ...(changed.length > 0 ? { changed_meanwhile: changed, message: "The memories in changed_meanwhile were edited, pinned or hidden while they were merged. They stay as they are and are not in the merge." } : {}),
+                  ...(missing.length > 0 ? { gone_meanwhile: missing, note: "The memories in gone_meanwhile were deleted or moved by another job while they were merged. They are not in the merge." } : {}),
                   pinned_skipped: pinnedSkipped,
                 }, null, 2),
               }],
@@ -6815,10 +7150,8 @@ server.tool(
           }
 
           // Actually delete
-          const idsToDelete = toDelete.map((m: any) => m.id);
-          if (idsToDelete.length > 0) {
-            await deletePoints(COLLECTIONS.LONG_TERM, idsToDelete);
-          }
+          const idsToDelete: string[] = []; // one edited or pinned since it was read stays
+          for (const m of toDelete as any[]) if (await removeAsRead(storeDeps, COLLECTIONS.LONG_TERM, m.id, m.payload)) idsToDelete.push(m.id);
 
           return {
             content: [{
@@ -6846,7 +7179,7 @@ server.tool(
 
 server.tool(
   "memory_forget",
-  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; the entry is re-embedded without the text. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, Postgres cold-tier rows and the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
+  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. To remove a memory everywhere, delete it without `collection` from the start: after a delete with it has taken the last copy, no later one can find the notes of other memories that quote it. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a value in the form of a UUID under an id key of an entry stays, and the entry is named in may_quote when the erased text holds the same characters; the entry is re-embedded without the text. The entry of a dashboard edit of another memory that does not name the erased one goes by the rule for other notes, below. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. Other notes of other memories change only for a clear quote (the id, 40 characters in whole words, or the whole of a text of 20 to 39 characters); a note that may be a quote, or that quotes what only a text made from several memories (a summary, a merge) said, stays and is named in may_quote (memory and field, and the entry in the audit log), a match under 20 characters is not named. An edit in the dashboard keeps the old wording in the audit log until the edited memory is deleted. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, Postgres cold-tier rows and the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
   MemoryForgetSchema.shape,
   async (args) => {
     try {
@@ -6893,6 +7226,9 @@ server.tool(
           } catch { /* skip unhealthy collections */ }
         }
         allMatches.sort((a, b) => b.score - a.score);
+        // By note, and by internal record: each may be there without the other. A limited delete is finished by the same call.
+        const [noted, searching] = await Promise.all([unfinishedDeletes({ scrollPoints }), openDeletes({ scrollPoints })]).catch(() => [null, null] as const);
+        const halfway = noted && searching ? [...searching.map(({ ids: _ids, ...o }) => o), ...noted.filter((n) => !searching.some((o) => !o.collection && o.ids.includes(n.id)))] : null;
 
         return {
           content: [{
@@ -6901,6 +7237,7 @@ server.tool(
               success: true,
               mode: "search",
               matches: allMatches.slice(0, 20),
+              ...(!halfway ? { unfinished_deletes_error: "The list of deletes that did not finish could not be read: there may be some." } : halfway.length > 0 ? { unfinished_deletes: halfway, unfinished_note: "These deletes were started and did not finish: the memory or a quote of it may still be there. Repeat each delete; one with a `collection` with that `collection`." } : {}),
               message: `Found ${allMatches.length} matches. Use mode=delete with memory_ids and confirm=true to delete.`,
             }, null, 2),
           }],
@@ -6949,7 +7286,7 @@ server.tool(
         const summariesDeleted: Record<string, Array<{ collection: string; id: string; reason: string }>> = {};
         const stillPresent: Record<string, string[]> = {};
         const errors: Array<{ memory_id: string; collection: string; id: string; error: string }> = [];
-        const erasedIds = new Set<string>();
+        const finished: string[] = [];
         // Each erased point's text, read before the delete: audit entries are stripped by content too.
         const results: ErasureResult[] = [];
         // An id Qdrant cannot parse (after normalising the spellings it accepts)
@@ -6957,12 +7294,11 @@ server.tool(
         const invalid: string[] = [];
         let unaudited = 0; // the delete happened: an audit failure does not undo it, but is said
 
+        await tidyHeld();
         for (const rawId of args.memory_ids) {
           const memId = normalizePointId(rawId);
           if (!QDRANT_POINT_ID_PATTERN.test(memId)) { invalid.push(String(rawId)); continue; }
-          const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint }, collectionsToTry);
-          erasedIds.add(memId);
-          for (const p of [...res.erased, ...res.derived]) erasedIds.add(p.id);
+          const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, rewriteStored, createCollection, changePayload }, collectionsToTry, Boolean(args.collection));
           results.push(res);
           for (const p of res.erased) {
             try {
@@ -6998,55 +7334,66 @@ server.tool(
             deleted.push(memId);
             deletedFrom[memId] = own;
             if (copies.length > 0) copiesDeleted[memId] = copies;
+          } else if (res.open.resumed) {
+            finished.push(memId); // an earlier delete removed it: this one finishes the search
           } else if (res.errors.length === 0) {
             failed.push(memId);
           }
           if (res.still_present.length > 0) stillPresent[memId] = res.still_present.map((p) => p.id === memId ? p.collection : `${p.collection}:${p.id}`);
-          for (const e of res.errors) errors.push({ memory_id: memId, collection: e.collection, id: e.id, error: e.error });
         }
 
-        // The erased texts: every copy's text fields, read before the delete, and
-        // the pre-edit texts the audit log's edit entries still hold. Every store
-        // below matches them; any error makes the erasure incomplete.
-        const preEdit = await preEditTexts(erasedIds, { scrollPoints }, COLLECTIONS.AUDIT_LOG);
-        if (preEdit.error) errors.push({ memory_id: "*", collection: COLLECTIONS.AUDIT_LOG, id: "*", error: preEdit.error });
-        const texts = [...erasedTexts(results), ...preEdit.texts];
-
-        // Strip text, keep records: earlier audit entries that name an erased point,
-        // or hold its text or (naming it) its tags, keep their record without the text.
-        const auditStrip = await stripAuditText(erasedIds, { scrollPoints, generateEmbedding, storePoint, storeAuditEntry }, COLLECTIONS.AUDIT_LOG, texts);
-        for (const e of auditStrip.errors) errors.push({ memory_id: "*", collection: COLLECTIONS.AUDIT_LOG, id: e.id, error: e.error });
-        // The conflict resolver's reason in a surviving memory's payload, about an erased one.
-        const reasons = await stripConflictReasons(erasedIds, texts, { scrollPoints, updatePayload: (c, ids, p) => updatePayload(c, ids.map(String), p) },
-          // A collection the erasure already failed on is reported once, not scanned again.
-          ALL_ERASURE_COLLECTIONS.filter((c) => !results.some((res) => res.errors.some((e) => e.collection_name === c.name))));
-        for (const e of reasons.errors) errors.push({ memory_id: "*", collection: ALL_ERASURE_COLLECTIONS.find((c) => c.name === e.collection)?.label ?? e.collection, id: e.id, error: e.error });
-        // The recall-trace sink (audit.recall_trace in Postgres) keeps every recall's query.
-        const traces = await stripRecallTraceQueries(erasedTextMatcher(erasedIds, texts), textDigest);
-        if (traces.error) errors.push({ memory_id: "*", collection: "audit.recall_trace", id: "*", error: traces.error });
+        // The quotes in other records, by id and by text; then the internal record of each delete goes (erasure.ts finishErasure).
+        const quotes = await finishErasure(results, { getPoint, scrollPoints, deletePoints, createCollection, changePayload, updatePayload: (c, ids, p) => updatePayload(c, ids.map(String), p), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, stripRecallTrace: stripRecallTraceQueries },
+          ALL_ERASURE_COLLECTIONS, Boolean(args.collection));
+        for (const res of results) for (const e of res.errors) errors.push({ memory_id: res.root_id, collection: e.collection, id: e.id, error: e.error });
+        for (const e of quotes.errors) errors.push({ memory_id: "*", collection: ALL_ERASURE_COLLECTIONS.find((c) => c.name === e.collection)?.label ?? e.collection, id: e.id, error: e.error });
 
         const complete = Object.keys(stillPresent).length === 0 && errors.length === 0 && invalid.length === 0;
+        const unread = results.filter((r) => !r.textKnown()).map((r) => r.root_id);
+        const onlyFrom = args.collection ? ` Only ${args.collection} was looked at: the memory may live on in other collections${args.collection === "quarantine" || args.collection === COLLECTIONS.QUARANTINE ? "" : ", held texts in quarantine among them"}, and a move can bring a copy back into this one. The notes of other memories were ${quotes.last_copy.length > 0 ? `not changed, only a conflict_reason about it. No other copy of ${quotes.last_copy.join(", ")} is left, so a later delete can no longer find what quotes it: look at the notes in may_quote, if there are any. The records of causal_debug and self_assess were not searched. To remove a memory everywhere, delete it without \`collection\` from the start` : "not searched for its text, only a conflict_reason about it. To remove it everywhere, delete it without \`collection\`"}.${unread.length > 0 ? ` It did not have the text of ${unread.join(", ")}, so a conflict_reason about it may still quote it too. ${MAY_STILL_QUOTE}` : ""}` : "";
+        const more = deleteNotes(results, quotes);
+        const onlyRecordMissing = !complete && Object.keys(stillPresent).length === 0 && invalid.length === 0 && errors.every((e) => e.error.startsWith(NOTE_MISSING));
+        const notStarted = results.filter((r) => r.not_started).map((r) => r.root_id);
+        const searchUnfinished = !complete && !onlyRecordMissing && notStarted.length === 0 && Object.keys(stillPresent).length === 0 && invalid.length === 0;
         return {
           content: [{
             type: "text" as const,
             text: JSON.stringify({
               success: complete,
               mode: "delete",
-              audit_entries_stripped: auditStrip.stripped,
+              audit_entries_stripped: quotes.audit_entries_stripped,
               ...(unaudited > 0 ? { audit_entries_missing: unaudited, audit_note: AUDIT_ENTRY_MISSING } : {}),
-              ...(reasons.stripped > 0 ? { conflict_reasons_stripped: reasons.stripped } : {}),
-              ...(traces.configured ? { recall_traces_stripped: traces.stripped } : {}),
+              ...(quotes.conflict_reasons_stripped > 0 ? { conflict_reasons_stripped: quotes.conflict_reasons_stripped } : {}),
+              ...(quotes.previews_stripped > 0 ? { previews_stripped: quotes.previews_stripped } : {}),
+              ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),
+              ...(quotes.to_check.length > 0 ? { self_assessments_to_check: quotes.to_check, self_assessments_note: "These records of self_assess hold a short text this memory had too. It may be the same by chance, so it was left; look at them." } : {}),
+              ...(quotes.recall_traces.configured ? { recall_traces_stripped: quotes.recall_traces.stripped } : {}),
               deleted,
               deleted_from: deletedFrom,
               ...(Object.keys(copiesDeleted).length > 0 ? { copies_deleted: copiesDeleted } : {}),
               ...(Object.keys(summariesRewritten).length > 0 ? { summaries_rewritten: summariesRewritten } : {}),
               ...(Object.keys(summariesDeleted).length > 0 ? { summaries_deleted: summariesDeleted } : {}),
               failed,
+              ...(finished.length > 0 ? { finished } : {}),
+              ...(notStarted.length > 0 ? { not_started: notStarted } : {}),
+              ...(searchUnfinished && !more.fields.merged_to_check ? { removed: true, search_unfinished: true } : {}),
               ...(invalid.length > 0 ? { invalid } : {}),
               ...(Object.keys(stillPresent).length > 0 ? { still_present: stillPresent } : {}),
+              ...(onlyRecordMissing ? { removed: true, record_missing: true } : {}),
               ...(errors.length > 0 ? { errors } : {}),
+              ...(args.collection ? { searched_only: collectionsToTry.map((c) => c.name) } : {}),
+              ...more.fields,
+              covers: args.collection ? "Only the collection in searched_only. For everything, delete without `collection`." : DELETE_COVERS,
               message: complete
-                ? `Deleted ${deleted.length} memories. ${failed.length} not found.`
+                ? `Deleted ${deleted.length} memories. ${finished.length > 0 ? `Finished ${finished.length} earlier delete(s). ` : ""}${failed.length} not found.${failed.length > 0 && !args.collection ? " For the ids that were not found, their delete is on record." : ""}${!args.collection && results.some((r) => !r.textKnown() || r.erased.length === 0) ? ` ${MAY_STILL_QUOTE}` : ""}${onlyFrom}${more.text ? ` ${more.text}` : ""}`
+                : more.fields.merged_to_check
+                ? `INCOMPLETE. ${more.text}${onlyFrom}`
+                : searchUnfinished
+                ? unfinishedText(errors)
+                : notStarted.length > 0 && notStarted.length === results.length
+                ? `INCOMPLETE: ${NOTHING_REMOVED}.`
+                : onlyRecordMissing
+                ? `REMOVED, BUT NOT ON RECORD: ${deleted.length} memories are removed. The record of this delete could not be written, so a move at the same time may have left a copy. Repeat the delete to finish it; that also works when the memory is gone.`
                 : `WARNING: the erasure is incomplete: ${Object.keys(stillPresent).length} id(s) still readable (see still_present), ${errors.length} Qdrant error(s) (see errors), ${invalid.length} id(s) that are not a valid point id (see invalid; a UUID in any spelling Qdrant accepts, or an unsigned integer). ${deleted.length} deleted, ${failed.length} not found.`,
             }, null, 2),
           }],
@@ -7131,7 +7478,7 @@ server.tool(
           depth: current.depth,
           edge_type: current.edge_type,
           direction: current.direction,
-          content_preview: memoryData?.payload?.content?.slice(0, 120) || "[unavailable]",
+          content_preview: "", // filled in below
           temporal_class: memoryData?.payload?.temporal_class || "permanent",
           temporal_score: memoryData ? computeTemporalScore(memoryData.payload || {}) : 0,
         });
@@ -7149,6 +7496,9 @@ server.tool(
           }
         }
       }
+
+      const preview = await previewsOf(chain.map((n) => n.id), inProject(), 120);
+      for (const n of chain) n.content_preview = preview(n.id);
 
       await logAudit("trace", {
         memory_id: args.memory_id,
@@ -7195,6 +7545,7 @@ server.tool(
         : edges;
 
       // Fetch affected memories
+      const preview = await previewsOf(filtered.map((e) => e.id), inProject(), 120);
       const affected = [];
       for (const edge of filtered) {
         try {
@@ -7203,7 +7554,7 @@ server.tool(
             memory_id: edge.id,
             edge_type: edge.edge_type,
             confidence: edge.payload.confidence || edge.payload.strength,
-            content_preview: mem?.payload?.content?.slice(0, 120) || "[unavailable]",
+            content_preview: preview(edge.id),
             temporal_score: mem ? computeTemporalScore(mem.payload || {}) : 0,
           });
         } catch { /* skip unavailable memories */ }
@@ -7254,18 +7605,7 @@ server.tool(
       if (!mem) throw new Error(`Memory ${args.memory_id} not found`);
 
       const now = new Date().toISOString();
-      const verificationHistory = mem.payload?.verification_history || [];
-      verificationHistory.push({
-        date: now,
-        notes: args.notes || null,
-      });
-      // Keep last 5 verifications
-      while (verificationHistory.length > 5) verificationHistory.shift();
-
-      await updatePayload(collection, [args.memory_id], {
-        last_verified_date: now,
-        verification_history: verificationHistory,
-      });
+      const verificationHistory = await addVerification(storeDeps, collection, args.memory_id, mem.payload ?? {}, now, args.notes || null);
 
       // Compute new temporal score
       const updatedPayload = { ...mem.payload, last_verified_date: now };
@@ -9001,9 +9341,13 @@ server.tool(
     old_ids: z.union([z.string(), z.array(z.string()).max(10)]).optional().describe("Memories it replaces (link)"),
     id: z.string().optional().describe("The memory to restore (undo) or inspect (history)"),
     limit: z.number().int().min(1).max(200).optional().default(25).describe("Max rows (candidates)"),
+    project: z.string().optional().describe("history, candidates: show the text of this project's memories (default: the active project; global is always included)"),
+    include_all_projects: z.boolean().optional().default(false).describe("history, candidates: show the text of every project's memories"),
   }).shape,
   async (args) => {
     const deps = supersessionDeps();
+    // The text of a memory is shown only when recall could return it.
+    const shown = (ids: string[], chars: number) => previewsOf(ids, inProject(args.project, args.include_all_projects), chars);
     try {
       switch (args.operation) {
         case "link": {
@@ -9027,13 +9371,13 @@ server.tool(
           if (!self) return jsonResult({ success: false, error: `no memory with id ${args.id}` }, true);
           let frontier: string[] = Array.isArray(self.supersedes) ? self.supersedes.map(String) : [];
           while (frontier.length && back.length < 50) {
-            const cur = await deps.readCurrent(frontier);
+            const cur = await deps.readCurrent(frontier), preview = await shown(frontier, 200);
             const next: string[] = [];
             for (const fid of frontier) {
               if (seen.has(fid)) continue;
               seen.add(fid);
               const p = cur.get(fid);
-              back.push({ id: fid, preview: String(p?.content ?? "(not found)").slice(0, 200), superseded_at: p?.superseded_at as string | undefined });
+              back.push({ id: fid, preview: preview(fid), superseded_at: p?.superseded_at as string | undefined });
               if (p && Array.isArray(p.supersedes)) next.push(...p.supersedes.map(String));
             }
             frontier = next;
@@ -9042,7 +9386,7 @@ server.tool(
           while (succ && !seen.has(succ) && forward.length < 50) {
             seen.add(succ);
             const p = (await deps.readCurrent([succ])).get(succ);
-            forward.push({ id: succ, preview: String(p?.content ?? "(not found)").slice(0, 200) });
+            forward.push({ id: succ, preview: (await shown([succ], 200))(succ) });
             succ = p && typeof p.superseded_by === "string" ? p.superseded_by : null;
           }
           const jd = memoryJournalDeps();
@@ -9064,14 +9408,15 @@ server.tool(
             .filter((p) => p.source && p.target);
           const ids = [...new Set(pairs.flatMap((p) => [p.source, p.target]))];
           const cur = ids.length ? await deps.readCurrent(ids) : new Map();
+          const preview = await shown(ids, 160);
           const out = pairs
             .filter((p) => cur.get(p.target) && cur.get(p.source) && cur.get(p.target)!.status !== "superseded")
             .slice(0, args.limit)
             .map((p) => ({
               new_id: p.source,
-              new_preview: String(cur.get(p.source)!.content ?? "").slice(0, 160),
+              new_preview: preview(p.source),
               old_id: p.target,
-              old_preview: String(cur.get(p.target)!.content ?? "").slice(0, 160),
+              old_preview: preview(p.target),
             }));
           return jsonResult({ success: true, heuristic_edges: pairs.length, active_candidates_listed: out.length, candidates: out, note: "Keyword-guessed links. Review each; confirm with operation link." });
         }
@@ -9151,7 +9496,7 @@ server.tool(
             content_preview: args.content.slice(0, 80),
             contradictions_found: result.contradictions.length,
             has_contradiction: result.has_contradiction,
-          });
+          }, undefined, undefined, existingMemories);
 
           return {
             content: [{
@@ -9214,7 +9559,7 @@ server.tool(
     operation: z.enum(["trace", "create"]).describe("trace = forward-trace impacts, create = attach provenance"),
     memory_id: z.string().describe("Memory ID to trace or attach provenance to"),
     // For create operation
-    created_by: z.string().optional().default("claude-agent").describe("Who created this memory"),
+    created_by: z.string().optional().default(DEFAULT_AUTHOR).describe("Who created this memory"),
     session_id: z.string().optional().describe("Session ID for provenance"),
     evidence: z.array(z.object({
       type: z.enum(["tool_output", "web_fetch", "file_read"]).describe("Evidence type"),
@@ -9235,7 +9580,7 @@ server.tool(
     try {
       switch (args.operation) {
         case "trace": {
-          const result = await provenanceManager.forwardTrace(args.memory_id);
+          const result = await provenanceTrace(provenanceManager, args.memory_id);
 
           await logAudit("provenance_trace", {
             memory_id: args.memory_id,
@@ -9255,7 +9600,7 @@ server.tool(
 
         case "create": {
           const provenance = provenanceManager.createProvenance({
-            created_by: args.created_by || "claude-agent",
+            created_by: args.created_by || DEFAULT_AUTHOR,
             session_id: args.session_id || SESSION_ID,
             evidence: args.evidence?.map(e => ({
               type: e.type as "tool_output" | "web_fetch" | "file_read",
@@ -9337,7 +9682,8 @@ server.tool(
         case "consolidate": {
           // Gather episodes: either from provided IDs or by fetching recent ones
           // AMG P1 item 10: each episode's project rides along, so what is derived carries it.
-          let episodes: Array<{ id: string; content: string; project?: string }> = [];
+          let episodes: SourceEpisode[] = [];
+          const carried = ({ sensitivity, gov_approval_status, requires_user_confirmation }: Record<string, unknown> = {}) => ({ sensitivity, gov_approval_status, requires_user_confirmation });
 
           if (args.episode_ids && args.episode_ids.length > 0) {
             for (const epId of args.episode_ids) {
@@ -9349,7 +9695,7 @@ server.tool(
                   const fullContent = learnings.length > 0
                     ? `${content} | Learnings: ${learnings.join("; ")}`
                     : content;
-                  episodes.push({ id: epId, content: fullContent, ...(typeof ep.payload.project === "string" ? { project: ep.payload.project } : {}) });
+                  episodes.push({ id: epId, content: fullContent, ...carried(ep.payload), ...(typeof ep.payload.project === "string" ? { project: ep.payload.project } : {}) });
                 }
               } catch { /* skip missing episodes */ }
             }
@@ -9365,7 +9711,7 @@ server.tool(
               const fullContent = learnings.length > 0
                 ? `${content} | Learnings: ${learnings.join("; ")}`
                 : content;
-              episodes.push({ id: ep.id as string, content: fullContent, ...(typeof ep.payload?.project === "string" ? { project: ep.payload.project } : {}) });
+              episodes.push({ id: ep.id as string, content: fullContent, ...carried(ep.payload), ...(typeof ep.payload?.project === "string" ? { project: ep.payload.project } : {}) });
             }
           }
 
@@ -9397,6 +9743,8 @@ server.tool(
                 heuristics_created: result.heuristics.length,
                 heuristics: result.heuristics.map(h => ({ id: h.id, content: h.content, sources: h.source_ids.length })),
                 edges_created: result.edges_created,
+                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),
             }],
           };
@@ -11606,7 +11954,7 @@ server.tool(
 // REQ-EVO-019: Data Sovereignty Zones
 server.tool(
   "data_sovereignty",
-  "Per-memory jurisdiction tagging, cascading erasure, and jurisdiction-filtered recall. Operations: tag (assign jurisdiction), cascading_delete (erases the memory and the memories derived from it, found through memory_links and followed only from origin to derived: derived_from and caused_by from target to source, informed from source to target, never the other way, so erasing a derived memory keeps its parent; other link types are not followed, and neither is a link memory_store inferred from a similarity score (marked inferred_from: \"similarity\", or, stored before 1.1.13, an auto_generated link with evidence), nor a link bulletproof-memory-memgraph-import copied from Memgraph (marked imported_from: \"memgraph\" or inferred_from: \"memgraph-import\"; either marker is enough): each such derived_from, caused_by or informed link out of the memory or one of its descendants is listed in the response as imported_links_not_followed ({link_id, source_id, target_id, relationship}, at most 100, with imported_links_not_followed_count the full number), and the memory at its derived end is not erased through it; the derived_from links consolidation writes are followed. For each: every copy, pinned or not, in every memory collection, plus copies made under another id that name it as their source, and its section of any summary built from it (rewritten, or deleted when nothing is left or it cannot be split); earlier audit entries, other memories' conflict reasons and audit.recall_trace queries lose the erased text by the same rules as memory_forget: an entry naming or quoting an erased id loses the text of the object that names it and any string equal to one of its tags, and in every entry a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of an erased text (every string in the memory except the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a root memory_forget already erased still has its derived memories erased; not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, Postgres cold-tier rows and the other opt-in Postgres mirrors, Memgraph, the memory_links entries, and anything outside these stores; a collection outside the memory collections is refused; success and gdpr_compliant are false if any copy is still readable or any step reported an error: Qdrant, the pre-edit scan, an audit pass or the read-back, the conflict-reason strip, or the recall-trace sink), filter (recall with jurisdiction filter).",
+  "Per-memory jurisdiction tagging, cascading erasure, and jurisdiction-filtered recall. Operations: tag (assign jurisdiction), cascading_delete (erases the memory and the memories derived from it, found through memory_links and followed only from origin to derived: derived_from and caused_by from target to source, informed from source to target, never the other way, so erasing a derived memory keeps its parent; other link types are not followed, and neither is a link memory_store inferred from a similarity score (marked inferred_from: \"similarity\", or, stored before 1.1.13, an auto_generated link with evidence), nor a link bulletproof-memory-memgraph-import copied from Memgraph (marked imported_from: \"memgraph\" or inferred_from: \"memgraph-import\"; either marker is enough): each such derived_from, caused_by or informed link out of the memory or one of its descendants is listed in the response as imported_links_not_followed ({link_id, source_id, target_id, relationship}, at most 100, with imported_links_not_followed_count the full number), and the memory at its derived end is not erased through it; the derived_from links consolidation writes are followed. For each: every copy, pinned or not, in every memory collection, plus copies made under another id that name it as their source, and its section of any summary built from it (rewritten, or deleted when nothing is left or it cannot be split); earlier audit entries, other memories' conflict reasons and audit.recall_trace queries lose the erased text by the same rules as memory_forget: an entry naming or quoting an erased id loses the text of the object that names it and any string equal to one of its tags, and in every entry a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of an erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; the entry of a dashboard edit of another memory that does not name an erased one, and notes of other memories, change only for a clear quote, and what may be a quote (20 characters in a row or more) stays and is named in may_quote, as does an entry with a UUID from the text under an id key; a root memory_forget already erased still has its derived memories erased; not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, Postgres cold-tier rows and the other opt-in Postgres mirrors, Memgraph, the memory_links entries, and anything outside these stores; a collection outside the memory collections is refused; success and gdpr_compliant are false if any copy is still readable or any step reported an error: Qdrant, the pre-edit scan, an audit pass or the read-back, the conflict-reason strip, or the recall-trace sink), filter (recall with jurisdiction filter).",
   z.object({
     operation: z.enum(["tag", "cascading_delete", "filter"])
       .describe("Sovereignty operation"),
@@ -12292,8 +12640,34 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
     }
 
     if (req.method === "GET" && req.url === "/governance/health") {
-      res.writeHead(200);
-      res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine }));
+      void movesHealth().catch(() => ({ ok: false, detail: STORE_UNREAD })).then((moves) => {
+        res.writeHead(200);
+        res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves }));
+      });
+      return;
+    }
+
+    // The scheduled workflows let the server copy a memory and store a text built from memories (workflow-routes.ts).
+    if (req.method === "POST" && (req.url === "/memory/move" || req.url === "/memory/derive")) {
+      const path = req.url;
+      readBoundedRequestBody(req, res, async (body) => {
+        const answer = (status: number, json: unknown) => { res.writeHead(status); res.end(JSON.stringify(json)); };
+        if (!(await requireBridgeAccess(res, principal, { operation: "write", target: path, scope: "none" }))) return;
+        let raw: unknown;
+        try { raw = JSON.parse(body); } catch { raw = null; }
+        const parsed = path === "/memory/move" ? MoveSchema.safeParse(raw) : deriveSchema(MAX_MEMORY_CHARS).safeParse(raw);
+        if (!parsed.success) { answer(400, { error: `Invalid request: ${parsed.error.issues.map((i) => i.path.join(".") || i.code).slice(0, 5).join(", ")}` }); return; }
+        if ("kind" in parsed.data && KINDS[parsed.data.kind].replaces && !(await requireBridgeAccess(res, principal, { operation: "forget", target: path, scope: "none" }))) return;
+        const store = await movesHealth();
+        if (!store.ok) { answer(503, { error: `Nothing was done. ${store.detail}` }); return; }
+        const deps = { ...storeDeps, generateEmbedding, audit: (action: string, details: Record<string, unknown>) => logAudit(action, details), log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
+        try {
+          answer(200, "kind" in parsed.data ? await deriveText(deps, parsed.data) : await moveMemories(deps, parsed.data));
+        } catch (err) {
+          deps.log(err);
+          answer(500, { error: "The request failed; the server's log has the reason" });
+        }
+      });
       return;
     }
 
@@ -13136,6 +13510,22 @@ export function _connectServerForTests(transport: Parameters<typeof server.conne
   return server.connect(transport);
 }
 
+/** What a job that broke off may have left of a deleted memory (erasure.ts dropHeldOfDeleted and settleNotes). It never holds up its caller: what it cannot read now it looks at the next time. */
+async function tidyHeld(): Promise<void> {
+  await dropHeldOfDeleted({ getPoint, scrollPoints, deletePoints, rewriteStored, generateEmbedding })
+    .catch((err: unknown) => console.error("Held texts of deleted memories could not be looked for:", err instanceof Error ? err.message : err));
+  await settleNotes({ getPoint, scrollPoints, changePayload }, ALL_ERASURE_COLLECTIONS.map((c) => c.name))
+    .catch((err: unknown) => console.error("The notes of copies of a memory could not be compared:", err instanceof Error ? err.message : err));
+}
+/** The same for what a job wrote about a deleted memory and had not looked at when it ended (erasure.ts settleEntries, recall-trace.ts settleRecallTraces). */
+async function tidyWritten(): Promise<void> {
+  await settleEntries(settleDeps)
+    .catch((err: unknown) => console.error("Audit entries whose writer ended early could not be looked at:", err instanceof Error ? err.message : err));
+  await deleteTimes({ scrollPoints }).then((times) => settleRecallTraces(times, textDigest))
+    .catch((err: unknown) => console.error("Recall traces could not be compared with the deletes:", err instanceof Error ? err.message : err));
+}
+export const _tidyHeldForTests = async (): Promise<void> => { await tidyHeld(); await tidyWritten(); };
+
 async function main() {
   // REKOR_ENABLED / PROOF_STATE_DIR (src/proof-config.ts): an unrecognised value stops
   // the server before anything starts, rather than guessing whether to publish.
@@ -13304,6 +13694,7 @@ async function main() {
     await ensureCollection(ENHANCEMENT_COLLECTIONS.COLD);
 
     const enhancementDeps = {
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard,
       generateEmbedding,
       storePoint,
       scrollPoints,
@@ -13403,6 +13794,7 @@ async function main() {
     await ensureCollection(ADVANCED_COLLECTIONS.WORLD_MODEL);
 
     const advancedDeps = {
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, rewriteStored,
       generateEmbedding,
       storePoint,
       scrollPoints,
@@ -13411,6 +13803,7 @@ async function main() {
       updatePayload,
       logAudit,
       storeAuditEntry,
+      replaceAuditEntry,
       qdrantRequest,
       generateUUID,
       getPoint,
@@ -13465,6 +13858,9 @@ async function main() {
       logAudit,
       generateUUID,
       ollamaGenerate,
+      mayShow: (p: Record<string, unknown>) => mayShow(p, inProject()),
+      lookUpTexts: (ids: string[]) => lookUpTexts(ids, inProject()),
+      storeDeps,
     };
 
     agentMarketplace = new AgentMarketplace(dxDeps);
@@ -13491,6 +13887,7 @@ async function main() {
     await ensureCollection(FRONTIER_COLLECTIONS.META_AGENT);
 
     const frontierDeps = {
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard,
       generateEmbedding,
       storePoint,
       scrollPoints,
@@ -13513,6 +13910,13 @@ async function main() {
 
     hippocampalConsolidation = new HippocampalConsolidation(frontierDeps);
     console.error("REQ-EVO-051: Hippocampal Consolidation initialized");
+
+    // Copies of movers that died: at the start and once an hour.
+    const tidy = () => { dropUnfinished({ deletePoints, scrollPoints }, [...GUARDED_COLLECTIONS, COLLECTIONS.QUARANTINE]).catch((err) => console.error("Unfinished copies could not be dropped:", err instanceof Error ? err.message : err)); };
+    tidy();
+    void tidyHeld().then(tidyWritten);
+    setInterval(() => { void tidyHeld().then(tidyWritten); }, 60 * 60 * 1000).unref?.();
+    setInterval(tidy, 60 * 60 * 1000).unref?.();
 
     // Daily consolidation cycle (simulated cron)
     setInterval(() => {

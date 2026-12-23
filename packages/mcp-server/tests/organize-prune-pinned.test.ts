@@ -5,6 +5,7 @@
 // Hermetic: the registered tool runs through an SDK client over an in-memory
 // transport; Qdrant and Ollama sit behind a global fetch stub on dead loopback
 // ports, and every CLAUDE_MEMORY_PG_* variable is cleared.
+import { deletedIds } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const QDRANT_URL = "http://127.0.0.1:59969"; // never dialed: the stub intercepts
@@ -37,8 +38,13 @@ function installFetchStub(): void {
     if (coll) {
       const c = decodeURIComponent(coll[1]);
       if (coll[2] === "scroll") return json({ result: { points: scrolled[c] ?? [] } });
-      deletes.push({ collection: c, ids: body?.points });
+      deletes.push({ collection: c, ids: deletedIds(body) });
       return json({ result: {} });
+    }
+    const one = path.match(/^\/collections\/([^/]+)\/points$/);
+    if (one && Array.isArray(body?.ids)) { // the points it has, less those that were deleted
+      const c = decodeURIComponent(one[1]), gone = deletes.filter((d) => d.collection === c).flatMap((d) => d.ids as string[]);
+      return json({ result: (scrolled[c] ?? []).filter((p) => body.ids.includes(p.id) && !gone.includes(p.id)) });
     }
     return json({ result: [] });
   }) as typeof fetch;

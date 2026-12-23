@@ -41,6 +41,7 @@ function federationHarness(scrollResult: unknown[]) {
 
   const deps: AdvancedMemoryDeps = {
     storeAuditEntry: async () => {},
+    guard: { hold: async () => false, report: () => {} },
     generateEmbedding: async () => [0.1, 0.2, 0.3],
     storePoint: async () => {},
     scrollPoints: async (collection, filter, limit) => {

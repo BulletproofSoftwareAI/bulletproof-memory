@@ -12,19 +12,15 @@
 // with the flag on every copy no automatic path deletes a pinned memory.
 // memory_forget is the one explicit path that deletes a pinned memory.
 //
+// The copies the workflows have the server make: workflows-on-server.test.ts.
+//
 // Hermetic: the registered tools run through an SDK client over an in-memory
-// transport; Qdrant is a stateful global fetch stub on a dead loopback port; the
-// published workflow Code nodes run in node:vm. Every CLAUDE_MEMORY_PG_* variable
-// is cleared.
+// transport; Qdrant is a stateful global fetch stub on a dead loopback port. Every
+// CLAUDE_MEMORY_PG_* variable is cleared.
+import { deletedIds } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import vm from "node:vm";
 import type { FrontierDeps } from "../src/frontier-capabilities.js";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const WORKFLOWS = join(__dirname, "..", "..", "..", "workflows");
+import { withCreate } from "./helpers/store-defaults.js";
 
 const QDRANT_URL = "http://127.0.0.1:59969"; // never dialed: the stub intercepts
 const OLLAMA_URL = "http://127.0.0.1:59967";
@@ -54,6 +50,7 @@ class QdrantStubError extends Error {
 /** The Qdrant REST subset the server and the workflows use, over `store`. */
 function qdrant(method: string, url: string, body: any): Json {
   const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+  if (method === "GET" && /^\/collections\/[^/]+$/.test(path)) return { result: { config: { params: { vectors: { size: 768 } } } } };
   const m = path.match(/^\/collections\/([^/]+)\/points(?:\/(scroll|delete|payload))?$/);
   if (!m) return { result: [] };
   const c = decodeURIComponent(m[1]);
@@ -62,11 +59,11 @@ function qdrant(method: string, url: string, body: any): Json {
   if (failing.has(c)) throw new QdrantStubError(500, `{"status":{"error":"Service internal error"}}`);
   if (op === "scroll") return { result: { points: [...col(c)].map(([id, payload]) => ({ id, payload })) } };
   if (op === "delete") {
-    for (const id of body.points) col(c).delete(id);
+    for (const id of deletedIds(body)) col(c).delete(id);
     return { result: { status: "completed" } };
   }
   if (op === "payload") {
-    for (const id of body.points) { const p = col(c).get(id); if (p) col(c).set(id, { ...p, ...body.payload }); }
+    for (const id of deletedIds(body)) { const p = col(c).get(id); if (p) col(c).set(id, (body.points ? { ...p, ...body.payload } : Object.fromEntries(Object.entries({ ...p, ...body.payload }).filter(([, v]) => v !== null))) as Json); }
     return { result: { status: "completed" } };
   }
   if (method === "PUT") {
@@ -120,29 +117,6 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<{ 
   }
 }
 
-/** The PUBLISHED (activeVersion) Code node, which workflows/prepare-import.mjs imports. */
-function publishedCode(file: string, name: string): string {
-  const wf = JSON.parse(readFileSync(join(WORKFLOWS, file), "utf8"));
-  const n = wf.activeVersion.nodes.find((x: Json) => x.name === name);
-  expect(n, `${file} :: ${name}`).toBeTruthy();
-  return n.parameters.jsCode;
-}
-
-/** Run an n8n Code node in node:vm with $input/$json/$('<node>') and helpers.httpRequest on the stub. */
-async function runNode(code: string, input: Json, refs: Record<string, Json> = {}): Promise<any> {
-  const $input = { first: () => ({ json: input }), all: () => [{ json: input }] };
-  const $ = (n: string) => {
-    if (!(n in refs)) throw new Error(`no output for node ${n}`);
-    return { first: () => ({ json: refs[n] }), all: () => [{ json: refs[n] }] };
-  };
-  const helpers = {
-    httpRequest: async (req: Json) =>
-      qdrant(req.method, req.url, typeof req.body === "string" ? JSON.parse(req.body) : req.body),
-  };
-  const ctx = vm.createContext({ $input, $, $json: input, $env: {}, helpers, console });
-  return vm.runInContext(`(async () => {\n${code}\n})()`, ctx);
-}
-
 const scrollOf = (c: string) => ({ result: { points: [...col(c)].map(([id, payload]) => ({ id, payload: structuredClone(payload) })) } });
 const pinnedIn = () => TIER_COLLECTIONS.filter((c) => col(c).get(X)?.pinned === true);
 
@@ -165,42 +139,7 @@ afterEach(() => {
 });
 
 describe("pin_memory pins every copy of the id", () => {
-  it("A: after the published active-pruning cold copy, pin without tier pins both copies and organize prune keeps the original", async () => {
-    const PRUNE = "memory-active-pruning-weekly-sun-5am.json";
-    const cands = await runNode(publishedCode(PRUNE, "Find Prune Candidates"), scrollOf("claude_memories"));
-    expect(cands.map((c: Json) => c.json.point_id)).toEqual([X]);
-    const built = await runNode(publishedCode(PRUNE, "Build Cold Point"), { embedding: [0.1] }, { "Loop Candidates": cands[0].json });
-    expect(built.json.point.id).toBe(X);
-    qdrant("PUT", `${QDRANT_URL}/collections/memories_cold/points`, { points: [built.json.point] }); // Store to Cold
-
-    const pin = await callTool("pin_memory", { memory_id: X, pinned: true });
-    expect(pin.isError).toBeFalsy();
-    expect(pin.json.success).toBe(true);
-    expect(pinnedIn()).toEqual(["memories_cold", "claude_memories"]);
-
-    const prune = await callTool("memory_organize", { operation: "prune", criteria: { older_than_days: 30 }, dry_run: false });
-    expect(prune.json.deleted).toBe(0);
-    expect(col("claude_memories").has(X)).toBe(true);
-  });
-
-  it("B: after the published hippocampal warm copy, pin without tier pins both copies and organize prune keeps the original", async () => {
-    const HIPPO = "memory-hippocampal-consolidation-daily-3am.json";
-    col("claude_memories").set(X, { content: "the user pinned this", created_at: OLD, access_count: 3 });
-    const cands = await runNode(publishedCode(HIPPO, "Classify Memories"), scrollOf("claude_memories"), { "Extract Episodes": { episode_count: 0 } });
-    expect(cands[0].json.action).toBe("warm");
-    const built = await runNode(publishedCode(HIPPO, "Build Point"), { embedding: [0.1] }, { "Loop Candidates": cands[0].json });
-    qdrant("PUT", built.json.destination_url, { points: [built.json.point] }); // Store Point
-    qdrant("POST", `${QDRANT_URL}/collections/claude_memories/points/payload`, { points: [X], payload: { tier: "warm" } }); // Mark Source Tiered
-
-    const pin = await callTool("pin_memory", { memory_id: X, pinned: true });
-    expect(pin.json.success).toBe(true);
-    expect(pinnedIn()).toEqual(["memories_warm", "claude_memories"]);
-
-    const prune = await callTool("memory_organize", { operation: "prune", criteria: { older_than_days: 30 }, dry_run: false });
-    expect(prune.json.deleted).toBe(0);
-    expect(col("claude_memories").has(X)).toBe(true);
-  });
-
+  // A and B, after the copies of the pruning and the consolidation workflow: workflows-on-server.test.ts, "a pin holds".
   it("C: with a tier hint the pin still goes on every copy", async () => {
     col("memories_hot").set(X, { ...col("claude_memories").get(X)!, tier: "hot" });
     col("memories_cold").set(X, { ...col("claude_memories").get(X)!, tier: "cold" });
@@ -254,25 +193,6 @@ describe("pin_memory pins every copy of the id", () => {
   });
 });
 
-describe("copies inherit pinned from their source", () => {
-  it("the published copy nodes carry pinned and pinned_at into the copy", async () => {
-    const src = { content: "c", created_at: OLD, access_count: 3, pinned: true, pinned_at: OLD };
-    const cold = await runNode(publishedCode("memory-active-pruning-weekly-sun-5am.json", "Build Cold Point"),
-      { embedding: [0.1] }, { "Loop Candidates": { point_id: X, content: "c", payload: src } });
-    expect(cold.json.point.payload).toMatchObject({ pinned: true, pinned_at: OLD });
-    for (const action of ["warm", "cold"]) {
-      const p = await runNode(publishedCode("memory-hippocampal-consolidation-daily-3am.json", "Build Point"),
-        { embedding: [0.1] }, { "Loop Candidates": { point_id: X, content: "c", payload: src, action } });
-      expect(p.json.point.payload).toMatchObject({ pinned: true, pinned_at: OLD });
-    }
-    for (const node of ["Mark as Hot (Warm Source)", "Mark as Hot (Cold Source)"]) {
-      const h = await runNode(publishedCode("memory-hot-rehydration-weekly-sun-2am.json", node),
-        { result: [{ id: X, vector: [0.1], payload: src }] });
-      expect(h[0].json.upsertBody.points[0].payload).toMatchObject({ pinned: true, pinned_at: OLD });
-    }
-  });
-});
-
 describe("memory_promote moves the pin with the memory", () => {
   it("the promoted long-term copy keeps pinned and pinned_at; the short-term source is deleted", async () => {
     store = {};
@@ -299,7 +219,7 @@ describe("hippocampal_consolidation (tool) warm -> long-term write-back", () => 
     col("memories_warm").set(X, { content: "w", created_at: old, last_consolidated: old });
     // Y: unpinned everywhere; its write-back stays as before.
     col("memories_warm").set(Y, { content: "y", created_at: old, last_consolidated: old });
-    const deps = {
+    const deps = withCreate({
       generateEmbedding: async () => [0.1, 0.2],
       storePoint: async (c: string, id: string, _v: number[], payload: Json) => {
         qdrant("PUT", `${QDRANT_URL}/collections/${c}/points`, { points: [{ id, payload }] });
@@ -308,13 +228,14 @@ describe("hippocampal_consolidation (tool) warm -> long-term write-back", () => 
       searchPoints: async () => [],
       deletePoints: async (c: string, ids: string[]) => { qdrant("POST", `${QDRANT_URL}/collections/${c}/points/delete`, { points: ids }); },
       updatePayload: async () => {},
+      changePayload: async (c: string, id: string, payload: Json) => { qdrant("POST", `${QDRANT_URL}/collections/${c}/points/payload`, { points: [id], payload }); },
       logAudit: async () => null,
       qdrantRequest: async () => ({}),
       generateUUID: () => "00000000-0000-4000-8000-000000000001",
       getPoint: async (c: string, id: string) => (qdrant("POST", `${QDRANT_URL}/collections/${c}/points`, { ids: [id] }).result[0] ?? null),
       ollamaGenerate: async () => null,
       computeTemporalScore: () => 1,
-    } as unknown as FrontierDeps;
+    } as unknown as FrontierDeps);
     await new HippocampalConsolidation(deps).runConsolidationCycle();
     expect(col("claude_memories").get(X)).toMatchObject({ pinned: true, pinned_at: OLD, tier: "long_term" });
     expect(col("claude_memories").get(Y)).toMatchObject({ tier: "long_term" });
