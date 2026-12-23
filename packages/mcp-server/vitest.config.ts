@@ -6,6 +6,10 @@ export default defineConfig({
     exclude: ['node_modules', 'dist'],
     globals: false,
     environment: 'node',
+    // The tests load the server afresh for each call. Before Node 24 every AsyncLocalStorage ever
+    // used stays in a list that each promise walks, so those files get slower call by call and run
+    // out of memory. A server that runs loads once and has one. Node 24 has this on by itself.
+    execArgv: Number(process.versions.node.split('.')[0]) < 24 ? ['--experimental-async-context-frame'] : [],
     // Points BULLETPROOF_MEMORY_REPLICAS at the replica1/replica2 fixture table.
     setupFiles: ['tests/setup/replicas-env.ts'],
     // On a busy machine: TEST_TIMEOUT_MS=60000 npm test
