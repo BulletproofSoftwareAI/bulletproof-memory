@@ -7,6 +7,14 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Removed
+
+- **The npm publishing workflow.** The server is published on GitHub only, as signed images and as
+  source. No version was ever on npm. `packages/mcp-server/package.json` is marked `private`, so
+  `npm publish` refuses it.
+
 ## 3.1.0 — 2026-12-23 What a delete covers, access per principal, and a guard policy
 
 ### Known limits

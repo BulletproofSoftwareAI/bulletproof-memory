@@ -2,8 +2,7 @@
 
 **Persistent, tiered memory for AI agents — an MCP server with semantic recall over Qdrant + Postgres.**
 
-The bulletproof-memory MCP server (npm package `@bulletproofsoftware/memory-mcp`, command
-`bulletproof-memory`) is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP)
+The bulletproof-memory MCP server (command `bulletproof-memory`) is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP)
 server that gives an AI agent durable, searchable memory. Store facts, preferences,
 decisions, and context; recall them later by meaning, not just keywords. Memory is
 organized into tiers (hot / warm / cold / long-term) backed by a Qdrant vector store,
@@ -64,17 +63,10 @@ set -a; . ./.env; set +a   # the server reads the environment only; it does not 
 node dist/index.js
 ```
 
-## Install from npm (after the release is published)
+## What it needs
 
-The npm package `@bulletproofsoftware/memory-mcp` is published by the release workflow when
-a GitHub release is published; that step has not succeeded for any release so far, so it is
-not on npm yet. Until it is, `npm install` and `npx` for it return
-`404 Not Found`; use the source install above.
-
-```bash
-npm install -g @bulletproofsoftware/memory-mcp     # provides the `bulletproof-memory` command
-# or run without installing: npx -y @bulletproofsoftware/memory-mcp
-```
+The server is published on GitHub only: as signed images and as source. It is not on npm, so do
+not install a package of this name from there.
 
 You supply your own Qdrant, Ollama, and Postgres — see `.env.example` and
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) for every variable. A running Qdrant on
@@ -121,8 +113,6 @@ Desktop, Claude Code, etc.) and point `node` at the built server:
 }
 ```
 
-Once the npm package is published, `"command": "npx"` with
-`"args": ["-y", "@bulletproofsoftware/memory-mcp"]` works instead.
 Restart the client and the memory tools appear.
 
 ---

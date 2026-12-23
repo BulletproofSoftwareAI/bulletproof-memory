@@ -40,7 +40,7 @@ set and not a placeholder. Rules: [Credentials from files](../../../docs/ADMINIS
 
 ## Memgraph link importer (moving off Memgraph)
 
-`bulletproof-memory-memgraph-import` (`dist/memgraph-link-import.js` in the npm package and
+`bulletproof-memory-memgraph-import` (`dist/memgraph-link-import.js` in the server package and
 the image) copies every Memgraph relationship that is not yet in the Qdrant `memory_links`
 collection into it, so an install that stops running Memgraph loses no graph edge. It is
 the reverse of `scripts/migrations/stage-12` (`memory_links` → Memgraph). It ships compiled

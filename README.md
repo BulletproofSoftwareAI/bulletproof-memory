@@ -178,11 +178,8 @@ either registration works (in the releases after conductor-kernel 0.2.10, conduc
 governance 0.3.15; those releases and earlier recognise `claude-memory` only). Under any other name
 those agents cannot call the tools and those guards do not see them.
 
-The npm package `@bulletproofsoftware/memory-mcp` is not on npm yet: the release workflow
-publishes it when a GitHub release is published, and that step has not succeeded for any
-release so far. Until it does, `npx -y @bulletproofsoftware/memory-mcp` returns
-`404 Not Found`; once it is published, `"command": "npx", "args": ["-y", "@bulletproofsoftware/memory-mcp"]` works
-instead of the source build.
+The server is published on GitHub only: as signed images and as source. It is not on npm, so do
+not install a package of this name from there.
 
 ## Operations
 
