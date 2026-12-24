@@ -9,6 +9,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- **A test for a rollback that lands while a memory is being moved** (`tests/rollback-movers.test.ts`).
+  Every job that moves or copies a memory runs with a retire, and then with an undo, before each of its
+  requests. The rollback is kept in all of them. The server itself did not need a change.
+
 ### Removed
 
 - **The npm publishing workflow.** The server is published on GitHub only, as signed images and as
