@@ -220,7 +220,7 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
 Later suite releases: since [v1.0.2](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.2)
 the stack also runs `memory-mcp`, this repo's MCP server for the Claude Code in the stack's terminal, in its
 own container. Suite v1.0.6 pins this repo at `v1.1.31`; the suite's `main` pins `v3.1.0`
-(commit `cff806c`) for suite v1.0.7. There is still no scheduler in the suite.
+(commit `cff806c`) for suite v1.0.7 (in preparation). There is still no scheduler in the suite.
 
 ## License
 
