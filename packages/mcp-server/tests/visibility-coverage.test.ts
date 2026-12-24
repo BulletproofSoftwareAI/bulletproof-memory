@@ -189,8 +189,8 @@ describe("every way to the store goes through the guard", () => {
   });
 
   it("asSystem, which sees every record, is used in these places only", () => {
-    // Deletion notes, whether a delete is running, the journal's digests, unfinished copies.
-    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 2, "index.ts": 4, "open-delete.ts": 1 });
+    // Deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies.
+    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 3, "index.ts": 4, "open-delete.ts": 1 });
   });
 
   it("the statements on the cold tier's table that serve a caller carry the rule", () => {

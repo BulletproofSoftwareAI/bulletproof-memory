@@ -295,7 +295,7 @@ import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow }
 import { NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
-import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -7361,7 +7361,7 @@ server.tool(
           const memId = normalizePointId(rawId);
           if (!QDRANT_POINT_ID_PATTERN.test(memId)) { invalid.push(String(rawId)); continue; }
           // Somebody else's memory is answered like one that does not exist, and no delete of it is noted.
-          if (teamSettings.team && !(await knownToCaller(memId))) { failed.push(memId); continue; }
+          if (teamSettings.team && !(await knownToCaller({ getPoint, scrollPoints }, memId))) { failed.push(memId); continue; }
           const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, rewriteStored, createCollection, changePayload }, collectionsToTry, Boolean(args.collection));
           results.push(res);
           for (const p of res.erased) {
@@ -13573,25 +13573,6 @@ export function _connectServerForTests(transport: Parameters<typeof server.conne
   bindStdioPrincipal(transport);
   return server.connect(transport);
 }
-
-/**
- * Whether the caller sees anything of this memory: the memory, a record that names it, or their own delete of it.
- * True when that cannot be read: then the delete meets the same error and reports it.
- */
-async function knownToCaller(id: string): Promise<boolean> {
-  const names = { should: [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS].map((key) => ({ key, match: { value: id } })) };
-  try {
-    if (await getPoint(NOTE_COLLECTION, noteId(id)).catch(missingIsNull)) return true;
-    for (const { name } of ALL_ERASURE_COLLECTIONS) {
-      if (await getPoint(name, id).catch(missingIsNull)) return true;
-      if ((await scrollPoints(name, names, 1).catch(missingIsNull))?.length) return true;
-    }
-    return false;
-  } catch {
-    return true;
-  }
-}
-const missingIsNull = (err: unknown): null => { if (isMissingCollection(err)) return null; throw err; };
 
 /** What a job that broke off may have left of a deleted memory (erasure.ts dropHeldOfDeleted and settleNotes). It never holds up its caller: what it cannot read now it looks at the next time. */
 const tidyHeld = (): Promise<void> => asSystem(async () => {

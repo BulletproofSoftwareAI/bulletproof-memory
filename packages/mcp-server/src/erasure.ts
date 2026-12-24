@@ -45,7 +45,7 @@
 import { NUMBER, PROGRAM_FIELDS, compactionHeader, isProgramValue } from "./program-text.js";
 import { OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from "./open-delete.js";
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
-import { asSystem, isOwnerField, ownerOf, withoutOwner } from "./visibility.js";
+import { asSystem, canSee, currentViewer, isOwnerField, ownerOf, withoutOwner } from "./visibility.js";
 import { createHash } from "node:crypto";
 import { MAX_TRIES, asRead, removeAsRead, sameEntry, type StoreDeps } from "./stored-text.js";
 
@@ -583,6 +583,46 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 type Pt = { id?: unknown; payload?: Record<string, unknown> };
 
 /**
+ * Whether the caller sees anything of this memory: the memory, a record that names it, or their own delete of it.
+ * True when that cannot be read: then the delete meets the same error and reports it.
+ */
+export async function knownToCaller(deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, id: string): Promise<boolean> {
+  const missingIsNull = (err: unknown): null => { if (isMissingCollection(err)) return null; throw err; };
+  const names = { should: [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS].map((key) => ({ key, match: { value: id } })) };
+  try {
+    if (await deps.getPoint(NOTE_COLLECTION, noteId(id)).catch(missingIsNull)) return true;
+    for (const { name } of ALL_ERASURE_COLLECTIONS) {
+      if (await deps.getPoint(name, qdrantPointId(id)).catch(missingIsNull)) return true;
+      if ((await deps.scrollPoints(name, names, 1).catch(missingIsNull))?.length) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether a delete by the caller may leave its note on `id`: a note stops every move of the memory and lets the upkeep
+ * take what is held of it. Not when somebody has it whose memory the caller does not see: under this id, or moved from
+ * it while the caller sees nothing under the id itself. Always outside team mode.
+ */
+async function mayNote(deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, id: string): Promise<boolean> {
+  const viewer = currentViewer();
+  if (!viewer.team || viewer.system) return true;
+  return asSystem(async () => {
+    let seen = false, moved = false;
+    for (const { name } of ALL_ERASURE_COLLECTIONS) {
+      const there = await deps.getPoint(name, qdrantPointId(id)).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as Pt | null;
+      if (there && !canSee(viewer, there.payload ?? {})) return false;
+      seen ||= there !== null;
+      const named = await everyPoint(deps, name, { should: COPY_LINK_FIELDS.map((key) => ({ key, match: { value: id } })) });
+      moved ||= named.some((p) => !canSee(viewer, p.payload ?? {}));
+    }
+    return seen || !moved;
+  });
+}
+
+/**
  * Erase memory `rootId` and every copy of it from `collections` (default: all of
  * ERASURE_COLLECTIONS), and rewrite or delete the summaries built from it.
  * Never throws for a Qdrant error: errors are returned.
@@ -896,15 +936,19 @@ export async function eraseMemory(
   // An id that a point still has, or that another copy names, belongs to a memory that lives on: it is left alone.
   // First of all the note: from here on no move brings back what is deleted below (deletion-note.ts). A delete from
   // some collections only writes none: the memory lives on in the others, and may still be moved.
+  // In team mode it is asked once per id, before anything is removed, whether the caller may leave one (mayNote).
+  const allowed = new Map<string, boolean>();
   const note = async (id: string, finishedAt?: string) => {
     if (limited) return;
     try {
+      if (!allowed.has(id)) allowed.set(id, await mayNote(deps, id));
+      if (!allowed.get(id)) return;
       for (let tries = 0; ; tries++) {
         // As the system: a note says ids and times, and has to be found and finished whoever wrote it. A new one is the caller's.
         const there = (await asSystem(() => deps.getPoint(NOTE_COLLECTION, noteId(id))).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as Pt | null)?.payload;
         // Another delete of it finished since this one began: it had the text. "Read" and "finished" never go back to no.
         if (Date.parse(String(there?.finished_at)) >= Date.parse(startedAt)) textRead = true;
-        const entry = noteEntry(id, [...new Set([...noted, id, rootId])], startedAt, finishedAt, textRead); // the asked id too: what is left under another one is found
+        const entry = noteEntry(id, [...new Set([...noted, id, rootId])].filter((x) => allowed.get(x) !== false), startedAt, finishedAt, textRead); // the asked id too: what is left under another one is found
         if (there && deps.replaceAuditEntry) { if (await asSystem(() => deps.replaceAuditEntry!(noteId(id), null, there, entry))) break; }
         else {
           if (deps.storeAuditEntry) await deps.storeAuditEntry(noteId(id), null, entry);
@@ -919,6 +963,8 @@ export async function eraseMemory(
     }
   };
   let textRead = false, lost = false;
+  // Somebody else's memory is answered like one that does not exist, before anything about it is written.
+  if (currentViewer().team && !(await knownToCaller(deps, rootId))) return result([rootId]);
   try { await open.load(); } catch (err) { return notStarted([rootId], err); }
   const firstCopies = await indexCopies();
   const roots = [rootId];
