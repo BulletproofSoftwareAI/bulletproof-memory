@@ -36,7 +36,8 @@ Accepted for now, each with the file it lives in and why.
   credentials, opens the dashboard, or runs the scheduled workflows or the operator commands
   reaches every person's memories. A `self-declared` person is a setting of the launch
   configuration, not a proof; only a person with their own bridge key is `verified`. Accepted:
-  the store has no notion of a person. `docs/TEAM-MEMORY.md` lists what is not guaranteed.
+  the store has no notion of a person. Private memories are not encrypted per person, so a
+  backup of the store holds them readable as well. `docs/TEAM-MEMORY.md` lists what is not guaranteed.
 - **A credential that comes back transformed is not recognised**
   (`packages/mcp-server/src/backend-error.ts`, `echoesCredential`;
   `packages/dashboard/app/backend_errors.py`, `echoes_credential`). An answer from a store or gateway is

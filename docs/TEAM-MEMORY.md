@@ -1,7 +1,9 @@
-# Team memory: shared per project, private per person
+# Team memory: shared per project, hidden from teammates by default
 
 Several people can use one memory store. A memory is then private to the person who stored it,
-unless it was stored for the project. With no person configured, a server works as before.
+unless it was stored for the project. **Private means hidden from teammates, not encrypted: whoever
+runs the memory server, and anyone with the store's keys or a backup, can read it.** With no person
+configured, a server works as before.
 
 ## The rule
 
@@ -10,7 +12,7 @@ A memory has two fields that decide who sees it, next to the `project` it alread
 | Field | Values |
 |---|---|
 | `owner`, `owner_assurance` | The person who stored it, and how the server knows: `verified` or `self-declared`. |
-| `visibility` | `private` (the default): only the owner sees it. `project`: everyone who may read that project sees it. |
+| `visibility` | `private` (the default): the server shows it to its owner and hides it from teammates. `project`: everyone who may read that project sees it. |
 
 - A missing or unknown `visibility` counts as `private`.
 - `memory_store` takes `visibility: "project"` to share a memory. It cannot be changed afterwards:

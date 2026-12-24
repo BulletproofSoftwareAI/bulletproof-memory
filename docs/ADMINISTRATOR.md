@@ -880,8 +880,9 @@ decides the stdio grants, and the file must not be group- or world-writable. The
 breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
 
 **Several people on one store.** Give each principal a `person` (an id such as
-`"person": "alex"`) and its own `key_env`: memories are then private per person and shared per
-project. Set `BPM_TEAM=on` as well. The shipped `docker-compose.yml` passes `BPM_TEAM`,
+`"person": "alex"`) and its own `key_env`: memories are then hidden from teammates unless they
+are shared with the project. They are not encrypted per person: whoever runs the server, and anyone
+with the store's keys or a backup, can read them. Set `BPM_TEAM=on` as well. The shipped `docker-compose.yml` passes `BPM_TEAM`,
 `BPM_PERSON` and `BPM_UNOWNED_OWNER` from `.env`. Before you turn it on for a store that is in
 use, read [Team memory](TEAM-MEMORY.md): the memories already there have no owner, and the
 dashboard and the scheduled workflows do not apply the rule.

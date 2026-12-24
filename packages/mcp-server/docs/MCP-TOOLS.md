@@ -30,7 +30,7 @@ memory_store(args: {
   can_use_as_evidence?: boolean;     // Default: true
   requires_user_confirmation?: boolean;  // Safety floor: true for inferred|generated
   supersedes?: string | string[];  // Ids this memory corrects (max 10): retired, not deleted (1.2.0)
-  visibility?: "private" | "project";  // Team mode only: who sees it, default "private" (docs/TEAM-MEMORY.md)
+  visibility?: "private" | "project";  // Team mode only: default "private", hidden from teammates but not encrypted (docs/TEAM-MEMORY.md)
 }) => {
   success: boolean;
   id: string;

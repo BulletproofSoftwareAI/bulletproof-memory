@@ -144,8 +144,9 @@ write; start it in a project directory or set `CLAUDE_PROJECT`. The default stay
 
 **Several people on one store (optional).** With a person set for each caller (`BPM_PERSON`, or
 `person` in the access policy), a memory is private to the person who stored it, and
-`memory_store` with `visibility: "project"` shares it with the people of its project. Without
-these settings nothing changes. [Team memory](docs/TEAM-MEMORY.md) says how to set it up, what
+`memory_store` with `visibility: "project"` shares it with the people of its project. Private means
+hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's
+keys or a backup, can read it. Without these settings nothing changes. [Team memory](docs/TEAM-MEMORY.md) says how to set it up, what
 happens to the memories you already have, and what it does not guarantee.
 
 `./install.sh` also registers the recall hooks (prompt-time recall and project-memory loading) in

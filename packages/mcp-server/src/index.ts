@@ -343,7 +343,7 @@ import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } fr
 // Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
 import {
   NOT_THERE, asSystem, audienceOf, currentViewer, guardedQdrant, loadTeamSettings, newAudience,
-  oneAudience, ownerOf, setViewerSource, viewerOf, visibilitySql,
+  PRIVATE_MEANS, oneAudience, ownerOf, setViewerSource, viewerOf, visibilitySql,
 } from "./visibility.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
 import { ProofConfigError, proofConfigFromEnv, type ProofEngineConfig } from "./proof-config.js";
@@ -873,7 +873,7 @@ export const StoreMemorySchema = z.object({
   tags: z.array(z.string()).optional().describe("Tags for organizing the memory"),
   project: z.string().optional().describe("Project scope for the memory (defaults to auto-detected project from working directory)"),
   visibility: z.enum(["private", "project"]).optional()
-    .describe("Who sees the memory on a server that is set up for a team: private (default) is only you, project is everybody who may read its project. It cannot be changed later. A server without a person ignores it."),
+    .describe(`Who the server shows the memory to when it is set up for a team: private (default) is you, project is everybody who may read its project. ${PRIVATE_MEANS} A server without a person ignores it.`),
   sensitivity: SensitivityLevel.optional().describe("Manual sensitivity override: public, internal, sensitive, or restricted"),
   // REQ-EVO-002: Temporal reasoning fields
   temporal_class: TemporalClass.optional().default("permanent")
@@ -3569,6 +3569,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           classifier,
           project,
           ...(visibility ? { visibility } : {}),
+          ...(visibility === "private" ? { visibility_note: PRIVATE_MEANS } : {}),
           // Feature 1: echo resolved use-policy so callers see what was applied.
           provenance_status,
           can_use_as_instruction,

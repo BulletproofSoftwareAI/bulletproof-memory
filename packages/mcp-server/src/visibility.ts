@@ -2,7 +2,7 @@
 //
 // A memory has an owner (a person) and a visibility:
 //
-//   private   only its owner sees it. The default, and what an unknown value means.
+//   private   hidden from teammates. The default, and what an unknown value means.
 //   project   the people of its project see it.
 //
 // The rule is `canSee`. It is applied in one place, `guardedQdrant`, which every Qdrant
@@ -15,6 +15,9 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { OPERATOR_PRINCIPAL, PERSON_ID, projectMatches, type Principal } from "./access-control.js";
+
+/** What "private" promises, said where people decide (tests/private-wording.test.ts). */
+export const PRIVATE_MEANS = "Private means hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's keys or a backup, can read it.";
 
 /** The words of the core event format: "verified" where a server signed the person in. */
 export type Assurance = "self-declared" | "verified";
