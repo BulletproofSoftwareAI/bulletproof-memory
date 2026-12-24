@@ -40,7 +40,7 @@ function matches(payload: Record<string, unknown>, filter: any): boolean {
 }
 
 /** Fake Ollama (/api/embeddings) and Qdrant (/collections/<name>/points/search). */
-async function fakeStack(mine: string, other: string) {
+async function fakeStack(mine: string, other: string, more: Record<string, unknown> = {}) {
   const points: Record<string, Record<string, unknown>[]> = {
     claude_memories: [
       { type: "fact", content: "MINE-MEMORY", project: mine },
@@ -49,8 +49,8 @@ async function fakeStack(mine: string, other: string) {
       { type: "fact", content: "UNSCOPED-MEMORY" },
     ],
     // One point each: the hook asks for limit 1, and must never be handed the other project's.
-    episodes: [{ task: "OTHER-EPISODE", status: "done", project: other }],
-    trajectories: [{ task_description: "OTHER-TRAJECTORY", execution_trace: ["step"], project: other }],
+    episodes: [{ task: "OTHER-EPISODE", status: "done", project: other, ...more }],
+    trajectories: [{ task_description: "OTHER-TRAJECTORY", execution_trace: ["step"], project: other, ...more }],
   };
   const searches: Search[] = [];
   server = createServer((req, res) => {
@@ -174,6 +174,27 @@ describe("prompt-memory-recall.sh project scope", () => {
     expect(context).toContain("OTHER-TRAJECTORY");
     expect(context).toContain("OTHER-MEMORY");
     expect(context).not.toContain("MINE-MEMORY");
+  });
+
+  // Team mode (docs/TEAM-MEMORY.md): a direct read does not pass the server's rule about whose memory it is.
+  it.each([[{ BPM_PERSON: "bob" }], [{ BPM_TEAM: "on" }], [{ BPM_TEAM: "misspelt" }]])("reads nothing from Qdrant itself with %j", async (env) => {
+    const { mine, other } = names();
+    const { url, searches } = await fakeStack(mine, other);
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } }, env);
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.collection)).toEqual(["memory_recall"]);
+    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("OTHER-MEMORY");
+  });
+
+  it("does not show an episode or a trajectory that has an owner, where team mode is not set for the hook", async () => {
+    const { mine, other } = names();
+    const { url } = await fakeStack(mine, other, { owner: "alice", visibility: "private" });
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } });
+    expect(r.code, r.stderr).toBe(0);
+    const context: string = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    expect(context).toContain("OTHER-MEMORY");
+    expect(context).not.toContain("OTHER-EPISODE");
+    expect(context).not.toContain("OTHER-TRAJECTORY");
   });
 });
 

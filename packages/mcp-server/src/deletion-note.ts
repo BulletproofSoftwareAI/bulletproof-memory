@@ -8,6 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, isMissingCollection, lineageOf, namedIds, normalizePointId } from "./erasure.js";
+import { asSystem } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
 type Reader = { getPoint: (collection: string, id: any) => Promise<unknown> };
@@ -30,10 +31,14 @@ export function noteEntry(id: string, ids: readonly string[], startedAt: string,
  * as putting on record what it has to look for (or found that there was nothing).
  */
 export async function unfinishedDelete(deps: Reader, id: string): Promise<{ ids: string[]; startedAt: number; textRead: boolean } | null> {
-  const p = (await deps.getPoint(NOTE_COLLECTION, noteId(id)) as { payload?: Payload } | null)?.payload;
+  const p = await readNote(deps, id);
   if (p?.action !== NOTE_ACTION || p.finished_at) return null;
   return { ids: namedIds(p.details as Payload | undefined, ["memory_ids"]), startedAt: Date.parse(String(p.started_at)), textRead: p.text_read === true };
 }
+
+/** A note holds ids and times only. Whoever deletes a memory, everybody who has a copy of it must find the note. */
+const readNote = async (deps: Reader, id: string): Promise<Payload | undefined> =>
+  (await asSystem(() => deps.getPoint(NOTE_COLLECTION, noteId(id))) as { payload?: Payload } | null)?.payload;
 
 type Scroller = { scrollPoints: (collection: string, filter?: any, limit?: number, offset?: any) => Promise<unknown[]> };
 /** Every point that matches, page by page. A collection that does not exist has none; any other error is thrown. */
@@ -53,7 +58,7 @@ export async function everyPoint(deps: Scroller, collection: string, filter?: Pa
  * made (an id can be used again) and got as far as having its own text on record.
  */
 export async function partIsGoing(deps: Reader, id: string, madeAt: unknown): Promise<boolean> {
-  const n = (await deps.getPoint(NOTE_COLLECTION, noteId(id)) as { payload?: Payload } | null)?.payload;
+  const n = await readNote(deps, id);
   return n?.action === NOTE_ACTION && Boolean(n.finished_at || n.text_read) && !(Date.parse(String(madeAt)) > Date.parse(String(n.started_at)));
 }
 
@@ -72,9 +77,9 @@ export async function unfinishedDeletes(deps: Scroller): Promise<Array<{ id: str
 export async function isBeingDeleted(deps: Reader, id: unknown, payload: Payload | undefined, builtFrom = false): Promise<boolean> {
   const ids = new Set([normalizePointId(id), ...namedIds(payload, builtFrom ? [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS] : COPY_LINK_FIELDS),
     ...(builtFrom ? lineageOf(payload).flatMap((r) => [r.id, ...r.original_ids]) : [])]);
-  const notes = await Promise.all([...ids].map((x) => deps.getPoint(NOTE_COLLECTION, noteId(x)) as Promise<{ payload?: Payload } | null>));
+  const notes = await Promise.all([...ids].map((x) => readNote(deps, x)));
   const made = Date.parse(String(payload?.created_at));
-  return notes.some((n) => n?.payload?.action === NOTE_ACTION && !(made > Date.parse(String(n.payload.started_at))));
+  return notes.some((n) => n?.action === NOTE_ACTION && !(made > Date.parse(String(n.started_at))));
 }
 
 /** When each delete ran, for what a job at the same time wrote about its memory; `to` is missing while it is not finished. */

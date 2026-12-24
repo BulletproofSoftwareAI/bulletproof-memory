@@ -12,6 +12,7 @@ import { Pool, type PoolConfig } from "pg";
 import { classifyFailure, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, safeBackendError } from "./backend-error.js";
+import { seesPayload, visibilitySql } from "./visibility.js";
 
 // process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
@@ -189,7 +190,10 @@ export async function searchColdPostgresOutcome(
     `(content_tsv @@ websearch_to_tsquery('english', $1) OR similarity(content, $1) > 0.2)`;
   where.push(matchClause);
 
-  const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+  // Only what the caller sees (src/visibility.ts), before the limit applies.
+  const seen = visibilitySql("payload", params.length + 1);
+  params.push(...seen.params);
+  const whereSql = `WHERE ${where.join(" AND ")}${seen.sql}`;
 
   // Score = max of normalized ts_rank and similarity, clamped to [0, 1].
   const sql = `
@@ -230,7 +234,7 @@ export async function searchColdPostgresOutcome(
       const r = await client.query(sql, params);
       return {
         status: "ok",
-        rows: (r.rows as Array<{ id: string; score: number; payload: Record<string, unknown> }>).map((row) => ({
+        rows: (r.rows as Array<{ id: string; score: number; payload: Record<string, unknown> }>).filter((row) => seesPayload(row.payload || {})).map((row) => ({
           id: row.id,
           score: typeof row.score === "number" ? row.score : Number.parseFloat(String(row.score)) || 0,
           payload: row.payload || {},
@@ -259,11 +263,12 @@ export async function touchColdAccess(qdrantId: string): Promise<void> {
     const client = await p.connect();
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
+      const seen = visibilitySql("payload", 2);
       await client.query(
         `UPDATE memory.memories_cold
          SET access_count = access_count + 1, last_accessed_at = now()
-         WHERE qdrant_id = $1`,
-        [qdrantId]
+         WHERE qdrant_id = $1${seen.sql}`,
+        [qdrantId, ...seen.params]
       );
     } finally {
       client.release();
@@ -284,9 +289,10 @@ export async function deleteColdRow(qdrantId: string): Promise<boolean> {
     const client = await p.connect();
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
+      const seen = visibilitySql("payload", 2);
       const res = await client.query(
-        `DELETE FROM memory.memories_cold WHERE qdrant_id = $1`,
-        [qdrantId]
+        `DELETE FROM memory.memories_cold WHERE qdrant_id = $1${seen.sql}`,
+        [qdrantId, ...seen.params]
       );
       return (res.rowCount ?? 0) > 0;
     } finally {
@@ -309,12 +315,14 @@ export async function getColdRow(qdrantId: string): Promise<{ id: string; conten
     const client = await p.connect();
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
+      const seen = visibilitySql("payload", 2);
       const r = await client.query(
-        `SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = $1 LIMIT 1`,
-        [qdrantId]
+        `SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = $1${seen.sql} LIMIT 1`,
+        [qdrantId, ...seen.params]
       );
       if (r.rowCount === 0) return null;
       const row = r.rows[0] as { id: string; content: string | null; payload: Record<string, unknown> };
+      if (!seesPayload(row.payload ?? {})) return null;
       return { id: row.id, content: row.content, payload: row.payload ?? {} };
     } finally {
       client.release();

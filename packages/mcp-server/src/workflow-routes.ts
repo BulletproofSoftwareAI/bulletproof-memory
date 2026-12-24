@@ -13,6 +13,7 @@ import { COPIED_BY, isUnfinished, asRead, removeAsRead, settleCopy, storeDerived
 import { contentDigest, normalizePointId, sourceLineage } from "./erasure.js";
 import { isBeingDeleted } from "./deletion-note.js";
 import { commonProject, derivedFields } from "./memory-enhancements.js";
+import { oneAudience } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
 const DAY = 86_400_000;
@@ -104,7 +105,7 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
     if (p && contentDigest(p) === req.sources[i].content_sha256 && !(kind.replaces && p.pinned === true) && await isAvailable(deps, id, p)) sources.push({ id, read: p });
   }
   const projects = new Set(sources.map((s) => (typeof s.read.project === "string" ? s.read.project : "")));
-  if (sources.length < ids.length || projects.size > 1) return done({ result: "refused" });
+  if (sources.length < ids.length || projects.size > 1 || (kind.replaces && !oneAudience(sources.map((s) => s.read)))) return done({ result: "refused" });
   const vector = await deps.generateEmbedding(startOf(req.text));
   if (!vector) throw new Error("no embedding");
   const id = randomUUID(), payloads = sources.map((s) => s.read), project = commonProject(payloads), types = new Set(payloads.map((p) => p.type));

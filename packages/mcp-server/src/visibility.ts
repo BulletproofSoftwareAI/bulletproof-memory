@@ -1,0 +1,319 @@
+// src/visibility.ts: whose memories a caller sees (docs/TEAM-MEMORY.md).
+//
+// A memory has an owner (a person) and a visibility:
+//
+//   private   only its owner sees it. The default, and what an unknown value means.
+//   project   the people of its project see it.
+//
+// The rule is `canSee`. It is applied in one place, `guardedQdrant`, which every Qdrant
+// request of the server goes through, so a new tool cannot forget it: reads return only
+// what the caller sees, and a write reaches only that. In team mode a request this module
+// does not know is refused. The cold tier in Postgres applies the same rule to its rows.
+//
+// Outside team mode (no person is configured) requests are sent as they are. Only a
+// private memory that has an owner is left out of the answers: nobody is known to be them.
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import { OPERATOR_PRINCIPAL, PERSON_ID, projectMatches, type Principal } from "./access-control.js";
+
+/** The words of the core event format: "verified" where a server signed the person in. */
+export type Assurance = "self-declared" | "verified";
+export interface Person { id: string; assurance: Assurance }
+
+export interface Viewer {
+  team: boolean;
+  person: Person | null;
+  /** Project patterns of the caller (access-control.ts). */
+  projects: readonly string[];
+  /** Who sees the memories that have no owner. Nobody when unset. */
+  unownedOwner?: string;
+  /** Upkeep that has to see every record, and shows none of them (asSystem). */
+  system?: true;
+}
+type Payload = Record<string, unknown>;
+
+export interface TeamSettings { team: boolean; person: Person | null; unownedOwner?: string; problem?: string }
+
+/**
+ * BPM_PERSON, BPM_TEAM and BPM_UNOWNED_OWNER. A value that cannot be used turns team mode
+ * on with no person: such a caller sees project memories only.
+ */
+export function loadTeamSettings(env: NodeJS.ProcessEnv, policyNamesPeople: boolean): TeamSettings {
+  const of = (name: string): string => (env[name] ?? "").trim();
+  const person = of("BPM_PERSON"), mode = of("BPM_TEAM").toLowerCase(), unowned = of("BPM_UNOWNED_OWNER");
+  const failed = (problem: string): TeamSettings => ({ team: true, person: null, problem });
+  if (!["", "on", "off"].includes(mode)) return failed('BPM_TEAM must be "on" or "off"');
+  if (person !== "" && !PERSON_ID.test(person)) return failed("BPM_PERSON is not a valid person id");
+  if (unowned !== "" && !PERSON_ID.test(unowned)) return failed("BPM_UNOWNED_OWNER is not a valid person id");
+  if (mode === "off" && (person !== "" || policyNamesPeople)) return failed("BPM_TEAM is off, but a person is configured");
+  const team = mode === "on" || person !== "" || policyNamesPeople;
+  return {
+    team,
+    person: person === "" ? null : { id: person, assurance: "self-declared" },
+    ...(team && unowned !== "" ? { unownedOwner: unowned } : {}),
+  };
+}
+
+/**
+ * The viewer behind a principal. A bridge principal is the person its own key belongs to. The
+ * stdio principal and the operator's key are the person of the settings; a stdio principal
+ * whose policy entry names somebody else has no person.
+ */
+export function viewerOf(principal: Principal, settings: TeamSettings): Viewer {
+  const own = principal.person ?? null, set = settings.person;
+  const person = principal.projects.length === 0 || (settings.problem && principal.via === "stdio") ? null
+    : principal.via === "bridge" && own ? own
+    : principal.via === "bridge" ? (principal.id === OPERATOR_PRINCIPAL ? set : null)
+    : own && set && own.id !== set.id ? null : own ?? set;
+  return {
+    team: settings.team, person, projects: settings.team ? principal.projects : ["*"],
+    ...(settings.unownedOwner ? { unownedOwner: settings.unownedOwner } : {}),
+  };
+}
+
+const NOBODY: Viewer = { team: true, person: null, projects: [] };
+let viewerSource: () => Viewer = () => ({ team: false, person: null, projects: ["*"] });
+const scoped = new AsyncLocalStorage<() => Viewer>();
+/** The server says here who is calling. */
+export function setViewerSource(source: () => Viewer): void { viewerSource = source; }
+/** Run fn with another source of the viewer. */
+export function withViewerSource<T>(source: () => Viewer, fn: () => T): T { return scoped.run(source, fn); }
+export function currentViewer(): Viewer { return (scoped.getStore() ?? viewerSource)(); }
+/**
+ * Upkeep that must see every record to be right (is this memory being deleted, the journal's
+ * digests, unfinished copies) and returns no memory to the caller. The places that use it
+ * are pinned by tests/visibility-coverage.test.ts.
+ */
+export function asSystem<T>(fn: () => T): T {
+  const outer = currentViewer();
+  return scoped.run(() => ({ ...outer, system: true }), fn);
+}
+
+const isUnowned = (p: Payload): boolean => p.owner === undefined || p.owner === null;
+const projectOf = (p: Payload): string | null => (typeof p.project === "string" && p.project !== "" ? p.project : null);
+const isShared = (p: Payload): boolean => p.visibility === "project" && projectOf(p) !== null;
+/** The caller's project patterns. "global" is the shared project: whoever may read any project reads it. */
+const patternsOf = (v: Viewer): readonly string[] => (v.projects.length === 0 ? [] : [...new Set([...v.projects, "global"])]);
+
+/** Whether `viewer` sees the record with this payload. */
+export function canSee(viewer: Viewer, payload: unknown): boolean {
+  if (viewer.system) return true;
+  if (!payload || typeof payload !== "object") return !viewer.team;
+  const p = payload as Payload;
+  const me = viewer.person;
+  if (isUnowned(p)) return !viewer.team || (me !== null && viewer.unownedOwner === me.id);
+  if (isShared(p) && patternsOf(viewer).some((pattern) => projectMatches(pattern, projectOf(p)!))) return true;
+  return me !== null && p.owner === me.id && (me.assurance === "verified" || p.owner_assurance !== "verified");
+}
+
+/** Who sees a memory, as a value to compare: two memories with the same audience may become one. */
+export function audienceOf(payload: unknown): string {
+  const p = (payload ?? {}) as Payload;
+  if (isUnowned(p)) return `person:${currentViewer().unownedOwner ?? ""}`;
+  return isShared(p) ? `project:${projectOf(p)}` : `person:${String(p.owner)}`;
+}
+/** The audience of a memory the current viewer is about to store. */
+export function newAudience(visibility: unknown, project: string): string {
+  return visibility === "project" ? `project:${project}` : `person:${currentViewer().person?.id ?? ""}`;
+}
+/** Whether the same people see all of these. Memories that are replaced by one must be. */
+export const oneAudience = (payloads: ReadonlyArray<unknown>): boolean => !currentViewer().team || new Set(payloads.map(audienceOf)).size <= 1;
+/** The project a text made from `sources` may be shared with: only if all of them are shared with it. */
+export function sharedAudience(sources: ReadonlyArray<unknown>): string | null {
+  const first = sources[0] as Payload | undefined;
+  if (!first || isUnowned(first) || !isShared(first)) return null;
+  return sources.every((s) => audienceOf(s) === audienceOf(first)) ? projectOf(first) : null;
+}
+
+// ── The guard ───────────────────────────────────────────────────────────────
+
+export const OWNER_FIELDS = ["owner", "owner_assurance", "visibility"] as const;
+export const isOwnerField = (k: string): boolean => (OWNER_FIELDS as readonly string[]).includes(k);
+const DECIDING_FIELDS = [...OWNER_FIELDS, "project"];
+/** A payload without the fields that say whose it is: the store fills them in for a new record. */
+export const withoutOwner = (p: Payload): Payload =>
+  Object.fromEntries(Object.entries(p).filter(([k]) => !(OWNER_FIELDS as readonly string[]).includes(k)));
+/** Those fields of a payload, for a record that is written anew with other contents. */
+export const ownerOf = (p: Payload): Payload => Object.fromEntries(OWNER_FIELDS.filter((k) => p[k] !== undefined).map((k) => [k, p[k]]));
+type Send = (method: string, path: string, body?: unknown) => Promise<unknown>;
+/** Thrown for a point that is hidden: the caller answers as for a point that does not exist. */
+export const NOT_THERE = new Error("not there");
+const refused = (what: string): Error => new Error(`refused: ${what}`);
+const DONE = { result: { status: "completed" }, status: "ok" };
+const equals = (key: string, value: string) => ({ key, match: { value } });
+
+/** `canSee` as a Qdrant filter. `exact` is false when it lets more through than canSee does. */
+export function visibilityFilter(v: Viewer): { filter: Payload; exact: boolean } {
+  const patterns = patternsOf(v), names = patterns.filter((p) => !p.endsWith("*"));
+  const every = patterns.includes("*"), exact = every || names.length === patterns.length;
+  const should: Payload[] = [];
+  if (patterns.length > 0) {
+    should.push({
+      must: [equals("visibility", "project"), ...(exact && !every ? [{ key: "project", match: { any: names } }] : [])],
+      must_not: [{ is_empty: { key: "project" } }, { is_empty: { key: "owner" } }],
+    });
+  }
+  if (v.person) {
+    should.push({ must: [equals("owner", v.person.id)], ...(v.person.assurance === "verified" ? {} : { must_not: [equals("owner_assurance", "verified")] }) });
+    if (v.unownedOwner === v.person.id) should.push({ is_empty: { key: "owner" } });
+  }
+  // Nothing at all: a condition that no record meets.
+  if (should.length === 0) should.push({ must: [{ is_empty: { key: "owner" } }], must_not: [{ is_empty: { key: "owner" } }] });
+  return { filter: { should }, exact };
+}
+
+/**
+ * `canSee` as SQL, for a table with the payload in the jsonb column `column`: an AND clause
+ * and its parameters, the first of which is $`first`. Empty outside team mode.
+ */
+export function visibilitySql(column: string, first: number): { sql: string; params: unknown[] } {
+  const v = currentViewer();
+  if (!v.team || v.system) return { sql: "", params: [] };
+  const params: unknown[] = [], any: string[] = [];
+  const param = (value: unknown): string => { params.push(value); return `$${first + params.length - 1}`; };
+  const patterns = patternsOf(v);
+  if (patterns.length > 0) {
+    const project = `${column}->>'project'`;
+    const names = param(patterns.filter((p) => !p.endsWith("*"))), starts = param(patterns.filter((p) => p.endsWith("*")).map((p) => p.slice(0, -1)));
+    any.push(`(${column}->>'visibility' = 'project' AND ${column}->>'owner' IS NOT NULL AND ${project} <> ''`
+      + ` AND (${project} = ANY(${names}::text[]) OR EXISTS (SELECT 1 FROM unnest(${starts}::text[]) AS s(p) WHERE starts_with(${project}, s.p))))`);
+  }
+  if (v.person) {
+    any.push(`(${column}->>'owner' = ${param(v.person.id)}::text${v.person.assurance === "verified" ? "" : ` AND ${column}->>'owner_assurance' IS DISTINCT FROM 'verified'`})`);
+    if (v.unownedOwner === v.person.id) any.push(`${column}->>'owner' IS NULL`);
+  }
+  return { sql: ` AND (${any.length > 0 ? any.join(" OR ") : "false"})`, params };
+}
+const both = (a: unknown, b: Payload): Payload => (a ? { must: [a, b] } : b);
+
+/** Ask for the fields the rule needs; `strip` takes out again what the caller did not ask for. */
+function withDecidingFields(selector: unknown): { selector: unknown; strip: (p: Payload) => Payload | undefined } {
+  if (selector === true) return { selector, strip: (p) => p };
+  const only = (keep: string[]) => (p: Payload): Payload => Object.fromEntries(Object.entries(p).filter(([k]) => !DECIDING_FIELDS.includes(k) || keep.includes(k)));
+  const include = Array.isArray(selector) ? selector as string[] : (selector as { include?: string[] } | undefined)?.include;
+  if (Array.isArray(include)) return { selector: [...new Set([...include, ...DECIDING_FIELDS])], strip: only(include) };
+  const exclude = (selector as { exclude?: string[] } | undefined)?.exclude;
+  if (Array.isArray(exclude)) {
+    return { selector: { exclude: exclude.filter((k) => !DECIDING_FIELDS.includes(k)) }, strip: only(DECIDING_FIELDS.filter((k) => !exclude.includes(k))) };
+  }
+  return { selector: DECIDING_FIELDS, strip: () => undefined };
+}
+
+type Point = { id: string | number; payload?: Payload };
+const idKey = (id: unknown): string => String(id).toLowerCase();
+
+/** The caller's view of the points with these ids: which exist and are seen, and which exist and are not. */
+async function look(v: Viewer, send: Send, collection: string, ids: unknown[]): Promise<{ seen: Map<string, Payload>; hidden: boolean }> {
+  const answer = await send("POST", `/collections/${collection}/points`, { ids, with_payload: DECIDING_FIELDS, with_vector: false }) as { result?: Point[] };
+  const seen = new Map<string, Payload>();
+  let hidden = false;
+  for (const p of answer.result ?? []) if (canSee(v, p.payload ?? {})) seen.set(idKey(p.id), p.payload ?? {}); else hidden = true;
+  return { seen, hidden };
+}
+
+/** The payload to store for a point: whose it is comes from what is there, else from a copied record, else from the caller. */
+function owned(v: Viewer, payload: Payload, there: Payload | undefined): Payload {
+  const { owner, owner_assurance, visibility, ...rest } = payload;
+  const from = there && !isUnowned(there) ? there : !isUnowned(payload) ? payload : null;
+  if (from) {
+    if (!canSee(v, from)) throw refused("this record cannot be written");
+    return { ...rest, ...ownerOf(from) };
+  }
+  if (!v.person) return rest; // the server's own record: seen by whoever sees records without an owner
+  return { ...rest, owner: v.person.id, owner_assurance: v.person.assurance, visibility: visibility === "project" ? "project" : "private" };
+}
+
+/**
+ * Send one Qdrant request as the current viewer. `send` makes the request and returns the
+ * checked answer.
+ */
+export async function guardedQdrant(method: string, path: string, body: unknown, send: Send): Promise<unknown> {
+  const v = currentViewer();
+  if (v.system) return send(method, path, body);
+  const [pathOnly] = path.split("?");
+  const m = /^\/collections\/([^/]+)(?:\/(.*))?$/.exec(pathOnly);
+  if (!m) return send(method, path, body);
+  const collection = m[1], op = `${method} ${m[2] ?? ""}`, b = (body ?? {}) as Payload;
+  const rule = v.team ? visibilityFilter(v) : null;
+  const sees = (p: Point): boolean => canSee(v, p.payload);
+
+  if (op === "POST points/search" || op === "POST points/scroll" || op === "POST points") {
+    // Without with_payload a search returns none, a scroll and a read by id return it.
+    const wanted = b.with_payload ?? op !== "POST points/search", asked = withDecidingFields(wanted), same = asked.selector === wanted;
+    const request: Payload = { ...b, ...(same ? {} : { with_payload: asked.selector }) };
+    if (rule && op !== "POST points") request.filter = both(b.filter, rule.filter);
+    const shown = (list: Point[]): Point[] => list.filter(sees).map((p) => {
+      if (same) return p;
+      const { payload, ...rest } = p, kept = asked.strip(payload ?? {});
+      return kept === undefined ? rest : { ...rest, payload: kept };
+    });
+    if (op !== "POST points/scroll") {
+      const answer = await send(method, path, request) as { result?: Point[] } | null;
+      return Array.isArray(answer?.result) ? { ...answer, result: shown(answer.result) } : answer;
+    }
+    // A page is read on until it is full: a caller takes a short page for the last one.
+    const limit = typeof b.limit === "number" ? b.limit : 10, out: Point[] = [];
+    for (let offset = b.offset; ;) {
+      const answer = await send(method, path, { ...request, ...(out.length === 0 ? {} : { limit: limit - out.length }), ...(offset === undefined ? {} : { offset }) }) as { result?: { points?: Point[]; next_page_offset?: unknown } } | null;
+      if (!Array.isArray(answer?.result?.points)) return answer;
+      const list = answer.result.points, left = shown(list);
+      out.push(...left);
+      const next = answer.result.next_page_offset;
+      if (left.length === list.length || out.length >= limit || next === undefined || next === null) return { ...answer, result: { ...answer.result, points: out } };
+      offset = next;
+    }
+  }
+  if (method === "GET" && /^points\/[^/]+$/.test(m[2] ?? "")) {
+    const answer = await send(method, path, body) as { result?: Point };
+    if (!answer.result || !sees(answer.result)) throw NOT_THERE;
+    return answer;
+  }
+  if (!rule) return send(method, path, body);
+
+  if (op === "POST points/count") return send(method, path, { ...b, filter: both(b.filter, rule.filter) });
+  if (op === "GET ") {
+    // The store's own numbers cover everybody's records: the count is taken again.
+    const answer = await send(method, path, body) as { result?: Payload };
+    const counted = await send("POST", `/collections/${collection}/points/count`, { filter: rule.filter, exact: true }) as { result?: { count?: number } };
+    const { vectors_count: _v, indexed_vectors_count: _i, segments_count: _s, ...rest } = answer.result ?? {};
+    return { ...answer, result: { ...rest, points_count: counted.result?.count ?? 0 } };
+  }
+  if (op === "PUT " || op === "PUT index") return send(method, path, body); // makes a collection or an index
+  if (op === "PUT points") {
+    const list = (b.points ?? []) as Point[];
+    const { seen, hidden } = await look(v, send, collection, list.map((p) => p.id)).catch((err: unknown) => {
+      if ((err as { status?: unknown } | null)?.status === 404) return { seen: new Map<string, Payload>(), hidden: false }; // no such collection: the write says so
+      throw err;
+    });
+    if (hidden) throw refused("this record cannot be written");
+    return send(method, path, { ...b, points: list.map((p) => ({ ...p, payload: owned(v, p.payload ?? {}, seen.get(idKey(p.id))) })) });
+  }
+  const changes = op === "POST points/payload" || op === "POST points/payload/delete" || op === "POST points/delete";
+  if (changes || op === "PUT points/vectors") {
+    const request: Payload = { ...b };
+    if (request.payload && typeof request.payload === "object") {
+      request.payload = Object.fromEntries(Object.entries(request.payload).filter(([k]) => !(OWNER_FIELDS as readonly string[]).includes(k)));
+    }
+    if (Array.isArray(request.keys)) request.keys = request.keys.filter((k) => !(OWNER_FIELDS as readonly string[]).includes(k as string));
+    if (Array.isArray(b.points)) {
+      const idOf = (p: unknown): unknown => (op === "PUT points/vectors" ? (p as Point).id : p);
+      const { seen } = await look(v, send, collection, b.points.map(idOf));
+      const mine = b.points.filter((p) => seen.has(idKey(idOf(p))));
+      if (mine.length === 0) return DONE;
+      return send(method, path, { ...request, points: mine });
+    }
+    if (op === "PUT points/vectors") throw refused("a vector write names its points");
+    const named = ((b.filter as { must?: Array<{ has_id?: unknown[] }> } | undefined)?.must ?? []).find((c) => Array.isArray(c?.has_id))?.has_id;
+    if (!rule.exact) {
+      if (!named) throw refused("a write by filter needs exact project names in the access policy");
+      const { seen } = await look(v, send, collection, named);
+      if (named.some((id) => !seen.has(idKey(id)))) return DONE;
+    }
+    return send(method, path, { ...request, filter: both(b.filter, rule.filter) });
+  }
+  throw refused(`${method} on this Qdrant endpoint is not available in team mode`);
+}
+
+/** The same rule for a call that has a payload in hand (cold rows, records read with SQL). */
+export const seesPayload = (payload: unknown): boolean => canSee(currentViewer(), payload);
+export { NOBODY };

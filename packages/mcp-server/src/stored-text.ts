@@ -10,6 +10,7 @@ import { canonicalizeIdFields, isMissingCollection, leaveTexts, normalizePointId
 import { isBeingDeleted } from "./deletion-note.js";
 import { DeleteRunning, deleteIsRunning } from "./open-delete.js";
 import { applyWriteGuard, isQuarantined, type GuardedPayload } from "./memory-guard.js";
+import { currentViewer, ownerOf, sharedAudience, withoutOwner } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
 type PointId = string | number;
@@ -241,6 +242,8 @@ export async function storeOver(deps: StoreDeps, collection: string, id: PointId
 export async function storeNew(deps: StoreDeps, from: { id: PointId; read: Payload }, to: { collection: string; id: PointId; mine: string }, vector: number[], payload: Payload): Promise<boolean> {
   if (await isBeingDeleted(deps, from.id, from.read)) return false;
   await noDeleteAtWork(deps);
+  // A copy is for the same people as its source.
+  if (currentViewer().team) payload = { ...withoutOwner(payload), ...(from.read.project === undefined ? {} : { project: from.read.project }), ...ownerOf(from.read) };
   await deps.storePoint(to.collection, to.id, vector, { ...await withoutDeletedPreviews(deps, payload), [COPIED_BY]: to.mine, [UNFINISHED]: unfinishedUntil() });
   return true;
 }
@@ -255,6 +258,12 @@ export async function storeNew(deps: StoreDeps, from: { id: PointId; read: Paylo
  * back; then nothing is kept either.
  */
 export async function storeDerived(deps: StoreDeps, to: { collection: string; id: PointId }, vector: number[], payload: Payload, sources: ReadonlyArray<{ id: PointId; read: Payload | undefined }>): Promise<string[]> {
+  // In team mode a text made from memories is shared only when all of them are shared with the same
+  // project. In every other case it belongs to the caller alone, whatever `payload` copied.
+  if (currentViewer().team) {
+    const project = sharedAudience(sources.map((s) => s.read));
+    payload = { ...withoutOwner(payload), ...(project === null ? {} : { project, visibility: "project" }) };
+  }
   const deleted = async () => {
     const out: string[] = [];
     for (const s of sources) if (await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));

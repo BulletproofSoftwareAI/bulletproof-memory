@@ -21,6 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Pool, type PoolClient, type PoolConfig } from "pg";
+import { seesPayload, visibilitySql } from "./visibility.js";
 
 // ---------------------------------------------------------------------------
 // Canonical record and hashes (pure)
@@ -233,12 +234,13 @@ export function createStoreReader(qdrant: QdrantRequest, pool: Pool | null): Sto
         remaining = remaining.filter((id) => !found.has(id));
       }
       if (remaining.length > 0 && pool) {
+        const seen = visibilitySql("payload", 2); // as the caller sees the store; the journal itself reads as the system
         const res = await pool.query(
-          "SELECT qdrant_id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[])",
-          [remaining],
+          `SELECT qdrant_id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[])${seen.sql}`,
+          [remaining, ...seen.params],
         );
         for (const row of res.rows as Array<{ qdrant_id: string; payload: Record<string, unknown> }>) {
-          found.set(row.qdrant_id, row.payload ?? {});
+          if (seesPayload(row.payload ?? {})) found.set(row.qdrant_id, row.payload ?? {});
         }
         remaining = remaining.filter((id) => !found.has(id));
       }
@@ -279,7 +281,7 @@ export function createStoreReader(qdrant: QdrantRequest, pool: Pool | null): Sto
           );
           const rows = res.rows as Array<{ qdrant_id: string; payload: Record<string, unknown> }>;
           for (const row of rows) {
-            if (!live.has(row.qdrant_id)) live.set(row.qdrant_id, contentHash(row.payload ?? {}));
+            if (seesPayload(row.payload ?? {}) && !live.has(row.qdrant_id)) live.set(row.qdrant_id, contentHash(row.payload ?? {}));
           }
           if (rows.length < 2000) break;
           after = rows[rows.length - 1].qdrant_id;

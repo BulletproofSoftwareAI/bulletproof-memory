@@ -9,6 +9,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- **Team memory: shared per project, private per person.** Several people can use one store. In team mode a memory is private to the person who stored it, and `memory_store` with `visibility: "project"` shares it with everyone who may read its project. The person comes from `person` in the access policy (`verified` when they use their own bridge key) or from `BPM_PERSON` (`self-declared`). Without these settings nothing changes and nothing is migrated. `docs/TEAM-MEMORY.md` has the rule, the set-up and what it does not guarantee.
+  - The rule is applied in one place to every request to Qdrant, and to every read of the Postgres cold tier. A memory that a person may not see is answered like one that does not exist, also by forget, supersede, boost and verify.
+  - A merge, a consolidation or a supersede never replaces a private memory by a shared one, or the other way round.
+  - Memories without an owner are shown to nobody in team mode until `BPM_UNOWNED_OWNER` names their owner.
+  - A caller without a person sees project memories only and cannot write. `memory_journal` and `POST /memory/rollback` are refused in team mode; past sessions and tools that keep their state in the server's process work over stdio only.
+  - The dashboard, the scheduled workflows and the operator commands read the store directly and do not apply the rule. Every server and hook on a shared store must be set to team mode.
+
 ### Removed
 
 - **The npm publishing workflow.** The server is published on GitHub only, as signed images and as

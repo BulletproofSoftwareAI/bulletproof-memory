@@ -17,6 +17,7 @@ import type { ProvenanceStatusT } from "./provenance.js";
 import { copyLineage, normalizePointId, sourceLineage } from "./erasure.js";
 import { isUnfinished, settleCopy, storeDerived, storeNew, type StoreDeps } from "./stored-text.js";
 import { promptFence } from "./prompt-fence.js";
+import { currentViewer, oneAudience } from "./visibility.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -377,6 +378,16 @@ Respond with ONLY a JSON object like {"score": 0.8, "explanation": "brief reason
     loserId: string,
     collection: string = "claude_memories"
   ): Promise<ResolutionResult> {
+    // In team mode the two name each other from here on, so the same people must see both.
+    if (currentViewer().team) {
+      const read: unknown[] = [];
+      for (const id of [winnerId, loserId]) {
+        const point = await this.deps.getPoint(collection, id) as { payload?: Record<string, unknown> } | null;
+        if (!point) throw new Error(`Memory ${id} not found in ${collection}`);
+        read.push(point.payload);
+      }
+      if (!oneAudience(read)) throw new Error("private and project memories cannot supersede each other");
+    }
     // Mark loser as superseded
     await this.deps.updatePayload(collection, [loserId], {
       status: "superseded",

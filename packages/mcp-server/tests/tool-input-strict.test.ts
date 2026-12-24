@@ -30,7 +30,7 @@ const DOCUMENTED_STORE_KEYS = [
   "decay_halflife_days", "gov_approval_status", "last_verified_date", "polarity",
   "project", "provenance_status", "requires_user_confirmation", "sector",
   "sensitivity", "source", "supersedes", "tags", "temporal_class", "type", "unverified",
-  "verification_test",
+  "verification_test", "visibility",
 ];
 
 interface Put { collection: string; points: Array<{ id: string; payload: Record<string, unknown> }> }
@@ -191,6 +191,7 @@ describe("documented keys are still accepted", () => {
       requires_user_confirmation: false,
       polarity: "constraint",
       gov_approval_status: "pending_review",
+      visibility: "private",
       supersedes: [],  // accepted; an empty list supersedes nothing (a real id must exist)
     };
     expect(Object.keys(args).sort()).toEqual(DOCUMENTED_STORE_KEYS);

@@ -80,10 +80,14 @@ RESPONSE=$(printf '%s' "$REQUEST" | curl -q -s --noproxy '*' --connect-timeout 2
 # --- Optional one-liners: a related prior episode and a similar past trajectory.
 # These collections are not served by memory_recall, so they are read from Qdrant
 # when QDRANT_API_KEY is available, and rendered inside the same untrusted fence.
+# Not in team mode (docs/TEAM-MEMORY.md): a direct read does not pass the server's rule about
+# whose memory it is. An entry that has an owner is left out in any case.
 EP_LINK=""
 TRAJ_LINK=""
 QDRANT_API_KEY="${QDRANT_API_KEY:-$(env_value QDRANT_API_KEY)}"
-if [ -n "$QDRANT_API_KEY" ]; then
+TEAM="${BPM_TEAM:-$(env_value BPM_TEAM)}"
+PERSON="${BPM_PERSON:-$(env_value BPM_PERSON)}"
+if [ -n "$QDRANT_API_KEY" ] && [ -z "$PERSON" ] && { [ -z "$TEAM" ] || [ "$TEAM" = "off" ]; }; then
   OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
   QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
   EMBED_JSON=$(printf '%s' "$QUERY" | python3 -I -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)
@@ -105,7 +109,7 @@ except Exception:
     sys.exit(0)
 pl = (r[0].get("payload") or {}) if r else {}
 task = (pl.get("task") or "").strip()
-if task and pl.get("quarantine_status") != "quarantined":
+if task and not pl.get("owner") and pl.get("quarantine_status") != "quarantined":
     when = (pl.get("completed_at") or pl.get("started_at") or "")[:10]
     status = pl.get("status") or ""
     print("Related prior session: \"" + task + "\"" + ((" (" + when + ((", " + status) if status else "") + ")") if when else ""))
@@ -119,7 +123,7 @@ except Exception:
 pl = (r[0].get("payload") or {}) if r else {}
 task = (pl.get("task_description") or "").strip()
 steps = [str(s).strip() for s in (pl.get("execution_trace") or []) if str(s).strip()][:6]
-if task and steps and pl.get("quarantine_status") != "quarantined":
+if task and steps and not pl.get("owner") and pl.get("quarantine_status") != "quarantined":
     print("Similar past approach: \"" + task + "\": " + " -> ".join(steps))
 ' 2>/dev/null)
   fi

@@ -45,6 +45,7 @@
 import { NUMBER, PROGRAM_FIELDS, compactionHeader, isProgramValue } from "./program-text.js";
 import { OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from "./open-delete.js";
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
+import { asSystem, isOwnerField, ownerOf, withoutOwner } from "./visibility.js";
 import { createHash } from "node:crypto";
 import { MAX_TRIES, asRead, removeAsRead, sameEntry, type StoreDeps } from "./stored-text.js";
 
@@ -899,11 +900,12 @@ export async function eraseMemory(
     if (limited) return;
     try {
       for (let tries = 0; ; tries++) {
-        const there = (await deps.getPoint(NOTE_COLLECTION, noteId(id)).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as Pt | null)?.payload;
+        // As the system: a note says ids and times, and has to be found and finished whoever wrote it. A new one is the caller's.
+        const there = (await asSystem(() => deps.getPoint(NOTE_COLLECTION, noteId(id))).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as Pt | null)?.payload;
         // Another delete of it finished since this one began: it had the text. "Read" and "finished" never go back to no.
         if (Date.parse(String(there?.finished_at)) >= Date.parse(startedAt)) textRead = true;
         const entry = noteEntry(id, [...new Set([...noted, id, rootId])], startedAt, finishedAt, textRead); // the asked id too: what is left under another one is found
-        if (there && deps.replaceAuditEntry) { if (await deps.replaceAuditEntry(noteId(id), null, there, entry)) break; }
+        if (there && deps.replaceAuditEntry) { if (await asSystem(() => deps.replaceAuditEntry!(noteId(id), null, there, entry))) break; }
         else {
           if (deps.storeAuditEntry) await deps.storeAuditEntry(noteId(id), null, entry);
           else if (deps.storePoint) await deps.storePoint(NOTE_COLLECTION, noteId(id), await deps.generateEmbedding?.(NOTE_ACTION) ?? Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0)), entry);
@@ -1404,7 +1406,7 @@ function headOf(payload: Record<string, unknown> | null, content: string): numbe
 function stringsIn(v: unknown, out: string[] = [], path = ""): string[] {
   if (typeof v === "string") { if (!isProgramValue(path, v)) out.push(v); }
   else if (Array.isArray(v)) for (const e of v) stringsIn(e, out, path);
-  else if (v && typeof v === "object") for (const [k, x] of Object.entries(v as Record<string, unknown>)) { const at = path ? `${path}.${k}` : k; if (!isErasedTextMetaKey(k) && !PROGRAM_FIELDS.has(at)) stringsIn(x, out, at); }
+  else if (v && typeof v === "object") for (const [k, x] of Object.entries(v as Record<string, unknown>)) { const at = path ? `${path}.${k}` : k; if (!isErasedTextMetaKey(k) && !PROGRAM_FIELDS.has(at) && !isOwnerField(at)) stringsIn(x, out, at); }
   return out;
 }
 
@@ -1644,7 +1646,7 @@ export async function stripAuditText(
   const rewrite = async (payload: Record<string, unknown>, pid: string): Promise<Record<string, unknown> | null> => {
     // An erasure's own record holds ids, a sha256 and fixed reasons, never text.
     if (typeof payload.action === "string" && ERASURE_AUDIT_ACTIONS.has(payload.action)) return null;
-    const { text_erased_at: _was, ...body } = payload;
+    const { text_erased_at: _was, ...whole } = payload, body = withoutOwner(whole); // whose entry it is, is no text
     let m: Pick<ContentMatcher, "holdsContent" | "tagsOf"> = all;
     const stay: MaybeQuote[] = [], alike: MaybeQuote[] = [], ided: MaybeQuote[] = [];
     if (payload.action === EDIT_ACTION && namedIdsIn(body, ids).size === 0) {
@@ -1660,7 +1662,7 @@ export async function stripAuditText(
     const kept = (field: string, id: string) => { if (all.holdsContent(id)) { const [about] = namedIds(body.details as Record<string, unknown> | undefined, ["memory_id"]); ided.push({ ...(about === undefined ? {} : { memory_id: about }), collection, entry_id: pid, field }); } };
     const next = stripNaming(body, { ids, m, tags: m.tagsOf(namedIdsIn(body, ids)), kept }) as Record<string, unknown>;
     maybe.set(pid, stay); same.set(pid, alike); asId.set(pid, ided);
-    return JSON.stringify(next) === JSON.stringify(body) ? null : next; // nothing about an erased memory, or already stripped
+    return JSON.stringify(next) === JSON.stringify(body) ? null : { ...next, ...ownerOf(payload) }; // nothing about an erased memory, or already stripped
   };
 
   const scan = await scanAudit(collection, deps, async (p) => {

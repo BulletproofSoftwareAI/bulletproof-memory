@@ -167,6 +167,10 @@ services:
       # access policy file. admin = every grant (unchanged default); agent = read and write
       # only, the secure opt-in for an assistant session. See docs/ADMINISTRATOR.md.
       BPM_ACCESS_DEFAULT: ${BPM_ACCESS_DEFAULT:-admin}
+      # Several people on one store; empty = one person, unchanged. See docs/TEAM-MEMORY.md.
+      BPM_TEAM: ${BPM_TEAM:-}
+      BPM_PERSON: ${BPM_PERSON:-}
+      BPM_UNOWNED_OWNER: ${BPM_UNOWNED_OWNER:-}
       # Security events (AMG P2 item 12): GET /metrics on the bridge, stderr lines, the
       # audit.security_events table, and an optional alert webhook.
       BPM_SECURITY_EVENTS_STDERR: ${BPM_SECURITY_EVENTS_STDERR:-flagged}

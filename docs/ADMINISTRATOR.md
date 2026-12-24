@@ -879,6 +879,13 @@ plus a read-only mount of the file, to the `mcp-server` service. With a policy f
 decides the stdio grants, and the file must not be group- or world-writable. The default stays `admin` so that no existing install
 breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
 
+**Several people on one store.** Give each principal a `person` (an id such as
+`"person": "alex"`) and its own `key_env`: memories are then private per person and shared per
+project. Set `BPM_TEAM=on` as well. The shipped `docker-compose.yml` passes `BPM_TEAM`,
+`BPM_PERSON` and `BPM_UNOWNED_OWNER` from `.env`. Before you turn it on for a store that is in
+use, read [Team memory](TEAM-MEMORY.md): the memories already there have no owner, and the
+dashboard and the scheduled workflows do not apply the rule.
+
 **Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
 `AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a
 signed allow from the broker (bulletproof-authz-broker 0.5.0 or later), on top of the

@@ -19,6 +19,7 @@
 
 import { normalizePointId, withoutPreview } from "./erasure.js";
 import { isRetired } from "./rollback.js";
+import { audienceOf, currentViewer } from "./visibility.js";
 
 export const MAX_SUPERSEDES = 10;
 export const PREVIEW_CHARS = 200;
@@ -87,6 +88,7 @@ export function isTrustedProvenance(provenance: string | null | undefined): bool
  * `mayRetire`, when given, is asked about each existing target (with its project, null for
  * none) before anything else is checked; a refused target is reported exactly as a missing
  * one, so the answer reveals neither its existence nor its state.
+ * `audience`, in team mode: who sees the new memory (visibility.ts audienceOf).
  */
 export async function planSupersession(
   deps: Pick<SupersessionDeps, "readCurrent" | "now">,
@@ -94,6 +96,7 @@ export async function planSupersession(
   newProvenance: string,
   newId?: string,
   mayRetire?: (id: string, project: string | null) => Promise<boolean>,
+  audience?: string,
 ): Promise<SupersessionPlan | null> {
   const targets = normalizeSupersedes(rawTargets);
   if (targets.length === 0) return null;
@@ -113,6 +116,10 @@ export async function planSupersession(
   }
   const missing = targets.filter((t) => !current.get(t) || refused.has(t));
   if (missing.length) throw new SupersessionError("SupersedesNotFound", `no memory with id ${missing.join(", ")}`);
+  // The caller sees these targets. The new memory names what it replaced and the replaced one names it,
+  // so with different readers one of them would point at a memory that some of its readers cannot see.
+  const others = audience === undefined ? [] : targets.filter((t) => audienceOf(current.get(t)) !== audience);
+  if (others.length) throw new SupersessionError("SupersedesInvalid", `private and project memories cannot supersede each other: ${others.join(", ")}`);
   const retired = targets.filter((t) => isRetired(current.get(t)));
   if (retired.length) throw new SupersessionError("SupersedesInvalid", `retired by a rollback (undo the rollback first): ${retired.join(", ")}`);
 
@@ -162,7 +169,7 @@ export async function linkExisting(deps: SupersessionDeps, newId: string, oldIds
   if (!succ) throw new SupersessionError("SupersedesNotFound", `no memory with id ${newId}`);
   if (succ.status === "superseded") throw new SupersessionError("SupersedesInvalid", `${newId} is itself superseded`);
   if (isRetired(succ)) throw new SupersessionError("SupersedesInvalid", `${newId} is retired by a rollback (undo the rollback first)`);
-  const plan = await planSupersession(deps, oldIds, String(succ.provenance_status ?? ""), newId);
+  const plan = await planSupersession(deps, oldIds, String(succ.provenance_status ?? ""), newId, undefined, currentViewer().team ? audienceOf(succ) : undefined);
   if (!plan) return { retired: [], pending: [], copies_updated: 0 };
 
   const priorSupersedes = Array.isArray(succ.supersedes) ? succ.supersedes.map(String) : [];

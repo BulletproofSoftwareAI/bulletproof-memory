@@ -63,6 +63,8 @@ export const ROLES: Readonly<Record<string, readonly Operation[]>> = {
 export const OPERATOR_PRINCIPAL = "operator";
 export const DEFAULT_STDIO_PRINCIPAL = "local";
 const PRINCIPAL_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+/** A person's id, as the core event format writes it. */
+export const PERSON_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
 const PROJECT_PATTERN = /^(\*|[^\s*]{1,200}\*?)$/;
 /** A bridge credential shorter than this is refused: it would be guessable. */
@@ -79,6 +81,8 @@ export interface Principal {
   writeRatePerMin?: number;
   /** Set when the principal must be refused everything (policy error, unknown principal). */
   denyAll?: string;
+  /** The person this principal acts for (src/visibility.ts): verified by its own bridge key, else self-declared. */
+  person?: { id: string; assurance: "self-declared" | "verified" };
   /** The bridge request's X-AAB-Principal header, for the broker grant source. */
   aabHeader?: string;
 }
@@ -89,6 +93,8 @@ const PrincipalEntrySchema = z.strictObject({
   key_env: z.string().regex(ENV_NAME).optional(),
   write_rate_per_min: z.number().int().min(1).max(100_000).optional(),
   description: z.string().max(500).optional(),
+  /** The person it acts for: turns team mode on (docs/TEAM-MEMORY.md). */
+  person: z.string().regex(PERSON_ID).optional(),
 });
 
 const AccessPolicyFileSchema = z.strictObject({
@@ -104,6 +110,7 @@ export interface PolicyPrincipal {
   projects: readonly string[];
   keyEnv?: string;
   writeRatePerMin?: number;
+  person?: string;
 }
 
 export interface AccessPolicy {
@@ -117,6 +124,8 @@ export interface AccessPolicy {
   principals: ReadonlyMap<string, PolicyPrincipal>;
   /** Set when the file could not be used: everything but the operator is refused. */
   error?: string;
+  /** The file names a person, or holds the word in a form that could not be used: team mode is on. */
+  namesPeople?: true;
 }
 
 export class AccessPolicyError extends Error {}
@@ -159,6 +168,7 @@ export function parseAccessPolicy(doc: unknown, source: string, sha256: string):
       projects,
       ...(entry.key_env ? { keyEnv: entry.key_env } : {}),
       ...(entry.write_rate_per_min ? { writeRatePerMin: entry.write_rate_per_min } : {}),
+      ...(entry.person !== undefined ? { person: entry.person } : {}),
     });
   }
   return {
@@ -167,6 +177,7 @@ export function parseAccessPolicy(doc: unknown, source: string, sha256: string):
     sha256,
     stdioPrincipal: parsed.data.stdio_principal ?? DEFAULT_STDIO_PRINCIPAL,
     principals,
+    ...([...principals.values()].some((p) => p.person !== undefined) ? { namesPeople: true as const } : {}),
   };
 }
 
@@ -220,12 +231,13 @@ export function loadAccessPolicy(env: NodeJS.ProcessEnv = process.env): AccessPo
   }
   if (bytes.length > MAX_POLICY_BYTES) return failed(`BPM_ACCESS_POLICY is larger than ${MAX_POLICY_BYTES} bytes`);
   let doc: unknown;
-  try { doc = JSON.parse(bytes.toString("utf8")); } catch { return failed("BPM_ACCESS_POLICY is not valid JSON"); }
+  const unusable = (error: string): AccessPolicy => ({ ...failed(error), ...(bytes.includes('"person"') ? { namesPeople: true as const } : {}) });
+  try { doc = JSON.parse(bytes.toString("utf8")); } catch { return unusable("BPM_ACCESS_POLICY is not valid JSON"); }
   try {
     const policy = parseAccessPolicy(doc, path, createHash("sha256").update(bytes).digest("hex"));
     return { ...policy, stdioPrincipal: stdioPrincipalName(env, policy.stdioPrincipal) };
   } catch (err) {
-    return failed(err instanceof AccessPolicyError ? err.message : "BPM_ACCESS_POLICY is invalid");
+    return unusable(err instanceof AccessPolicyError ? err.message : "BPM_ACCESS_POLICY is invalid");
   }
 }
 
@@ -235,7 +247,11 @@ export function stdioPrincipal(policy: AccessPolicy): Principal {
   if (policy.error) return { ...base, denyAll: `access policy unusable: ${policy.error}` };
   const p = policy.principals.get(policy.stdioPrincipal);
   if (!p) return { ...base, denyAll: `principal "${policy.stdioPrincipal}" is not in the access policy (${policy.name})` };
-  return { id: p.id, via: "stdio", grants: p.grants, projects: p.projects, ...(p.writeRatePerMin ? { writeRatePerMin: p.writeRatePerMin } : {}) };
+  return {
+    id: p.id, via: "stdio", grants: p.grants, projects: p.projects, ...(p.writeRatePerMin ? { writeRatePerMin: p.writeRatePerMin } : {}),
+    // Nobody signed in: the launch configuration says who this is.
+    ...(p.person !== undefined ? { person: { id: p.person, assurance: "self-declared" as const } } : {}),
+  };
 }
 
 export function operatorPrincipal(): Principal {
@@ -299,7 +315,11 @@ export function matchBridgeKey(provided: string, keys: readonly BridgeKey[]): Po
 }
 
 export function bridgePrincipal(p: PolicyPrincipal): Principal {
-  return { id: p.id, via: "bridge", grants: p.grants, projects: p.projects, ...(p.writeRatePerMin ? { writeRatePerMin: p.writeRatePerMin } : {}) };
+  return {
+    id: p.id, via: "bridge", grants: p.grants, projects: p.projects, ...(p.writeRatePerMin ? { writeRatePerMin: p.writeRatePerMin } : {}),
+    // The request carried this principal's own key.
+    ...(p.person !== undefined ? { person: { id: p.person, assurance: "verified" as const } } : {}),
+  };
 }
 
 // ── What each tool needs ────────────────────────────────────────────────────
@@ -407,6 +427,47 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // Sending a task (and the data in it) to another agent, or installing agents, is admin.
   a2a_protocol: rule((a) => (a.operation === "discover" ? "read" : a.operation === "delegate" ? "admin" : "write")),
 };
+
+/**
+ * What a tool may do in team mode (docs/TEAM-MEMORY.md):
+ *   guarded  every record it reads or writes goes through the one guard (src/visibility.ts)
+ *   stdio    it also keeps state in the server's process or reads local files, so it serves
+ *            only the one person of a stdio server, never callers of the bridge
+ *   refused  it reads a record of everybody's changes
+ * Every tool is listed (tests/visibility-coverage.test.ts); a tool missing here is refused.
+ */
+export type TeamUse = "guarded" | "stdio" | "refused";
+const teamUse = (use: TeamUse, names: string): Array<[string, TeamUse]> => names.trim().split(/\s+/).map((n) => [n, use]);
+export const TEAM_RULES: Readonly<Record<string, TeamUse>> = Object.fromEntries([
+  ...teamUse("guarded", `
+    memory_recall rag_search memory_trace memory_impact governance_report governance_gap_analysis compliance_dashboard
+    graph_traverse graph_neighbors graph_path graph_query graph_time_travel stigmergy_sense process_query process_lookup process_validate
+    memory_store graph_store memory_scratch pin_memory memory_promote memory_summarize memory_verify memory_boost
+    episode learning procedure trajectory memory_trace_feedback benchmark stigmergy stigmergy_deposit self_assess
+    memory_forget data_sovereignty memory_quarantine memory_supersede memory_provenance contradiction_check memory_prune memory_consolidate
+    memory_organize stigmergy_decay red_team`),
+  ...teamUse("stdio", `
+    sessions_search sessions_list sessions_read session_recalled world_model predictive_preload hippocampal_consolidation
+    agent_identity nhi_lifecycle federation agent_dev_env guardrail_proof constitutional_monitor constitutional_contract time_travel
+    formal_verify digital_twin context_budget task_specialization cost_router parl_coordinator bft_consensus agent_marketplace micro_swarm
+    causal_debug flow_debug workflow_author skill_discovery multimodal_input benchmark_suite semantic_diff workflow_optimizer
+    temporal_planner meta_agent a2a_protocol`),
+  ...teamUse("refused", "memory_journal"),
+]);
+/** Bridge routes that work on everybody's records at once. */
+const TEAM_REFUSED_ROUTES: ReadonlySet<string> = new Set(["/memory/rollback"]);
+
+/** Why team mode refuses this request, or null. */
+export function teamRefusal(principal: Principal, hasPerson: boolean, req: AccessRequest): string | null {
+  // A target is a tool or a route, with what it does behind a space.
+  const [name] = req.target.split(" ");
+  const use = name.startsWith("/") ? (TEAM_REFUSED_ROUTES.has(name) ? "refused" : "guarded") : Object.hasOwn(TEAM_RULES, name) ? TEAM_RULES[name] : "refused";
+  if (use === "refused") return `${req.target} is not available in team mode`;
+  if (use === "stdio" && principal.via !== "stdio") return `${req.target} is not available on the bridge in team mode`;
+  if (use === "stdio" && !hasPerson) return `${req.target} needs a person in team mode`;
+  if (req.operation !== "read" && !hasPerson) return "no person is known for this caller: in team mode it can only read";
+  return null;
+}
 
 export interface AccessRequest {
   operation: Operation;

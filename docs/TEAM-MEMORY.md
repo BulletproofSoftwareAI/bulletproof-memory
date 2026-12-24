@@ -1,0 +1,110 @@
+# Team memory: shared per project, private per person
+
+Several people can use one memory store. A memory is then private to the person who stored it,
+unless it was stored for the project. With no person configured, a server works as before.
+
+## The rule
+
+A memory has two fields that decide who sees it, next to the `project` it already had:
+
+| Field | Values |
+|---|---|
+| `owner`, `owner_assurance` | The person who stored it, and how the server knows: `verified` or `self-declared`. |
+| `visibility` | `private` (the default): only the owner sees it. `project`: everyone who may read that project sees it. |
+
+- A missing or unknown `visibility` counts as `private`.
+- `memory_store` takes `visibility: "project"` to share a memory. It cannot be changed afterwards:
+  store the memory again to share it, delete it to take it back.
+- `global` is the shared project, as before: a project memory in `global` is seen by everyone who
+  may read any project.
+- A person whose projects are not limited in the access policy sees the project memories of every project.
+- A private memory of a `verified` person is not shown to someone who only declares that name.
+- A project memory can be edited, retired and deleted by every person of the project whose grants
+  allow it. Its owner stays the same.
+- What the server writes along the way (audit entries, links, lessons, trails, scratch notes)
+  is private to the person whose call wrote it.
+
+## Who the person is
+
+| Caller | Person |
+|---|---|
+| Governance bridge, a principal's own key | `person` in its access-policy entry. `verified`: the request carried that key. |
+| Governance bridge, `GOVERNANCE_API_KEY` | `BPM_PERSON`, `self-declared`. |
+| stdio | `BPM_PERSON`, or `person` of the policy entry it runs as. `self-declared`: the launch configuration says so, nobody signed in. |
+
+Team mode is on when `BPM_TEAM=on`, `BPM_PERSON` is set, or the access policy names a `person`.
+A caller without a valid person sees project memories only and cannot write. A setting that
+cannot be used, or two settings that name different people, count as no person; they never turn
+team mode off.
+
+## What a one-person install sees
+
+Nothing changes, and no memory is migrated: without these settings the server stores no owner,
+and requests reach the store as they did. The one addition: a private memory that has an owner is left
+out of the answers, because the server does not know who is asking.
+
+**Memories without an owner** (all from before team mode) are shown to nobody in team mode until
+`BPM_UNOWNED_OWNER` names the person they belong to. That person then sees and manages them. They
+do not become project memories by themselves: they were written when only one person could read them.
+
+## Setting it up
+
+One server that all use, each person with their own bridge key (`verified`): give every principal
+in the [access policy](ADMINISTRATOR.md#per-principal-access) a `person`, a `key_env` and its
+`projects`, and set `BPM_TEAM=on` as well, so that an unreadable policy file cannot turn team
+mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then that person's own key.
+
+Or one stdio server per person on a shared store (`self-declared`): set `BPM_PERSON` in each
+launch configuration. **Set every server and hook on a shared store to team mode.** One that is not
+does not show private memories, but its counts include them and its deletes by filter reach them.
+
+## Where the rule is applied
+
+`canSee` in `packages/mcp-server/src/visibility.ts` is the rule, and `guardedQdrant` in the same
+file applies it. All Qdrant requests of the server pass through it (`src/index.ts` `qdrantRequest`,
+`src/stigmergy-tools.ts` `qdrantFetch`):
+
+- a search, scroll, count or read by id returns only what the caller sees. The rule is sent as a
+  filter, and checked again on the answer;
+- a write or delete reaches only that, and a new record gets the caller as its owner;
+- a hidden id is answered like one that does not exist;
+- a request that the guard does not know is refused in team mode, so a new way to read is
+  closed until somebody adds it.
+
+Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one without is refused.
+
+| Path that returns or uses memory text | Where | How it is covered |
+|---|---|---|
+| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5194`, `5352`, `5247`, `5422`, `7661`, `5756`, `5511` | guard; scratch keys are per person |
+| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:5944`, `6127`, `6383`, `6623`, `13278`, `13336` | guard |
+| Provenance, impact, trace, contradiction check | `src/index.ts:9619`, `7597`, `7511`, `9525` | guard |
+| Graph neighbours, traversal and paths | `src/index.ts:12998`, `12979`, `13016` | guard, for the links and for the memories at both ends |
+| Trails (`stigmergy_*`) | `src/stigmergy-tools.ts:17` | guard |
+| Merge, summary, consolidation, pruning | `src/index.ts:6820`, `5835`, `9725`, `9849`; `src/stored-text.ts:264` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
+| Supersede | `src/index.ts:9399`, `src/supersession.ts`, `src/memory-enhancements.ts:389` | guard; private and project memories cannot replace each other |
+| Forget, cascading delete | `src/index.ts:7242`, `12019`; `src/erasure.ts` | guard; a hidden id is reported as not found |
+| Cold tier in Postgres | `src/postgres-cold.ts:194`, `266`, `292`, `318`; `src/index.ts:1808`, `1829` | the same rule as SQL, and checked again on every row that is returned |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5212`–`5227`, `5398` | the rows have no owner: only over stdio, for the one person of that server |
+| Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
+| Journal and rollback | `src/index.ts:9495`, `12777` | refused: they cover everybody's changes |
+| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:12841`, `12714`, `12811` | the person of the key; guard |
+| Bridge: `/governance/report`, collection counts | `src/index.ts:12868`, `408` | guard: only what the caller sees is counted |
+| Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; its own reads of Qdrant are off in team mode |
+| Background work | `src/index.ts:14006` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
+
+`tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
+the private records in the store, and fails when an answer holds their text or differs.
+
+## What it does not guarantee
+
+- **`self-declared` is not proof.** Whoever can change the launch configuration can name another
+  person. Use a key per person where people must not read each other's memories.
+- **Whoever holds the store's own credentials reads everything**: the Qdrant key, Postgres, a
+  backup, the maintenance commands, and the dashboard, which has no team rule. Memories are not encrypted per person.
+- **The scheduled workflows** (`workflows/`) read and write the store directly and do not know
+  owners. Do not activate them on a team's store: a summary or merge could mix people's memories.
+- **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
+- **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
+  If a delete could not finish, the person who started it has to repeat it.
+- **Reports and self-assessments** cover what the caller sees, not the whole store.
+- With projects given as a prefix (`team-*`), a write by filter is refused; one that names ids works.
