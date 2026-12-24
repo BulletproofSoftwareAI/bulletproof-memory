@@ -43,8 +43,8 @@ sha256sum -c bulletproof-memory-docker-compose.yml.sha256 &&
 
 Use the release's compose file, not the repository copy. The `docker-compose.yml` in the
 repository may lag one release: a release's image digests exist only once it is built, so the
-copy in each tag (and on `main`) pins the previous release's `mcp-server` and `dashboard`
-images. From 3.0.2 on, each release attaches `bulletproof-memory-docker-compose.yml`, the tag's
+copy in each tag pins the previous release's `mcp-server` and `dashboard` images, and the
+copy on `main` moves to a new release only after that release is out. From 3.0.2 on, each release attaches `bulletproof-memory-docker-compose.yml`, the tag's
 compose file pinned to that release's images, with its SHA-256 in
 `bulletproof-memory-docker-compose.yml.sha256`. The release workflow attaches it only after
 verifying both images' signatures and checking that the MCP server it starts reports the
