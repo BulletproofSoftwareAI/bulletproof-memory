@@ -320,6 +320,34 @@ Spec: `packages/mcp-server/docs/specs/2026-12-10-owasp-amg-p0-spec.md`.
   `bindings` and their 28 transitive packages leave the runtime tree (147 → 118 npm
   components); `docs/SBOM.md` and the CycloneDX file describe the new tree.
 
+## 1.1.31 — 2026-12-09
+
+### Added
+
+- Optional signed caller identity for the A2A bridge, for an a2a-gateway (1.2.17 or later) that
+  has bulletproof-authz-broker (AAB) turned on. With `AAB_AGENT_KEY_FILE` and
+  `AAB_AGENT_CLASS` set, every gateway `POST` carries `X-AAB-Principal`: a `did:key` (Ed25519)
+  and a short-lived EdDSA proof of possession, reproduced byte for byte from the broker's own
+  test vector. A configured but unusable key fails every gateway call closed without dialing.
+  Off by default (#83). Settings in `packages/mcp-server/docs/CONFIGURATION.md`.
+
+### Security
+
+- The signing key's 0600 check and the read go through one file descriptor (CodeQL
+  `js/file-system-race`).
+- A maintenance release from v1.1.30: nothing else from main, and no dependency changes, so the
+  14-day cooldown is not involved.
+
+## 1.1.30 — 2026-12-07
+
+### Security
+
+- cross-spawn 7.0.6 → 7.1.1 in the MCP server (CVE-2026-137197 HIGH, CVE-2026-137198 HIGH,
+  CVE-2026-137199 CRITICAL). A maintenance release from v1.1.29; nothing else from main (the
+  memory journal and the Node 22 requirement stay unreleased). The fix is younger than the
+  14-day cooldown; shipped under the owner's 2026-12-07 exception, scoped to this package and
+  version.
+
 ## 1.1.29 — 2026-11-30 Standalone without a build: compose pulls the release images, Claude Code connects in one command
 
 ### Changed
