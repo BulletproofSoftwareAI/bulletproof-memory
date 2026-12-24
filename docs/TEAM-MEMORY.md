@@ -83,6 +83,7 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 | Graph neighbours, traversal and paths | `src/index.ts:12998`, `12979`, `13016` | guard, for the links and for the memories at both ends |
 | Trails (`stigmergy_*`) | `src/stigmergy-tools.ts:17` | guard |
 | Merge, summary, consolidation, pruning | `src/index.ts:6820`, `5835`, `9725`, `9849`; `src/stored-text.ts:264` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
+| Counts of a collection | `src/visibility.ts` | what the person sees; with project prefixes in the policy (`alp*`) the records are read to count them |
 | Supersede | `src/index.ts:9399`, `src/supersession.ts`, `src/memory-enhancements.ts:389` | guard; private and project memories cannot replace each other |
 | Forget, cascading delete | `src/index.ts:7242`, `12019`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
 | Cold tier in Postgres | `src/postgres-cold.ts:194`, `266`, `292`, `318`; `src/index.ts:1808`, `1829` | the same rule as SQL, and checked again on every row that is returned |

@@ -154,6 +154,31 @@ describe("guardedQdrant: reads", () => {
     expect(sent[1].body.exact).toBe(true);
     expect(JSON.stringify(sent[1].body.filter)).toContain("bob");
   });
+  it("counts only what the person sees when the policy names projects by prefix", async () => {
+    // The filter cannot say "starts with": without a second look the count would hold what the person may not read.
+    const prefix = viewer({ person: bob.person, projects: ["apo*"] });
+    const all = [{ id: 1, payload: shared("alice") }, { id: 2, payload: shared("alice", { project: "zeus" }) }, { id: 3, payload: shared("alice", { project: "zeus-two" }) }, { id: 4, payload: priv("bob", { project: "zeus" }) }];
+    const pages: Json = { first: { points: all.slice(0, 2), next_page_offset: 3 }, 3: { points: all.slice(2), next_page_offset: null } };
+    const store = (_m: string, p: string, b: any) => (p.endsWith("/count") ? { result: { count: all.length } } : p.endsWith("/scroll") ? { result: pages[b.offset ?? "first"] } : { result: { points_count: 99, config: {} } });
+    const filter = { must: [{ key: "type", match: { value: "fact" } }] };
+    const counted = await run(prefix, "POST", `${C}/points/count`, { filter, exact: true }, store);
+    expect(counted.out.result).toEqual({ count: 2 });
+    for (const s of counted.sent) expect(s.body.filter.must[0]).toEqual(filter);
+    expect((await run(prefix, "GET", C, undefined, store)).out.result).toEqual({ points_count: 2, config: {} });
+  });
+  it("asks the store only for what the person may see, so that hidden records take no place in the answer", async () => {
+    const own = { must: [{ key: "type", match: { value: "fact" } }] };
+    const seenBy = { should: [
+      { must: [{ key: "visibility", match: { value: "project" } }, { key: "project", match: { any: ["apollo", "global"] } }], must_not: [{ is_empty: { key: "project" } }, { is_empty: { key: "owner" } }] },
+      { must: [{ key: "owner", match: { value: "bob" } }], must_not: [{ key: "owner_assurance", match: { value: "verified" } }] },
+    ] };
+    const v = viewer({ person: bob.person, projects: ["apollo"] });
+    for (const op of ["search", "scroll"]) {
+      const answer = () => ({ result: op === "search" ? [] : { points: [] } });
+      expect((await run(v, "POST", `${C}/points/${op}`, { limit: 3, filter: own }, answer)).sent[0].body.filter).toEqual({ must: [own, seenBy] });
+      expect((await run(v, "POST", `${C}/points/${op}`, { limit: 3 }, answer)).sent[0].body.filter).toEqual(seenBy);
+    }
+  });
   it("reads on until a page is full, so a pager does not stop early", async () => {
     const pages: Json = { none: { points: [points[0]], next_page_offset: 2 }, 2: { points: [points[1]], next_page_offset: 3 }, 3: { points: [points[2]], next_page_offset: null } };
     const { out } = await run(bob, "POST", `${C}/points/scroll`, { limit: 1, with_payload: true }, (_m, _p, b) => ({ result: pages[b.offset ?? "none"] }));

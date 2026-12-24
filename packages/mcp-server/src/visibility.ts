@@ -214,6 +214,18 @@ async function look(v: Viewer, send: Send, collection: string, ids: unknown[]): 
   return { seen, hidden };
 }
 
+/** How many records under `filter` the caller sees. With project prefixes the filter lets others through: they are looked at one by one. */
+async function countSeen(v: Viewer, send: Send, collection: string, filter: Payload, exactFilter: boolean, body: Payload): Promise<unknown> {
+  if (exactFilter) return send("POST", `/collections/${collection}/points/count`, { ...body, filter });
+  for (let count = 0, offset: unknown; ;) {
+    const request = { filter, limit: 1000, with_payload: DECIDING_FIELDS, with_vector: false, ...(offset === undefined ? {} : { offset }) };
+    const answer = await send("POST", `/collections/${collection}/points/scroll`, request) as { result?: { points?: Point[]; next_page_offset?: unknown } };
+    count += (answer.result?.points ?? []).filter((p) => canSee(v, p.payload ?? {})).length;
+    offset = answer.result?.next_page_offset ?? undefined;
+    if (offset === undefined) return { result: { count }, status: "ok" };
+  }
+}
+
 /** The payload to store for a point: whose it is comes from what is there, else from a copied record, else from the caller. */
 function owned(v: Viewer, payload: Payload, there: Payload | undefined): Payload {
   const { owner, owner_assurance, visibility, ...rest } = payload;
@@ -273,11 +285,11 @@ export async function guardedQdrant(method: string, path: string, body: unknown,
   }
   if (!rule) return send(method, path, body);
 
-  if (op === "POST points/count") return send(method, path, { ...b, filter: both(b.filter, rule.filter) });
+  if (op === "POST points/count") return countSeen(v, send, collection, both(b.filter, rule.filter), rule.exact, b);
   if (op === "GET ") {
     // The store's own numbers cover everybody's records: the count is taken again.
     const answer = await send(method, path, body) as { result?: Payload };
-    const counted = await send("POST", `/collections/${collection}/points/count`, { filter: rule.filter, exact: true }) as { result?: { count?: number } };
+    const counted = await countSeen(v, send, collection, rule.filter, rule.exact, { exact: true }) as { result?: { count?: number } };
     const { vectors_count: _v, indexed_vectors_count: _i, segments_count: _s, ...rest } = answer.result ?? {};
     return { ...answer, result: { ...rest, points_count: counted.result?.count ?? 0 } };
   }
