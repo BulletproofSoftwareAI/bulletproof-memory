@@ -12,6 +12,7 @@
 // (never the raw driver message, which goes to stderr only).
 
 import { inColdReadOnlyTransaction } from "../postgres-cold.js";
+import { currentViewer } from "../visibility.js";
 import { classifyFailure, rawErrorMessage } from "../degradation-detail.js";
 import { maskText } from "./mask.js";
 import {
@@ -91,6 +92,13 @@ export function hasScope(scope: ScopeOpts): boolean {
   return scope.include_all_projects === true || (typeof scope.project === "string" && scope.project.length > 0);
 }
 
+/** The rows name no owner, and several people's sessions can be in one table: in team mode it is not read. */
+export const NO_OWNER_STATUS: SourceStatus = {
+  status: "unavailable",
+  reason: "not available in team mode: the stored sessions do not say whose they are",
+};
+export const rowsHaveNoOwner = (): boolean => currentViewer().team;
+
 export const NO_SCOPE_STATUS: SourceStatus = {
   status: "unavailable",
   reason: "project or include_all_projects required",
@@ -136,6 +144,7 @@ export async function searchSummaries(
   scope: ScopeOpts,
   limit: number
 ): Promise<{ hits: SessionHit[]; status: SourceStatus }> {
+  if (rowsHaveNoOwner()) return { hits: [], status: { ...NO_OWNER_STATUS } };
   if (!hasScope(scope)) return { hits: [], status: { ...NO_SCOPE_STATUS } };
   if (query.trim() === "") return { hits: [], status: { status: "searched" } };
 
@@ -172,6 +181,7 @@ export async function listSummarySessions(
   scope: ScopeOpts,
   limit: number
 ): Promise<{ rows: { session_id: string; project: string; date: string }[]; status: SourceStatus }> {
+  if (rowsHaveNoOwner()) return { rows: [], status: { ...NO_OWNER_STATUS } };
   if (!hasScope(scope)) return { rows: [], status: { ...NO_SCOPE_STATUS } };
 
   const params: unknown[] = [];

@@ -15,7 +15,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The rule is applied in one place to every request to Qdrant, and to every read of the Postgres cold tier. A memory that a person may not see is answered like one that does not exist, also by forget, supersede, boost and verify.
   - A merge, a consolidation or a supersede never replaces a private memory by a shared one, or the other way round.
   - Memories without an owner are shown to nobody in team mode until `BPM_UNOWNED_OWNER` names their owner.
-  - A caller without a person sees project memories only and cannot write. `memory_journal` and `POST /memory/rollback` are refused in team mode; past sessions and tools that keep their state in the server's process work over stdio only.
+  - A caller without a person sees project memories only and cannot write. `memory_journal` and `POST /memory/rollback` are refused in team mode; past sessions and tools that keep their state in the server's process work over stdio only. `sessions_search`, `sessions_list` and `sessions_read` then read the server's own session files and refuse the summaries and transcripts in Postgres, whose rows name no owner.
   - The dashboard, the scheduled workflows and the operator commands read the store directly and do not apply the rule. Every server and hook on a shared store must be set to team mode.
 
 ### Removed

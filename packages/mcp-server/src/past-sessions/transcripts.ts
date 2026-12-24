@@ -20,7 +20,7 @@
 import { inColdReadOnlyTransaction } from "../postgres-cold.js";
 import { maskText } from "./mask.js";
 import {
-  queryTerms, termRegex, snippetAround, toIsoDate, hasScope, failureStatus, NO_SCOPE_STATUS,
+  queryTerms, termRegex, snippetAround, toIsoDate, hasScope, failureStatus, NO_SCOPE_STATUS, NO_OWNER_STATUS, rowsHaveNoOwner,
 } from "./summaries.js";
 import {
   PG_TIMEOUT_MS,
@@ -145,6 +145,7 @@ export async function searchTranscripts(
   scope: ScopeOpts,
   limit: number
 ): Promise<{ hits: SessionHit[]; status: SourceStatus }> {
+  if (rowsHaveNoOwner()) return { hits: [], status: { ...NO_OWNER_STATUS } };
   if (!hasScope(scope)) return { hits: [], status: { ...NO_SCOPE_STATUS } };
   if (query.trim() === "") return { hits: [], status: { status: "searched" } };
 
@@ -189,6 +190,7 @@ export async function searchTranscripts(
 }
 
 export async function readTranscriptTurns(sessionId: string): Promise<{ turns: Turn[] | null; reason?: string }> {
+  if (rowsHaveNoOwner()) return { turns: null, reason: NO_OWNER_STATUS.reason };
   const sql = (live: string[]): string =>
     `SELECT content FROM memory.session_transcripts ` +
     `WHERE session_id = $1 AND ${live.join(" AND ")} ` +
@@ -208,6 +210,7 @@ export async function listTranscriptSessions(
   scope: ScopeOpts,
   limit: number
 ): Promise<{ rows: { session_id: string; project: string; date: string; turns: number }[]; status: SourceStatus }> {
+  if (rowsHaveNoOwner()) return { rows: [], status: { ...NO_OWNER_STATUS } };
   if (!hasScope(scope)) return { rows: [], status: { ...NO_SCOPE_STATUS } };
 
   const sql = (live: string[], params: unknown[]): string => {

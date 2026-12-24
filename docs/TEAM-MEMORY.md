@@ -86,7 +86,7 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 | Supersede | `src/index.ts:9399`, `src/supersession.ts`, `src/memory-enhancements.ts:389` | guard; private and project memories cannot replace each other |
 | Forget, cascading delete | `src/index.ts:7242`, `12019`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
 | Cold tier in Postgres | `src/postgres-cold.ts:194`, `266`, `292`, `318`; `src/index.ts:1808`, `1829` | the same rule as SQL, and checked again on every row that is returned |
-| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5212`–`5227`, `5398` | the rows have no owner: only over stdio, for the one person of that server |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5212`–`5227`, `5398` | only over stdio. `sessions_*` read the session files on that server's disk; the summaries and transcripts in Postgres are refused, because the rows do not say whose they are. `session_recalled` answers from the server's own process |
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
 | Journal and rollback | `src/index.ts:9495`, `12777` | refused: they cover everybody's changes |
 | Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:12841`, `12714`, `12811` | the person of the key; guard |
