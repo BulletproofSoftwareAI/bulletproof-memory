@@ -8,7 +8,7 @@ use it, start with the [Install Guide](INSTALL.md) and [How To Use](HOW-TO-USE.m
 
 ## Architecture at a glance
 
-The stack is six services, plus Memgraph when you start the `graph` profile, orchestrated by
+The stack is seven services, plus Memgraph when you start the `graph` profile, orchestrated by
 `docker-compose.yml`:
 
 | Service | Image | Role | Host port (default) |
@@ -18,11 +18,12 @@ The stack is six services, plus Memgraph when you start the `graph` profile, orc
 | **ollama** | `ollama/ollama` | Local embeddings (`nomic-embed-text`, 768-dim) and local LLM (`MEMORY_LLM_MODEL`) | 11434 |
 | **n8n** | `n8nio/n8n` | Runs the 33 maintenance workflows (31 scheduled) | 5679 → 5678 |
 | **mcp-server** | `ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server` (built from `packages/mcp-server`) | MCP tools (stdio) + governance HTTP | 5681 |
+| **memory-journal** | the mcp-server image | Scheduled journal cycle (hourly by default): verifies the journal chain against its last anchor and records changes made outside the server | — |
 | **dashboard** | `ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard` (built from `packages/dashboard`) | FastAPI web UI | 8092 |
 | **memgraph** *(opt-in, profile `graph`)* | `memgraph/memgraph` | Only for moving an existing Memgraph graph into `memory_links` (the importer) or the stage-12 scripts. Not started by `docker compose up -d`; start it with `docker compose --profile graph up -d memgraph`. Memory links live in the Qdrant `memory_links` collection. | 7687 |
 
 Persistent state lives in named Docker volumes: `qdrant_data`, `postgres_data`,
-`ollama_data`, `n8n_data`, `memgraph_data`. **These volumes are your data** — back them
+`ollama_data`, `n8n_data`, `memgraph_data`, `memory_journal_state`. **These volumes are your data** — back them
 up (see [Backups](#backups)).
 
 Both application containers run as **non-root** (`node` / `appuser`) and the dashboard
@@ -864,7 +865,7 @@ the server. The startup log prints `Access policy <name> (sha256 <digest>): stdi
 bulk edits, rollback, global writes, all-project recall and verification stamps away from the
 model-driven stdio session, leaving `read` and `write`. This is the recommended setting for an
 assistant session. Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
-or through the bridge operator key. Under Docker Compose, set it in `.env` and run
+or, except erasure, through the bridge with its operator key. Under Docker Compose, set it in `.env` and run
 `docker compose up -d`: the stdio copy that `integrations/claude-code/mcp-stdio.sh` starts
 inherits the container's setting. That setting is container-wide (the launcher does not
 forward it), so an admin stdio session overrides it per command:

@@ -10,7 +10,7 @@ One clone, one command, and it runs.
 
 > 📊 A [system-overview slide deck](media/system-overview-deck.pdf) and
 > [explainer video](media/system-overview.mp4) are in [`media/`](media/) (both describe
-> release 1.1.27); full
+> release 3.1.0); full
 > documentation (install, admin, how-to, SBOM, signed scan report) is in [`docs/`](docs/).
 
 ## What's in here
@@ -132,8 +132,8 @@ running (`docker compose up -d`) for the server to connect.
 every grant, as before per-principal access existed. Set `BPM_ACCESS_DEFAULT=agent` in `.env`
 and run `docker compose up -d` to give it `read` and `write` only: erasure, bulk edits,
 rollback, writes into the shared `global` project, all-project recall and verification stamps
-are then refused with `AccessDenied`, and you do those from a separate admin session or the
-governance bridge. For per-agent keys and grants, use an access policy file
+are then refused with `AccessDenied`, and you do those from a separate admin session or, except
+erasure, through the governance bridge. For per-agent keys and grants, use an access policy file
 (`BPM_ACCESS_POLICY`); the shipped `docker-compose.yml` does not pass it, so with Compose you
 add it, and a read-only mount of the file, to the `mcp-server` service yourself. See
 [Per-principal access](docs/ADMINISTRATOR.md#per-principal-access) for both. If Claude Code
