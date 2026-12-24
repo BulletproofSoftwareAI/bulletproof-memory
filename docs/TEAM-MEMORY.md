@@ -45,6 +45,10 @@ Nothing changes, and no memory is migrated: without these settings the server st
 and requests reach the store as they did. The one addition: a private memory that has an owner is left
 out of the answers, because the server does not know who is asking.
 
+**This also holds for a record that an outside tool wrote with an `owner` field of its own**, whatever
+it meant by it: it no longer comes back in recall, search and lists. It is still in the store. To see it
+again, give that field another name there. Records without an `owner` are not affected.
+
 **Memories without an owner** (all from before team mode) are shown to nobody in team mode until
 `BPM_UNOWNED_OWNER` names the person they belong to. That person then sees and manages them. They
 do not become project memories by themselves: they were written when only one person could read them.
