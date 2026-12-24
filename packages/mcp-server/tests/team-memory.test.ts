@@ -57,7 +57,16 @@ describe("done check", () => {
     expect(his.text).not.toContain(mine.id);
   });
 
-  it("the answer of memory_store says who sees it; without a visibility that is only you", async () => {
+  it("a memory in a tier that was empty a moment ago is found: the kept count of a tier is not used for a team", async () => {
+    const alone = await start({}), bob = await as("bob"), HOT = "memories_hot";
+    for (const s of [alone, bob]) s.idx.collectionSizeCache.set(HOT, { count: 0, refreshed_at: Date.now() });
+    put(store, HOT, uuid(1), owned("alice", "project", { content: "deploy: the service listens on port 8443" }));
+    expect(await bob.idx.getCachedCollectionCount(HOT)).toBeNull();
+    expect((await recall(bob)).text).toContain("port 8443");
+    expect(await alone.idx.getCachedCollectionCount(HOT)).toBe(0); // control: one person's server uses it
+  });
+
+  it("the answer of memory_store says who sees it; without a visibility it is hidden from teammates", async () => {
     const alice = await as("alice");
     const a = await alice.call("memory_store", { content: "deploy notes, one", type: "context" });
     const b = await alice.call("memory_store", { content: "release notes, two", type: "context", visibility: "project" });

@@ -8,10 +8,14 @@
 //   1. Bob's answers never hold alice's text, and her records stay as they were.
 //   2. Bob's answers are the same whether her records are there or not: no count, error or
 //      "not yours" tells him.
-//   3. Control: the same calls by alice do show it, for the tools pinned below.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+//   3. Bob's calls leave no record that names hers, but for the kinds pinned below. A delete note is one: it
+//      would stop every move of her memory.
+//   4. The same for the rows in Postgres, through a pool that answers every read with her row.
+//   5. Control: the same calls by alice do show it, for the tools pinned below.
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { noteId } from "../src/deletion-note.js";
 import { TEAM_RULES, TOOL_RULES } from "../src/access-control.js";
 import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store, type Tool } from "./helpers/two-people.js";
 
@@ -58,6 +62,16 @@ const EXTRA: Record<string, Json[]> = {
   memory_quarantine: [{ operation: "release", id: HERS, actor: "bob" }, { operation: "reject", id: HERS, actor: "bob", reason: "kestrel" }],
   memory_supersede: [{ operation: "link", new_id: HERS, old_ids: [HERS_TOO] }],
 };
+
+/** Records of his own that a call of bob leaves with the id he gave, by collection and kind. None of them is read to decide about her memory. */
+const NAMES_HERS = [
+  "a2a_tasks a2a_task", "audit_log AB_TEST_COMPLETED", "audit_log DIGITAL_TWIN_SNAPSHOT", "audit_log OPTIMIZATION_PROPOSED", "audit_log WORKFLOW_ANALYZED",
+  "audit_log a2a_task_failed", "audit_log a2a_task_polled", "audit_log benchmark_run", "audit_log bft_vote_submitted", "audit_log bft_weights_adjusted",
+  "audit_log causal_counterfactual", "audit_log impact_assessment", "audit_log parl_lock_released", "audit_log provenance_created", "audit_log provenance_trace",
+  "audit_log recall_trace_feedback", "audit_log task_specialization_outcome", "benchmark_runs", "bft_consensus", "memory_links supports", "procedures",
+  "sandbox_runs snapshot", "session_recordings", "task_specialization", "workflow_flows", "workflow_optimizations ab_test_result",
+  "workflow_optimizations workflow_analysis", "working_memory",
+];
 
 const PICKS = ["operation", "action", "mode", "collection", "tier"];
 /** Per tool: every value of its operation (and the like), with all arguments, with the ids only, and with the required ones. */
@@ -145,7 +159,7 @@ describe("a teammate's private records, through every tool", () => {
   it("never holds her text, never changes her records, and is the same as without them", async () => {
     expect(calls.length).toBeGreaterThan(300);
     expect(collections.size).toBeGreaterThan(15);
-    const shown: string[] = [], changed: string[] = [], told: string[] = [];
+    const shown: string[] = [], changed: string[] = [], told: string[] = [], left = new Map<string, string>();
     for (const { tool, args } of calls) {
       const name = `${tool} ${JSON.stringify(args)}`;
       seed();
@@ -155,12 +169,17 @@ describe("a teammate's private records, through every tool", () => {
         const { content_sha256: _, ...now } = store.col(c).get(id) ?? {};
         if (JSON.stringify(now) !== JSON.stringify(record(id, id === HERS ? HERS_TOO : HERS))) changed.push(`${c}/${id}: ${name}`);
       }
+      for (const [c, records] of Object.entries(store.dump())) for (const [id, p] of Object.entries(records)) {
+        const kind = `${c} ${p.action ?? p.event_type ?? p.edge_type ?? p.type ?? ""}`.trim();
+        if (id !== HERS && id !== HERS_TOO && [HERS, HERS_TOO].some((h) => id === noteId(h) || JSON.stringify(p).includes(h)) && !left.has(kind)) left.set(kind, `${kind}: ${name}`);
+      }
       store.empty();
       const without = await bobAlone.call(tool, args);
       if (steady(with_.text) !== steady(without.text) || with_.isError !== without.isError) told.push(`${name}\n    with:    ${steady(with_.text).slice(0, 700)}\n    without: ${steady(without.text).slice(0, 700)}`);
     }
     expect.soft(shown, "answers that hold a teammate's private text").toEqual([]);
     expect.soft(changed, "a teammate's records that were changed").toEqual([]);
+    expect.soft([...left.keys()].sort(), `records that name hers, the first of each kind:\n${[...left.values()].join("\n")}`).toEqual([...NAMES_HERS].sort());
     expect(told, "answers that tell whether a teammate's record is there").toEqual([]);
   }, 600_000);
 
@@ -175,6 +194,65 @@ describe("a teammate's private records, through every tool", () => {
     }
     expect.soft([...shows].sort()).toEqual([...SHOWS].sort());
     expect([...refusals].filter(([, r]) => !r.has("")).map(([op]) => op).sort()).toEqual([...NOT_REACHED].sort());
+  }, 600_000);
+});
+
+describe("a teammate's rows in Postgres, through every tool", () => {
+  const PG = { CLAUDE_MEMORY_PG_USER: "u", CLAUDE_MEMORY_PG_DB: "d", CLAUDE_MEMORY_PG_PASSWORD: "p", CLAUDE_MEMORY_PG_HOST: "127.0.0.1", CLAUDE_MEMORY_PG_PORT: "1" };
+  /** The tables that a call of this server read a row of hers from. */
+  let read = new Set<string>();
+  const query = async (statement: string | { text: string }): Promise<Json> => {
+    const sql = typeof statement === "string" ? statement : statement.text;
+    if (/^\s*(BEGIN|COMMIT|ROLLBACK|SET|SELECT (set_config|pg_))/i.test(sql)) return { rows: [], rowCount: 0 };
+    if (/information_schema|to_regclass|pg_(class|trigger)/.test(sql)) return { rows: [{ column_name: "content", has_table: true, has_anchor: true }], rowCount: 1 };
+    const table = /\b(?:FROM|UPDATE)\s+((?:memory|audit)\.\w+)/i.exec(sql)?.[1];
+    if (!table) return { rows: [], rowCount: 0 };
+    if (/^\s*SELECT/i.test(sql)) read.add(table);
+    const payload = record(HERS, HERS_TOO);
+    return { rows: [{ ...payload, qdrant_id: HERS, payload, session_id: HERS, started_at: NOW, content: `[USER]\n${payload.content}`, scr: { decided: payload.content }, query: payload.content, score: 1, turns: 1, count: 1 }], rowCount: 1 };
+  };
+  class Pool { connect = async (): Promise<Json> => ({ query, release: () => {}, on: () => {} }); query = query; on(): this { return this; } end = async (): Promise<void> => {}; }
+  let store: Store, bob: Server, alone: Server;
+  let calls: Array<{ tool: string; args: Json }> = [];
+
+  beforeAll(async () => {
+    cleanEnvironment();
+    vi.doMock("pg", () => ({ Pool, Client: Pool, default: { Pool, Client: Pool } }));
+    store = createStore();
+    store.install();
+    Object.assign(process.env, PG);
+    bob = await serve({ BPM_PERSON: "bob" });
+    alone = await serve({});
+    calls = (await bob.tools()).flatMap((t) => callsOf(t).map((args) => ({ tool: t.name, args })));
+  }, 600_000);
+  afterAll(async () => {
+    for (const s of [bob, alone]) await s?.close();
+    vi.doUnmock("pg");
+    store?.restore();
+    restoreEnvironment();
+  });
+
+  const sweep = async (s: Server): Promise<{ shows: string[]; tables: string[] }> => {
+    const shows = new Set<string>();
+    read = new Set();
+    for (const { tool, args } of calls) {
+      store.empty();
+      const answer = await s.call(tool, args);
+      if (answer.text.includes(SECRET)) shows.add(`${tool} ${args.operation ?? ""}`.trim());
+    }
+    return { shows: [...shows].sort(), tables: [...read].sort() };
+  };
+
+  it("bob's answers never hold her text, and only these tables are read", async () => {
+    // memories_cold carries the rule in its SQL and on every row. A new table here needs one too.
+    expect(await sweep(bob)).toEqual({ shows: [], tables: ["memory.memories_cold"] });
+  }, 600_000);
+
+  it("control: without a team the same calls show the rows", async () => {
+    expect(await sweep(alone)).toEqual({
+      shows: ["memory_journal status", "sessions_read", "sessions_search"],
+      tables: ["memory.journal", "memory.journal_anchor", "memory.memories_cold", "memory.session_concepts", "memory.session_transcripts"],
+    });
   }, 600_000);
 });
 
