@@ -54,6 +54,12 @@ function getPool(): Pool {
   return pool;
 }
 
+/** Whether this server has a cold tier in Postgres at all: without one, a read of it would only log an error. */
+export function coldTierConfigured(): boolean {
+  if (pool !== null) return true;
+  try { buildPoolConfig(); return true; } catch { return false; }
+}
+
 /** Test-only: swap in a poisoned pool for failure-mode testing. */
 export function setPoolForTests(p: Pool | null): void {
   pool = p === null ? null : guardPgPool(p);

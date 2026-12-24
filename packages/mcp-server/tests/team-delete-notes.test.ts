@@ -74,6 +74,27 @@ describe("a delete of a memory that is hidden from the caller", () => {
   });
 });
 
+describe("a memory that is only a row in Postgres", () => {
+  const row = async (s: Server, payload: Json): Promise<void> => {
+    await s.close();
+    const again = await serve({ BPM_PERSON: "bob" });
+    bob = again;
+    const query = async (sql: string): Promise<Json> => (/^\s*SELECT.*FROM memory\.memories_cold/s.test(sql) ? { rows: [{ id: HERS, qdrant_id: HERS, content: payload.content, payload }], rowCount: 1 } : { rows: [], rowCount: 0 });
+    (await import("../src/postgres-cold.js")).setPoolForTests({ connect: async () => ({ query, release: () => {} }), query, on: () => {}, end: async () => {} } as never);
+  };
+  it("a teammate's: no note, also when the caller has a text that names it", async () => {
+    await row(bob, mem("alice", "private"));
+    for (const more of [{}, { summarized_from: [HERS], is_summary: true }]) {
+      put(store, MAIN, HIS, mem("bob", "private", more));
+      for (const del of [forget, cascade]) { await del(bob, HERS); expect(noted(HERS)).toBe(false); }
+    }
+  });
+  it("the caller's own: a note, so that it does not come back into a warmer tier", async () => {
+    await row(bob, mem("bob", "private"));
+    for (const del of [forget, cascade]) { store.empty(); await del(bob, HERS); expect(noted(HERS)).toBe(true); }
+  });
+});
+
 describe("control: a delete of what the caller sees leaves its note", () => {
   it.each<[string, Json]>([["own", mem("bob", "private")], ["shared", mem("alice", "project")]])("%s memory", async (_what, payload) => {
     for (const del of [forget, cascade]) {

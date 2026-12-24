@@ -46,6 +46,7 @@ import { NUMBER, PROGRAM_FIELDS, compactionHeader, isProgramValue } from "./prog
 import { OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from "./open-delete.js";
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
 import { asSystem, canSee, currentViewer, isOwnerField, ownerOf, withoutOwner } from "./visibility.js";
+import { coldTierConfigured, getColdRow } from "./postgres-cold.js";
 import { createHash } from "node:crypto";
 import { MAX_TRIES, asRead, removeAsRead, sameEntry, type StoreDeps } from "./stored-text.js";
 
@@ -582,6 +583,9 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 type Pt = { id?: unknown; payload?: Record<string, unknown> };
 
+/** The memory's row in the Postgres cold tier, as far as the caller sees it. */
+const coldRow = async (id: string): Promise<{ payload: Record<string, unknown> } | null> => (coldTierConfigured() ? getColdRow(id) : null);
+
 /**
  * Whether the caller sees anything of this memory: the memory, a record that names it, or their own delete of it.
  * True when that cannot be read: then the delete meets the same error and reports it.
@@ -595,7 +599,7 @@ export async function knownToCaller(deps: Pick<ErasureDeps, "getPoint" | "scroll
       if (await deps.getPoint(name, qdrantPointId(id)).catch(missingIsNull)) return true;
       if ((await deps.scrollPoints(name, names, 1).catch(missingIsNull))?.length) return true;
     }
-    return false;
+    return (await coldRow(id)) !== null;
   } catch {
     return true;
   }
@@ -610,7 +614,9 @@ async function mayNote(deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, id:
   const viewer = currentViewer();
   if (!viewer.team || viewer.system) return true;
   return asSystem(async () => {
-    let seen = false, moved = false;
+    const row = await coldRow(id);
+    if (row && !canSee(viewer, row.payload)) return false;
+    let seen = row !== null, moved = false;
     for (const { name } of ALL_ERASURE_COLLECTIONS) {
       const there = await deps.getPoint(name, qdrantPointId(id)).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as Pt | null;
       if (there && !canSee(viewer, there.payload ?? {})) return false;
