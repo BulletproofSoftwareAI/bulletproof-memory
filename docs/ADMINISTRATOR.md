@@ -202,7 +202,7 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
 - `mcp-server` and `dashboard` are this repo's release images
   (`ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server` and `-memory-dashboard`),
   pinned the same way. A release's digests exist only once it is built, so the
-  `docker-compose.yml` in each tag (and on `main`) pins the previous release's two images;
+  `docker-compose.yml` in each tag pins the previous release's two images, and the copy on `main` follows only after a release;
   the repository copy alone does not move you to the new release's images. From 3.0.2 on, each
   release attaches `bulletproof-memory-docker-compose.yml` (and its `.sha256`) pinned to its
   own images; the procedure above installs it.
