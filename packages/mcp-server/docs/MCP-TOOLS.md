@@ -1,6 +1,6 @@
 # MCP Tools Reference
 
-The core tools of the memory MCP server (74 in total; an MCP client lists them all via `tools/list`).
+The core tools of the memory MCP server (80 in total; an MCP client lists them all via `tools/list`).
 
 ## Core Memory Tools
 
