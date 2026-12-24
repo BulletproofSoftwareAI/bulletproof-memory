@@ -9,14 +9,15 @@ One clone, one command, and it runs.
 ![bulletproof-memory — overview](docs/media/infographic.png)
 
 > 📊 A [system-overview slide deck](media/system-overview-deck.pdf) and
-> [explainer video](media/system-overview.mp4) are in [`media/`](media/); full
+> [explainer video](media/system-overview.mp4) are in [`media/`](media/) (both describe
+> release 1.1.27); full
 > documentation (install, admin, how-to, SBOM, signed scan report) is in [`docs/`](docs/).
 
 ## What's in here
 
 | Path | What it is |
 |------|------------|
-| [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (npm `@bulletproofsoftware/memory-mcp`) — `memory_store` / `memory_recall` and 70+ tools over Qdrant + Postgres |
+| [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (package `@bulletproofsoftware/memory-mcp`, not on npm) — `memory_store` / `memory_recall` among 80 tools over Qdrant + Postgres |
 | [`packages/mcp-server/db/`](packages/mcp-server/db/) | Postgres schema (audit / memory / operational), applied on first start |
 | [`packages/dashboard/`](packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
 | [`workflows/`](workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
@@ -99,7 +100,7 @@ Each package has its own README with standalone setup:
 
 - **[MCP server](packages/mcp-server/README.md)** — wire it into any MCP client
   (Claude Desktop, Claude Code). Getting started focuses on `memory_store` /
-  `memory_recall`; see its `docs/MCP-TOOLS.md` for the core tools (the server lists all 74 at runtime via `tools/list`).
+  `memory_recall`; see its `docs/MCP-TOOLS.md` for the core tools (the server lists all 80 at runtime via `tools/list`).
 - **[Dashboard](packages/dashboard/README.md)** — the web UI over the same backends.
 
 ## Using it with an MCP client
@@ -215,6 +216,11 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
   of the `memory` server's paths.
 - The suite has no scheduler in release one, so none of the 33 n8n workflows in
   [`workflows/`](workflows/) runs there.
+
+Later suite releases: since [v1.0.2](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.2)
+the stack also runs `memory-mcp`, this repo's MCP server for the Claude Code in the stack's terminal, in its
+own container. Suite v1.0.6 pins this repo at `v1.1.31`; the suite's `main` pins `v3.1.0`
+(commit `cff806c`) for suite v1.0.7. There is still no scheduler in the suite.
 
 ## License
 

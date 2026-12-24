@@ -70,8 +70,9 @@ the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC
 ## Credentials the workflows expect
 
 One: the DRM canary's `Insert memory_health Row` node is an n8n Postgres node and needs a
-Postgres credential (host `postgres`, port `5432`, and the `MEMPG_DB` / `MEMPG_USER` /
-`MEMPG_PASSWORD` values from `.env`); see [INSTALL](INSTALL.md#post-install-steps).
+Postgres credential (host `postgres`, port `5432`, and the `MEMPG_DB` / `MEMPG_APP_USER` /
+`MEMPG_APP_PASSWORD` values from `.env`, or `MEMPG_USER` / `MEMPG_PASSWORD` on a stack installed
+with `BPM_PG_ROLES=0`); see [INSTALL](INSTALL.md#post-install-steps).
 Everything else is read from the n8n container environment (set in `docker-compose.yml`
 from `.env`):
 - `QDRANT_API_KEY` — sent as the `api-key` header on every Qdrant call.
