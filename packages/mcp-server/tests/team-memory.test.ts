@@ -1,6 +1,7 @@
 // Memory shared per project, private per person (docs/TEAM-MEMORY.md), through the registered
 // tools and the bridge. Done check: a person's private memory never comes back for a
 // teammate, and project memory does. Every tool at once: visibility-coverage.test.ts.
+import { QDRANT_URL } from "./helpers/qdrant-erasure-stub.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -64,6 +65,17 @@ describe("done check", () => {
     expect(await bob.idx.getCachedCollectionCount(HOT)).toBeNull();
     expect((await recall(bob)).text).toContain("port 8443");
     expect(await alone.idx.getCachedCollectionCount(HOT)).toBe(0); // control: one person's server uses it
+  });
+
+  it("a shared memory whose project is an empty text is hidden, and not counted either", async () => {
+    const { guardedQdrant, withViewerSource } = await import("../src/visibility.js");
+    const HOT = "memories_hot", bob = { team: true, person: { id: "bob", assurance: "self-declared" as const }, projects: ["*"] };
+    put(store, HOT, uuid(1), owned("alice", "project", { project: "" }));
+    put(store, HOT, uuid(2), owned("alice", "project"));
+    const send = async (method: string, path: string, body?: unknown) => (await fetch(`${QDRANT_URL}${path}`, { method, body: JSON.stringify(body) })).json();
+    const ask = (op: string, body: unknown): Promise<any> => withViewerSource(() => bob, () => guardedQdrant("POST", `/collections/${HOT}/points/${op}`, body, send));
+    expect((await ask("scroll", { limit: 9 })).result.points.map((p: { id: string }) => p.id)).toEqual([uuid(2)]);
+    expect((await ask("count", { exact: true })).result.count).toBe(1);
   });
 
   it("the answer of memory_store says who sees it; without a visibility it is hidden from teammates", async () => {

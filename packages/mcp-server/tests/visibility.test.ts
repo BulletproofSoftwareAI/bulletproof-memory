@@ -169,7 +169,7 @@ describe("guardedQdrant: reads", () => {
   it("asks the store only for what the person may see, so that hidden records take no place in the answer", async () => {
     const own = { must: [{ key: "type", match: { value: "fact" } }] };
     const seenBy = { should: [
-      { must: [{ key: "visibility", match: { value: "project" } }, { key: "project", match: { any: ["apollo", "global"] } }], must_not: [{ is_empty: { key: "project" } }, { is_empty: { key: "owner" } }] },
+      { must: [{ key: "visibility", match: { value: "project" } }, { key: "project", match: { any: ["apollo", "global"] } }], must_not: [{ is_empty: { key: "project" } }, { key: "project", match: { value: "" } }, { is_empty: { key: "owner" } }] },
       { must: [{ key: "owner", match: { value: "bob" } }], must_not: [{ key: "owner_assurance", match: { value: "verified" } }] },
     ] };
     const v = viewer({ person: bob.person, projects: ["apollo"] });

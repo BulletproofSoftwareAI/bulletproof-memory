@@ -151,9 +151,10 @@ export function visibilityFilter(v: Viewer): { filter: Payload; exact: boolean }
   const every = patterns.includes("*"), exact = every || names.length === patterns.length;
   const should: Payload[] = [];
   if (patterns.length > 0) {
+    // is_empty holds for a missing field, not for an empty text.
     should.push({
       must: [equals("visibility", "project"), ...(exact && !every ? [{ key: "project", match: { any: names } }] : [])],
-      must_not: [{ is_empty: { key: "project" } }, { is_empty: { key: "owner" } }],
+      must_not: [{ is_empty: { key: "project" } }, equals("project", ""), { is_empty: { key: "owner" } }],
     });
   }
   if (v.person) {
