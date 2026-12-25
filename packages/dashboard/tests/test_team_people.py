@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from request_schema import SCHEMAS, accepted
 from test_team_memory import READS, SECRET, SHARED, UNOWNED, FakePool, FakeStore, LISTED, _holds, _owned, _point, _uuid, hidden_records, shared_records
 
 SERVER = "http://mcp-server:5681"
@@ -31,6 +32,7 @@ class FakeTeam(FakeStore):
         super().__init__(*parts)
         self.people = {ANA: ("ana", True), BEN: ("ben", True), TOOL: ("ana", False), OPERATOR: (None, False)}
         self.asked, self.changed, self.down, self.answer, self.slow = [], [], False, None, None
+        self.refused = []
 
     async def request(self, method, url, json=None, headers=None, **kw):
         if not str(url).startswith(SERVER):
@@ -50,6 +52,9 @@ class FakeTeam(FakeStore):
         if (method, path) == ("GET", "/person"):
             return httpx.Response(200, json={"person": who, "assurance": "verified", "principal": who + "-dashboard", "sign_in": sign_in,
                                              "grants": ["read", "write", "verify", "forget"], "projects": ["*"]})
+        if path in SCHEMAS and not accepted(path, json):
+            self.refused.append((path, json))
+            return httpx.Response(400, json={"error": "Invalid request"})
         if (method, path) == ("POST", "/person/read"):
             return self.read(who, json)
         if (method, path) == ("POST", "/person/rights"):
@@ -67,7 +72,6 @@ class FakeTeam(FakeStore):
                 or (p["payload"].get("owner") and p["payload"].get("visibility") == "project" and p["payload"].get("project"))]
 
     def read(self, who, b):
-        assert "with_vector" not in b, "the server refuses a field it does not know"
         kind, rows = b["read"], self.seen(who, b.get("collection"))
         if kind == "collections":
             return self._ok({"collections": [{"name": c} for c in LISTED]})
@@ -100,7 +104,10 @@ def records():
 
 @pytest.fixture
 def load(monkeypatch):
+    stores = []
+
     def _load(store, **env):
+        stores.append(store)
         for name in ("BPM_TEAM", "BPM_PERSON", "BPM_UNOWNED_OWNER", "DASHBOARD_READ_TOKEN_FILE", "SESSION_SECRET_FILE", "BPM_REQUIRED_VARS",
                      "DASHBOARD_PUBLIC_URL", "DASHBOARD_READ_ONLY", "DASHBOARD_BASE_PATH", "DASHBOARD_TRUSTED_HEADER_FILE"):
             monkeypatch.delenv(name, raising=False)
@@ -124,6 +131,7 @@ def load(monkeypatch):
     yield _load
     for mod in ("main", "routes_extended", "team", "people"):  # the next file reads its own settings
         sys.modules.pop(mod, None)
+    assert [r for s in stores for r in getattr(s, "refused", [])] == [], "the memory server would refuse these requests"
 
 
 class Browser:
