@@ -170,7 +170,7 @@ describe("unknown keys are rejected at runtime", () => {
 });
 
 describe("documented keys are still accepted", () => {
-  it("memory_store accepts every documented key at once and stores them", async () => {
+  it("memory_store accepts every documented key at once and stores them; visibility only in team mode", async () => {
     const args: Record<string, unknown> = {
       content: "Never deploy on a Friday afternoon.",
       type: "decision",
@@ -191,10 +191,16 @@ describe("documented keys are still accepted", () => {
       requires_user_confirmation: false,
       polarity: "constraint",
       gov_approval_status: "pending_review",
-      visibility: "private",
       supersedes: [],  // accepted; an empty list supersedes nothing (a real id must exist)
     };
-    expect(Object.keys(args).sort()).toEqual(DOCUMENTED_STORE_KEYS);
+    expect([...Object.keys(args), "visibility"].sort()).toEqual(DOCUMENTED_STORE_KEYS);
+    // Known to the schema, but this server is not in team mode: refused by name, and nothing is stored.
+    const refused = (await client.callTool({ name: "memory_store", arguments: { ...args, visibility: "private" } })) as ToolResult;
+    await flush();
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused)).toMatch(/team mode/i);
+    expect(JSON.stringify(refused)).not.toMatch(/unrecognized key/i);
+    expect(memoryPuts()).toHaveLength(0);
     const res = (await client.callTool({ name: "memory_store", arguments: args })) as ToolResult;
     await flush();
     expect(res.isError).not.toBe(true);
