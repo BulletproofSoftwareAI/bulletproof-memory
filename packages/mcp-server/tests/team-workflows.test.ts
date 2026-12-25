@@ -321,4 +321,31 @@ describe("when something is wrong", () => {
     const notes = all("audit_log").filter((p) => p.details?.failed_groups !== undefined);
     expect(notes.map((n) => [n.details.failed_groups, n.details.groups, n.owner])).toEqual([[1, 4, undefined]]);
   });
+
+  it("a memory shared while a summary of it is made: no summary, and every original stays", async () => {
+    PEOPLE.forEach(([mark, stamp], who) => {
+      for (let n = 0; n < 52; n++) put(store, "claude_memories", id(who, n), { ...stamp, project: "alpha", type: "fact", content: `${mark} number ${n}`, created_at: ago(100 - n) });
+    });
+    let shared = false;
+    const asked = { push: (a: { path: string; body: Json }) => {
+      if (shared || !a.path.endsWith("/read") || a.body.group.owner !== "ann" || a.body.group.visibility !== "private") return;
+      const mine = PEOPLE.findIndex(([m]) => m === "ANN-PRIVATE");
+      for (let n = 0; n < 52; n++) put(store, "claude_memories", id(mine, n), { ...PEOPLE[mine]![1], visibility: "project", project: "alpha", type: "fact", content: `ANN-PRIVATE number ${n}`, created_at: ago(100 - n) });
+      shared = true;
+    } } as unknown as Options["asked"];
+    await expect(run(COMPACTION, { asked })).rejects.toThrow(/groups were not finished/);
+    expect(shared).toBe(true);
+    const made = all("claude_memories").filter((p) => String(p.content).startsWith("[COMPACTED"));
+    expect(made.some((p) => p.content.includes("ANN-PRIVATE"))).toBe(false);
+    expect(all("claude_memories").filter((p) => String(p.content).startsWith("ANN-PRIVATE number"))).toHaveLength(52);
+  });
+
+  it("no time left: nothing is changed and the run says so; work that waits for its turn is no failure", async () => {
+    some();
+    const before = JSON.stringify(store.dump().claude_memories);
+    const env = { N8N_RUNNERS_TASK_TIMEOUT: "1" };
+    await expect(run(PRUNING, { env })).rejects.toThrow(/^4 of 4 groups were not finished.*raise N8N_RUNNERS_TASK_TIMEOUT/);
+    await run(CONFLICTS, { env });
+    expect(JSON.stringify(store.dump().claude_memories)).toBe(before);
+  });
 });
