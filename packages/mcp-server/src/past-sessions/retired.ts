@@ -35,7 +35,7 @@ const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script
 const SEGMENTS = new Intl.Segmenter("und", { granularity: "word" });
 const UNSPACED_TEXT = 5;
 
-interface Plain { s: string; from: number[]; to: number[] }
+interface Plain { text: string; s: string; from: number[]; to: number[] }
 /** The letters and digits of a text in lower case, an accent in one character with its letter, and where each one stands in it. */
 function plain(text: string): Plain {
   let s = "";
@@ -60,12 +60,14 @@ function plain(text: string): Plain {
     }
     i = end;
   }
-  return { s, from, to };
+  return { text, s, from, to };
 }
 
-/** Whether a word goes on at `q`: the letters before and after it stand together. */
-const inWord = ({ s, from, to }: Plain, q: number): boolean =>
-  q > 0 && q < s.length && to[q - 1] >= from[q] && !UNSPACED.test(s[q - 1]) && !UNSPACED.test(s[q]);
+const DIGIT = /\p{Nd}/u;
+/** Whether a word goes on at `q`: the letters before and after it stand together, or it is inside a number as 22.3, 1,000 or 10:30. */
+const inWord = ({ text, s, from, to }: Plain, q: number): boolean => q > 0 && q < s.length && (to[q - 1] >= from[q]
+  ? !UNSPACED.test(s[q - 1]) && !UNSPACED.test(s[q])
+  : from[q] - to[q - 1] === 1 && ".,:".includes(text[to[q - 1]]) && DIGIT.test(s[q - 1]) && DIGIT.test(s[q]));
 
 /** One word says too little to be recognised by, unless it is long and has a digit in it, as a code has. */
 function clear({ s, from, to }: Plain): boolean {

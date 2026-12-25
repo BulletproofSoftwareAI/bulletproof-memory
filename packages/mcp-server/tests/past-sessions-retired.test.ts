@@ -84,6 +84,25 @@ describe("only whole words", () => {
   });
 });
 
+describe("a point, comma or colon inside a number", () => {
+  it.each([
+    ["Use node 22", "We said: Use node 22.3 for this"], ["Use node 22", "Use node 22,5"], ["Use port 80", "Use port 80:90"],
+    ["Use react 18.3", "Use react 18.3.1"], ["2 replicas are enough", "1.2 replicas are enough"],
+  ])("does not end it: %s in %s", (retired, said) => { expect(hideRetired([retired])(said)).toBe(said); });
+  it.each([
+    ["Use node 22. Then go on", ". Then go on"], ["Use node 22.", "."], ["Use node 22, 23 or 24", ", 23 or 24"], ["Use node 22:\n3 servers", ":\n3 servers"],
+    [String.raw`Use node 22.\n3 servers`, String.raw`.\n3 servers`], ["Use node 22...3 servers", "...3 servers"], ["Use node 22.x", ".x"], ["Use node 22-alpine", "-alpine"],
+  ])("ends it anywhere else: %s", (said, rest) => { expect(hideRetired(["Use node 22"])(said)).toBe(TAG + rest); });
+  it("a valid memory with another number does not protect the text", () => {
+    expect(stillValid(["usenode22"], ["Use node 22.3"])).toEqual(new Set());
+    expect(stillValid(["usenode22"], ["Use node 22. Always."])).toEqual(new Set(["usenode22"]));
+  });
+  it("a long part ends before such a number", () => {
+    const long = "The proxy for the main office in Berlin uses port 80";
+    expect(hideRetired([long])(`x ${long}.5 y`)).toBe(`x ${TAG} 80.5 y`);
+  });
+});
+
 it("a valid memory with an address protects the passage in which that address is masked", () => {
   const text = "Write to ann@example.com about the report", shown = "Write to [EMAIL] about the report", found = new Set<string>();
   expect(hideRetired([text], { found })(shown)).toBe(TAG);
