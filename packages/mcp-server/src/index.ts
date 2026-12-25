@@ -12826,7 +12826,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
     if (req.method === "GET" && req.url === "/governance/health") {
       void movesHealth().catch(() => ({ ok: false, detail: STORE_UNREAD })).then((moves) => {
         res.writeHead(200);
-        res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves }));
+        res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves, team: teamSettings.team }));
       });
       return;
     }

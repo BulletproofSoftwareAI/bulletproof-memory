@@ -40,7 +40,8 @@ function matches(payload: Record<string, unknown>, filter: any): boolean {
 }
 
 /** Fake Ollama (/api/embeddings) and Qdrant (/collections/<name>/points/search). */
-async function fakeStack(mine: string, other: string, more: Record<string, unknown> = {}) {
+/** `health` is what the bridge answers to GET /governance/health; null: it has no such answer. */
+async function fakeStack(mine: string, other: string, more: Record<string, unknown> = {}, health: unknown = { ok: true, team: false }) {
   const points: Record<string, Record<string, unknown>[]> = {
     claude_memories: [
       { type: "fact", content: "MINE-MEMORY", project: mine },
@@ -58,6 +59,7 @@ async function fakeStack(mine: string, other: string, more: Record<string, unkno
     req.on("data", (c) => { raw += c; });
     req.on("end", () => {
       const send = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+      if (req.url === "/governance/health") return health === null ? send(500, { error: "no" }) : send(200, health);
       if (req.url === "/api/embeddings") return send(200, { embedding: [0.1, 0.2, 0.3] });
       if (req.url === "/tools/call" && req.method === "POST") {
         const call = JSON.parse(raw);
@@ -181,6 +183,16 @@ describe("prompt-memory-recall.sh project scope", () => {
     const { mine, other } = names();
     const { url, searches } = await fakeStack(mine, other);
     const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } }, env);
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.collection)).toEqual(["memory_recall"]);
+    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("OTHER-MEMORY");
+  });
+
+  // A person may be named only in the server's access policy, which the hook does not read: the server says so.
+  it.each([["is in team mode", { ok: true, team: true }], ["does not say", { ok: true }], ["does not answer", null]])("reads nothing from Qdrant itself when the server %s", async (_name, health) => {
+    const { mine, other } = names();
+    const { url, searches } = await fakeStack(mine, other, {}, health);
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } });
     expect(r.code, r.stderr).toBe(0);
     expect(searches.map((s) => s.collection)).toEqual(["memory_recall"]);
     expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("OTHER-MEMORY");

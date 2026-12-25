@@ -287,6 +287,11 @@ describe("the bridge: a person is who their own key belongs to", () => {
   };
   const recallAs = async (key: string): Promise<string> => (await post("/tools/call", key, { tool: "memory_recall", args: { query: "deploy" } })).text;
 
+  it("the health answer says that team mode is on, also when only the policy names people", async () => {
+    const r = await realFetch(`${base}/governance/health`, { headers: { "x-api-key": BOB } });
+    expect(await r.json()).toMatchObject({ team: true });
+  });
+
   it("a memory stored with a key belongs to its person, as verified, and only they see it", async () => {
     const r = await post("/tools/call", ALICE, { tool: "memory_store", args: { content: "deploy reminder of alice", type: "context" } });
     expect(r.status, r.text).toBe(200);

@@ -81,13 +81,16 @@ RESPONSE=$(printf '%s' "$REQUEST" | curl -q -s --noproxy '*' --connect-timeout 2
 # These collections are not served by memory_recall, so they are read from Qdrant
 # when QDRANT_API_KEY is available, and rendered inside the same untrusted fence.
 # Not in team mode (docs/TEAM-MEMORY.md): a direct read does not pass the server's rule about
-# whose memory it is. An entry that has an owner is left out in any case.
+# whose memory it is. The server's access policy alone can turn that mode on, so the server is
+# asked, and nothing is read here unless it says no. An entry that has an owner is left out in any case.
 EP_LINK=""
 TRAJ_LINK=""
 QDRANT_API_KEY="${QDRANT_API_KEY:-$(env_value QDRANT_API_KEY)}"
 TEAM="${BPM_TEAM:-$(env_value BPM_TEAM)}"
 PERSON="${BPM_PERSON:-$(env_value BPM_PERSON)}"
-if [ -n "$QDRANT_API_KEY" ] && [ -z "$PERSON" ] && { [ -z "$TEAM" ] || [ "$TEAM" = "off" ]; }; then
+if [ -n "$QDRANT_API_KEY" ] && [ -z "$PERSON" ] && { [ -z "$TEAM" ] || [ "$TEAM" = "off" ]; } &&
+  curl -q -s --noproxy '*' --connect-timeout 1 -m 1 --max-filesize "$MAX_BYTES" "$BPM_GOVERNANCE_URL/governance/health" \
+    -H @<(printf 'x-api-key: %s\n' "$GOVERNANCE_API_KEY") 2>/dev/null | head -c "$MAX_BYTES" | jq -e '.team == false' >/dev/null 2>&1; then
   OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
   QDRANT_URL="${QDRANT_URL:-http://localhost:6333}"
   EMBED_JSON=$(printf '%s' "$QUERY" | python3 -I -c 'import sys,json; print(json.dumps({"model":"nomic-embed-text","prompt":sys.stdin.read()}))' 2>/dev/null)

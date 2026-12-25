@@ -191,7 +191,7 @@ or off, because `operational.audit_log` is append-only (`BPM_AUDIT_MIRROR`, belo
 | `GOVERNANCE_BIND_ADDR` | `127.0.0.1` | Loopback by default. The compose stack sets `0.0.0.0` inside the container network and publishes the port on host loopback only. |
 | `GOVERNANCE_API_KEY` | *(empty)* | Required `x-api-key` for every request; empty means the bridge does not start. Deliberately not shared with `QDRANT_API_KEY` (no fallback). |
 
-Health check: `curl -H "x-api-key: $GOVERNANCE_API_KEY" http://127.0.0.1:5681/governance/health`. `moves.ok` is false when memories cannot be copied or moved, and `moves.detail` says what to do.
+Health check: `curl -H "x-api-key: $GOVERNANCE_API_KEY" http://127.0.0.1:5681/governance/health`. `moves.ok` is false when memories cannot be copied or moved, and `moves.detail` says what to do. `team` says whether team mode is on.
 On an empty Qdrant the first start creates several dozen collections before the bridge listens
 (about 30–60 s).
 

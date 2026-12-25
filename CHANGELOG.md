@@ -28,6 +28,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A retired memory stays out of more answers:** `memory_scratch`, `memory_promote`, `memory_summarize`, and the past-session tools, which show `[RETIRED MEMORY]` where a session quotes it. If the server cannot read which memories are retired, `sessions_search` and `sessions_read` answer with an error.
 - **The memory journal no longer records a private memory in the Postgres cold tier as gone.** Its service has no team settings and did not see such rows, so its sweep also raised no alert about them. It now reads every row, whoever runs it; `docker-compose.yml` needs no new setting for it.
 - **`graph_store` answers the same whether or not a teammate has made the same link.** In team mode the id of a link is per person; ids in one-person use stay as they are.
+- **The prompt hook reads Qdrant itself only when the server says that team mode is off.** Before, it did not notice team mode that comes from the access policy alone. `GET /governance/health` has the new field `team` for this. With an older server the hook shows no pointers to past episodes and trajectories.
 
 ### Removed
 

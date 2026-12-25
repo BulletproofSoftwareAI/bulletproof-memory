@@ -121,7 +121,7 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 | Journal and rollback | `src/index.ts:9607`, `12889` | refused: they cover everybody's changes |
 | Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:12953`, `12826`, `12923` | the person of the key; guard |
 | Bridge: `/governance/report`, collection counts | `src/index.ts:12980`, `410` | guard: only what the caller sees is counted |
-| Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; its own reads of Qdrant are off in team mode |
+| Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; it reads Qdrant itself only when the server answers that team mode is off |
 | Background work | `src/index.ts:14100` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
 
 `tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
