@@ -32,8 +32,31 @@ export interface Viewer {
   unownedOwner?: string;
   /** Upkeep that has to see every record, and shows none of them (asSystem). */
   system?: true;
+  /** A workflow at work on one group: it sees the records of exactly this group, and nothing else. */
+  group?: Group;
 }
 type Payload = Record<string, unknown>;
+
+/**
+ * The records a workflow may handle together (workflow-groups.ts).
+ *
+ *   owner     same owner, assurance, visibility and project. For work that writes, moves or
+ *             replaces: its result belongs to the same person and is seen by the same people.
+ *   readers   the same people see them: one person's private memories, or everything that is
+ *             shared with one project, whoever wrote it. Only for finding and marking conflicts.
+ *
+ * Fields that a kind does not look at have a fixed value, so equal groups have equal fields.
+ */
+export interface Group {
+  kind: "owner" | "readers";
+  /** null: the memories without an owner, and in a readers group what is shared with a project. */
+  owner: string | null;
+  assurance: Assurance;
+  visibility: "private" | "project";
+  project: string | null;
+}
+/** Owner of what a workflow notes for everyone in a project. Not a valid person id: nobody can be it. */
+export const WORKFLOWS_OWNER = "_workflows";
 
 export interface TeamSettings { team: boolean; person: Person | null; unownedOwner?: string; problem?: string }
 
@@ -63,6 +86,14 @@ export function loadTeamSettings(env: NodeJS.ProcessEnv, policyNamesPeople: bool
  * whose policy entry names somebody else has no person.
  */
 export function viewerOf(principal: Principal, settings: TeamSettings): Viewer {
+  const g = principal.group;
+  if (g) {
+    const id = g.owner ?? (g.visibility === "private" ? settings.unownedOwner : undefined);
+    return {
+      team: true, person: id === undefined ? null : { id, assurance: g.assurance }, projects: [], group: g,
+      ...(settings.unownedOwner ? { unownedOwner: settings.unownedOwner } : {}),
+    };
+  }
   const own = principal.person ?? null, set = settings.person;
   const person = principal.projects.length === 0 || (settings.problem && principal.via === "stdio") ? null
     : principal.via === "bridge" && own ? own
@@ -98,10 +129,27 @@ const isShared = (p: Payload): boolean => p.visibility === "project" && projectO
 /** The caller's project patterns. "global" is the shared project: whoever may read any project reads it. */
 const patternsOf = (v: Viewer): readonly string[] => (v.projects.length === 0 ? [] : [...new Set([...v.projects, "global"])]);
 
+/** The group a record belongs to. null: its owner is not a person's id, no workflow works on it. */
+export function groupOf(kind: Group["kind"], payload: unknown): Group | null {
+  const p = (payload ?? {}) as Payload, readers = kind === "readers", project = projectOf(p);
+  if (isUnowned(p)) return { kind, owner: null, assurance: "self-declared", visibility: "private", project: readers ? null : project };
+  const visibility = isShared(p) ? "project" : "private";
+  if (readers && visibility === "project") return { kind, owner: null, assurance: "self-declared", visibility, project };
+  if (typeof p.owner !== "string" || !PERSON_ID.test(p.owner)) return null;
+  return { kind, owner: p.owner, assurance: p.owner_assurance === "verified" ? "verified" : "self-declared", visibility, project: readers ? null : project };
+}
+/** A group as a value to compare. */
+export const groupKey = (g: Group): string => JSON.stringify([g.kind, g.owner, g.assurance, g.visibility, g.project]);
+const inGroup = (g: Group, payload: unknown): boolean => {
+  const its = groupOf(g.kind, payload);
+  return its !== null && groupKey(its) === groupKey(g);
+};
+
 /** Whether `viewer` sees the record with this payload. */
 export function canSee(viewer: Viewer, payload: unknown): boolean {
   if (viewer.system) return true;
   if (!payload || typeof payload !== "object") return !viewer.team;
+  if (viewer.group) return inGroup(viewer.group, payload);
   const p = payload as Payload;
   if (isUnowned(p) && !viewer.team) return true;
   if (isShared(p) && patternsOf(viewer).some((pattern) => projectMatches(pattern, projectOf(p)!))) return true;
@@ -112,6 +160,7 @@ export function canSee(viewer: Viewer, payload: unknown): boolean {
 export function isOwner(viewer: Viewer, payload: unknown): boolean {
   const p = (payload ?? {}) as Payload, me = viewer.person;
   if (me === null) return false;
+  if (viewer.group) return inGroup(viewer.group, p);
   return isUnowned(p) ? viewer.unownedOwner === me.id : p.owner === me.id && (me.assurance === "verified" || p.owner_assurance !== "verified");
 }
 
@@ -151,8 +200,29 @@ const refused = (what: string): Error => new Error(`refused: ${what}`);
 const DONE = { result: { status: "completed" }, status: "ok" };
 const equals = (key: string, value: string) => ({ key, match: { value } });
 
+const NO_PROJECT = { should: [{ is_empty: { key: "project" } }, equals("project", "")] };
+/** `inGroup` as a Qdrant filter. */
+function groupFilter(g: Group): Payload {
+  const shared = equals("visibility", "project"), verified = equals("owner_assurance", "verified");
+  if (g.kind === "readers" && g.visibility === "project") {
+    return { must: [shared, equals("project", g.project ?? "")], must_not: [{ is_empty: { key: "owner" } }] };
+  }
+  const must: Payload[] = [], mustNot: Payload[] = [];
+  if (g.owner === null) must.push({ is_empty: { key: "owner" } });
+  else {
+    must.push(equals("owner", g.owner));
+    (g.assurance === "verified" ? must : mustNot).push(verified);
+    if (g.kind === "readers") must.push({ should: [{ must_not: [shared] }, ...NO_PROJECT.should] });
+    else if (g.visibility === "project") must.push(shared);
+    else if (g.project !== null) mustNot.push(shared);
+  }
+  if (g.kind === "owner") must.push(g.project === null ? NO_PROJECT : equals("project", g.project));
+  return { must, must_not: mustNot };
+}
+
 /** `canSee` as a Qdrant filter. `exact` is false when it lets more through than canSee does. */
 export function visibilityFilter(v: Viewer): { filter: Payload; exact: boolean } {
+  if (v.group) return { filter: groupFilter(v.group), exact: true };
   const patterns = patternsOf(v), names = patterns.filter((p) => !p.endsWith("*"));
   const every = patterns.includes("*"), exact = every || names.length === patterns.length;
   const should: Payload[] = [];
@@ -172,6 +242,20 @@ export function visibilityFilter(v: Viewer): { filter: Payload; exact: boolean }
   return { filter: { should }, exact };
 }
 
+/** `inGroup` as SQL. */
+function groupSql(g: Group, column: string, param: (value: unknown) => string): string {
+  const field = (name: string): string => `COALESCE(${column}->>'${name}', '')`;
+  const shared = `(${field("visibility")} = 'project' AND ${field("project")} <> '')`, owner = `${column}->>'owner'`;
+  if (g.kind === "readers" && g.visibility === "project") return `${shared} AND ${owner} IS NOT NULL AND ${field("project")} = ${param(g.project)}::text`;
+  const all = g.owner === null ? [`${owner} IS NULL`] : [
+    `${owner} = ${param(g.owner)}::text`,
+    `${field("owner_assurance")} ${g.assurance === "verified" ? "=" : "<>"} 'verified'`,
+    g.visibility === "project" ? shared : `NOT ${shared}`,
+  ];
+  if (g.kind === "owner") all.push(`${field("project")} = ${param(g.project ?? "")}::text`);
+  return all.join(" AND ");
+}
+
 /**
  * `canSee` as SQL, for a table with the payload in the jsonb column `column`: an AND clause
  * and its parameters, the first of which is $`first`. Empty outside team mode.
@@ -181,6 +265,7 @@ export function visibilitySql(column: string, first: number): { sql: string; par
   if (!v.team || v.system) return { sql: "", params: [] };
   const params: unknown[] = [], any: string[] = [];
   const param = (value: unknown): string => { params.push(value); return `$${first + params.length - 1}`; };
+  if (v.group) return { sql: ` AND (${groupSql(v.group, column, param)})`, params };
   const patterns = patternsOf(v);
   if (patterns.length > 0) {
     const project = `${column}->>'project'`;
@@ -233,8 +318,24 @@ async function countSeen(v: Viewer, send: Send, collection: string, filter: Payl
   }
 }
 
+/** The payload a workflow stores: always in its own group, whatever the payload says. */
+function ownedByGroup(g: Group, payload: Payload, there: Payload | undefined): Payload {
+  if (!there && inGroup(g, payload)) return payload; // a copy of one of the group's records
+  if (!isUnowned(payload) && !inGroup(g, payload)) throw refused("this record cannot be written");
+  const { owner: _o, owner_assurance: _a, visibility: _v, project, ...rest } = payload;
+  if (g.kind === "readers" && g.visibility === "project") {
+    return { ...rest, project: g.project, ...(there ? ownerOf(there) : { owner: WORKFLOWS_OWNER, owner_assurance: "self-declared", visibility: "project" }) };
+  }
+  const place = g.kind === "readers" ? project : g.project;
+  return {
+    ...rest, ...(place === undefined || place === null ? {} : { project: place }),
+    ...(g.owner === null ? {} : { owner: g.owner, owner_assurance: g.assurance, visibility: g.visibility }),
+  };
+}
+
 /** The payload to store for a point: whose it is comes from what is there, else from a copied record, else from the caller. */
 function owned(v: Viewer, payload: Payload, there: Payload | undefined): Payload {
+  if (v.group) return ownedByGroup(v.group, payload, there);
   const { owner, owner_assurance, visibility, ...rest } = payload;
   const from = there && !isUnowned(there) ? there : !isUnowned(payload) ? payload : null;
   if (from) {
@@ -313,10 +414,11 @@ export async function guardedQdrant(method: string, path: string, body: unknown,
   const changes = op === "POST points/payload" || op === "POST points/payload/delete" || op === "POST points/delete";
   if (changes || op === "PUT points/vectors") {
     const request: Payload = { ...b };
+    const fixed: readonly string[] = v.group ? DECIDING_FIELDS : OWNER_FIELDS; // the project is part of a group
     if (request.payload && typeof request.payload === "object") {
-      request.payload = Object.fromEntries(Object.entries(request.payload).filter(([k]) => !(OWNER_FIELDS as readonly string[]).includes(k)));
+      request.payload = Object.fromEntries(Object.entries(request.payload).filter(([k]) => !fixed.includes(k)));
     }
-    if (Array.isArray(request.keys)) request.keys = request.keys.filter((k) => !(OWNER_FIELDS as readonly string[]).includes(k as string));
+    if (Array.isArray(request.keys)) request.keys = request.keys.filter((k) => !fixed.includes(k as string));
     if (Array.isArray(b.points)) {
       const idOf = (p: unknown): unknown => (op === "PUT points/vectors" ? (p as Point).id : p);
       const { seen } = await look(v, send, collection, b.points.map(idOf));

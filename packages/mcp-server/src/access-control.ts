@@ -42,6 +42,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { z } from "zod";
+import type { Group } from "./visibility.js";
 
 export const OPERATIONS = [
   "read", "write", "verify", "forget", "bulk", "rollback", "quarantine", "global_write", "all_projects", "admin",
@@ -70,6 +71,8 @@ const PROJECT_PATTERN = /^(\*|[^\s*]{1,200}\*?)$/;
 /** A bridge credential shorter than this is refused: it would be guessable. */
 export const MIN_PRINCIPAL_KEY_CHARS = 32;
 const MAX_POLICY_BYTES = 64 * 1024;
+/** The setting with the workflows' own key (workflow-groups.ts). */
+export const WORKFLOW_KEY_ENV = "BPM_WORKFLOW_KEY";
 
 export interface Principal {
   id: string;
@@ -87,6 +90,8 @@ export interface Principal {
   signIn?: true;
   /** The bridge request's X-AAB-Principal header, for the broker grant source. */
   aabHeader?: string;
+  /** A workflow at work on the records of one group (workflow-groups.ts). It sees nothing else. */
+  group?: Group;
 }
 
 const PrincipalEntrySchema = z.strictObject({
@@ -164,6 +169,7 @@ export function parseAccessPolicy(doc: unknown, source: string, sha256: string):
     }
     if (entry.key_env !== undefined) {
       if (entry.key_env === "GOVERNANCE_API_KEY") throw new AccessPolicyError(`principals.${id}.key_env: GOVERNANCE_API_KEY is the operator's credential`);
+      if (entry.key_env === WORKFLOW_KEY_ENV) throw new AccessPolicyError(`principals.${id}.key_env: ${WORKFLOW_KEY_ENV} belongs to the workflows and is not a principal's credential`);
       if (keyEnvs.has(entry.key_env)) throw new AccessPolicyError(`principals.${id}.key_env: ${entry.key_env} is already another principal's credential`);
       keyEnvs.add(entry.key_env);
     }
@@ -474,7 +480,8 @@ export function teamRefusal(principal: Principal, hasPerson: boolean, req: Acces
   if (use === "refused") return `${req.target} is not available in team mode`;
   if (use === "stdio" && principal.via !== "stdio") return `${req.target} is not available on the bridge in team mode`;
   if (use === "stdio" && !hasPerson) return `${req.target} needs a person in team mode`;
-  if (req.operation !== "read" && !hasPerson) return "no person is known for this caller: in team mode it can only read";
+  // A workflow writes for its group, which can be everybody in a project.
+  if (req.operation !== "read" && !hasPerson && !principal.group) return "no person is known for this caller: in team mode it can only read";
   return null;
 }
 

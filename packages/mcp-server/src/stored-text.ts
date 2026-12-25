@@ -5,7 +5,7 @@
  * workflows. A read followed by a write by id loses whatever somebody saved in between. Here
  * the store itself checks, as it applies the write, that the point is still as it was read.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { canonicalizeIdFields, isMissingCollection, leaveTexts, normalizePointId, replacedBy, withoutPreview } from "./erasure.js";
 import { isBeingDeleted } from "./deletion-note.js";
 import { DeleteRunning, deleteIsRunning } from "./open-delete.js";
@@ -93,6 +93,8 @@ const compared = (p: Payload): Array<[string, unknown]> => Object.entries(p)
 /** Keys in one order at every depth: another writer may have stored them in another. */
 const inOrder = (v: unknown): unknown => (Array.isArray(v) ? v.map(inOrder)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, inOrder(x)])) : v);
+/** The same comparison as a value: a caller that hands it back later names what it read. */
+export const entryDigest = (p: Payload): string => createHash("sha256").update(JSON.stringify(inOrder(compared(p)))).digest("hex");
 /** Whether two reads show the same entry: every field, its notes and lists too, except MAY_DIFFER. */
 export const sameEntry = (a: Payload, b: Payload): boolean => JSON.stringify(inOrder(compared(a))) === JSON.stringify(inOrder(compared(b)));
 

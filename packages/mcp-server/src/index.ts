@@ -298,7 +298,8 @@ import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
-import { answerPerson, PERSON_ROUTES } from "./person-routes.js";
+import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
+import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -341,6 +342,7 @@ import {
   CONSEQUENTIAL_OPERATIONS, authorize, bridgeKeys, bridgePrincipal, loadAccessPolicy, matchBridgeKey,
   operatorPrincipal, stdioPrincipal, teamRefusal, toolAccessRequest,
   type AccessDecision, type AccessRequest, type Operation, type Principal,
+  WORKFLOW_KEY_ENV,
 } from "./access-control.js";
 import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } from "./authz-broker.js";
 // Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
@@ -550,6 +552,12 @@ function readNamedSecret(name: string): string | undefined {
   return value;
 }
 const principalKeys = bridgeKeys(accessPolicy, readNamedSecret, GOVERNANCE_API_KEY);
+/** The workflows' own key in team mode (workflow-groups.ts). It is no principal's: it opens a closed list of calls. */
+const workflowsKey = workflowKey(readNamedSecret(WORKFLOW_KEY_ENV), [
+  { name: "GOVERNANCE_API_KEY", value: GOVERNANCE_API_KEY }, ...["WEBHOOK_API_KEY", "QDRANT_API_KEY"].map((name) => ({ name, value: readNamedSecret(name) })),
+  ...principalKeys.keys.map((k) => ({ name: `the key of principal ${k.principal.id}`, value: k.key })),
+]);
+if (workflowsKey.problem) console.error(`Team memory: ${workflowsKey.problem}.`);
 const brokerConfig = loadBrokerConfig(process.env, () => readNamedSecret("AAB_PEP_TOKEN"));
 if (accessPolicy.source !== "default" || accessPolicy.error) {
   console.error(accessPolicy.error
@@ -12789,6 +12797,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
       const matched = key ? matchBridgeKey(key, principalKeys.keys) : null;
       if (matched) principal = bridgePrincipal(matched);
     }
+    if (!principal && workflowsKey.matches(presented)) return routeWorkflowRequest(req, res);
     if (!principal) {
       res.writeHead(401);
       res.end(JSON.stringify({ error: "Unauthorized" }));
@@ -12802,18 +12811,105 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
 
 /** Answer 403 unless the request's principal may do `req`. True when it may. */
 async function requireBridgeAccess(res: ServerResponse, principal: Principal, req: Omit<AccessRequest, "activeProject">): Promise<boolean> {
+  const refusal = await bridgeRefusal(principal, req);
+  if (!refusal) return true;
+  res.writeHead(refusal.status);
+  res.end(JSON.stringify(refusal.json));
+  return false;
+}
+async function bridgeRefusal(principal: Principal, req: Omit<AccessRequest, "activeProject">): Promise<Reply | null> {
   let decision: AccessDecision;
   try {
     decision = await checkAccess(principal, { ...req, activeProject: ACTIVE_PROJECT });
   } catch {
-    res.writeHead(500);
-    res.end(JSON.stringify({ success: false, error: "AccessDenied: the access check failed" }));
-    return false;
+    return { status: 500, json: { success: false, error: "AccessDenied: the access check failed" } };
   }
-  if (decision.allowed) return true;
-  res.writeHead(403);
-  res.end(JSON.stringify({ success: false, error: `AccessDenied: ${decision.reason ?? "not allowed"}` }));
-  return false;
+  return decision.allowed ? null : { status: 403, json: { success: false, error: `AccessDenied: ${decision.reason ?? "not allowed"}` } };
+}
+
+/** POST /memory/move and /memory/derive (workflow-routes.ts). `note` goes into the audit entries; `fixedId` names a derived text by its sources. */
+async function moveOrDerive(principal: Principal, path: "/memory/move" | "/memory/derive", readRequest: () => unknown, note: Record<string, unknown> = {}, fixedId?: (kind: string, sources: ReadonlyArray<{ id: string }>) => string): Promise<Reply> {
+  const mayWrite = await bridgeRefusal(principal, { operation: "write", target: path, scope: "none" });
+  if (mayWrite) return mayWrite;
+  let raw: unknown;
+  try { raw = readRequest(); } catch { raw = null; }
+  const parsed = path === "/memory/move" ? MoveSchema.safeParse(raw) : deriveSchema(MAX_MEMORY_CHARS).safeParse(raw);
+  if (!parsed.success) return { status: 400, json: { error: `Invalid request: ${parsed.error.issues.map((i) => i.path.join(".") || i.code).slice(0, 5).join(", ")}` } };
+  if ("kind" in parsed.data && KINDS[parsed.data.kind].replaces) {
+    const mayForget = await bridgeRefusal(principal, { operation: "forget", target: path, scope: "none" });
+    if (mayForget) return mayForget;
+  }
+  const store = await movesHealth();
+  if (!store.ok) return { status: 503, json: { error: `Nothing was done. ${store.detail}` } };
+  const deps = { ...storeDeps, generateEmbedding, audit: (action: string, details: Record<string, unknown>) => logAudit(action, { ...details, ...note }), log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
+  try {
+    return { status: 200, json: "kind" in parsed.data ? await deriveText(deps, parsed.data, fixedId?.(parsed.data.kind, parsed.data.sources)) : await moveMemories(deps, parsed.data) };
+  } catch (err) {
+    deps.log(err);
+    return { status: 500, json: { error: "The request failed; the server's log has the reason" } };
+  }
+}
+
+/** One tool of the bridge's allowlist, as the current principal. */
+async function callBridgeTool(tool: string, args: unknown): Promise<Reply> {
+  const toolHandler = httpExposedTools.get(tool);
+  if (!toolHandler) return { status: 400, json: { error: `Unsupported tool: ${tool}` } };
+  try {
+    const result = await toolHandler(args || {});
+    // AMG P2 item 16: the tool wrapper refused the principal (requireToolAccess).
+    return { status: result && typeof result === "object" && ACCESS_DENIED_RESULTS.has(result) ? 403 : 200, json: result };
+  } catch (err) {
+    if (err instanceof z.ZodError) return { status: 400, json: { error: `Invalid args for ${tool}: ${err.message}` } };
+    return { status: 500, json: { error: err instanceof Error ? err.message : "Unknown error" } };
+  }
+}
+
+/** A request with the workflows' key: one of the calls of workflow-groups.ts, or refused. */
+async function routeWorkflowRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const answer = (reply: Reply): void => { res.writeHead(reply.status); res.end(JSON.stringify(reply.json)); };
+  const path = req.url ?? "";
+  if (req.method !== "POST" || !WORKFLOW_PATHS.includes(path)) { answer({ status: 403, json: { error: `AccessDenied: ${WORKFLOW_KEY_ENV} is not for this call` } }); return; }
+  const log = (err: unknown): void => console.error(`[governance] ${path}: ${safeBackendError(err)}`);
+  const deps: WorkflowDeps = {
+    team: teamSettings, people: new Set([...accessPolicy.principals.values()].flatMap((p) => (p.person === undefined ? [] : [p.person]))),
+    as: (principal, fn) => principalStore.run(principal, fn),
+    refusal: async (principal, operation, target) => ((await bridgeRefusal(principal, { operation, target, scope: "none" }))?.json as { error?: string } | undefined)?.error ?? null,
+    store: qdrantRequest, getPoint, generateEmbedding, log,
+    storePoint: (collection, id, vector, payload) => storePoint(collection, id, vector, payload),
+    changePayload, audit: (action, details, project) => logAudit(action, details, "internal", project),
+    move: (principal, body, note) => moveOrDerive(principal, "/memory/move", () => body, note),
+    derive: (principal, body, note, fixedId) => moveOrDerive(principal, "/memory/derive", () => body, note, fixedId),
+    tool: callBridgeTool,
+    // Numbers and the names of controls. No memory, no name of a person or project.
+    system: {
+      red_team: async () => {
+        if (!redTeamAgent) throw new Error("the red team engine is not ready");
+        const run = await redTeamAgent.runCampaign(["memory_poisoning", "prompt_injection", "data_exfiltration"] as AttackCategory[], 1);
+        const caught = run.findings.filter((f) => f.defense_caught).length;
+        return { action: "RED_TEAM_SCAN", details: { total_tests: run.summary.total_tests, total_findings: run.findings.length, defense_caught: caught, uncaught: run.findings.length - caught, defense_catch_rate: run.summary.defense_catch_rate, overall_risk: run.summary.overall_risk } };
+      },
+      compliance: async () => {
+        const dashboard = complianceDashboard;
+        if (!dashboard) throw new Error("the compliance dashboard is not ready");
+        const { overall_score, gaps } = await asSystem(() => dashboard.getOverallScore());
+        return { action: "COMPLIANCE_DASHBOARD", details: { overall_score, total_gaps: gaps.length, gaps: gaps.map((g) => ({ framework: g.framework, control_id: g.control_id, priority: g.priority })) } };
+      },
+      formal_verify: async () => {
+        const verifier = workflowVerifier;
+        if (!verifier) throw new Error("the workflow verifier is not ready");
+        const records = await asSystem(() => verifier.listVerifications(1000));
+        return { action: "FORMAL_VERIFY_LIST", details: { verifications: records.length, ...(records.length === 1000 ? { more_exist: true } : {}) } };
+      },
+    },
+  };
+  readBoundedRequestBody(req, res, async (body) => {
+    let raw: unknown;
+    try { raw = JSON.parse(body); } catch { raw = null; }
+    answer(await principalStore.run(WORKFLOWS, () => answerWorkflow(deps, path, raw)).catch((err: unknown) => {
+      log(err);
+      return { status: 502, json: { error: "The request failed; the server's log has the reason" } };
+    }));
+  });
 }
 
 async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse, principal: Principal, isMetrics: boolean): Promise<void> {
@@ -12859,22 +12955,9 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
     if (req.method === "POST" && (req.url === "/memory/move" || req.url === "/memory/derive")) {
       const path = req.url;
       readBoundedRequestBody(req, res, async (body) => {
-        const answer = (status: number, json: unknown) => { res.writeHead(status); res.end(JSON.stringify(json)); };
-        if (!(await requireBridgeAccess(res, principal, { operation: "write", target: path, scope: "none" }))) return;
-        let raw: unknown;
-        try { raw = JSON.parse(body); } catch { raw = null; }
-        const parsed = path === "/memory/move" ? MoveSchema.safeParse(raw) : deriveSchema(MAX_MEMORY_CHARS).safeParse(raw);
-        if (!parsed.success) { answer(400, { error: `Invalid request: ${parsed.error.issues.map((i) => i.path.join(".") || i.code).slice(0, 5).join(", ")}` }); return; }
-        if ("kind" in parsed.data && KINDS[parsed.data.kind].replaces && !(await requireBridgeAccess(res, principal, { operation: "forget", target: path, scope: "none" }))) return;
-        const store = await movesHealth();
-        if (!store.ok) { answer(503, { error: `Nothing was done. ${store.detail}` }); return; }
-        const deps = { ...storeDeps, generateEmbedding, audit: (action: string, details: Record<string, unknown>) => logAudit(action, details), log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
-        try {
-          answer(200, "kind" in parsed.data ? await deriveText(deps, parsed.data) : await moveMemories(deps, parsed.data));
-        } catch (err) {
-          deps.log(err);
-          answer(500, { error: "The request failed; the server's log has the reason" });
-        }
+        const reply = await moveOrDerive(principal, path, () => JSON.parse(body));
+        res.writeHead(reply.status);
+        res.end(JSON.stringify(reply.json));
       });
       return;
     }
@@ -12985,27 +13068,15 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
 
     if (req.method === "POST" && req.url === "/tools/call") {
       readBoundedRequestBody(req, res, async (body) => {
+        let reply: Reply;
         try {
           const params = body ? JSON.parse(body) : {};
-          const toolHandler = httpExposedTools.get(params.tool);
-          if (!toolHandler) {
-            res.writeHead(400);
-            res.end(JSON.stringify({ error: `Unsupported tool: ${params.tool}` }));
-            return;
-          }
-          const result = await toolHandler(params.args || {});
-          // AMG P2 item 16: the tool wrapper refused the principal (requireToolAccess).
-          res.writeHead(result && typeof result === "object" && ACCESS_DENIED_RESULTS.has(result) ? 403 : 200);
-          res.end(JSON.stringify(result));
+          reply = await callBridgeTool(params.tool, params.args);
         } catch (err) {
-          if (err instanceof z.ZodError) {
-            res.writeHead(400);
-            res.end(JSON.stringify({ error: `Invalid args for ${JSON.parse(body || "{}").tool}: ${err.message}` }));
-            return;
-          }
-          res.writeHead(500);
-          res.end(JSON.stringify({ error: err instanceof Error ? err.message : "Unknown error" }));
+          reply = { status: 500, json: { error: err instanceof Error ? err.message : "Unknown error" } };
         }
+        res.writeHead(reply.status);
+        res.end(JSON.stringify(reply.json));
       });
       return;
     }

@@ -75,11 +75,29 @@ export async function unfinishedDeletes(deps: Scroller): Promise<Array<{ id: str
  * With `builtFrom`, the ids it was built from count too: a summary has the text of its sources.
  */
 export async function isBeingDeleted(deps: Reader, id: unknown, payload: Payload | undefined, builtFrom = false): Promise<boolean> {
-  const ids = new Set([normalizePointId(id), ...namedIds(payload, builtFrom ? [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS] : COPY_LINK_FIELDS),
-    ...(builtFrom ? lineageOf(payload).flatMap((r) => [r.id, ...r.original_ids]) : [])]);
-  const notes = await Promise.all([...ids].map((x) => readNote(deps, x)));
+  return isAnnounced(payload, await Promise.all(idsAbout(id, payload, builtFrom).map((x) => readNote(deps, x))));
+}
+const idsAbout = (id: unknown, payload: Payload | undefined, builtFrom: boolean): string[] =>
+  [...new Set([normalizePointId(id), ...namedIds(payload, builtFrom ? [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS] : COPY_LINK_FIELDS),
+    ...(builtFrom ? lineageOf(payload).flatMap((r) => [r.id, ...r.original_ids]) : [])])];
+const isAnnounced = (payload: Payload | undefined, notes: ReadonlyArray<Payload | undefined>): boolean => {
   const made = Date.parse(String(payload?.created_at));
   return notes.some((n) => n?.action === NOTE_ACTION && !(made > Date.parse(String(n.started_at))));
+};
+
+/**
+ * isBeingDeleted with `builtFrom`, for a whole page of a listing: the ones a delete has been started for. `getPoints`
+ * reads many points at once and throws when the store cannot be read; a collection that does not exist has no notes.
+ */
+export async function beingDeleted<T extends { id: unknown; payload?: Payload }>(
+  getPoints: (collection: string, ids: string[]) => Promise<Array<{ id: unknown; payload?: Payload }>>, page: readonly T[],
+): Promise<Set<T>> {
+  const about = new Map(page.map((p) => [p, idsAbout(p.id, p.payload, true).map(noteId)]));
+  const ids = [...new Set([...about.values()].flat())], notes = new Map<string, Payload | undefined>();
+  for (let i = 0; i < ids.length; i += 500) {
+    for (const n of await asSystem(() => getPoints(NOTE_COLLECTION, ids.slice(i, i + 500)))) notes.set(normalizePointId(n.id), n.payload);
+  }
+  return new Set(page.filter((p) => isAnnounced(p.payload, about.get(p)!.map((n) => notes.get(normalizePointId(n))))));
 }
 
 /** When each delete ran, for what a job at the same time wrote about its memory; `to` is missing while it is not finished. */

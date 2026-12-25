@@ -95,8 +95,11 @@ const startOf = (text: string): string => text.slice(0, /[\uD800-\uDBFF]/.test(t
 
 export type DeriveResult = { result: "stored" | "held"; id: string; removed: string[]; kept: string[] } | { result: "refused" };
 
-/** Stores the text only when every source is still what the caller read. A refusal does not say which one it was, or why. */
-export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof deriveSchema>>): Promise<DeriveResult> {
+/**
+ * Stores the text only when every source is still what the caller read. A refusal does not say which one it was, or why.
+ * `fixedId`: the id this text has for these sources. A run that repeats an earlier one then finds its text, and stores no second one.
+ */
+export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof deriveSchema>>, fixedId?: string): Promise<DeriveResult> {
   const kind = KINDS[req.kind], ids = req.sources.map((s) => normalizePointId(s.id));
   const done = async (r: DeriveResult) => { await deps.audit("workflow_derive", { kind: req.kind, source_ids: ids, ...("id" in r ? { memory_id: r.id, removed_ids: r.removed } : {}), result: r.result, workflow: req.workflow, version: req.version }); return r; };
   const sources: Array<{ id: string; read: Payload }> = [];
@@ -106,9 +109,13 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
   }
   const projects = new Set(sources.map((s) => (typeof s.read.project === "string" ? s.read.project : "")));
   if (sources.length < ids.length || projects.size > 1 || (kind.replaces && !oneAudience(sources.map((s) => s.read)))) return done({ result: "refused" });
+  const id = fixedId ?? randomUUID();
+  if (fixedId && await read(deps, "memory_quarantine", id)) return done({ result: "held", id, removed: [], kept: kind.replaces ? ids : [] });
+  const there = fixedId ? await read(deps, kind.to, id) : null;
+  if (there && await isAvailable(deps, id, there)) return done({ result: "stored", id, ...await removeSources() });
   const vector = await deps.generateEmbedding(startOf(req.text));
   if (!vector) throw new Error("no embedding");
-  const id = randomUUID(), payloads = sources.map((s) => s.read), project = commonProject(payloads), types = new Set(payloads.map((p) => p.type));
+  const payloads = sources.map((s) => s.read), project = commonProject(payloads), types = new Set(payloads.map((p) => p.type));
   const left = await storeDerived(deps, { collection: kind.to, id }, vector, {
     ...(types.size === 1 && typeof payloads[0].type === "string" ? { type: payloads[0].type } : {}), ...kind.fields, content: req.text, created_at: new Date().toISOString(),
     ...(project ? { project } : {}), ...derivedFields(payloads), provenance_status: "generated", can_use_as_instruction: false,
@@ -116,11 +123,15 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
   }, sources);
   if (left.length > 0) return done({ result: "refused" });
   if (!(await read(deps, kind.to, id))) return done({ result: "held", id, removed: [], kept: kind.replaces ? ids : [] });
-  const removed: string[] = [], kept: string[] = [];
-  if (kind.replaces) for (const s of sources) {
-    // One that is being deleted is left to the delete, which needs its text.
-    const gone = await (async () => !(await isBeingDeleted(deps, s.id, s.read)) && removeAsRead(deps, kind.from, s.id, s.read))().catch((err: unknown) => { deps.log(err); return false; });
-    (gone ? removed : kept).push(s.id);
+  return done({ result: "stored", id, ...await removeSources() });
+
+  async function removeSources(): Promise<{ removed: string[]; kept: string[] }> {
+    const removed: string[] = [], kept: string[] = [];
+    if (kind.replaces) for (const s of sources) {
+      // One that is being deleted is left to the delete, which needs its text.
+      const gone = await (async () => !(await isBeingDeleted(deps, s.id, s.read)) && removeAsRead(deps, kind.from, s.id, s.read))().catch((err: unknown) => { deps.log(err); return false; });
+      (gone ? removed : kept).push(s.id);
+    }
+    return { removed, kept };
   }
-  return done({ result: "stored", id, removed, kept });
 }
