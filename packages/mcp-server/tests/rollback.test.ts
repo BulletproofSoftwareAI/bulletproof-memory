@@ -651,6 +651,7 @@ describe("rollback module: the Postgres cold tier", () => {
     const cold = {
       async select(p: any) { return { points: [...rows].filter(([, v]) => v.source === p.source && v.status === undefined).map(([k, v]) => ({ id: k, payload: v })), truncated: false }; },
       async retire(ids: string[], f: Record<string, unknown>) { for (const i of ids) if (rows.has(i) && !rows.get(i)!.status) rows.set(i, { ...rows.get(i)!, ...f }); return ids; },
+      async linked(ids: string[]) { return [...rows].filter(([k, v]) => ids.includes(k) || v.original_id !== undefined).map(([k, v]) => ({ id: k, payload: v })); },
       async retiredBy(rid: string) { return [...rows].filter(([, v]) => v.retired_by_rollback === rid).map(([k, v]) => ({ id: k, payload: v })); },
       async restore(rid: string, f: Record<string, unknown>) {
         const out: string[] = [];

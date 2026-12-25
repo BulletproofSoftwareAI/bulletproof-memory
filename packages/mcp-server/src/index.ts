@@ -291,11 +291,12 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { changeColdRow, coldRowsLinked, coldTierConfigured, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { changeColdRow, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility } from "./memory-share.js";
 import { NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
+import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
@@ -319,7 +320,7 @@ import {
   undoSupersession, PREVIEW_CHARS as SUPERSEDED_PREVIEW_CHARS, type SupersessionDeps,
 } from "./supersession.js";
 import {
-  RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired,
+  CARRIES_ROLLBACK, RETIRED_STATUS, RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired, SCAN_LIMIT,
   type PointRef, type RetirePredicate, type RollbackDeps, type Scan,
 } from "./rollback.js";
 import {
@@ -329,7 +330,7 @@ import {
 import {
   SessionsSearchShape, SessionsListShape, SessionsReadShape,
   SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, SESSIONS_READ_DESCRIPTION,
-  handleSessionsSearch, handleSessionsList, handleSessionsRead,
+  handleSessionsSearch, handleSessionsList, handleSessionsRead, setRetiredTexts,
 } from "./past-sessions/service.js";
 // *_FILE credentials: values read from files, never copied into process.env.
 import { SecretConfigError, configValue, loadServerFileSettings, registerHeldSecret, resolveFileSettings } from "./secret-env.js";
@@ -344,7 +345,7 @@ import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } fr
 // Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
 import {
   NOT_THERE, asSystem, audienceOf, currentViewer, guardedQdrant, loadTeamSettings, newAudience,
-  PRIVATE_MEANS, oneAudience, ownerOf, setViewerSource, viewerOf, visibilitySql,
+  PRIVATE_MEANS, oneAudience, ownerOf, seesPayload, setViewerSource, viewerOf, visibilitySql,
 } from "./visibility.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
 import { ProofConfigError, proofConfigFromEnv, type ProofEngineConfig } from "./proof-config.js";
@@ -1840,8 +1841,79 @@ async function deleteKeysEverywhere(id: string, keys: string[]): Promise<number>
   return n;
 }
 
+/** Every point of a collection that matches; throws when there are more than a selection may read. */
+async function everyMatch(collection: string, filter: Record<string, unknown>): Promise<PointRef[]> {
+  const scan = await scrollAll(collection, filter, SCAN_LIMIT);
+  if (scan.truncated) throw new Error(`${collection} has more than ${SCAN_LIMIT} matching records`);
+  return scan.points;
+}
+/** On a copy that was superseded because its memory was: that memory. An undo restores these and no others. */
+const SUPERSEDED_WITH = "superseded_with";
+const WITH_COPIES = [...MEMORY_COLLECTIONS, ...COPY_COLLECTIONS];
+/**
+ * SupersessionDeps.updateCopies. The copies are looked up as the system: one of a shared memory may belong to a
+ * teammate, and it follows. A private memory takes only copies with the same owner along. The number tells the
+ * caller nothing about copies that they do not see.
+ */
+async function updateCopies(id: string, successor: string, fields: Record<string, unknown> | null): Promise<number> {
+  const caller = currentViewer(), memory = normalizePointId(id), marks = ["status", "superseded_by", "superseded_at", SUPERSEDED_WITH];
+  const target = caller.team ? audienceOf((await memoryStoreReader().readCurrent([memory])).get(memory)) : "";
+  const pool = journalEnabled() ? getJournalPool() : null;
+  const changed = await asSystem(async () => {
+    const seen: Record<string, unknown>[] = [], synced: string[] = [];
+    if (fields === null) {
+      const filter = { must: [{ key: SUPERSEDED_WITH, match: { value: memory } }, { key: "superseded_by", match: { value: successor } }, { key: "status", match: { value: "superseded" } }], must_not: [CARRIES_ROLLBACK] };
+      for (const c of WITH_COPIES) {
+        const found = await everyMatch(c, filter);
+        if (found.length === 0) continue;
+        await rollbackPayloadWrite("payload/delete", c, { keys: marks, filter });
+        seen.push(...found.map((p) => p.payload));
+        if (JOURNALED_COLLECTIONS.has(c)) synced.push(...found.map((p) => p.id));
+      }
+      const rows = pool ? (await pool.query("UPDATE memory.memories_cold SET payload = payload - $3::text[] WHERE payload->>'superseded_with' = $1 AND payload->>'superseded_by' = $2 AND payload->>'status' = 'superseded' AND NOT (payload ? 'retired_by_rollback') RETURNING qdrant_id, payload", [memory, successor, marks])).rows as Array<{ qdrant_id: string; payload: Record<string, unknown> }> : [];
+      for (const r of rows) { seen.push(r.payload); synced.push(String(r.qdrant_id)); }
+    } else {
+      const reader = { collections: WITH_COPIES, every: everyMatch, cold: pool ? (ids: string[]) => coldRowsLinked(ids, COPY_LINK_FIELDS) : null };
+      const kept = new Set((await copiesOf(reader, [successor])).map((r) => r.id)).add(normalizePointId(successor));
+      const copies = (await copiesOf(reader, [memory])).filter((r) => !kept.has(r.id) && r.payload.status !== "superseded" && !isRetired(r.payload)
+        && (!caller.team || target.startsWith("project:") || audienceOf(r.payload) === target));
+      const write = { ...fields, [SUPERSEDED_WITH]: memory };
+      for (const c of WITH_COPIES) {
+        const here = copies.filter((r) => r.where === c);
+        if (here.length === 0) continue;
+        await rollbackPayloadWrite("payload", c, { payload: write, filter: { must: [{ has_id: here.map((r) => qdrantPointId(r.id)) }], must_not: [{ key: "status", match: { any: ["superseded", RETIRED_STATUS] } }, CARRIES_ROLLBACK] } });
+        if (JOURNALED_COLLECTIONS.has(c)) synced.push(...here.map((r) => r.id));
+      }
+      const rows = copies.filter((r) => !WITH_COPIES.includes(r.where)).map((r) => r.id);
+      if (pool && rows.length > 0) {
+        await pool.query("UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = ANY($1::text[]) AND coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')", [rows, JSON.stringify(write)]);
+        synced.push(...rows);
+      }
+      seen.push(...copies.map((r) => r.payload));
+    }
+    scheduleJournalSync(synced);
+    return seen;
+  });
+  return changed.filter((p) => seesPayload(p)).length;
+}
+
+/** Whether one of the memories this one was copied from is retired now. Looked up as the system: a copy names its source. */
+async function sourceIsRetired(payload: Record<string, unknown> | undefined): Promise<boolean> {
+  const sources = namedIds(payload, COPY_LINK_FIELDS);
+  return sources.length > 0 && [...(await asSystem(() => memoryStoreReader().readCurrent(sources))).values()].some(isRetired);
+}
+
+// What past sessions must not show: the text of every retired memory, whoever it belongs to.
+setRetiredTexts(() => asSystem(async () => {
+  const filter = { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] };
+  const texts = coldTierConfigured() ? await retiredColdTexts() : [];
+  for (const c of WITH_COPIES) for (const p of await everyMatch(c, filter)) if (typeof p.payload.content === "string") texts.push(p.payload.content);
+  return texts;
+}));
+
 function supersessionDeps(): SupersessionDeps {
   return {
+    updateCopies,
     readCurrent: (ids) => memoryStoreReader().readCurrent(ids),
     updateEverywhere,
     deleteKeysEverywhere,
@@ -1977,6 +2049,7 @@ function coldRollbackStore(): RollbackDeps["cold"] {
       );
       return r.rows.map((x: { qdrant_id: string }) => String(x.qdrant_id));
     },
+    linked: (ids: string[]) => coldRowsLinked(ids, COPY_LINK_FIELDS),
     async retiredBy(rollbackId: string, cap: number) {
       return rows(await pool.query(
         "SELECT qdrant_id, payload FROM memory.memories_cold WHERE payload->>'retired_by_rollback' = $1 ORDER BY qdrant_id LIMIT $2",
@@ -1997,6 +2070,7 @@ function coldRollbackStore(): RollbackDeps["cold"] {
 function rollbackDeps(): RollbackDeps {
   return {
     collections: MEMORY_COLLECTIONS,
+    copyCollections: COPY_COLLECTIONS,
     scroll: scrollAll,
     setPayload: (collection, filter, fields) => rollbackPayloadWrite("payload", collection, { payload: fields, filter }),
     deleteKeys: (collection, filter, keys) => rollbackPayloadWrite("payload/delete", collection, { keys: [...keys], filter }),
@@ -5514,6 +5588,9 @@ server.tool(
 // WORKING MEMORY (SCRATCH SPACE) TOOLS
 // ============================================
 
+/** Retired or superseded: a working copy goes with its memory. */
+const isHidden = (payload: Record<string, unknown> | undefined): boolean => isRetired(payload) || payload?.status === "superseded";
+
 server.tool(
   "memory_scratch",
   "Working memory scratch space for intermediate reasoning. Ephemeral storage that auto-expires. Use to offload context during complex reasoning.",
@@ -5555,7 +5632,7 @@ server.tool(
 
           try {
             const point = await getPoint(COLLECTIONS.WORKING, keyToUUID(ownKey(`scratch_${key}`))) as any;
-            if (!point) throw new Error("Scratch not found");
+            if (!point || isHidden(point.payload)) throw new Error("Scratch not found");
 
             // Check expiration
             if (point.payload?.expires_at && new Date(point.payload.expires_at) < new Date()) {
@@ -5595,7 +5672,7 @@ server.tool(
         case "list": {
           const filter = task_id ? { must: [{ key: "task_id", match: { value: task_id } }] } : undefined;
           const points = await scrollPoints(COLLECTIONS.WORKING, filter, 100);
-          const scratches = points.map((p: any) => ({
+          const scratches = points.filter((p: any) => !isHidden(p.payload)).map((p: any) => ({
             key: p.payload?.key,
             task_id: p.payload?.task_id,
             expires_at: p.payload?.expires_at,
@@ -5696,6 +5773,7 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
     // Get source point
     const point = await getPoint(sourceCollection, memory_id) as any;
     if (!point) throw new Error("Memory not found in source tier");
+    if (isRetired(point.payload) || await sourceIsRetired(point.payload)) throw new Error("The memory is retired by a rollback (undo the rollback first), and nothing was promoted");
 
     // Generate new embedding if needed (content might have been modified)
     const content = point.payload?.content;
@@ -5860,7 +5938,7 @@ server.tool(
         const id = normalizePointId(rawId);
         try {
           const point = await getPoint(collection, id) as any;
-          if (point?.payload?.content && !isUnfinished(point.payload)) sources.push({ id, content: point.payload.content, payload: point.payload });
+          if (point?.payload?.content && !isUnfinished(point.payload) && !isRetired(point.payload)) sources.push({ id, content: point.payload.content, payload: point.payload });
         } catch {
           // Skip missing memories
         }
@@ -13798,6 +13876,7 @@ async function main() {
       searchPoints,
       deletePoints,
       updatePayload,
+      updateCopies,
       logAudit,
       qdrantRequest,
       generateUUID,

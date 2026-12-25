@@ -206,7 +206,7 @@ describe("a teammate's rows in Postgres, through every tool", () => {
     if (/^\s*(BEGIN|COMMIT|ROLLBACK|SET|SELECT (set_config|pg_))/i.test(sql)) return { rows: [], rowCount: 0 };
     if (/information_schema|to_regclass|pg_(class|trigger)/.test(sql)) return { rows: [{ column_name: "content", has_table: true, has_anchor: true }], rowCount: 1 };
     const table = /\b(?:FROM|UPDATE)\s+((?:memory|audit)\.\w+)/i.exec(sql)?.[1];
-    if (!table) return { rows: [], rowCount: 0 };
+    if (!table || /payload \? 'retired_by_rollback' OR/.test(sql)) return { rows: [], rowCount: 0 }; // her row is not a retired one
     if (/^\s*SELECT/i.test(sql)) read.add(table);
     const payload = record(HERS, HERS_TOO);
     return { rows: [{ ...payload, qdrant_id: HERS, payload, session_id: HERS, started_at: NOW, content: `[USER]\n${payload.content}`, scr: { decided: payload.content }, query: payload.content, score: 1, turns: 1, count: 1 }], rowCount: 1 };
@@ -267,16 +267,17 @@ describe("every way to the store goes through the guard", () => {
   });
 
   it("asSystem, which sees every record, is used in these places only", () => {
-    // Deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies.
-    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 3, "index.ts": 5, "open-delete.ts": 1 });
+    // Deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies;
+    // in index.ts also the copies that a supersession takes along, whether a source is retired, and the retired texts to hide.
+    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 3, "index.ts": 8, "open-delete.ts": 1 });
   });
 
   it("the statements on the cold tier's table that serve a caller carry the rule", () => {
     // One each: search, touch, delete, read by id; the current copy for supersede; the two changes of one memory.
     expect(matching(/\bvisibilitySql\("payload"/g)).toEqual({ "postgres-cold.ts": 4, "memory-journal.ts": 1, "index.ts": 2 });
     // Every statement on the table: a new one that serves a caller needs the rule. Without it are rollback
-    // (index.ts, refused in team mode), the journal's own scan, and mirror and polarity in postgres-cold.ts.
-    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 15, "memory-journal.ts": 2, "index.ts": 6 });
+    // (index.ts, refused in team mode), the copies of a superseded memory (index.ts), the retired texts to hide, the journal's own scan, and mirror and polarity in postgres-cold.ts.
+    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 16, "memory-journal.ts": 2, "index.ts": 8 });
   });
 
   it("the files that make a request themselves are these; the Qdrant ones use the guard", () => {

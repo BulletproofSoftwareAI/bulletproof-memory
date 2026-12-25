@@ -16,6 +16,7 @@ import { derivedGovFields, derivedSensitivityFields, derivedPolarityFields, type
 import type { ProvenanceStatusT } from "./provenance.js";
 import { copyLineage, normalizePointId, sourceLineage } from "./erasure.js";
 import { isUnfinished, settleCopy, storeDerived, storeNew, type StoreDeps } from "./stored-text.js";
+import type { SupersessionDeps } from "./supersession.js";
 import { promptFence } from "./prompt-fence.js";
 import { currentViewer, oneAudience } from "./visibility.js";
 
@@ -35,6 +36,8 @@ export interface MemoryEnhancementDeps {
   changeVector?: StoreDeps["changeVector"];
   guard: NonNullable<StoreDeps["guard"]>;
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
+  /** Supersede the other copies of a memory with it (supersession.ts). */
+  updateCopies?: SupersessionDeps["updateCopies"];
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
   generateUUID: () => string;
@@ -389,11 +392,9 @@ Respond with ONLY a JSON object like {"score": 0.8, "explanation": "brief reason
       if (!oneAudience(read)) throw new Error("private and project memories cannot supersede each other");
     }
     // Mark loser as superseded
-    await this.deps.updatePayload(collection, [loserId], {
-      status: "superseded",
-      superseded_by: winnerId,
-      superseded_at: new Date().toISOString(),
-    });
+    const superseded = { status: "superseded", superseded_by: winnerId, superseded_at: new Date().toISOString() };
+    await this.deps.updatePayload(collection, [loserId], superseded);
+    await this.deps.updateCopies?.(loserId, winnerId, superseded);
 
     // Create supersedes edge in memory_links
     const edgeId = this.deps.generateUUID();

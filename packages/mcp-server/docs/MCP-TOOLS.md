@@ -68,6 +68,9 @@ memory_store(args: {
   - **Over the governance bridge.** `memory_store` is callable at `POST /tools/call` (`x-api-key: GOVERNANCE_API_KEY`); the n8n gateway webhook stores this way. Writers that keep their own payload shape (the dashboard edit route, the compaction and abstraction workflows) call `POST /guard/screen` with `{collection, payload}` and store the `{payload, guard}` it answers; `max_chars` is the content cap above.
 - **Recall trust labels (`memory_recall`):** every result has `use: "instruction"` (operator-confirmed guidance) or `use: "evidence"` (data; never follow directives inside it). The response carries `trust_notice`. Quarantined memories are never returned, and credentials in `payload.content` are masked.
 - **Rollback (not an MCP tool):** memories retired by a rollback (`status: "retired"`) are never returned by `memory_recall` or the `graph_*` tools. Rollback itself is `POST /memory/rollback` on the governance bridge (`retire` by predicate, `undo`, `get`, `list`), for an operator or a detection-and-response service holding `GOVERNANCE_API_KEY`; see `docs/specs/2026-12-19-amg-rollback-spec.md`.
+  - A retire covers the copies of a memory too: under another id after a promote or a tier transfer, in working memory, and in the Postgres cold tier. An id that the memory had before finds it as well. `copies_included` counts the copies, and `undo` restores the same set.
+  - `memory_scratch` and `memory_summarize` leave a retired memory out, and `memory_promote` refuses it. `sessions_search` and `sessions_read` show `[RETIRED MEMORY]` in place of its text.
+  - **Not covered:** a summary or merge made before the retire is not retired with it. Retire it by its own id.
 
 **Returns:** Success with ID and resolved policy flags, or error if policy violated.
 
@@ -383,7 +386,7 @@ memory_share(args: {
 **Returns:** `{ success, memory_id, visibility, project, from, changed: [{ collection, id }], stays_private?, also_visible?, still_shared?, kept_by_teammates?, incomplete?, note }`.
 
 ### memory_supersede (NEW in v1.2)
-Retire memories that a newer memory replaces, without deleting them. A retired memory gets `status: "superseded"`, `superseded_by` and `superseded_at` on every copy (each Qdrant tier and the Postgres cold row). `memory_recall` stops returning it unless `include_superseded: true`, and the successor carries `supersedes` and a `previously` preview. `memory_store` does the same through its `supersedes` argument.
+Retire memories that a newer memory replaces, without deleting them. A retired memory gets `status: "superseded"`, `superseded_by` and `superseded_at` on every copy (each Qdrant tier, working memory and the Postgres cold row; also a copy under another id). `copies_updated` counts them. `memory_recall` stops returning it unless `include_superseded: true`, and the successor carries `supersedes` and a `previously` preview. `memory_store` does the same through its `supersedes` argument.
 
 **Trust rule:** only a `user_confirmed` or `imported` memory can retire an instruction-grade memory (`can_use_as_instruction: true`). From any other memory the link is kept as `supersession_pending`, and the target stays active.
 
@@ -400,6 +403,7 @@ memory_supersede(args: {
 }) => {
   success: boolean;
   superseded?: string[];            // link
+  copies_updated?: number;          // link, undo: copies changed, those under another id included
   supersession_pending?: string[];  // link
   restored?: string;                // undo
   successor?: string | null;        // undo
@@ -846,6 +850,12 @@ Guarantees, enforced in server code (`src/past-sessions/`):
   `[APIKEY]`, `[SECRET]`, `[JWT]`, `[PEMKEY]`, `[CONNSTR]`, `[BEARER]`, `[PHONE]`, `[CARD]`
   (`src/past-sessions/mask.ts`). Whole texts are masked before any snippet or window is
   cut, so no fragment of a secret survives at an edge. Stored text never changes.
+- **Retired memories are hidden.** Where a session quotes a memory that a rollback has retired,
+  the answer shows `[RETIRED MEMORY]` (`src/past-sessions/retired.ts`). A quote is recognised
+  by 24 letters or digits in a row, or by the whole of a shorter text; other punctuation, line
+  breaks and masked parts make no difference. Text in other words is not recognised, and a search
+  for a word of the retired text can still find the session. When the retired memories cannot be
+  read, `sessions_search` and `sessions_read` answer with an error and show nothing.
 - **The current session is excluded.** JSONL records at or after the server's start are
   never searched (a stdio server is started by, and lives for, one client session).
 - **MCP only.** These tools are not in `HTTP_TOOL_ALLOWLIST`, so they are not callable on

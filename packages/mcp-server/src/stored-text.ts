@@ -10,6 +10,7 @@ import { canonicalizeIdFields, isMissingCollection, leaveTexts, normalizePointId
 import { isBeingDeleted } from "./deletion-note.js";
 import { DeleteRunning, deleteIsRunning } from "./open-delete.js";
 import { applyWriteGuard, isQuarantined, type GuardedPayload } from "./memory-guard.js";
+import { isRetired } from "./rollback.js";
 import { currentViewer, ownerOf, sharedAudience, withoutOwner } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
@@ -266,7 +267,7 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
   }
   const deleted = async () => {
     const out: string[] = [];
-    for (const s of sources) if (await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
+    for (const s of sources) if (isRetired(s.read) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
     return out;
   };
   const before = await deleted();
