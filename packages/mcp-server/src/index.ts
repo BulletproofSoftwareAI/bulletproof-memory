@@ -346,7 +346,7 @@ import {
 import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } from "./authz-broker.js";
 // Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
 import {
-  NOT_THERE, asSystem, audienceOf, currentViewer, guardedQdrant, loadTeamSettings, newAudience,
+  NOT_THERE, asSystem, audienceOf, canSee, currentViewer, guardedQdrant, loadTeamSettings, newAudience,
   PRIVATE_MEANS, oneAudience, ownerOf, seesPayload, setViewerSource, viewerOf, visibilitySql,
 } from "./visibility.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
@@ -1921,13 +1921,18 @@ async function sourceIsRetired(payload: Record<string, unknown> | undefined): Pr
   return sources.length > 0 && [...(await asSystem(() => memoryStoreReader().readCurrent(sources))).values()].some(isRetired);
 }
 
-// What past sessions must not show: the text of every retired memory, whoever it belongs to.
-setRetiredTexts(() => asSystem(async () => {
-  const filter = { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] };
-  const texts = coldTierConfigured() ? await retiredColdTexts() : [];
-  for (const c of WITH_COPIES) for (const p of await everyMatch(c, filter)) if (typeof p.payload.content === "string") texts.push(p.payload.content);
-  return texts;
-}));
+// What past sessions must not show: the text of every retired memory that the caller sees. One they do not see
+// is left out: a guess in a session of their own would be replaced only if it is right, which tells them the text.
+// A list that is kept for later must hold the payloads and be filtered for each caller, never the texts of one.
+setRetiredTexts(() => {
+  const caller = currentViewer(), sees = (payload: unknown): boolean => canSee(caller, payload);
+  return asSystem(async () => {
+    const filter = { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] };
+    const texts = coldTierConfigured() ? await retiredColdTexts(sees) : [];
+    for (const c of WITH_COPIES) for (const p of await everyMatch(c, filter)) if (typeof p.payload.content === "string" && sees(p.payload)) texts.push(p.payload.content);
+    return texts;
+  });
+});
 
 function supersessionDeps(): SupersessionDeps {
   return {

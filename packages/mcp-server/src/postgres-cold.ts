@@ -386,11 +386,11 @@ export async function rewriteColdPoint(id: string, content: unknown, next: Recor
   return (r.rowCount ?? 0) > 0;
 }
 
-/** The texts of the rows that a rollback retired. Throws; a table that does not exist has none. */
-export async function retiredColdTexts(): Promise<string[]> {
+/** The texts of the rows that a rollback retired and whose payload passes `sees`. Throws; a table that does not exist has none. */
+export async function retiredColdTexts(sees: (payload: unknown) => boolean): Promise<string[]> {
   try {
-    const r = await getPool().query("SELECT content, payload->>'content' AS stored FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
-    return (r.rows as Array<{ content?: unknown; stored?: unknown }>).flatMap((row) => [row.content, row.stored]).filter((t): t is string => typeof t === "string");
+    const r = await getPool().query("SELECT content, payload->>'content' AS stored, payload FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
+    return (r.rows as Array<{ content?: unknown; stored?: unknown; payload?: unknown }>).filter((row) => sees(row.payload)).flatMap((row) => [row.content, row.stored]).filter((t): t is string => typeof t === "string");
   } catch (err) {
     if (noTable(err)) return [];
     throw err;
