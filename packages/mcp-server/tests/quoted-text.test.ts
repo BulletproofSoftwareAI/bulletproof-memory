@@ -309,6 +309,7 @@ describe("a word of a deleted memory", () => {
     "index.ts COLLECTIONS.BENCHMARKS": CALLER, "index.ts COLLECTIONS.PROCEDURES": CALLER, "index.ts COLLECTIONS.TRAJECTORIES": CALLER,
     "index.ts c": "guard.hold: the held runs above go through it (checked below), but it answers with .then, so its line is not in the stack",
     "index.ts COLLECTIONS.LINKS": LINK, "memgraph-link-import.ts raw PUT links": LINK,
+    "memory-handover.ts raw PUT AUDIT": "only the operator's command writes it: two names and counts, no text",
     "index.ts COLLECTIONS.AUDIT_LOG": "the same audit entry again, with the neutral vector", "stored-text.ts collection": "storeOver without a mark: nothing in src calls it so",
   };
   /** How many places of one name may be missed: a second one under the same name is new. */

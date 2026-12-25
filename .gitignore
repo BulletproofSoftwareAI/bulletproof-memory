@@ -13,6 +13,7 @@ packages/*/dist/
 *.key
 keys/
 /team/
+.team-person-*
 
 # Local data
 data/*.sqlite

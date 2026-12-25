@@ -22,7 +22,10 @@ from backend_errors import echoes_credential, hold_credential, release_credentia
 COOKIE = "bpm_person"
 IDLE, LONGEST = 12 * 3600, 7 * 24 * 3600  # seconds
 MAX_PER_PERSON = 20  # the oldest one ends
-FAILED_TAKES, AT_ONCE, MAX_WAITING = 1.0, 8, 50
+FAILED_TAKES = 1.0  # seconds
+AT_ONCE = 8  # keys the memory server is asked about together
+MAX_SLOWED = 50  # failed sign-ins that wait out FAILED_TAKES; one more is answered at once
+MAX_ASKING = 1000  # sign-ins waiting for their turn: only against filling the memory
 PAGE_HEADER = "x-bpm-page"
 OPERATOR_PAGE = "operator"  # what a page shown to the password account sends
 
@@ -157,27 +160,32 @@ ERRORS = {
     "busy": "Too many sign-ins at the moment. Try again in a moment.",
 }
 _KEY = re.compile(r"[\x21-\x7e]{1,512}")
-_waiting = 0
+_asking = _slowed = 0
 _gate: asyncio.Semaphore | None = None
 
 
 async def sign_in(key: str, operator_key: str, ask) -> tuple[str | None, str]:
-    """(session id, "") or (None, code of ERRORS). A failed one takes FAILED_TAKES seconds; AT_ONCE are looked at together."""
-    global _waiting, _gate
-    if _waiting >= MAX_WAITING:
+    """(session id, "") or (None, code of ERRORS). A failed one takes FAILED_TAKES seconds, but holds nobody up meanwhile:
+    a key is looked at in its turn, however many wrong ones are sent."""
+    global _asking, _slowed, _gate
+    if _asking >= MAX_ASKING:
         return None, "busy"
     if _gate is None:
         _gate = asyncio.Semaphore(AT_ONCE)
-    _waiting += 1
+    started = time.monotonic()
+    _asking += 1
     try:
         async with _gate:
-            started = time.monotonic()
             sid, code = await _look(key.strip(), operator_key, ask)
-            if sid is None:
-                await asyncio.sleep(max(0.0, FAILED_TAKES - (time.monotonic() - started)))
-            return sid, code
     finally:
-        _waiting -= 1
+        _asking -= 1
+    if sid is None and _slowed < MAX_SLOWED:
+        _slowed += 1
+        try:
+            await asyncio.sleep(max(0.0, FAILED_TAKES - (time.monotonic() - started)))
+        finally:
+            _slowed -= 1
+    return sid, code
 
 
 async def _look(key: str, operator_key: str, ask) -> tuple[str | None, str]:
@@ -225,7 +233,8 @@ def _loopback_origin(request) -> str | None:
 
 
 def may_sign_in_at(request, public: str | None) -> bool:
-    """Whether a key may be typed at this address. Behind a front door only the origin of the form says it, so a setting is enough."""
+    """Whether the page may have a key form at all. Behind a front door only the browser knows whether the connection is
+    encrypted: the page's script asks it and turns the form on (login.html)."""
     return public is not None or _loopback_origin(request) is not None
 
 
@@ -233,6 +242,16 @@ def own_origin(request, public: str | None) -> str | None:
     """The origin of the page that sent this request, when it is one of ours."""
     sent = request.headers.getlist("origin")
     return sent[0] if len(sent) == 1 and sent[0] in {public, _loopback_origin(request)} - {None} else None
+
+
+def from_elsewhere(request, public: str | None, strict: bool) -> bool:
+    """Whether another origin's page sent this form. Newer browsers say so themselves over https and on this machine;
+    `strict` also compares the Origin, which a proxy that changes the Host header would get wrong."""
+    said = request.headers.get("sec-fetch-site")
+    if said is not None:
+        return said not in ("same-origin", "none")
+    sent, host = request.headers.get("origin"), request.headers.get("host", "").lower()
+    return strict and sent is not None and sent not in (public, f"http://{host}", f"https://{host}")
 
 
 # ── Reading the store as this person ────────────────────────────────────────

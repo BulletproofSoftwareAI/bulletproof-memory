@@ -168,6 +168,7 @@ describe("every place that stores a point", () => {
     "workflow-groups.ts w.to": [2, "a record made from sources of one group, and the earlier one put back when a source was only edited; both read the sources again before and after: workflow-groups.test.ts"],
     "erasure.ts c.name": [1, "the delete rewrites a summary"], "erasure.ts c": [1, "the same, for a caller that gives no rewriteStored"], "erasure.ts collection": [1, "the delete takes text out of an audit entry"],
     "advanced-memory.ts c": [2, "handed to the delete"],
+    "memory-handover.ts raw PUT AUDIT": [1, "an audit entry of a hand-over: two names and counts, no text"],
     "open-delete.ts OPEN_DELETES": [1, "what an unfinished delete still has to look for: only the delete code reads it, and removes it"],
   };
   const calls = () => {

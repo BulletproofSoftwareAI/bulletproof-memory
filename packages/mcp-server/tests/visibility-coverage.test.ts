@@ -287,7 +287,7 @@ describe("every way to the store goes through the guard", () => {
       "index.ts": 4, // the guarded Qdrant request, the wait for Qdrant at the start, two to Ollama
       "stigmergy-tools.ts": 2, // the guarded Qdrant request, one to Ollama
       "constitutional-monitor.ts": 1, "dx-tooling.ts": 1, "guardrail-proofs.ts": 1, "model-pin.ts": 1, "security-events.ts": 2, // not Qdrant
-      "memgraph-link-import.ts": 2, "memory-journal-cli.ts": 1, "polarity-backfill-cli.ts": 2, "store-init.ts": 1, // the operator's commands
+      "memgraph-link-import.ts": 2, "memory-journal-cli.ts": 1, "memory-handover-cli.ts": 1, "polarity-backfill-cli.ts": 2, "store-init.ts": 1, // the operator's commands
     });
   });
 });

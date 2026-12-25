@@ -104,8 +104,30 @@ With the shipped `docker-compose.yml`, on the server, in the folder of bulletpro
 
 Alex opens the dashboard, pastes the dashboard key and is signed in as `alex`. For new keys run
 `bash init/team-person.sh new-key alex`, to take the access away `bash init/team-person.sh remove alex`,
-each followed by step 3. After `remove`, shared memories stay; private ones stay in the store, and no
-teammate sees them. Do not give somebody else the name of a person who left: the memories carry it.
+each followed by step 3. **Until step 3 has run, nothing changes:** somebody who was removed can still sign in, a
+replaced key still works, and a new key does not work yet. Do it at once when a key was lost. The script can run
+twice at the same time: the second run waits for the first.
+
+After `remove`, shared memories stay; private ones stay in the store, and no teammate sees them. Do not give
+somebody else the name of a person who left: the memories belong to the name, so the new person would get them.
+
+The operator can hand the memories of somebody who left to a teammate, on the server:
+
+```bash
+docker compose exec mcp-server node dist/memory-handover-cli.js --from alex --to sam
+```
+
+This counts and changes nothing. **A hand-over cannot be undone:** afterwards nothing tells which of sam's
+memories were alex's. So make a [backup](ADMINISTRATOR.md#backups) of Qdrant and Postgres before the next step.
+
+To hand over the shared memories, repeat the command with `--confirm` and the number it names. It is refused if
+the number has changed, or if the receiver is not a `person` in the access policy. With `--include-private` it also
+hands over the private memories and the past sessions, and sam can then read them. At the end it says how many
+records it really handed over: that can be another number when memories were added or taken back meanwhile.
+
+The command works with the store's own keys: no tool, route or page leads to it. It writes who handed over
+how many records to the audit log, before the first change and at the end. The names are readable in the
+audit log in Qdrant; the copy in Postgres holds only a digest of them. Older audit entries keep the old name.
 
 The script writes `team/access-policy.json` and `team/keys.env` and names them in `.env`, with `BPM_TEAM=on`.
 It gives the assistant's stdio session on the server the rights it had, because a policy file replaces
@@ -271,7 +293,7 @@ names somebody. That person then sees every row without an owner. The server nev
 | `memory.episodes` | the server, when `STAGE_13_DUAL_WRITE` is on | `owner` and `owner_assurance` in `payload`: those of the stored episode, or of the caller for a new one |
 | `memory.session_transcripts` | your own capture program, through `mirrorSessionTranscript` or directly; the stage-13 migration, which copies the payload as it is | the same two fields in `payload` |
 | `memory.session_concepts` (summaries) | your own summary program; bulletproof-memory ships none | the columns `owner` and `owner_assurance`, which `bulletproof-memory-init` adds |
-| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A key without a person cannot store it |
+| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A key without a person cannot store it: the hook's log then has `summary=bridge-failed`, and the server's audit log the reason |
 
 A program that writes transcripts or summaries itself must fill in both fields: `owner` is the
 person's id in the access policy, and `owner_assurance` is `verified` only if the program knows
@@ -287,14 +309,24 @@ grants and the rule above allow. The memory server decides that at every request
 
 - Give the sign-in key to the person only, not to their assistant: whoever has it can confirm a
   memory as guidance in that person's name.
-- **From another computer** the key can be typed only where the connection is encrypted. Either put
+- **From another computer** a person needs an encrypted connection to sign in. Either put
   an HTTPS proxy in front and set `DASHBOARD_PUBLIC_URL=https://memory.example.org` in `.env`, or
   each person opens an SSH tunnel, `ssh -L 8092:127.0.0.1:8092 server`, and then
-  `http://localhost:8092`.
+  `http://localhost:8092`. The field for the key stays off until the browser says that the page came over https
+  or from `localhost`. That prevents a mistake, not an attack: somebody in the network can change a page that is not
+  encrypted. So give people only the https address, and leave `BIND_ADDR` at `127.0.0.1`.
 - Give the dashboard a host name of its own. A browser sends its cookies to every port of a host.
 - A sign-in ends after 12 hours without use, after 7 days in any case, when the dashboard restarts,
   and when the key is removed from the policy and the server restarted. "Sign out everywhere" ends
   all sign-ins of that person.
+- Signing out empties the other tabs of that browser. In other browsers, and when a sign-in ends by itself, an
+  open page keeps showing what it showed until it is reloaded or closed; it gets nothing new. The same holds for the
+  other tabs when somebody signs out by opening the address `/logout` instead of using the button.
+- A wrong key is answered after a second, and locks nobody out for good. While a flood of sign-ins lasts, and for
+  a short time after it, an honest one can be answered "Too many sign-ins at the moment": with a key when 1000 wait
+  already, with the operator password when 20 wait. Who is signed in already is not affected.
+- A proxy that speaks plain HTTP to the browser must pass on the Host header unchanged, otherwise the operator's
+  password form is refused with 403 in team mode.
 - The raw database tables are shown to nobody in team mode, because their rows do not say whose
   they are.
 - With the trusted header on (docs/ADMINISTRATOR.md), the header in team mode only opens the sign-in
@@ -327,6 +359,8 @@ grants and the rule above allow. The memory server decides that at every request
   and the gateway takes no person's own key.
   The shipped `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` from `.env` to the server,
   the dashboard and n8n alike.
+- **A promotion can tell that its source is retired.** Whoever promotes a shared text made from a private memory of a
+  teammate can learn from the answer that this memory was retired, but not what it says.
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
   If a delete could not finish, the person who started it has to repeat it.
