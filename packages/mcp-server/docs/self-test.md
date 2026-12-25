@@ -92,8 +92,9 @@ unless you ask for them: set `MEMGRAPH_DISABLE=0` (Bolt at `bolt://localhost:768
 
 ## Related: recall-trace retention
 
-The recall-trace tables (`audit.recall_trace`, `audit.recall_trace_result`) persist recall
-**query text**. Access to the Postgres `audit` schema must not be broader than the
+The recall-trace tables (`audit.recall_trace`, `audit.recall_trace_result`) persist a
+keyed fingerprint of each recall query. Rows of earlier versions hold the **query text** until
+`npm run audit:clean` is run with `--apply`. Access to the Postgres `audit` schema must not be broader than the
 sensitivity of the underlying memories. A retention prune is provided, but **nothing
 schedules it**: the traces grow until you run it (by hand, from cron, or from an n8n
 workflow you add):

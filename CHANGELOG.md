@@ -7,6 +7,20 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- **The audit log holds fingerprints instead of memory text.** An entry of the server, the dashboard or a scheduled workflow says what was done, when, to which memory and by whom. Where it had a text, a preview or a query, it now has a keyed fingerprint (`hmac-sha256:...`), or in the workflows nothing. Reasons that people type stay readable. The recall record in Postgres keeps a fingerprint of the query, and the vector of an entry is made from the name of the action only.
+- **New setting `BPM_AUDIT_KEY`,** the key of these fingerprints, the same for the server and the dashboard. `init/ensure-secrets.sh` makes one, also for an existing install. The stack starts without it; then fingerprints match only within one run of a process.
+- **Import seven workflows again with this update:** memory-organize-clusters, formal-verify, semantic-diff, red-team-scan, self-assessment-report, compliance-dashboard and contradiction-check. The update of the server does not change workflows that are already imported.
+- **The audit window of a memory in the dashboard** says that the content was changed, and no longer shows the words. Entries of earlier versions are shown as before.
+- **A delete says when it could not look for an earlier wording** (`earlier_wording_not_checked`). The log no longer has what a memory said before an edit, so quotes of that wording in other memories are not found.
+
+### Added
+
+- **A command that cleans the entries of earlier versions once** (`audit:clean`). It only counts unless you ask for more, writes a backup before it changes anything, and never runs by itself. See "Cleaning old audit entries" in `docs/ADMINISTRATOR.md`.
+
 ## 3.1.2 — 2026-12-25 Rolled-back memories stay until the undo
 
 ### Fixed

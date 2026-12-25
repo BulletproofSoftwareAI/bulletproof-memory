@@ -234,6 +234,35 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
 - **A delete can say that a text is no longer available.** It was started before, stopped before it had read the text, and by now neither the memory nor its text is there. Quotes in other records cannot be looked for then. Search for words from it and delete what you find. The answer says this once, and the delete is closed; it is not in the list of unfinished ones any more.
 - **A delete can name notes of other memories that may quote the deleted one** (`may_quote`: memory and field, for a place in the audit log also `entry_id`; not the text). The list can also hold audit entries: the entry of an edit of another memory, and an entry in which a UUID from the deleted text stands under an id key. A note belongs to its own memory, so it changes only for a clear quote; everything else stays. A quote of a text that was made from several memories (a summary, a merge, also in the wording it had before an edit) stays as well: the words can be those of a memory you still have. Look at the notes that are named, and delete or change the memory they belong to if the words should go. A quote of fewer than 20 characters in a row can stay without being named. `may_quote_count` is the full count; the list shows the first 50.
 - **A delete can name another delete that is not finished and still keeps text of the memory** (`kept_for_unfinished`). Repeat that one.
+- **A delete can say that it did not look for an earlier wording** (`earlier_wording_not_checked`). The memory was edited in the dashboard, and the audit log has only a fingerprint of what it said before. If another memory may quote that wording, search for it and delete or change that memory.
+
+### Cleaning old audit entries
+
+New audit entries and recall records hold fingerprints instead of memory text. Entries that earlier
+versions wrote stay as they are until you clean them. An upgrade never does that by itself. First count:
+
+```bash
+docker compose exec mcp-server node dist/audit-clean-cli.js
+```
+
+It prints how many entries were read, how many hold text (by action) and how many recall records do, and
+ends with `Nothing was changed.` To clean them, with `BPM_AUDIT_KEY` set (`init/ensure-secrets.sh` makes one):
+
+```bash
+docker compose exec mcp-server node dist/audit-clean-cli.js --apply --backup /tmp/audit-backup.jsonl
+docker compose exec -T mcp-server cat /tmp/audit-backup.jsonl > audit-backup.jsonl
+docker compose exec mcp-server rm /tmp/audit-backup.jsonl
+```
+
+- The backup is written and read again before the first change. It must be a new file.
+- **The backup holds the old text.** Keep it where only you can read it, and delete it when you no longer
+  need it: a later `memory_forget` does not reach it. It has the entries but not their vectors, and there
+  is no command that puts it back.
+- Entries that an unfinished delete still needs, and entries that changed meanwhile, are left and counted.
+  Run the command again later for those.
+- Actions, times, ids and the reasons people typed stay. Undoing a rollback does not need the old text.
+- After the cleaning a delete no longer finds quotes of what a memory said before an edit, also for old
+  edits, and says so (`earlier_wording_not_checked`). Delete what has to go before you clean.
 
 ---
 
@@ -251,8 +280,8 @@ Each credential below can be read from a file named by `<NAME>_FILE` instead of 
 
 | Process | Names |
 |---------|-------|
-| MCP / governance server, `bulletproof-memory-init` | `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, and the connection parts `CLAUDE_MEMORY_PG_USER`, `CLAUDE_MEMORY_PG_DB` |
-| Dashboard | `DASHBOARD_PASS_HASH`, `SESSION_SECRET`, `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `DASHBOARD_READ_TOKEN` (file only, see below), and the connection parts `DASHBOARD_USER`, `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB` |
+| MCP / governance server, `bulletproof-memory-init` | `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, `BPM_AUDIT_KEY`, and the connection parts `CLAUDE_MEMORY_PG_USER`, `CLAUDE_MEMORY_PG_DB` |
+| Dashboard | `DASHBOARD_PASS_HASH`, `SESSION_SECRET`, `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `BPM_AUDIT_KEY`, `DASHBOARD_READ_TOKEN` (file only, see below), and the connection parts `DASHBOARD_USER`, `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB` |
 
 - The value is the file's content with trailing CR/LF removed.
 - An empty `<NAME>_FILE` counts as unset.
