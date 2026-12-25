@@ -4965,7 +4965,16 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
             : Promise.resolve([] as unknown[]),
         ]);
 
-        const coldResults = coldOutcome.status === "ok" ? coldOutcome.rows : [];
+        // A row whose memory was deleted is not shown, also while the delete could not remove it yet.
+        let coldResults = coldOutcome.status === "ok" ? coldOutcome.rows : [];
+        try {
+          const gone = await Promise.all(coldResults.map((r) => isBeingDeleted({ getPoint }, r.id, r.payload)));
+          coldResults = coldResults.filter((_, i) => !gone[i]);
+        } catch (err) {
+          console.error(`[recall] cold rows left out, the notes of the deletes could not be read: ${rawErrorMessage(err)}`);
+          coldResults = [];
+          degraded.push({ component: "cold", kind: "tier", status: "unavailable", detail: classifyFailure(err) });
+        }
 
         // Claim a tier ONLY if it actually answered. A tier that was never attempted
         // (empty-collection guard) is neither searched nor degraded.

@@ -64,13 +64,14 @@ advanced-memory.ts ADVANCED_COLLECTIONS.A2A_TASKS: record
 advanced-memory.ts ADVANCED_COLLECTIONS.WORLD_MODEL: observation
 advanced-memory.ts audit:cascading_delete: more.fields
 advanced-memory.ts c: p
-advanced-memory.ts collection: existing[0].payload
 advanced-memory.ts collection: mem.payload
+advanced-memory.ts collection: twin.payload
 constitutional-monitor.ts ASSESSMENT_COLLECTION: assessment
 dx-tooling.ts DX_COLLECTIONS.COMPILED_WORKFLOWS: (results[0] as { payload: CompiledWorkflow }).payload
 erasure.ts Q: Identifier
 erasure.ts c.name: Identifier
 erasure.ts c.name: plan.payload
+erasure.ts c: next
 erasure.ts collection: CallExpression
 erasure.ts collection: Identifier
 erasure.ts collection: TemplateLiteral
@@ -100,6 +101,7 @@ index.ts collection: next
 index.ts collection: payload
 index.ts destCollection: Identifier
 memory-enhancements.ts ENHANCEMENT_COLLECTIONS.COLD: original.payload
+memory-share.ts rec.collection: fields
 multi-agent-coordination.ts MULTI_AGENT_COLLECTIONS.TASK_SPECIALIZATION: this.matrix.get(key)
 polarity-backfill-cli.ts audit:action: details
 polarity-propagate.ts c: value

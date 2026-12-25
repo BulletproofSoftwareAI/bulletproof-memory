@@ -32,9 +32,12 @@
 // collections are re-scanned once more for copies that landed mid-erasure, so a
 // caller can tell a complete erasure from a partial one.
 //
-// Not covered: rows in the Postgres cold tier (memory.memories_cold, filled only
-// by the manual stage-11 migration; recall can copy such a row back into
-// memories_warm afterwards), the opt-in Postgres mirrors (STAGE_13_DUAL_WRITE:
+// A full erasure treats the Postgres cold tier (memory.memories_cold) as one more
+// collection (withColdRows). When it does not answer, that is an error like any
+// other: the erasure is not complete, and until it is repeated recall leaves out
+// a row that the note of this erasure names (index.ts, deletion-note.ts).
+//
+// Not covered: the opt-in Postgres mirrors (STAGE_13_DUAL_WRITE:
 // memory.episodes and memory.session_transcripts; STAGE_8_DUAL_WRITE: the audit
 // log mirror), Memgraph nodes/edges, memory_links entries, the audit log (its
 // earlier entries lose their text through stripAuditText below, which both
@@ -46,7 +49,7 @@ import { NUMBER, PROGRAM_FIELDS, compactionHeader, isProgramValue } from "./prog
 import { OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from "./open-delete.js";
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
 import { asSystem, canSee, currentViewer, isOwnerField, ownerOf, withoutOwner } from "./visibility.js";
-import { coldTierConfigured, getColdRow } from "./postgres-cold.js";
+import { coldPoint, coldPointsWith, coldTierConfigured, deleteColdPoint, rewriteColdPoint } from "./postgres-cold.js";
 import { createHash } from "node:crypto";
 import { MAX_TRIES, asRead, removeAsRead, sameEntry, type StoreDeps } from "./stored-text.js";
 
@@ -584,7 +587,35 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 type Pt = { id?: unknown; payload?: Record<string, unknown> };
 
 /** The memory's row in the Postgres cold tier, as far as the caller sees it. */
-const coldRow = async (id: string): Promise<{ payload: Record<string, unknown> } | null> => (coldTierConfigured() ? getColdRow(id) : null);
+const coldRow = async (id: string): Promise<{ payload: Record<string, unknown> } | null> => (coldTierConfigured() ? coldPoint(id) : null);
+
+/** The cold tier's table, as a collection of an erasure. */
+const COLD_TABLE: ErasureCollection = { label: "postgres_cold", name: "memory.memories_cold" };
+/** `deps` that also read and change the rows of COLD_TABLE. After one error it is not asked again: each try may take as long as a timeout. */
+function withColdRows(deps: ErasureDeps): ErasureDeps {
+  let error: unknown;
+  const ask = async <T>(run: () => Promise<T>): Promise<T> => {
+    if (error) throw error;
+    try { return await run(); } catch (err) { error = err ?? new Error("Postgres did not answer"); throw error; }
+  };
+  return {
+    ...deps,
+    getPoint: (c, id) => (c === COLD_TABLE.name ? ask(() => coldPoint(String(id))) : deps.getPoint(c, id)),
+    scrollPoints: (c, filter, limit, offset, fields) => (c === COLD_TABLE.name
+      ? ask(() => coldPointsWith(fields as string[], limit ?? SCROLL_PAGE, offset === undefined ? undefined : String(offset))) : deps.scrollPoints(c, filter, limit, offset, fields)),
+    deletePoints: async (c, ids, only) => {
+      if (c !== COLD_TABLE.name) return deps.deletePoints(c, ids, only);
+      const text = ((only as { must?: Array<{ key?: string; match?: { value?: unknown } }> } | undefined)?.must ?? []).find((m) => m.key === "content")?.match?.value;
+      for (const id of ids) await ask(() => deleteColdPoint(String(id), text));
+    },
+    rewriteStored: async (c, id, read, next, vector) => {
+      if (c === COLD_TABLE.name) return ask(() => rewriteColdPoint(id, read.content, next));
+      if (deps.rewriteStored) return deps.rewriteStored(c, id, read, next, vector);
+      await deps.storePoint!(c, qdrantPointId(id), vector!, next);
+      return true;
+    },
+  };
+}
 
 /**
  * Whether the caller sees anything of this memory: the memory, a record that names it, or their own delete of it.
@@ -630,8 +661,9 @@ async function mayNote(deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, id:
 
 /**
  * Erase memory `rootId` and every copy of it from `collections` (default: all of
- * ERASURE_COLLECTIONS), and rewrite or delete the summaries built from it.
- * Never throws for a Qdrant error: errors are returned.
+ * ERASURE_COLLECTIONS), and rewrite or delete the summaries built from it. Unless
+ * `limited`, its rows in the Postgres cold tier too.
+ * Never throws for an error of a store: errors are returned.
  */
 export async function eraseMemory(
   rawRootId: string,
@@ -641,6 +673,8 @@ export async function eraseMemory(
   limited = false,
 ): Promise<ErasureResult> {
   const rootId = normalizePointId(rawRootId);
+  // First, so that no row is left to copy from when the points are gone.
+  if (!limited && coldTierConfigured()) { deps = withColdRows(deps); collections = [COLD_TABLE, ...collections]; }
   const erased: ErasedPoint[] = [];
   const derived: DerivedPoint[] = [];
   const errors: ErasureResult["errors"] = [];

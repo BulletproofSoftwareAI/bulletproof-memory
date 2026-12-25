@@ -22,6 +22,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A full delete also removes the memory's row in the Postgres cold tier** (`memory.memories_cold`). Before, the row stayed and `memory_recall` could show it again. When Postgres is configured and does not answer, the delete is now reported as incomplete; repeat it. Until then recall leaves the row out.
 - **A federation sync merges two similar memories only when the same people see both.** Before, the newer text was written over the older record in any case, also over one that is shared.
 - **Retiring a memory covers all its copies.** A rollback, a supersede and a resolved contradiction now also reach copies in working memory and copies under another id, and a rollback accepts an id that the memory had before it was moved. The answer counts them (`copies_included`, `copies_updated`), and undo restores the same set.
 - **A retired memory stays out of more answers:** `memory_scratch`, `memory_promote`, `memory_summarize`, and the past-session tools, which show `[RETIRED MEMORY]` where a session quotes it. If the server cannot read which memories are retired, `sessions_search` and `sessions_read` answer with an error.
