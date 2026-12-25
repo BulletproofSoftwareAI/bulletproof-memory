@@ -124,7 +124,8 @@ fi
 
 [ "$IMPORT_STATUS" -ne 0 ] || echo "==> Activating imported workflows (also those you had switched off by hand)"
 NOT_SET="$($DOCKER exec "$N8N_CONTAINER" sh -c '
-  for id in $(n8n list:workflow 2>/dev/null | grep -vE "Error tracking" | cut -d"|" -f1); do
+  # n8n also writes lines of its log here; a workflow is a line "id|name".
+  for id in $(n8n list:workflow 2>/dev/null | grep -E "^[A-Za-z0-9_-]+[|]" | cut -d"|" -f1); do
     case " $1 " in *" $id "*) active=false ;; *) [ "$2" = 0 ] || continue; active=true ;; esac
     n8n update:workflow --id="$id" --active="$active" >/dev/null 2>&1 || echo "$active $id"
   done
@@ -137,7 +138,7 @@ while read -r active id; do
   esac
 done <<< "$NOT_SET"
 
-COUNT=$($DOCKER exec "$N8N_CONTAINER" sh -c 'n8n list:workflow 2>/dev/null | grep -vcE "Error tracking"' | tr -d ' ')
+COUNT=$($DOCKER exec "$N8N_CONTAINER" sh -c 'n8n list:workflow 2>/dev/null | grep -cE "^[A-Za-z0-9_-]+[|]" || true' | tr -d ' ')
 [ "$IMPORT_STATUS" -ne 0 ] || echo "==> Done. Workflows present in n8n: $COUNT"
 
 # After a successful import, remove the files prepare-import.mjs wrote, each by its own

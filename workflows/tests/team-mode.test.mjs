@@ -327,8 +327,9 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
     for (const f of ["ensure-secrets", "ensure-session-secret", "ensure-qdrant-tokens", "init-pg-roles", "run-init", "seed-canary-fixtures"]) exe(join(repo, "init", f + ".sh"), `echo "ran ${f}"`);
     exe(join(bin, "sleep"), "exit 0");
     const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n");
-    writeFileSync(join(tmp, "list"), list + "\n");
-    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) for a in "$@"; do case "$a" in --input=*) cp -R "${a#--input=}" "' + join(tmp, "imported") + '" ;; esac; done; ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
+    // n8n 2.45.7 on Postgres 16 writes these lines of its log to the same output as the list.
+    writeFileSync(join(tmp, "list"), "Postgres 16 is outside the supported range and receives compatibility support only. Upgrade to Postgres 17 or newer.\nAcquiring database migration lock...\n" + list + "\n");
+    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; grep -q "^${2#--id=}|" "' + join(tmp, "list") + '" || exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) for a in "$@"; do case "$a" in --input=*) cp -R "${a#--input=}" "' + join(tmp, "imported") + '" ;; esac; done; ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
     writeFileSync(log, "");
     const inside = Object.entries({ BPM_TEAM: "", BPM_PERSON: "", ...ready, ...container }).map(([k, v]) => k + "='" + v + "'").join(" ");
     exe(join(bin, "docker"), [
@@ -368,6 +369,15 @@ for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n"
     assert.doesNotMatch(r.out, /Team mode/);
   });
 }
+
+test("lines of n8n's log are not taken for workflows", () => {
+  for (const how of [{}, { container: { BPM_TEAM: "on" } }]) {
+    const r = install(IMPORT, how);
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /could not be/);
+    assert.match(r.out, new RegExp(`Workflows present in n8n: ${files.length}$`, "m"));
+  }
+});
 
 test("a failed import activates nothing, and says so with its exit code", () => {
   for (const container of [{}, { BPM_TEAM: "on" }]) {
