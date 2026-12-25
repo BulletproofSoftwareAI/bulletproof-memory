@@ -120,6 +120,17 @@ describe.each(TIERS)("an expired memory in the %s tier", (name, tier) => {
   });
 });
 
+it.each(["claude_memories", "memories_warm", "memories_hot"])("an expired memory in %s stays when it is retired after the last read, just before the delete request", async (c) => {
+  put(store, c, X, memory());
+  let marked = 0;
+  store.onChange = (collection, op) => { if (collection === c && op === "delete" && marked++ === 0) store.col(c).set(X, { ...store.col(c).get(X), ...RETIRED }); };
+  await recall();
+  await vi.waitFor(() => expect(marked).toBeGreaterThan(0), 5_000); // the delete request was sent
+  await settled();
+  expect(store.col(c).get(X)).toMatchObject(RETIRED);
+  expect(audited()).toBe(0);
+});
+
 it("a deliberate forget removes a retired memory from the cold tier too", async () => {
   rows.set(X, memory(RETIRED));
   const { json, text } = await s.call("memory_forget", { mode: "delete", confirm: true, memory_ids: [X] });
