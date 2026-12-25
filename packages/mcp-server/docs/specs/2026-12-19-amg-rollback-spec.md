@@ -144,7 +144,10 @@ A memory is hidden while it carries `retired_by_rollback` or `status: "retired"`
 
 - `memory_recall`, even with `include_superseded: true`;
 - the `graph_*` tools, which treat it like a quarantined memory: never returned, never a waypoint, refused as a `graph_store` endpoint;
-- the n8n gateway's recall search.
+- the n8n gateway's recall search;
+- `contradiction_check` and its workflow, clusters in `memory_organize`, the session preload, the federation sync and the search by jurisdiction.
+
+No job deletes it either: the TTL sweep, the cold-tier expiry, the prune step of the consolidation cycle and `memory_organize` prune leave it out, and `memory_prune` and `tier_transfer` refuse it. An explicit erasure (`memory_forget`, Delete in the dashboard) still removes it.
 
 The Claude Code hooks recall through `memory_recall`, so they drop it too.
 
@@ -157,13 +160,13 @@ The Claude Code hooks recall through `memory_recall`, so they drop it too.
 | R3 | The gateway's recall search excludes retired memories, including one whose status was overwritten | `npx vitest run tests/pin-moves-and-overwrites.test.ts` |
 | R3b | The tier jobs' write-backs carry a retirement made, or undone, after their snapshot (published and draft versions) | `npx vitest run tests/pin-tier-transfer.test.ts` |
 | R3c | Recall's cold-to-warm copy carries a retirement made during its embed | `npx vitest run tests/polarity-tier-moves.test.ts` |
+| R3d | No scheduled workflow, tool or job, and no expiry during recall, removes a retired memory from the store. The contradiction check, clusters, preload, federation sync and search by jurisdiction leave it out. A move between tiers in the consolidation cycle keeps its id and its retirement. A deliberate forget or an erasure still removes it | `npx vitest run tests/n8n-retired-memories.test.ts tests/tools-skip-retired.test.ts tests/retired-reads.test.ts tests/recall-expiry-retired.test.ts` |
 | R4 | Full suite green | `npm run test:ci` |
 | R5 | Live: the same retire/undo/recall round trip against a throwaway Qdrant | `scripts/amg-rollback-smoke.sh` |
 
 ## Known limits
 
-- `tier_transfer` and `memory_promote` copy a payload under a new id. A retired memory copied that way stays hidden, because the copy carries the retirement fields, but undo then restores the new id rather than the old one.
-- Some id-addressed inspection tools still show a retired memory's text: `memory_supersede history` previews, `memory_provenance` and `memory_journal`. Recall, the graph tools and the gateway do not.
+- A digital twin snapshot still includes retired memories. It is held in the server process and not stored.
 - Retired memories are filtered after the vector search, so they can take result slots before recall drops them.
 - `list` reads the Qdrant tiers. A rollback whose memories now live only in the Postgres cold tier shows up in `get`, not in `list`.
 - Serialisation is per process. Run one governance bridge per store.

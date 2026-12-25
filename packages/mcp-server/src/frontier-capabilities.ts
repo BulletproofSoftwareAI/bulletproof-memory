@@ -17,6 +17,7 @@ import { mirrorConsolidationCycles } from "./postgres-mirror.js";
 import { derivedPolarityFields } from "./polarity.js";
 import { copyLineage, normalizePointId } from "./erasure.js";
 import { isUnfinished, removeAsRead, settleCopy, storeDerived, storeNew, storeOver, type StoreDeps } from "./stored-text.js";
+import { isRetired } from "./rollback.js";
 import { promptFence } from "./prompt-fence.js";
 
 // ---------------------------------------------------------------------------
@@ -1294,7 +1295,8 @@ Respond with a JSON object:
       const recallCount = (payload.recall_count as number) || 0;
 
       // Stage #9b: skip pinned memories entirely (operator-deliberate retention).
-      if (payload.pinned === true || isUnfinished(payload)) continue;
+      // One retired by a rollback stays stored until its undo.
+      if (payload.pinned === true || isUnfinished(payload) || isRetired(payload)) continue;
 
       // Hot -> pruned: older than 48h and never recalled
       if (ageHours > this.HOT_TO_PRUNED_HOURS && recallCount === 0) {
@@ -1471,6 +1473,7 @@ Respond with a JSON object:
 
     const payload = point.payload || {};
     if (isUnfinished(payload)) throw new Error(`Memory ${memoryId} is just being moved by another job; try again`);
+    if (isRetired(payload)) throw new Error(`Memory ${memoryId} is retired by a rollback; undo the rollback before moving it`);
     // pin_memory: a pinned memory stays where it is until it is unpinned. A move
     // re-creates it under a new id (or in memories_cold, which recall does not
     // search) and deletes the source, so refuse before writing anything.

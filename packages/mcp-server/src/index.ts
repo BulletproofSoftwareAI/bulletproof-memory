@@ -319,7 +319,7 @@ import {
   undoSupersession, PREVIEW_CHARS as SUPERSEDED_PREVIEW_CHARS, type SupersessionDeps,
 } from "./supersession.js";
 import {
-  CARRIES_ROLLBACK, RETIRED_STATUS, RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired, SCAN_LIMIT,
+  CARRIES_ROLLBACK, RETIRED_STATUS, RETIRE_KEYS, RollbackError, RollbackRequestSchema, carryRetirement, handleRollback, isRetired, notRetiredFilter, SCAN_LIMIT,
   type PointRef, type RetirePredicate, type RollbackDeps, type Scan,
 } from "./rollback.js";
 import {
@@ -2469,6 +2469,12 @@ function isExpired(point: any): boolean {
   const expiresAt = point.payload?.expires_at;
   if (!expiresAt) return false;
   return new Date(expiresAt) < new Date();
+}
+
+/** What contradiction_check compares a text with. A memory retired by a rollback is not among it. */
+export async function contradictionCandidates(collection: string, embedding: number[], limit: number) {
+  const found = await searchPoints(collection, embedding, limit, 0.5, notRetiredFilter()) as Array<{ id: string; score: number; payload?: Record<string, unknown> }>;
+  return found.filter((m) => !isRetired(m.payload));
 }
 
 // Helper to scroll through points
@@ -4787,10 +4793,10 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
   deleteExpired: async (tier, id) => {
     // Stage #11: cold rows live in Postgres now.
     if (tier === "cold") return deleteColdRow(id);
-    // Read again: it may have been edited or pinned since.
+    // Read again: it may have been edited, pinned or retired by a rollback since.
     const collection = RECALL_TIER_TO_COLLECTION[tier] ?? COLLECTIONS.LONG_TERM;
     const now = await getPoint(collection, id) as { payload?: Record<string, unknown> } | null;
-    if (now?.payload && now.payload.pinned !== true && isExpired(now)) return removeAsRead(storeDeps, collection, id, now.payload);
+    if (now?.payload && now.payload.pinned !== true && !isRetired(now.payload) && isExpired(now)) return removeAsRead(storeDeps, collection, id, now.payload);
     return false;
   },
 };
@@ -7012,13 +7018,13 @@ server.tool(
 
           // Get candidate memories. AMG P1 item 10: `project` limits the cluster to one project.
           const clusterProject = args.include_all_projects ? undefined : args.project;
-          const candidates = await searchPoints(
+          const candidates = (await searchPoints(
             COLLECTIONS.LONG_TERM,
             embedding,
             50,
             args.similarity_threshold || 0.85,
-            clusterProject ? { must: [{ key: "project", match: { value: clusterProject } }] } : undefined,
-          ) as any[];
+            notRetiredFilter(clusterProject ? { must: [{ key: "project", match: { value: clusterProject } }] } : undefined),
+          ) as any[]).filter((c: any) => !isRetired(c.payload));
           // AMG P1 item 10: what summarize and merge write belongs to one project. A cluster
           // whose memories come from several projects (a memory with no project counts as its
           // own) is refused for both, so no project's text lands in a memory another project recalls.
@@ -7228,11 +7234,12 @@ server.tool(
 
           // Get candidates
           const filterObj = must.length > 0 ? { must } : undefined;
-          const candidates = await scrollPoints(COLLECTIONS.LONG_TERM, filterObj, 1000) as any[];
+          const candidates = await scrollPoints(COLLECTIONS.LONG_TERM, notRetiredFilter(filterObj), 1000) as any[];
 
           // Further filter in code. pin_memory: pinned memories persist until
-          // unpinned, so they are never prune candidates.
-          let toDelete = candidates.filter((m: any) => m.payload?.pinned !== true);
+          // unpinned, so they are never prune candidates. Nor is one retired by a
+          // rollback: it stays stored until its undo.
+          let toDelete = candidates.filter((m: any) => m.payload?.pinned !== true && !isRetired(m.payload));
 
           if (args.criteria.superseded) {
             // Find memories that have been superseded
@@ -9601,9 +9608,7 @@ server.tool(
           if (!embedding) throw new Error("Failed to generate embedding");
 
           const collection = args.collection || "claude_memories";
-          const existingMemories = await searchPoints(
-            collection, embedding, args.limit || 10, 0.5
-          ) as Array<{ id: string; score: number; payload?: Record<string, unknown> }>;
+          const existingMemories = await contradictionCandidates(collection, embedding, args.limit || 10);
 
           const result = await contradictionDetector.detect(args.content, existingMemories);
 

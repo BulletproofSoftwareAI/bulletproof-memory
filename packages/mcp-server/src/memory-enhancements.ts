@@ -16,6 +16,7 @@ import { derivedGovFields, derivedSensitivityFields, derivedPolarityFields, type
 import type { ProvenanceStatusT } from "./provenance.js";
 import { copyLineage, normalizePointId, sourceLineage } from "./erasure.js";
 import { isUnfinished, settleCopy, storeDerived, storeNew, type StoreDeps } from "./stored-text.js";
+import { isRetired } from "./rollback.js";
 import type { SupersessionDeps } from "./supersession.js";
 import { promptFence } from "./prompt-fence.js";
 
@@ -343,6 +344,7 @@ Respond with ONLY a JSON object like {"score": 0.8, "explanation": "brief reason
     for (const mem of existingMemories) {
       // Only check memories with cosine similarity above threshold
       if (mem.score < this.CONTRADICTION_THRESHOLD) continue;
+      if (isRetired(mem.payload)) continue; // its text goes to no model and into no answer
 
       const existingContent = (mem.payload?.content as string) || "";
       if (!existingContent) continue;
@@ -980,7 +982,8 @@ export class PruningEngine {
     for (const point of allPoints) {
       const payload = point.payload || {};
       // pin_memory: pinned memories persist until unpinned; never a prune candidate.
-      if (payload.pinned === true) continue;
+      // Nor is one retired by a rollback: it stays where it is until its undo.
+      if (payload.pinned === true || isRetired(payload)) continue;
       const reasons: string[] = [];
 
       // Check temporal score
@@ -1109,6 +1112,7 @@ export class PruningEngine {
     if (original.payload?.pinned === true) {
       throw new Error(`Memory ${candidateId} is pinned; unpin it with pin_memory before pruning`);
     }
+    if (isRetired(original.payload)) throw new Error(`Memory ${candidateId} is retired by a rollback; undo the rollback before pruning`);
 
     const retentionExpires = new Date(Date.now() + this.COLD_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
 

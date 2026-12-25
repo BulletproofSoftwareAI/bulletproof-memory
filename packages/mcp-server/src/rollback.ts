@@ -174,6 +174,10 @@ export function carryRetirement(snapshot: Record<string, unknown>, current: Arra
 /** Qdrant condition: the point carries a rollback id (a nested filter: NOT is_empty). */
 export const CARRIES_ROLLBACK: QdrantFilter = { must_not: [{ is_empty: { key: "retired_by_rollback" } }] };
 
+/** `filter`, and no retired memory (isRetired as a Qdrant filter): so that none takes a place among the results. */
+export const notRetiredFilter = (filter?: QdrantFilter): QdrantFilter =>
+  ({ ...(filter ? { must: [filter] } : {}), must_not: [{ key: "status", match: { value: RETIRED_STATUS } }, CARRIES_ROLLBACK] });
+
 const SELECTORS = ["ids", "source", "provenance_status", "project", "tags_any", "created_after"] as const;
 
 /** A predicate must select something: an empty one, or only an upper time bound, would retire everything. */
