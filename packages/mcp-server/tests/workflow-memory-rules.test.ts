@@ -208,6 +208,6 @@ describe("the shared block", () => {
         used.push(f);
       }
     }
-    expect([...new Set(used)]).toEqual(["memory-daily-conflict-resolver-130am.json", "memory-exact-dedup-daily-2am.json", "memory-ttl-sweep-daily-0300-utc.json"]);
+    expect([...new Set(used)]).toEqual(["memory-daily-conflict-resolver-130am.json", "memory-exact-dedup-daily-2am.json", "memory-tier-transfer-daily-330am.json", "memory-ttl-sweep-daily-0300-utc.json"]);
   });
 });

@@ -13,14 +13,16 @@ const read = (f) => JSON.parse(readFileSync(new URL(f, dir), "utf8"));
 
 // refuses: does not run in team mode. Otherwise: why it may.
 const REFUSES = "refuses";
+// per group: with several people the node after the start does the work through the server, one group of records after the other.
+const PER_GROUP = "per group";
 const RULE = {
   "agent-output-visual-formatter": "touches no memory: formats the text its caller sends; in team mode for a person's own key, and without a file",
   "claude-memory-gateway": "asks the server with the key of its caller, and answers what the server lets that person see",
-  "memory-active-pruning-weekly-sun-5am": "moves by age and status through the server, which applies the rule; its report has numbers only",
+  "memory-active-pruning-weekly-sun-5am": PER_GROUP,
   "memory-benchmark-auto-record-weekly-sun-6am": REFUSES,
   "memory-benchmark-regression": REFUSES,
   "memory-causal-pattern-extraction-daily-530am": REFUSES,
-  "memory-compaction-workflow": REFUSES,
+  "memory-compaction-workflow": PER_GROUP,
   "memory-compliance-dashboard-weekly-fri-7am": REFUSES,
   "memory-compliance-report": REFUSES,
   "memory-contradiction-check-daily-100am": REFUSES,
@@ -29,11 +31,11 @@ const RULE = {
   "memory-exact-dedup-daily-2am": "adapted: only copies of the same owner and visibility are duplicates",
   "memory-formal-verify-weekly-sat-4am": REFUSES,
   "memory-hierarchical-abstraction-llm": REFUSES,
-  "memory-hippocampal-consolidation-daily-3am": REFUSES,
-  "memory-hot-rehydration-weekly-sun-2am": "moves by use through the server, which applies the rule",
+  "memory-hippocampal-consolidation-daily-3am": PER_GROUP,
+  "memory-hot-rehydration-weekly-sun-2am": PER_GROUP,
   "memory-identity-auto-register-weekly-mon-7am": REFUSES,
   "memory-memory-organize-clusters-weekly-sun-230am": REFUSES,
-  "memory-memory-verify-sweep-daily-630am": REFUSES,
+  "memory-memory-verify-sweep-daily-630am": PER_GROUP,
   "memory-nhi-lifecycle-tracker-weekly-mon-730am": REFUSES,
   "memory-permission-review-weekly-mon-6am": REFUSES,
   "memory-predictive-pattern-extraction-daily-2am": REFUSES,
@@ -44,7 +46,7 @@ const RULE = {
   "memory-skill-discovery": REFUSES,
   "memory-stigmergy-auto-reinforce-daily-430am": REFUSES,
   "memory-stigmergy-decay-daily-4am": "changes the strength of a trail, or deletes it; every other field stays",
-  "memory-tier-transfer-daily-330am": "moves by age through the server; deletes by date",
+  "memory-tier-transfer-daily-330am": PER_GROUP,
   "memory-ttl-sweep-daily-0300-utc": "deletes by date and passes on no text",
   "memory-world-model-sync-daily-5am": REFUSES,
 };
@@ -54,25 +56,33 @@ const versions = (wf) => [wf, wf.activeVersion].filter((v) => Array.isArray(v?.n
 const isCheck = (n) => /await refuseInTeamMode\(\);/.test(n.parameters?.jsCode ?? "");
 const isStart = (n) => /Trigger$|\.webhook$/.test(n.type);
 const own = readFileSync(new URL("memory-rules.js", dir), "utf8");
-const BLOCK = own.slice(own.indexOf("// >>> team mode"), own.indexOf("// <<< team mode"));
+const blockOf = (name) => own.slice(own.indexOf(`// >>> ${name}`), own.indexOf(`// <<< ${name}`));
+const BLOCK = blockOf("team mode"), GROUPS = blockOf("team groups");
+const PASSES = "if (!(await teamMode())) return $input.all();";
+const isWork = (n) => (n.parameters?.jsCode ?? "").includes(PASSES);
 
 test("every workflow has an entry", () => {
   assert.deepEqual(files.map((f) => f.slice(0, -5)), Object.keys(RULE).sort());
 });
 
 for (const f of files) {
-  const wf = read(f), refuses = RULE[f.slice(0, -5)] === REFUSES;
-  test(`${f}: ${refuses ? "nothing runs before the check" : "has no check"}`, () => {
+  const wf = read(f), rule = RULE[f.slice(0, -5)], refuses = rule === REFUSES, checked = refuses || rule === PER_GROUP;
+  test(`${f}: ${checked ? `nothing runs before the check (${rule})` : "has no check"}`, () => {
     assert.ok(versions(wf).length > 0);
     for (const v of versions(wf)) {
-      const checks = v.nodes.filter(isCheck);
-      if (!refuses) { assert.equal(checks.length, 0); continue; }
+      const checks = v.nodes.filter((n) => isCheck(n) || isWork(n)), stops = refuses ? isCheck : isWork;
+      if (!checked) { assert.equal(checks.length, 0); continue; }
+      assert.ok(checks.every(stops), "every start has the check of its verdict");
+      if (!refuses) for (const { parameters: { jsCode } } of checks) {
+        assert.ok(GROUPS.length > 0 && jsCode.includes(GROUPS), "the block for groups, word for word");
+        assert.ok(jsCode.endsWith("\nreturn []; // the work is done; nothing of the rest runs\n"));
+      }
       assert.ok(BLOCK.length > 0 && checks.every((n) => n.parameters.jsCode.includes(BLOCK)), "the shared block, word for word");
       // From each start, without going through a check: only the start itself.
       const free = new Set(), next = v.nodes.filter(isStart).map((n) => n.name);
       while (next.length > 0) {
         const name = next.pop();
-        if (free.has(name) || isCheck(v.nodes.find((n) => n.name === name))) continue;
+        if (free.has(name) || stops(v.nodes.find((n) => n.name === name))) continue;
         free.add(name);
         for (const out of v.connections[name]?.main ?? []) for (const c of out ?? []) next.push(c.node);
       }
@@ -100,7 +110,7 @@ const ownersIn = (records, asked = []) => async ({ method, url, body }) => {
   assert.deepEqual(JSON.parse(body).filter, { must_not: [{ is_empty: { key: "owner" } }] });
   return { result: { points: all.filter((r) => (r.owner ?? null) !== null).slice(0, 1).map((payload, id) => ({ id, payload })) } };
 };
-const checkCode = () => versions(read("memory-compaction-workflow.json"))[0].nodes.find(isCheck).parameters.jsCode;
+const checkCode = () => versions(read("memory-semantic-diff-weekly-thu-3am.json"))[0].nodes.find(isCheck).parameters.jsCode;
 
 test("the check refuses by setting, and by an owner in the store when no setting reached n8n", async () => {
   const none = ownersIn({ claude_memories: [{}] });
@@ -139,6 +149,9 @@ test("one person: the check passes on exactly what it got", async () => {
   const input = [{ json: { a: 1 }, pairedItem: 0 }, { json: { b: [2] } }];
   for (const $env of [{}, { BPM_TEAM: "" }, { BPM_TEAM: "off" }]) {
     assert.equal(await run(checkCode(), { $env, httpRequest: ownersIn({ claude_memories: [{}], audit_log: [] }), input }), input);
+    for (const f of files.filter((x) => RULE[x.slice(0, -5)] === PER_GROUP)) for (const n of versions(read(f)).flatMap((v) => v.nodes.filter(isWork))) {
+      assert.equal(await run(n.parameters.jsCode, { $env, httpRequest: ownersIn({ claude_memories: [{}], audit_log: [] }), input }), input, `${f} ${n.name}`);
+    }
   }
 });
 
