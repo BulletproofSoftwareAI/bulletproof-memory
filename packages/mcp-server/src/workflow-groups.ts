@@ -8,7 +8,10 @@
 //
 // The key can work with every group, one after the other. So whoever holds it (anyone
 // who can edit an n8n workflow can use it) could read or change any person's memories: guard it
-// like the operator's key. Every call that reads or changes a group is in the audit log.
+// like the operator's key. A list of groups and a page of records are put in the audit log first, and are not shown
+// without that entry. A write, a move, a derived text and a tool call are logged when they ran: a tool's answer is
+// withheld without the entry, the others say `audit_entry_missing`. A write that found its result there ("unchanged")
+// changed nothing and has no entry.
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -295,14 +298,17 @@ async function listGroups(deps: WorkflowDeps, body: unknown): Promise<Reply> {
   if (!parsed.success) return invalid(parsed.error);
   const { kind, collections } = parsed.data, found = new Map<string, { group: Group; counts: Record<string, number> }>();
   let without = 0;
-  const wanted = ["owner", "owner_assurance", "visibility", "project", "retired_by_rollback", "quarantine_status", UNFINISHED];
+  // About nobody in particular, so the entry has no owner, like those of systemJob.
+  const entry = await deps.as(WORKFLOWS, () => deps.audit("workflow_groups", { principal: WORKFLOWS_OWNER, kind, collections }));
+  if (!entry) return refused(NOT_ON_RECORD, 502);
+  const wanted = ["owner", "owner_assurance", "visibility", "project", "retired_by_rollback", "quarantine_status", UNFINISHED, ...(collections.includes("audit_log") ? ["action"] : [])];
   for (const collection of new Set(collections)) {
     for (let offset: unknown; ;) {
       const request = { limit: 1000, with_payload: wanted, with_vector: false, ...(offset === undefined ? {} : { offset }) };
       const answer = await asSystem(() => deps.store("POST", `/collections/${collection}/points/scroll`, request))
         .catch((err: unknown) => { if (isMissingCollection(err)) return { result: { points: [] } }; throw err; }) as { result?: { points?: Point[]; next_page_offset?: unknown } };
       for (const p of answer.result?.points ?? []) {
-        if (isLeftOut(p.payload ?? {})) continue;
+        if (isLeftOut(p.payload ?? {}) || isOwnNote(collection, p.payload ?? {})) continue;
         const group = groupOf(kind, p.payload);
         if (!group) { without++; continue; }
         const key = groupKey(group), entry = found.get(key) ?? { group, counts: {} };
@@ -382,8 +388,8 @@ async function writeRecord(deps: WorkflowDeps, principal: Principal, body: unkno
   const why = await deps.refusal(principal, "write", `/workflow/write ${kind}`);
   if (why) return refused(`AccessDenied: ${why}`);
   const done = async (result: string, more: Payload = {}): Promise<Reply> => {
-    await deps.audit("workflow_write", { ...noteOf(group), kind, result, ...more, source_count: asked.length, workflow, version }, group.project ?? undefined);
-    return { status: 200, json: { result, ...more } };
+    const entry = await deps.audit("workflow_write", { ...noteOf(group), kind, result, ...more, source_count: asked.length, workflow, version }, group.project ?? undefined);
+    return { status: 200, json: { result, ...more, ...(entry ? {} : { audit_entry_missing: true }) } };
   };
   if (kind === "tag_conflict") return tagConflict(deps, parsed.data, done);
 
@@ -407,19 +413,40 @@ async function writeRecord(deps: WorkflowDeps, principal: Principal, body: unkno
     // The audit log has numbers and ids only. Everywhere else the source's words may be in it (workflow-results.ts).
     ...(sources.length > 0 && w.to !== "audit_log" ? { [WORKFLOW_SOURCES]: sources.map((s) => s.id) } : {}),
   });
-  // The write screen may have held it; an earlier record is then still in its place.
-  const landed = await exists("memory_quarantine") ? "memory_quarantine" : w.to;
-  // A delete that began after the last look does not know this record: it is taken back.
-  if (!await readSources(deps, w.from, asked)) {
-    const remove = () => deps.store("POST", `/collections/${landed}/points/delete?wait=true`, { points: [key] });
-    // The earlier one comes back when a source was only edited, not when one of its own is gone.
-    if (landed === w.to && earlier && await stillThere(deps, w.from, earlier.payload)) {
-      await deps.storePoint(w.to, key, earlier.vector, earlier.payload);
-      if (!await stillThere(deps, w.from, earlier.payload)) await remove();
-    } else await remove();
-    return done("refused");
+  const orLog = <T>(what: Promise<T>, otherwise: T): Promise<T> => what.catch((err: unknown) => { deps.log(err); return otherwise; });
+  // The write screen may have held it; an earlier record is then still in its place. null: the store did not say.
+  const landed = await orLog(exists("memory_quarantine").then((held) => (held ? "memory_quarantine" : w.to)), null);
+  // A delete that began after the last look does not know this record: it is taken back. So is one whose sources cannot be looked at.
+  if (landed !== null && await orLog(readSources(deps, w.from, asked), null)) return done(landed === w.to ? "stored" : "held", { id: key });
+  // The earlier one comes back when a source was only edited, not when one of its own is gone.
+  const back = landed === w.to && earlier !== null && await orLog((async () => {
+    if (!await stillThere(deps, w.from, earlier.payload)) return false;
+    await deps.storePoint(w.to, key, earlier.vector, earlier.payload);
+    return stillThere(deps, w.from, earlier.payload);
+  })(), false);
+  if (back) return done("refused");
+  const left: Array<{ collection: string; id: string }> = [];
+  for (const collection of landed === null ? [w.to, "memory_quarantine"] : [landed]) if (!await takeBack(deps, collection, key)) left.push({ collection, id: key });
+  if (left.length === 0) return done("refused");
+  const { json } = await done("left_behind", { left });
+  const { result: _result, ...rest } = json as Payload;
+  return { status: 502, json: { error: "A source was changed or could not be read while the record was stored, and the record could not be removed: it may repeat words of a deleted or private memory. Remove it by hand.", ...rest } };
+}
+
+const TRIES = 3, WAIT_MS = 200;
+/** Removes a record and looks whether it is gone, several times: nobody comes back for it later. */
+async function takeBack(deps: WorkflowDeps, collection: string, key: string): Promise<boolean> {
+  for (let n = 1; ; n++) {
+    try {
+      await deps.store("POST", `/collections/${collection}/points/delete?wait=true`, { points: [key] });
+      if (!await deps.getPoint(collection, key)) return true;
+    } catch (err) {
+      if (isMissingCollection(err)) return true;
+      deps.log(err);
+    }
+    if (n === TRIES) { deps.log(new Error(`${collection}/${key} could not be removed: it may repeat words of a deleted or private memory`)); return false; }
+    await new Promise((r) => setTimeout(r, n * WAIT_MS));
   }
-  return done(landed === w.to ? "stored" : "held", { id: key });
 }
 
 async function tagConflict(deps: WorkflowDeps, req: z.infer<typeof WriteSchema>, done: (result: string, more?: Payload) => Promise<Reply>): Promise<Reply> {

@@ -122,3 +122,81 @@ describe("limits", () => {
     expect(results()).toEqual(Object.values(made).sort());
   });
 });
+
+describe("results that are found by another way", () => {
+  const takeBack = (id = T[0]) => ann.call("memory_share", { memory_id: id, visibility: "private" });
+  const skill = () => made.skill.split(" ")[1];
+
+  it.each(["delete", "scroll"])("a result stays while what was made from it cannot be removed (%s), so that a repeat finds both", async (fails) => {
+    put(store, "nhi_lifecycle", uuid(90), shared({ name: "x", workflow_sources: [skill()] }));
+    broken = `POST .*/collections/nhi_lifecycle/points/${fails}`;
+    const failed = await takeBack();
+    expect([failed.json?.success, failed.text.includes("nhi_lifecycle")]).toEqual([false, true]);
+    expect(results()).toEqual(expect.arrayContaining([made.skill, `nhi_lifecycle ${uuid(90)}`]));
+    broken = "";
+    expect((await takeBack()).json?.success).toBe(true);
+    expect(results()).toEqual([made.other, made.recording].sort());
+  });
+
+  it("counts a result once that was made from a source and from another result", async () => {
+    put(store, "nhi_lifecycle", uuid(90), shared({ name: "x", workflow_sources: [T[0], skill()] }));
+    const r = await takeBack();
+    expect([r.json?.success, r.json?.workflow_results_deleted]).toEqual([true, 4]);
+  });
+
+  it("removes two results that name each other", async () => {
+    put(store, "nhi_lifecycle", uuid(90), shared({ name: "x", workflow_sources: [T[0], uuid(91)] }));
+    put(store, "nhi_lifecycle", uuid(91), shared({ name: "y", workflow_sources: [uuid(90)] }));
+    expect((await takeBack()).json?.success).toBe(true);
+    expect(store.dump().nhi_lifecycle).toEqual({});
+  });
+
+  it("a take-back also removes what was made from the memory's copies and summaries", async () => {
+    const [memory, copy, summary] = [79, 80, 81].map(uuid);
+    put(store, "claude_memories", memory, shared({ content: "ANN memory" }));
+    put(store, "memories_cold", copy, shared({ content: "ANN memory", original_id: memory }));
+    put(store, "claude_memories", summary, shared({ content: "ANN summary", source_ids: [memory] }));
+    put(store, "nhi_lifecycle", uuid(90), shared({ name: "of the copy", workflow_sources: [copy] }));
+    put(store, "nhi_lifecycle", uuid(91), shared({ name: "of the summary", workflow_sources: [summary] }));
+    const r = await takeBack(memory);
+    expect([r.json?.success, r.json?.workflow_results_deleted]).toEqual([true, 2]);
+    expect(store.dump().nhi_lifecycle).toEqual({});
+  });
+
+  it("removes a result that is held for review", async () => {
+    put(store, "memory_quarantine", uuid(92), shared({ task_context: "ANN", quarantine_status: "quarantined", workflow_sources: [T[0]] }));
+    expect((await takeBack()).json?.success).toBe(true);
+    expect(store.dump().memory_quarantine).toEqual({});
+  });
+
+  it("is no success when the store took a delete and the result is still there", async () => {
+    store.sticky.add("pheromone_trails");
+    const r = await takeBack();
+    store.sticky.delete("pheromone_trails");
+    expect([r.json?.success, r.json?.workflow_results_deleted]).toEqual([false, 2]);
+    expect(r.text).toContain("pheromone_trails");
+  });
+
+  it("a collection that does not exist has no results, and is no error", async () => {
+    const without = RESULT_COLLECTIONS.filter((c) => !Object.values(made).some((m) => m.startsWith(c)));
+    for (const c of without) store.missing.add(c);
+    const r = await takeBack();
+    for (const c of without) store.missing.delete(c);
+    expect(without.length).toBeGreaterThan(0);
+    expect([r.json?.success, r.json?.workflow_results_deleted]).toEqual([true, 3]);
+  });
+});
+
+describe("one person, without team mode", () => {
+  it("a delete looks for no results, and does not depend on their collections", async () => {
+    const one = await serve({}), bodies: string[] = [], inner = globalThis.fetch;
+    globalThis.fetch = (async (u: RequestInfo | URL, init?: RequestInit) => { bodies.push(String(init?.body ?? "")); return inner(u, init); }) as typeof fetch;
+    try {
+      put(store, "claude_memories", uuid(70), { content: "one person's text about the harbour", type: "fact" });
+      broken = "POST .*/collections/(pheromone_trails|session_recordings|world_model)/points/scroll";
+      const r = await one.call("memory_forget", { mode: "delete", confirm: true, memory_ids: [uuid(70)] });
+      expect([r.json?.success, bodies.filter((b) => b.includes("workflow_sources"))]).toEqual([true, []]);
+      expect(Object.keys(store.dump().claude_memories)).not.toContain(uuid(70));
+    } finally { globalThis.fetch = inner; await one.close(); }
+  }, 60_000);
+});

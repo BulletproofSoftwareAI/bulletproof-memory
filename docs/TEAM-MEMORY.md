@@ -43,7 +43,7 @@ for its owner, also a summary that is being stored at that moment:
 |---|---|
 | Copies in other tiers, under other ids, in Postgres, or with an earlier text | private |
 | The owner's summaries and other texts made from it | private as a whole, also what they took from other memories |
-| What the n8n workflows made from it (trails, session recordings, patterns, proposed skills) | deleted. Their next run makes them again from what is left |
+| What the n8n workflows made from it (trails, session recordings, patterns, proposed skills) | deleted, also when they had other sources. A later run makes one again only from records it still looks at (see "The workflows' key") |
 | A preview in the owner's shared memory that replaced it | removed |
 | Teammates' own copies and texts made from it | stay. The answer names those the owner sees and counts the others |
 | What teammates read, or wrote down in their own words | stays, and is not found |
@@ -151,7 +151,31 @@ A group that fails does not stop the others: the run ends as failed, with a coun
 
 The workflows need `BPM_WORKFLOW_KEY`, the same value for the memory server and n8n and for nothing else. It
 opens a fixed list of calls: list the groups, read the records of one group, and store, move or report for that group.
-The server stamps the owner itself and notes what was read and changed in that person's audit entries.
+The server stamps the owner itself. What the audit log gets, always without a text:
+
+| Call | Entry | Without the entry |
+|---|---|---|
+| List the groups | `workflow_groups`, before anything is read, without an owner | no list is given |
+| Read a page of a group | `workflow_read`, before anything is read | nothing is shown |
+| Call a tool | `workflow_tool`, **after the tool ran** | the answer is withheld; what the tool did stands |
+| Numbers about the whole store | the report itself, without an owner | the call fails |
+| Store, mark, move or derive | `workflow_write`, `workflow_move`, `workflow_derive`, after it was done | the change stands, and the answer says `audit_entry_missing` |
+
+Entries about a person's group belong to that person; those about what a project shares name `_workflows` as the owner. A write that finds its result there already (`unchanged`) changes nothing and has no entry.
+
+**A summary replaces its originals only while it is still the text of that request.** When a run stopped between storing the
+summary and removing the originals, a repeat removes them only if it brings the same text. If the model words it
+differently, or the owner has edited the summary, the call is refused and the summary and the originals both stay
+until one of the originals changes or somebody deletes what is not needed.
+
+**Results of a memory that is deleted or taken back go with it**, what was made last first. If a collection cannot be read, no result is
+removed and the answer names the collection; repeat the call. A workflow that notices during its own write that a source went removes its record again, and
+tries three times. If that fails, the call answers 502 with `left` (collection and id), and the entry `workflow_write` has the
+result `left_behind` with the same ids: remove that record by hand. Results are made again only from records that a workflow still looks at:
+the trail workflow, for example, takes the last two days and at most 100 records of a group in a run.
+
+Without team mode the workflows' results are not looked for when a memory is deleted, so a one-person delete asks the same collections as
+before. That also holds for results that were stored while team mode was on.
 
 **Anyone who can edit an n8n workflow can use this key**, also without being an administrator there, and act in a person's name: read what every person in the policy stored
 in private, group by group, and write, move or retire memories for them. n8n also has a key to the store itself. Give n8n
@@ -211,27 +235,27 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 
 | Path that returns or uses memory text | Where | How it is covered |
 |---|---|---|
-| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5326`, `5484`, `5379`, `5554`, `7797`, `5892`, `5646` | guard; scratch keys are per person |
-| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:6080`, `6263`, `6519`, `6759`, `13550`, `13608` | guard |
-| Provenance, impact, trace, contradiction check | `src/index.ts:9786`, `7733`, `7647`, `9692` | guard |
-| Graph neighbours, traversal and paths | `src/index.ts:13270`, `13251`, `13288` | guard, for the links and for the memories at both ends |
-| Trails (`stigmergy_*`) | `src/stigmergy-tools.ts:17` | guard |
-| Merge, summary, consolidation, pruning | `src/index.ts:6956`, `5971`, `9892`, `10016`; `src/stored-text.ts:267` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
+| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts`, the tools of these names | guard; scratch keys are per person |
+| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts`, the tools of these names (`process_query`, `process_lookup`) | guard |
+| Provenance, impact, trace, contradiction check | `src/index.ts`: `memory_provenance`, `memory_impact`, `memory_trace`, `contradiction_check` | guard |
+| Graph neighbours, traversal and paths | `src/index.ts`: `graph_neighbors`, `graph_traverse`, `graph_path` | guard, for the links and for the memories at both ends |
+| Trails (`stigmergy_*`) | `src/stigmergy-tools.ts`: `qdrantFetch` | guard |
+| Merge, summary, consolidation, pruning | `src/index.ts`: `memory_organize`, `memory_summarize`, `memory_consolidate`, `memory_prune`; `src/stored-text.ts`: `storeDerived` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
 | Counts of a collection | `src/visibility.ts` | what the person sees; with project prefixes in the policy (`alp*`) the records are read to count them |
-| Supersede | `src/index.ts:9566`, `src/supersession.ts`, `src/memory-enhancements.ts:392` | guard; private and project memories cannot replace each other |
+| Supersede | `src/index.ts`: `memory_supersede`; `src/supersession.ts`; `src/memory-enhancements.ts`: `resolve` | guard; private and project memories cannot replace each other |
 | Share and take back (`memory_share`) | `src/memory-share.ts` | over stdio and on the bridge. Reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it. Sharing needs the right to write in the memory's own project; taking back needs no such right |
-| Forget, cascading delete | `src/index.ts:7378`, `12186`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
-| Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1837`, `1858` | the same rule as SQL, and checked again on every row that is returned |
-| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5344`–`5359`, `5530` | only over stdio. `sessions_*` read the session files on that server's disk, and in Postgres the rows whose owner is the person (`ownRowsSql`, checked again on every row); see "Past sessions" below. `session_recalled` answers from the server's own process |
+| Forget, cascading delete | `src/index.ts`: `memory_forget`, `data_sovereignty`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
+| Cold tier in Postgres | `src/postgres-cold.ts`: `searchColdPostgresOutcome`, `touchColdAccess`, `deleteColdRow`, `getColdRow`; `src/index.ts`: `updateEverywhere`, `deleteKeysEverywhere` | the same rule as SQL, and checked again on every row that is returned |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts`, the tools of these names | only over stdio. `sessions_*` read the session files on that server's disk, and in Postgres the rows whose owner is the person (`ownRowsSql`, checked again on every row); see "Past sessions" below. `session_recalled` answers from the server's own process |
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
-| Journal and rollback | `src/index.ts:9662`, `13059` | refused: they cover everybody's changes |
-| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:13123`, `13009`, `13093` | the person of the key; guard |
+| Journal and rollback | `src/index.ts`: `memory_journal`, `/memory/rollback` in `governanceRequestHandler` | refused: they cover everybody's changes |
+| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts`: `governanceRequestHandler`, `callBridgeTool`, `moveOrDerive` | the person of the key; guard |
 | Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard, and the person's own past sessions from Postgres; the quarantine and the notes of unfinished deletes are answered as missing |
 | Bridge: `/memory/change` (edit, confirm, release, share, take back, forget) | `src/person-change.ts` | only for a key that belongs to a person; the memory is read through the guard first, and a hidden one is answered as missing. Then the rights in the memory's own project count, and the text must be the one the person had on screen. The audit entry of an edit holds the earlier wording, so it belongs to the memory's owner; whoever may delete the memory deletes that wording too |
-| Bridge: `/governance/report`, collection counts | `src/index.ts:13136`, `414` | guard: only what the caller sees is counted |
+| Bridge: `/governance/report`, collection counts | `src/index.ts`: `governanceRequestHandler`, `getCachedCollectionCount` | guard: only what the caller sees is counted |
 | Bridge: `/workflow/groups`, `/workflow/read`, `/workflow/write`, `/workflow/system` | `src/workflow-routes.ts`, `src/workflow-groups.ts` | only with `BPM_WORKFLOW_KEY`; the guard shows one group at a time and stamps its owner. Moves, summaries and a short list of tools take the same key together with a group |
 | Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; it reads Qdrant itself only when the server answers that team mode is off |
-| Background work | `src/index.ts:14260` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
+| Background work | `src/index.ts`, the jobs started with the server | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
 
 `tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
 the private records in the store, and fails when an answer holds their text or differs.

@@ -407,9 +407,31 @@ describe("a text that replaces its sources", () => {
 
   it("a repeat with the same texts stores no second one, and removes what was left", async () => {
     const first = await slowed(removes, "fails", () => compact("Summary A"));
-    const second = await compact("Summary B");
-    expect([second.id, second.removed.length]).toEqual([first.id, 3]);
-    expect(texts()).toContain("Summary A"); expect(texts()).not.toContain("Summary B");
+    const second = await compact("Summary A");
+    expect([second.result, second.id, second.removed.length]).toEqual(["stored", first.id, 3]);
+    expect(texts().filter((t) => t === "Summary A")).toHaveLength(1);
+  });
+
+  it("a repeat removes nothing when the stored text is not the one of the request", async () => {
+    const first = await slowed(removes, "fails", () => compact("Summary A"));
+    expect(await compact("Summary B")).toEqual({ result: "refused" });
+    edit(first.id, "Summary, shortened by its owner");
+    for (const text of ["Summary A", "Summary B"]) expect(await compact(text)).toEqual({ result: "refused" });
+    expect(texts()).toEqual(expect.arrayContaining(["old 61", "old 62", "old 63", "Summary, shortened by its owner"]));
+    expect(texts()).not.toContain("Summary B");
+  });
+
+  it.each([["edited", (id: string) => edit(id, "edited")], ["deleted", (id: string) => { store.col("claude_memories").delete(id); }]])("stops removing when its text is %s meanwhile", async (_what, change) => {
+    const made = () => Object.entries(store.dump().claude_memories).find(([, p]) => p.is_compacted)![0];
+    const r = await slowed(removes, () => change(made()), () => compact("Summary A"), true);
+    expect([r.result, r.removed.length, r.kept.length]).toEqual(["stored", 1, 2]);
+    expect(texts().filter((t) => String(t).startsWith("old 6"))).toHaveLength(2);
+  });
+
+  it("removes its sources also when the write screen masked something in the text", async () => {
+    const text = `Summary with ${["AKIA", "ABCDEFGHIJKLMNOP"].join("")} in it`, first = await slowed(removes, "fails", () => compact(text));
+    expect(texts()).not.toContain(text); // masked
+    expect(await compact(text)).toMatchObject({ result: "stored", id: first.id, removed: IDS });
   });
 
   it("looks at a source again right before its delete, also when the text was there already", async () => {
@@ -519,6 +541,84 @@ describe("what the audit log gets", () => {
     for (const [action, details] of [["workflow_write", { kind: "report", result: "stored" }], ["workflow_tool", { tool: "memory_verify", result: "done" }]] as const) {
       expect(audits().filter((e) => e.action === action)).toEqual([expect.objectContaining({ owner: "ann", visibility: "private", details: expect.objectContaining({ principal: "_workflows", group: g, workflow: RUN.workflow, ...details }) })]);
     }
+  });
+});
+
+describe("a change whose audit entry is missing", () => {
+  const g = group("ann", "alpha"), noLog = <T>(run: () => Promise<T>) => slowed(auditWrite, "fails", run);
+
+  it("is answered with that, and without it when the log works", async () => {
+    for (const n of [61, 62, 63]) put(store, "learnings", uuid(n), of("ann", "alpha", { content: `learning ${n}`, type: "learning" }));
+    put(store, "trajectories", uuid(75), of("ann", "alpha", { task: "ANN task" }));
+    const learned = (await read(g, "learnings")).json.records.map(({ id, content_sha256 }: Json) => ({ id, content_sha256 }));
+    const trail = await sourcesOf(g, "trajectories"), [memory] = await sourcesOf(g, "claude_memories");
+    const calls: Array<[string, string, Json]> = [
+      ["trail", "/workflow/write", { kind: "trail", fields: {}, sources: trail }],
+      ["tag", "/workflow/write", { kind: "tag_conflict", fields: { action: "tag_outdated", confidence: "high" }, sources: [memory] }],
+      ["move", "/memory/move", { move: "prune", items: [{ id: uuid(2), reason: "aged" }] }],
+      ["derive", "/memory/derive", { kind: "principle", text: "Principle", sources: learned }],
+    ];
+    const says = (json: Json) => (json.results ? json.results[0] : json).audit_entry_missing;
+    for (const [name, path, body] of calls) {
+      const r = await noLog(() => team.post(path, { ...RUN, group: g, ...body }));
+      expect([name, r.status, says(r.json)]).toEqual([name, 200, true]);
+    }
+    for (const [name, path, body] of calls.slice(2)) {
+      const r = await team.post(path, { ...RUN, group: g, ...body });
+      expect([name, r.status, says(r.json)]).toEqual([name, 200, undefined]);
+    }
+  });
+
+  it("the group list is on record, without an owner, and not shown without its entry", async () => {
+    const ask = () => team.post("/workflow/groups", { kind: "owner", collections: ["claude_memories", "audit_log"] });
+    const r = await noLog(ask);
+    expect([r.status, r.json.groups]).toEqual([502, undefined]);
+    expect((await ask()).status).toBe(200);
+    const entries = audits().filter((e) => e.action === "workflow_groups");
+    expect(entries.map((e) => [e.owner, e.details])).toEqual([[undefined, { principal: "_workflows", kind: "owner", collections: ["claude_memories", "audit_log"] }]]);
+    expect((await ask()).json.without_group).toBe(0); // the entries about these calls are no group either
+  });
+
+  it("a write that finds its result there changes nothing and leaves no entry", async () => {
+    put(store, "trajectories", uuid(75), of("ann", "alpha", { task: "ANN task" }));
+    const write = async () => team.post("/workflow/write", { ...RUN, group: g, kind: "trail", fields: {}, sources: await sourcesOf(g, "trajectories") });
+    expect([(await write()).json.result, (await write()).json.result]).toEqual(["stored", "unchanged"]);
+    expect(audits().filter((e) => e.action === "workflow_write")).toHaveLength(1);
+  });
+});
+
+describe("a record that has to be taken back while the store fails", () => {
+  const g = group("ann", "alpha"), stored = (url: string, init: any) => init?.method === "PUT" && url.includes("/collections/pheromone_trails/points");
+  const run = async (fails: (url: string, body: string) => boolean, failures: number, gone = true) => {
+    put(store, "trajectories", uuid(75), of("ann", "alpha", { task: "ANN-TASK" }));
+    const sources = await sourcesOf(g, "trajectories"), inner = globalThis.fetch;
+    let tried = 0, landed = false;
+    globalThis.fetch = (async (u: any, init: any) => (landed && fails(String(u), String(init?.body)) && tried++ < failures ? new Response("{}", { status: 500 }) : inner(u, init))) as typeof fetch;
+    try {
+      const r = await slowed(stored, () => { landed = true; if (gone) store.col("trajectories").delete(uuid(75)); }, () => team.post("/workflow/write", { ...RUN, group: g, kind: "trail", fields: {}, sources }), true);
+      return { r, tried };
+    } finally { globalThis.fetch = inner; }
+  };
+  const removal = (url: string) => url.includes("/collections/pheromone_trails/points/delete");
+
+  it("tries again, and it is gone", async () => {
+    const { r, tried } = await run(removal, 2);
+    expect([r.status, r.json, tried]).toEqual([200, { result: "refused" }, 3]); // two refusals and the one that worked
+    expect(store.dump().pheromone_trails).toEqual({});
+  });
+
+  it("names what is left in the answer and in the audit log when that does not help", async () => {
+    const { r } = await run(removal, 100), [id] = Object.keys(store.dump().pheromone_trails);
+    expect([r.status, r.json]).toEqual([502, { error: expect.stringContaining("could not be removed"), left: [{ collection: "pheromone_trails", id }] }]);
+    const [entry] = audits().filter((e) => e.action === "workflow_write");
+    expect(entry).toMatchObject({ owner: "ann", details: { kind: "trail", result: "left_behind", left: [{ collection: "pheromone_trails", id }] } });
+    expect(JSON.stringify(entry)).not.toContain("ANN-TASK");
+  });
+
+  it("takes it back too when its sources cannot be looked at again", async () => {
+    const { r, tried } = await run((url, body) => url.includes("/collections/trajectories/points") && body.includes(uuid(75)), 1, false);
+    expect([r.json, tried]).toEqual([{ result: "refused" }, 1]);
+    expect(store.dump().pheromone_trails).toEqual({});
   });
 });
 

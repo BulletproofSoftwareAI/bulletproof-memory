@@ -240,7 +240,7 @@ describe("what counts as the text of a memory", () => {
 });
 
 describe("a move whose memory changes between two steps", () => {
-  const deps = (): any => ({ ...q.deps(), log: () => {}, audit: async () => {} });
+  const deps = (): any => ({ ...q.deps(), log: () => {}, audit: async () => "entry" });
   const run = async () => { const { _storeDepsForTests } = await import("../src/index.js") as any; return moveMemories({ ...deps(), ..._storeDepsForTests } as any, { workflow: "w", version: "3.1.0", move: "to_warm", items: [{ id: A, reason: "often_used" }] } as any); };
 
   it("copies what it says by then", async () => {
@@ -275,7 +275,7 @@ describe("a text of a workflow whose source is deleted meanwhile", () => {
   const run = async () => {
     const { _storeDepsForTests } = await import("../src/index.js") as any;
     ids.forEach((x, i) => q.col(LT).set(x, mem(texts[i])));
-    return deriveText({ ...q.deps(), log: () => {}, audit: async () => {}, ..._storeDepsForTests } as any,
+    return deriveText({ ...q.deps(), log: () => {}, audit: async () => "entry", ..._storeDepsForTests } as any,
       { workflow: "w", version: "3.1.0", kind: "compaction", text: "all three things", sources: ids.map((x, i) => ({ id: x, content_sha256: createHash("sha256").update(texts[i]).digest("hex") })) } as any);
   };
   it("is refused before anything is stored", async () => {

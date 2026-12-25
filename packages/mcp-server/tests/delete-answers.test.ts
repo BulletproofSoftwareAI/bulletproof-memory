@@ -76,7 +76,7 @@ describe("a delete from one collection", () => {
     expect(took).toBeGreaterThan(3);
     q.col(LT).set(A, { ...base, content: TA });
     expect((await forget(A)).message).not.toContain(MAY_STILL_QUOTE); // it removed the memory itself
-  });
+  }, 30_000); // it tries every step, and is slow beside other tests
   it("that did not have the text says that a conflict_reason about the memory may still quote it", async () => {
     q.col(LT).set(D, { ...base, content: TD, conflict_related_id: A, conflict_reason: `it says ${TA}` });
     const r = await forget(A, { collection: "long_term" });
@@ -112,7 +112,7 @@ describe("a delete from one collection", () => {
       else if (everything().includes(TA)) { quiet++; expect([r.success, r.message], `request ${n}`).toEqual([true, expect.stringContaining(MAY_STILL_QUOTE)]); }
     }
     expect([said > 0, quiet > 0]).toEqual([true, true]);
-  });
+  }, 30_000); // it tries every step, and is slow beside other tests
   it("says what it searched, what it did not, and how to delete completely", async () => {
     q.col(LT).set(A, { ...base, content: TA });
     q.col(HOT).set(A, { ...base, content: TA });

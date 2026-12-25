@@ -256,7 +256,7 @@ async function inEachGroup(workflow, kind, collections, work, { turns = false } 
       async derive(what, text, sources) {
         const r = await call('/memory/derive', { kind: what, text, sources: sources.map((s) => ({ id: String(s.id), content_sha256: s.content_sha256 })) });
         if (r.result === 'held') problems.push(`${what}: a text waits in quarantine`);
-        if (r.result === 'refused') problems.push(`${what}: refused, because a memory was changed meanwhile`);
+        if (r.result === 'refused') problems.push(`${what}: refused, because a memory was changed meanwhile or another text is stored for them already`);
         if ((r.kept || []).length > 0 && r.result === 'stored') problems.push(`${what}: ${r.kept.length} originals are still there`);
         return r;
       },
