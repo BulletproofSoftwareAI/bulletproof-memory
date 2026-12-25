@@ -232,6 +232,16 @@ def test_delete_finds_a_memory_held_only_in_a_tier(env):
     assert _copies(env["store"], X) == []
 
 
+def test_delete_removes_a_memory_that_a_rollback_retired(env):
+    marks = {"status": "retired", "retired_by_rollback": cid(7)}
+    for c in ("claude_memories", "memories_hot", "memories_cold"):
+        env["store"][c][X] = {"content": SECRET, **marks}
+    r = env["delete"](X)
+    assert r.status_code == 200, r.text
+    assert _copies(env["store"], X) == []
+    assert _holding_secret(env["store"]) == []
+
+
 def test_missing_collection_is_skipped_failing_one_is_reported(env):
     store = env["store"]
     store["claude_memories"][X] = {"content": "x", "pinned": True}
