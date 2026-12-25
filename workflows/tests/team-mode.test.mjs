@@ -263,8 +263,13 @@ for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n"
 
 // ── Exact dedup ─────────────────────────────────────────────────────────────
 
-/** Runs the dedup over `payloads` (all with the same project and text) and gives the numbers of those that stay. */
-async function dedup(payloads) {
+/** Whether a record meets the store's conditions. */
+const meets = (id, payload, flt) => (flt.should ? flt.should.some((f) => meets(id, payload, f)) : true)
+  && (flt.must ?? []).every((c) => c.has_id ? c.has_id.includes(id) : c.is_empty ? (payload[c.is_empty.key] ?? null) === null : payload[c.key] === c.match.value)
+  && !(flt.must_not ?? []).some((c) => payload[c.key] === c.match.value);
+/** Runs the dedup over `payloads` (all with the same project and text) and gives the numbers of those that stay.
+ *  `before(op, records)` is called before each request, to change a record in between. */
+async function dedup(payloads, before = () => {}) {
   const left = new Map(payloads.map((p, i) => [`00000000-0000-4000-8000-00000000000${i}`, { project: "blue", content: "same", created_at: `2026-01-0${i + 1}`, ...p }]));
   const code = versions(read("memory-exact-dedup-daily-2am.json"))[0].nodes.find((n) => n.name === "Dedup Cycle").parameters.jsCode;
   const point = (id) => ({ id, payload: structuredClone(left.get(id)) });
@@ -272,10 +277,11 @@ async function dedup(payloads) {
     const [, , coll, , op] = new URL(url).pathname.split("/"), b = JSON.parse(body);
     if (coll === "workflow_runs") return { result: {} };
     if (coll !== "claude_memories") return { result: { points: [], next_page_offset: null } };
+    before(op ?? "read", [...left.values()]);
     if (op === "scroll") return { result: { points: [...left.keys()].map(point), next_page_offset: null } };
-    const idsIn = (flt) => flt.should ? flt.should.flatMap(idsIn) : flt.must.find((c) => c.has_id).has_id;
-    if (op === "payload") { for (const id of idsIn(b.filter)) Object.assign(left.get(id), b.payload); return { result: { status: "completed" } }; }
-    if (op === "delete") { for (const id of idsIn(b.filter)) left.delete(id); return { result: { status: "completed" } }; }
+    const hit = () => [...left].filter(([id, p]) => meets(id, p, b.filter)).map(([id]) => id);
+    if (op === "payload") { for (const id of hit()) Object.assign(left.get(id), b.payload); return { result: { status: "completed" } }; }
+    if (op === "delete") { for (const id of hit()) left.delete(id); return { result: { status: "completed" } }; }
     return { result: b.ids.filter((id) => left.has(id)).map(point) };
   };
   await run(code, { httpRequest });
@@ -294,6 +300,21 @@ test("dedup: copies of different people, or of different visibility, all stay", 
   assert.deepEqual(await dedup([by("ana", "project"), by("ben", "project")]), [0, 1]);
   assert.deepEqual(await dedup([by("ana", "private"), by("ana", "private", "self-declared")]), [0, 1]);
   assert.deepEqual(await dedup([by("ana", "private"), {}]), [0, 1]);
+});
+
+test("dedup: nothing goes when the owner or the visibility of either copy changes during the run", async () => {
+  const shared = by("ana", "project");
+  for (const which of [0, 1]) { // 1 is the copy that is kept, 0 the one that goes
+    for (const change of [{ visibility: "private" }, { owner: "ben" }, { owner_assurance: "self-declared" }]) {
+      // before: the ids are noted on the kept copy, it is read back, both are looked at a last time, the delete
+      for (const [op, nth] of [["payload", 1], ["read", 1], ["read", 2], ["delete", 1]]) {
+        if (op === "delete" && which === 1) continue; // the store cannot check one record while it deletes another
+        let count = 0;
+        const stay = await dedup([shared, shared], (now, records) => { if (now === op && ++count === nth) Object.assign(records[which], change); });
+        assert.deepEqual(stay, [0, 1], `${JSON.stringify(change)} on ${which} before ${op} ${nth}`);
+      }
+    }
+  }
 });
 
 // ── Housekeeping that runs for everybody ────────────────────────────────────

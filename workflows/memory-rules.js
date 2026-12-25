@@ -32,8 +32,8 @@ async function deleteNotes(ids) {
 }
 // A memory made after the delete began, under the same id, is a new one.
 const isBeingDeleted = (notes, id, payload) => notes.has(plainId(id)) && !(Date.parse(payload?.created_at) > notes.get(plainId(id)));
-// The condition that a memory is as it was read, and not pinned since. The store checks it as it writes.
-const asRead = (point) => ({ must: [{ has_id: [point.id] }, ...['content', 'text', 'updated_at', 'copied_by', 'expires_at', 'unfinished_until', 'retired_by_rollback'].map((key) => {
+// The condition that a memory is as it was read, belongs to the same people, and was not pinned since. The store checks it as it writes.
+const asRead = (point) => ({ must: [{ has_id: [point.id] }, ...['content', 'text', 'updated_at', 'copied_by', 'expires_at', 'unfinished_until', 'retired_by_rollback', 'owner', 'owner_assurance', 'visibility'].map((key) => {
   const v = point.payload?.[key];
   return v === undefined || v === null ? { is_empty: { key } } : { key, match: { value: v } };
 })], must_not: [{ key: 'pinned', match: { value: true } }] });
