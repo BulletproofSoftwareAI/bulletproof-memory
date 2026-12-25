@@ -110,6 +110,16 @@ services:
       # Several people on one store: the same settings as mcp-server. See docs/TEAM-MEMORY.md.
       BPM_TEAM: ${BPM_TEAM:-}
       BPM_PERSON: ${BPM_PERSON:-}
+      # Team mode only: the key the workflows use for their closed list of calls on the memory
+      # server. Only n8n and mcp-server get it.
+      BPM_WORKFLOW_KEY: ${BPM_WORKFLOW_KEY:-}
+      # What n8n keeps of finished runs. These are n8n's own defaults; in team mode
+      # init/ensure-secrets.sh sets them to keep nothing, as a run holds memory text.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: ${EXECUTIONS_DATA_SAVE_ON_SUCCESS:-all}
+      EXECUTIONS_DATA_SAVE_ON_ERROR: ${EXECUTIONS_DATA_SAVE_ON_ERROR:-all}
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: ${EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS:-true}
+      # Seconds a Code node may run (n8n's default). Raise it for a large store in team mode.
+      N8N_RUNNERS_TASK_TIMEOUT: ${N8N_RUNNERS_TASK_TIMEOUT:-300}
       # Where the workflows reach the memory server. Set MEMORY_SERVER_URL in .env when it runs elsewhere.
       MEMORY_SERVER_URL: ${MEMORY_SERVER_URL:-http://mcp-server:5681}
       # Ollama endpoint and embedding model the workflows use (same values as mcp-server).
@@ -174,6 +184,8 @@ services:
       BPM_TEAM: ${BPM_TEAM:-}
       BPM_PERSON: ${BPM_PERSON:-}
       BPM_UNOWNED_OWNER: ${BPM_UNOWNED_OWNER:-}
+      # Team mode only: the key of the n8n workflows. Only n8n and mcp-server get it.
+      BPM_WORKFLOW_KEY: ${BPM_WORKFLOW_KEY:-}
       # Who may do what: the file named by BPM_ACCESS_POLICY_FILE, mounted below. Empty = no policy.
       BPM_ACCESS_POLICY: ${BPM_ACCESS_POLICY_FILE:+/etc/bulletproof/access-policy.json}
       # Security events (AMG P2 item 12): GET /metrics on the bridge, stderr lines, the

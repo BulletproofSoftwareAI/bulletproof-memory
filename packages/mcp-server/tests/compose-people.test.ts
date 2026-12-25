@@ -42,4 +42,22 @@ describe.skipIf(!available)("the people's settings in docker-compose.yml", () =>
     expect(others.length).toBeGreaterThan(3);
     for (const [, service] of others) expect(JSON.stringify(service)).not.toContain("made-up-value-for-this-test");
   });
+
+  it("the workflows' key: only the server and n8n get it, only from its own setting, and never the dashboard", () => {
+    const KEY = "made-up-workflow-key-for-this-test", HISTORY = ["EXECUTIONS_DATA_SAVE_ON_SUCCESS", "EXECUTIONS_DATA_SAVE_ON_ERROR", "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS"];
+    const team = services({ BPM_TEAM: "on", BPM_WORKFLOW_KEY: KEY, [HISTORY[0]!]: "none", [HISTORY[1]!]: "none", [HISTORY[2]!]: "false" });
+    expect(Object.keys(team).filter((name) => JSON.stringify(team[name]).includes(KEY)).sort()).toEqual(["mcp-server", "n8n"]);
+    expect(Object.keys(team).filter((name) => "BPM_WORKFLOW_KEY" in (team[name].environment ?? {})).sort()).toEqual(["mcp-server", "n8n"]);
+    expect(HISTORY.map((n) => team.n8n.environment[n])).toEqual(["none", "none", "false"]);
+    // The people's keys file cannot give it: the server's own line wins, also when it is empty.
+    const policy = join(dir, "policy-2.json"), keys = join(dir, "people-2.txt");
+    writeFileSync(policy, "{}");
+    writeFileSync(keys, `BPM_WORKFLOW_KEY=${KEY}\n`);
+    const files = services({ BPM_ACCESS_POLICY_FILE: policy, BPM_PEOPLE_KEYS_FILE: keys });
+    expect(files["mcp-server"].environment.BPM_WORKFLOW_KEY).toBe("");
+    expect(JSON.stringify(files)).not.toContain(KEY);
+    // One person: no key, and n8n's own defaults (an empty text would not be read as the default).
+    const one = services({}).n8n.environment;
+    expect([one.BPM_WORKFLOW_KEY, ...HISTORY.map((n) => one[n]), one.N8N_RUNNERS_TASK_TIMEOUT]).toEqual(["", "all", "all", "true", "300"]);
+  });
 });

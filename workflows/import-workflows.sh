@@ -18,7 +18,7 @@ if [ -z "$N8N_CONTAINER" ]; then
   exit 1
 fi
 
-# Team memory (docs/TEAM-MEMORY.md): some workflows refuse to run in team mode, so they stay inactive.
+# Team memory (docs/TEAM-MEMORY.md): a workflow that refuses to run in team mode stays inactive.
 # The setting is the shell's, else the one in .env, as for compose. n8n has it only once its
 # container was made with it; until then every workflow in it would run as for one person.
 from_env_file() {
@@ -32,11 +32,33 @@ IN_TEAM='m=$(printf %s "${BPM_TEAM:-}" | tr -d "[:space:]" | tr "[:upper:]" "[:l
 WANTED="$(BPM_TEAM="${BPM_TEAM-$(from_env_file BPM_TEAM)}" BPM_PERSON="${BPM_PERSON-$(from_env_file BPM_PERSON)}" sh -c "$IN_TEAM")"
 TEAM="$($DOCKER exec "$N8N_CONTAINER" sh -c "$IN_TEAM")"
 if [ -n "$WANTED" ] && [ -z "$TEAM" ]; then
-  echo "ERROR: team mode is set here (BPM_TEAM or BPM_PERSON), but the running n8n container does not have it yet. Nothing was changed. Run these three, in this order:" >&2
+  echo "ERROR: team mode is set here (BPM_TEAM or BPM_PERSON), but the running n8n container does not have it yet. Nothing was changed. Run these, in this order:" >&2
+  echo "  bash init/ensure-secrets.sh" >&2
   echo "  docker compose up -d" >&2
   echo "  bash workflows/import-workflows.sh" >&2
   echo "  docker compose restart n8n" >&2
   exit 1
+fi
+# In team mode the workflows need their own key, and a kept run would hold everybody's memory
+# text. Only the names of what is missing leave the container.
+if [ -n "$TEAM" ]; then
+  MISSING="$($DOCKER exec "$N8N_CONTAINER" sh -c '
+    k="${BPM_WORKFLOW_KEY:-}"
+    { [ "${#k}" -ge 32 ] && [ "$k" != "${WEBHOOK_API_KEY:-}" ]; } || echo "BPM_WORKFLOW_KEY (32 or more characters, a key of its own)"
+    [ "${EXECUTIONS_DATA_SAVE_ON_SUCCESS:-}" = none ] || echo "EXECUTIONS_DATA_SAVE_ON_SUCCESS=none"
+    [ "${EXECUTIONS_DATA_SAVE_ON_ERROR:-}" = none ] || echo "EXECUTIONS_DATA_SAVE_ON_ERROR=none"
+    [ "${EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS:-}" = false ] || echo "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false"
+  ')"
+  if [ -n "$MISSING" ]; then
+    echo "ERROR: team mode is on, but the running n8n container lacks these settings. Nothing was changed." >&2
+    printf '%s\n' "$MISSING" | sed 's/^/  /' >&2
+    echo "The first command writes those that are empty in .env; change others there yourself. Then run the rest, in this order:" >&2
+    echo "  bash init/ensure-secrets.sh" >&2
+    echo "  docker compose up -d" >&2
+    echo "  bash workflows/import-workflows.sh" >&2
+    echo "  docker compose restart n8n" >&2
+    exit 1
+  fi
 fi
 
 # n8n (2.x) assigns imported workflows to a project. Discover the personal
@@ -92,7 +114,7 @@ if [ -n "$TEAM" ]; then
     INACTIVE+=("$(id_of "$f")")
   done
   if [ "$IMPORT_STATUS" -eq 0 ]; then
-    echo "==> Team mode: ${#INACTIVE[@]} workflows that read everybody's memories stay inactive (docs/TEAM-MEMORY.md)"
+    echo "==> Team mode: the shipped workflows keep no runs. Off, as it would compare the texts of several people: ${#INACTIVE[@]} workflow (docs/TEAM-MEMORY.md)"
     INACTIVE+=("$(id_of "$(dirname -- "$0")/memory-drm-canary-weekly-mon-3am.json")")
     echo "==> Team mode: the recall canary stays inactive until its fixtures are shared: MEMORY_PERSON_KEY=<a person's key> bash init/seed-canary-fixtures.sh"
   else
@@ -100,7 +122,7 @@ if [ -n "$TEAM" ]; then
   fi
 fi
 
-[ "$IMPORT_STATUS" -ne 0 ] || echo "==> Activating imported workflows"
+[ "$IMPORT_STATUS" -ne 0 ] || echo "==> Activating imported workflows (also those you had switched off by hand)"
 NOT_SET="$($DOCKER exec "$N8N_CONTAINER" sh -c '
   for id in $(n8n list:workflow 2>/dev/null | grep -vE "Error tracking" | cut -d"|" -f1); do
     case " $1 " in *" $id "*) active=false ;; *) [ "$2" = 0 ] || continue; active=true ;; esac

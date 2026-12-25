@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -313,7 +313,9 @@ test("formatter: one person needs no key; in team mode a person's own key, and n
 
 /** Runs a script of this repo in a copy, with a fake docker and n8n. Gives its exit code, its output and the state each workflow was set to.
  *  `broken`: "import", or the id of a workflow whose state cannot be set. */
-function install(script, { host = {}, container = {}, dotenv = "", broken = "" }) {
+/** What n8n has once team mode is set up: the workflows' key, and no history. */
+const READY = { BPM_WORKFLOW_KEY: "k".repeat(32), WEBHOOK_API_KEY: "hook", EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none", EXECUTIONS_DATA_SAVE_ON_ERROR: "none", EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false" };
+function install(script, { host = {}, container = {}, dotenv = "", broken = "", ready = READY }) {
   const tmp = mkdtempSync(join(tmpdir(), "bpm-team-install-"));
   try {
     const repo = join(tmp, "a repo"), bin = join(tmp, "bin"), log = join(tmp, "set.log");
@@ -326,25 +328,26 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "" }
     exe(join(bin, "sleep"), "exit 0");
     const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n");
     writeFileSync(join(tmp, "list"), list + "\n");
-    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
+    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) for a in "$@"; do case "$a" in --input=*) cp -R "${a#--input=}" "' + join(tmp, "imported") + '" ;; esac; done; ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
     writeFileSync(log, "");
-    const inside = Object.entries({ BPM_TEAM: "", BPM_PERSON: "", ...container }).map(([k, v]) => k + "='" + v + "'").join(" ");
+    const inside = Object.entries({ BPM_TEAM: "", BPM_PERSON: "", ...ready, ...container }).map(([k, v]) => k + "='" + v + "'").join(" ");
     exe(join(bin, "docker"), [
       'if [ "$1 $2" = "compose ps" ]; then case "$*" in *Health*) echo healthy ;; *) echo id ;; esac; exit 0; fi',
       '[ "$1" = exec ] || exit 0',
       'shift 2',
-      'case "$1" in node) shift 2; exec node "' + join(repo, "workflows", "prepare-import.mjs") + '" "' + join(repo, "workflows") + '" ;; psql) echo p ;; *) exec env ' + inside + ' "$@" ;; esac',
+      'case "$1" in node) shift 2; exec env ' + inside + ' node "' + join(repo, "workflows", "prepare-import.mjs") + '" "' + join(repo, "workflows") + '" ;; psql) echo p ;; *) exec env ' + inside + ' "$@" ;; esac',
     ].join("\n"));
     const r = spawnSync("bash", [join(repo, script)], { cwd: repo, encoding: "utf8",
       env: { PATH: bin + ":" + process.env.PATH, HOME: tmp, TMPDIR: tmp, DOCKER: join(bin, "docker"), BPM_CLAUDE_HOOKS: "0", ...host } });
     const set = Object.fromEntries(readFileSync(log, "utf8").trim().split("\n").map((l) => l.replace("--id=", "").split(" --active=")));
-    return { status: r.status, out: r.stdout + r.stderr, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
+    const imported = existsSync(join(tmp, "imported")) ? files.map((f) => JSON.parse(readFileSync(join(tmp, "imported", f), "utf8")).settings) : [];
+    return { imported, status: r.status, out: r.stdout + r.stderr, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 const refusing = files.filter((f) => RULE[f.slice(0, -5)] === REFUSES);
 /** Waits for its fixtures: init/seed-canary-fixtures.sh switches it on. */
 const CANARY = "memory-drm-canary-weekly-mon-3am.json", off = files.filter((f) => refusing.includes(f) || f === CANARY);
-const IMPORT = "workflows/import-workflows.sh", LINE = new RegExp(`^==> Team mode: ${refusing.length} workflows .* stay inactive`, "gm");
+const IMPORT = "workflows/import-workflows.sh", LINE = new RegExp(`^==> Team mode: .* Off, .*: ${refusing.length} workflow `, "gm");
 
 for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n", container: { BPM_TEAM: "on" } }], ["install.sh", { dotenv: "BPM_PERSON=ana\n", container: { BPM_PERSON: "ana" } }], [IMPORT, { host: { BPM_TEAM: " ON " }, container: { BPM_TEAM: "on" } }],
   [IMPORT, { container: { BPM_TEAM: "on" } }], [IMPORT, { container: { BPM_TEAM: "off", BPM_PERSON: "ana" } }]]) {
@@ -400,6 +403,47 @@ test("team mode that has not reached the n8n container yet stops the script, wit
   for (const how of [{ dotenv: "BPM_TEAM=on\n", host: { BPM_TEAM: "off" } }, { dotenv: "# BPM_TEAM=on\nBPM_TEAM=off # not yet\n" }, { dotenv: "BPM_TEAM=\n" }]) {
     assert.deepEqual(install(IMPORT, how).active, files, JSON.stringify(how));
   }
+});
+
+const NOTHING = { saveDataSuccessExecution: "none", saveDataErrorExecution: "none", saveManualExecutions: false, saveExecutionProgress: false };
+test("in team mode every imported workflow keeps no run, also no failed one; for one person the settings stay as in the files", () => {
+  const team = install(IMPORT, { container: { BPM_TEAM: "on" } }), one = install(IMPORT, {}), own = files.map((f) => read(f).settings ?? {});
+  assert.deepEqual(team.imported, own.map((s) => ({ ...s, ...NOTHING })));
+  assert.deepEqual(one.imported, own);
+});
+test("team mode without the workflows' key, or with a history, stops the script before it changes anything", () => {
+  const wrong = [["BPM_WORKFLOW_KEY", ""], ["BPM_WORKFLOW_KEY", "short"], ["BPM_WORKFLOW_KEY", "w".repeat(40), { WEBHOOK_API_KEY: "w".repeat(40) }],
+    ["EXECUTIONS_DATA_SAVE_ON_SUCCESS", "all"], ["EXECUTIONS_DATA_SAVE_ON_ERROR", ""], ["EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS", "true"]];
+  for (const [name, value, more] of wrong) {
+    const r = install(IMPORT, { container: { BPM_TEAM: "on" }, ready: { ...READY, ...more, [name]: value } });
+    assert.notEqual(r.status, 0, name);
+    assert.deepEqual([r.imported, r.active, r.inactive], [[], [], []]);
+    assert.match(r.out, new RegExp(name + "[^]*ensure-secrets\\.sh[^]*docker compose up -d[^]*import-workflows\\.sh[^]*docker compose restart n8n"));
+    if (value.length > 6) assert.ok(!r.out.includes(value), "the value is never printed");
+    assert.equal(install(IMPORT, { ready: { ...READY, ...more, [name]: value } }).status, 0, "one person needs none of it");
+  }
+});
+test("ensure-secrets.sh sets up the key and the history in team mode only, and keeps what is set", () => {
+  const ensure = (text, host = {}) => {
+    const tmp = mkdtempSync(join(tmpdir(), "bpm-ensure-"));
+    try {
+      writeFileSync(join(tmp, "settings"), text);
+      const r = spawnSync("bash", [fileURLToPath(new URL("../init/ensure-secrets.sh", dir)), join(tmp, "settings")], { encoding: "utf8", env: { PATH: process.env.PATH, ...host } });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      const after = readFileSync(join(tmp, "settings"), "utf8");
+      return { out: r.stdout + r.stderr, get: (n) => after.split("\n").filter((l) => l.startsWith(n + "=")).map((l) => l.slice(n.length + 1)) };
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  };
+  const history = ["EXECUTIONS_DATA_SAVE_ON_SUCCESS", "EXECUTIONS_DATA_SAVE_ON_ERROR", "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS"];
+  for (const [text, host] of [["BPM_TEAM=on\nBPM_WORKFLOW_KEY=\n"], ["BPM_TEAM=\nBPM_PERSON='ana' # me\n"], ["", { BPM_TEAM: "on" }]]) {
+    const r = ensure(text, host), [made, ...more] = r.get("BPM_WORKFLOW_KEY");
+    assert.match(made, /^[0-9a-f]{64}$/); assert.deepEqual(more, []);
+    assert.ok(!r.out.includes(made));
+    assert.deepEqual(history.map(r.get), [["none"], ["none"], ["false"]]);
+  }
+  for (const text of ["", "BPM_TEAM=off\nBPM_PERSON=\n", "# BPM_TEAM=on\n"]) assert.deepEqual(["BPM_WORKFLOW_KEY", ...history].map(ensure(text).get), [[], [], [], []]);
+  const kept = ensure("BPM_TEAM=on\nBPM_WORKFLOW_KEY=" + "a".repeat(40) + "\nEXECUTIONS_DATA_SAVE_ON_ERROR=all\n");
+  assert.deepEqual([kept.get("BPM_WORKFLOW_KEY"), kept.get(history[1])], [["a".repeat(40)], ["all"]]);
 });
 
 /** Runs the seeding with a fake curl and docker. Gives what was sent, and what docker was asked. */
