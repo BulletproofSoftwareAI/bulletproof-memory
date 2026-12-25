@@ -7,7 +7,7 @@
     <h2>Memories</h2>
     <span class="page-info" id="total-count"></span>
 </div>
-{% if read_only %}<p class="page-note">Read-only here: memories can be viewed and their audit log read, not edited or deleted.</p>{% endif %}
+{% if read_only() and not team_mode() %}<p class="page-note">Read-only here: memories can be viewed and their audit log read, not edited or deleted.</p>{% endif %}
 
 <p class="page-note" id="unfinished-deletes" hidden></p>
 

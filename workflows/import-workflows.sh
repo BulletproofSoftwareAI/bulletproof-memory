@@ -61,12 +61,28 @@ if [ "$IMPORT_STATUS" -ne 0 ]; then
   echo "WARNING: the import failed (exit $IMPORT_STATUS); the prepared files are kept for inspection in $IMPORT_DIR (container $N8N_CONTAINER)" >&2
 fi
 
+# Team memory (docs/TEAM-MEMORY.md): workflows with the team check refuse to run in team mode,
+# so they stay inactive. install.sh has the settings from .env, compose gives them to n8n.
+IN_TEAM='m=$(printf %s "${BPM_TEAM:-}" | tr -d "[:space:]" | tr "[:upper:]" "[:lower:]")
+  p=$(printf %s "${BPM_PERSON:-}" | tr -d "[:space:]")
+  case "$m" in ""|off) [ -z "$p" ] || echo team ;; *) echo team ;; esac'
+TEAM="$(sh -c "$IN_TEAM"; $DOCKER exec "$N8N_CONTAINER" sh -c "$IN_TEAM")"
+INACTIVE=()
+if [ -n "$TEAM" ]; then
+  for f in "$(dirname -- "$0")"/*.json; do
+    grep -qF 'await refuseInTeamMode();' "$f" || continue
+    INACTIVE+=("$(sed -n 's/^  "id": "\([^"]*\)".*/\1/p' "$f")")
+  done
+  echo "==> Team mode: ${#INACTIVE[@]} workflows that read everybody's memories stay inactive (docs/TEAM-MEMORY.md)"
+fi
+
 echo "==> Activating imported workflows"
 $DOCKER exec "$N8N_CONTAINER" sh -c '
   for id in $(n8n list:workflow 2>/dev/null | grep -vE "Error tracking" | cut -d"|" -f1); do
-    n8n update:workflow --id="$id" --active=true >/dev/null 2>&1 || true
+    case " $1 " in *" $id "*) active=false ;; *) active=true ;; esac
+    n8n update:workflow --id="$id" --active="$active" >/dev/null 2>&1 || true
   done
-' || echo "   (activation had non-fatal errors — activate in the n8n UI if needed)"
+' sh "${INACTIVE[*]-}" || echo "   (activation had non-fatal errors — activate in the n8n UI if needed)"
 
 COUNT=$($DOCKER exec "$N8N_CONTAINER" sh -c 'n8n list:workflow 2>/dev/null | grep -vcE "Error tracking"' | tr -d ' ')
 echo "==> Done. Workflows present in n8n: $COUNT"

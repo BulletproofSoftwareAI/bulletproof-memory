@@ -69,9 +69,9 @@
         "main": [
           [
             {
-              "index": 0,
-              "node": "Scroll Memories",
-              "type": "main"
+              "node": "Team Mode Check",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -151,6 +151,17 @@
             {
               "index": 0,
               "node": "Embed Audit",
+              "type": "main"
+            }
+          ]
+        ]
+      },
+      "Team Mode Check": {
+        "main": [
+          [
+            {
+              "index": 0,
+              "node": "Scroll Memories",
               "type": "main"
             }
           ]
@@ -427,6 +438,19 @@
         ],
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2
+      },
+      {
+        "parameters": {
+          "jsCode": "// >>> team mode\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nasync function refuseInTeamMode() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  let team = !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n  for (const name of team ? [] : collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) { team = true; break; }\n  }\n  if (team) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\nawait refuseInTeamMode();\nreturn $input.all();"
+        },
+        "id": "team-mode-check",
+        "name": "Team Mode Check",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          110,
+          170
+        ]
       }
     ],
     "updatedAt": "2026-04-04T03:12:11.184Z",
@@ -495,9 +519,9 @@
       "main": [
         [
           {
-            "index": 0,
-            "node": "Scroll Memories",
-            "type": "main"
+            "node": "Team Mode Check",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -577,6 +601,17 @@
           {
             "index": 0,
             "node": "Embed Audit",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Team Mode Check": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Scroll Memories",
             "type": "main"
           }
         ]
@@ -853,6 +888,19 @@
       ],
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "// >>> team mode\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nasync function refuseInTeamMode() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  let team = !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n  for (const name of team ? [] : collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) { team = true; break; }\n  }\n  if (team) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\nawait refuseInTeamMode();\nreturn $input.all();"
+      },
+      "id": "team-mode-check",
+      "name": "Team Mode Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        110,
+        170
+      ]
     }
   ],
   "pinData": null,

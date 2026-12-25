@@ -90,6 +90,9 @@ jobs:
         run: node --version
       - run: pip install --no-cache-dir -r app/requirements.txt -r tests/requirements.txt
       - run: python3 -m pytest tests -q -rs
+      - name: The workflows follow the rule of team memory
+        working-directory: .
+        run: node --test workflows/tests/team-mode.test.mjs
 
   postgres-schema:
     # Proves packages/mcp-server/db/init applies cleanly (and idempotently) on PostgreSQL 16

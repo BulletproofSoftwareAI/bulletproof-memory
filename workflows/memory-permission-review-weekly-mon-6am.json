@@ -58,6 +58,17 @@
         "main": [
           [
             {
+              "node": "Team Mode Check",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Team Mode Check": {
+        "main": [
+          [
+            {
               "index": 0,
               "node": "Scroll NHI Lifecycle",
               "type": "main"
@@ -197,6 +208,19 @@
         ],
         "type": "n8n-nodes-base.httpRequest",
         "typeVersion": 4.2
+      },
+      {
+        "parameters": {
+          "jsCode": "// >>> team mode\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nasync function refuseInTeamMode() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  let team = !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n  for (const name of team ? [] : collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) { team = true; break; }\n  }\n  if (team) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\nawait refuseInTeamMode();\nreturn $input.all();"
+        },
+        "id": "team-mode-check",
+        "name": "Team Mode Check",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          110,
+          170
+        ]
       }
     ],
     "updatedAt": "2026-03-23T02:22:05.343Z",
@@ -207,6 +231,17 @@
   "activeVersionId": "961820ed-1812-4c7e-af77-a5e3a16e5954",
   "connections": {
     "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Team Mode Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Team Mode Check": {
       "main": [
         [
           {
@@ -254,6 +289,19 @@
       "parameters": {
         "jsCode": "\nconst QDRANT_URL = 'http://qdrant:6333';\nconst QDRANT_API_KEY = $env.QDRANT_API_KEY || '';\nconst OLLAMA_URL = $env.OLLAMA_URL || 'http://ollama:11434';\n\nasync function qdrantScroll(collection, filter, limit=100) {\n  const body = {limit, with_payload: true, with_vector: false};\n  if (filter) body.filter = filter;\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify(body), url: `${QDRANT_URL}/collections/${collection}/points/scroll`, json: true });\n  return d.result?.points || [];\n}\n\nasync function qdrantStore(collection, id, vector, payload) {\n  await helpers.httpRequest({ \n    method: 'PUT', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({points: [{id, vector, payload}]}), url: `${QDRANT_URL}/collections/${collection}/points` })\n}\n\nasync function qdrantUpdate(collection, ids, payload) {\n  await helpers.httpRequest({ method: 'POST', headers: {'api-key': QDRANT_API_KEY, 'Content-Type': 'application/json'},\n    body: JSON.stringify({payload, points: ids}), url: `${QDRANT_URL}/collections/${collection}/points/payload` });\n}\n\nasync function embed(text) {\n  const d = await helpers.httpRequest({ method: 'POST', headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify({model: $env.EMBED_MODEL || 'nomic-embed-text', input: text}), url: `${OLLAMA_URL}/api/embed`, json: true });\n  return d.embeddings?.[0] || null;\n}\n\nfunction uuid() { return ((function(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);});})()); }\n\nconst agents = await qdrantScroll('nhi_lifecycle', null, 100);\nconst now = Date.now();\nconst unusedPermissions = [];\n\nfor (const a of agents) {\n  const payload = a.payload || {};\n  if (payload.state !== 'ACTIVE') continue;\n\n  const permUsage = payload.permission_usage || {};\n  const permissions = payload.permissions || [];\n\n  for (const perm of permissions) {\n    const lastUsed = permUsage[perm];\n    if (!lastUsed) {\n      unusedPermissions.push({agent: payload.name, permission: perm, unused_days: 'never'});\n    } else {\n      const daysSince = (now - new Date(lastUsed).getTime()) / (24*60*60*1000);\n      if (daysSince > 30) {\n        unusedPermissions.push({agent: payload.name, permission: perm, unused_days: Math.floor(daysSince)});\n      }\n    }\n  }\n}\n\n// Log review\nconst vec = await embed('permission review ' + unusedPermissions.length + ' unused');\nif (vec) {\n  await qdrantStore('audit_log', uuid(), vec, {\n    action: 'PERMISSION_REVIEW', timestamp: new Date().toISOString(),\n    details: {unused_count: unusedPermissions.length, items: unusedPermissions.slice(0, 20)},\n    sensitivity: 'internal', project: 'global'\n  });\n}\n\nreturn [{json: {agents_checked: agents.length, unused_permissions: unusedPermissions.length, details: unusedPermissions.slice(0,10)}}];\n"
       }
+    },
+    {
+      "parameters": {
+        "jsCode": "// >>> team mode\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nasync function refuseInTeamMode() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  let team = !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n  for (const name of team ? [] : collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) { team = true; break; }\n  }\n  if (team) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\nawait refuseInTeamMode();\nreturn $input.all();"
+      },
+      "id": "team-mode-check",
+      "name": "Team Mode Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        110,
+        -130
+      ]
     }
   ],
   "pinData": null,

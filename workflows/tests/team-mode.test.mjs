@@ -1,0 +1,316 @@
+// The workflows and team memory (docs/TEAM-MEMORY.md). Run: node --test workflows/tests/team-mode.test.mjs
+// Every workflow has an entry here; one without fails. No n8n and no store: Code nodes run against a fake.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const dir = new URL("../", import.meta.url);
+const read = (f) => JSON.parse(readFileSync(new URL(f, dir), "utf8"));
+
+// refuses: does not run in team mode. Otherwise: why it may.
+const REFUSES = "refuses";
+const RULE = {
+  "agent-output-visual-formatter": "touches no memory: formats the text its caller sends",
+  "claude-memory-gateway": REFUSES,
+  "memory-active-pruning-weekly-sun-5am": "moves by age and status through the server, which applies the rule; its report has numbers only",
+  "memory-benchmark-auto-record-weekly-sun-6am": REFUSES,
+  "memory-benchmark-regression": REFUSES,
+  "memory-causal-pattern-extraction-daily-530am": REFUSES,
+  "memory-compaction-workflow": REFUSES,
+  "memory-compliance-dashboard-weekly-fri-7am": REFUSES,
+  "memory-compliance-report": REFUSES,
+  "memory-contradiction-check-daily-100am": REFUSES,
+  "memory-daily-conflict-resolver-130am": REFUSES,
+  "memory-drm-canary-weekly-mon-3am": "stores its own fixed questions, ids and rates",
+  "memory-exact-dedup-daily-2am": "adapted: only copies of the same owner and visibility are duplicates",
+  "memory-formal-verify-weekly-sat-4am": REFUSES,
+  "memory-hierarchical-abstraction-llm": REFUSES,
+  "memory-hippocampal-consolidation-daily-3am": REFUSES,
+  "memory-hot-rehydration-weekly-sun-2am": "moves by use through the server, which applies the rule",
+  "memory-identity-auto-register-weekly-mon-7am": REFUSES,
+  "memory-memory-organize-clusters-weekly-sun-230am": REFUSES,
+  "memory-memory-verify-sweep-daily-630am": REFUSES,
+  "memory-nhi-lifecycle-tracker-weekly-mon-730am": REFUSES,
+  "memory-permission-review-weekly-mon-6am": REFUSES,
+  "memory-predictive-pattern-extraction-daily-2am": REFUSES,
+  "memory-red-team-scan-weekly-wed-2am": REFUSES,
+  "memory-self-assessment-report-weekly-tue-6am": REFUSES,
+  "memory-semantic-diff-weekly-thu-3am": REFUSES,
+  "memory-session-recording-sync-daily-6am": REFUSES,
+  "memory-skill-discovery": REFUSES,
+  "memory-stigmergy-auto-reinforce-daily-430am": REFUSES,
+  "memory-stigmergy-decay-daily-4am": "changes the strength of a trail, or deletes it; every other field stays",
+  "memory-tier-transfer-daily-330am": "moves by age through the server; deletes by date",
+  "memory-ttl-sweep-daily-0300-utc": "deletes by date and passes on no text",
+  "memory-world-model-sync-daily-5am": REFUSES,
+};
+const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+/** The draft and the published version: import-workflows.sh imports the second. */
+const versions = (wf) => [wf, wf.activeVersion].filter((v) => Array.isArray(v?.nodes));
+const isCheck = (n) => /await refuseInTeamMode\(\);/.test(n.parameters?.jsCode ?? "");
+const isStart = (n) => /Trigger$|\.webhook$/.test(n.type);
+const own = readFileSync(new URL("memory-rules.js", dir), "utf8");
+const BLOCK = own.slice(own.indexOf("// >>> team mode"), own.indexOf("// <<< team mode"));
+
+test("every workflow has an entry", () => {
+  assert.deepEqual(files.map((f) => f.slice(0, -5)), Object.keys(RULE).sort());
+});
+
+for (const f of files) {
+  const wf = read(f), refuses = RULE[f.slice(0, -5)] === REFUSES;
+  test(`${f}: ${refuses ? "nothing runs before the check" : "has no check"}`, () => {
+    assert.ok(versions(wf).length > 0);
+    for (const v of versions(wf)) {
+      const checks = v.nodes.filter(isCheck);
+      if (!refuses) { assert.equal(checks.length, 0); continue; }
+      assert.ok(BLOCK.length > 0 && checks.every((n) => n.parameters.jsCode.includes(BLOCK)), "the shared block, word for word");
+      // From each start, without going through a check: only the start itself, and what tells the gateway's callers apart.
+      const free = new Set(), next = v.nodes.filter(isStart).map((n) => n.name);
+      while (next.length > 0) {
+        const name = next.pop();
+        if (free.has(name) || isCheck(v.nodes.find((n) => n.name === name))) continue;
+        free.add(name);
+        for (const out of v.connections[name]?.main ?? []) for (const c of out ?? []) next.push(c.node);
+      }
+      const allowed = f === "claude-memory-gateway.json" ? ["Validate API Key", "Unauthorized Response"] : [];
+      for (const name of free) {
+        const node = v.nodes.find((n) => n.name === name);
+        assert.ok(isStart(node) || allowed.includes(name), `${name} runs without the check`);
+      }
+      const all = new Set(), queue = v.nodes.filter(isStart).map((n) => n.name);
+      while (queue.length > 0) { const n = queue.pop(); if (all.has(n)) continue; all.add(n); for (const o of v.connections[n]?.main ?? []) for (const c of o ?? []) queue.push(c.node); }
+      assert.ok(all.size > free.size + 1, "the rest of the workflow hangs behind the check");
+    }
+  });
+}
+
+const run = (code, { $env = {}, httpRequest, input = [] }) =>
+  new (Object.getPrototypeOf(async () => {}).constructor)("$env", "helpers", "$input", "console", code)(
+    $env, { httpRequest }, { all: () => input, first: () => input[0] }, { log() {} });
+
+/** A store with these records per collection; a missing one answers 404. */
+const ownersIn = (records, asked = []) => async ({ method, url, body }) => {
+  const path = new URL(url).pathname; asked.push(`${method} ${path}`);
+  assert.match(path, /\/points\/scroll$/);
+  const all = records[path.split("/")[2]];
+  if (!all) throw Object.assign(new Error("not found"), { status: 404 });
+  assert.deepEqual(JSON.parse(body).filter, { must_not: [{ is_empty: { key: "owner" } }] });
+  return { result: { points: all.filter((r) => (r.owner ?? null) !== null).slice(0, 1).map((payload, id) => ({ id, payload })) } };
+};
+const checkCode = () => versions(read("memory-compaction-workflow.json"))[0].nodes.find(isCheck).parameters.jsCode;
+
+test("the check refuses by setting, and by an owner in the store when no setting reached n8n", async () => {
+  const none = ownersIn({ claude_memories: [{}] });
+  for (const $env of [{ BPM_TEAM: "on" }, { BPM_TEAM: " ON " }, { BPM_TEAM: "yes" }, { BPM_PERSON: "ana" }, { BPM_TEAM: "off", BPM_PERSON: "ana" }]) {
+    await assert.rejects(run(checkCode(), { $env, httpRequest: none }), /does not run in team mode/);
+  }
+  await assert.rejects(run(checkCode(), { httpRequest: ownersIn({ claude_memories: [{}], episodes: [{ owner: "ana" }] }) }), /does not run in team mode/);
+  await assert.rejects(run(checkCode(), { httpRequest: async () => { throw new Error("secret detail"); } }), (e) => /could not be read/.test(e.message) && !/secret/.test(e.message));
+  await assert.rejects(run(checkCode(), { httpRequest: async () => ({}) }), /could not be read/);
+  await assert.rejects(run(checkCode(), { $env: { BPM_TEAM: "on" }, httpRequest: none }), /whoever runs the server can read them/);
+});
+
+// n8n 2.45.7, packages/workflow/src/workflow-data-proxy-env-provider.ts: unless N8N_BLOCK_ENV_ACCESS_IN_NODE is "false",
+// reading any name of $env throws "access to env vars denied".
+test("the check refuses when n8n does not let it read the setting", async () => {
+  const $env = new Proxy({}, { has: () => true, get() { throw new Error("access to env vars denied"); } });
+  const asked = [];
+  await assert.rejects(run(checkCode(), { $env, httpRequest: ownersIn({ claude_memories: [{}] }, asked) }), /did not run: n8n does not let it read BPM_TEAM.*N8N_BLOCK_ENV_ACCESS_IN_NODE/);
+  assert.deepEqual(asked, []);
+});
+test("the shipped compose file lets n8n read the setting", () => {
+  const compose = readFileSync(new URL("../docker-compose.yml", dir), "utf8");
+  const n8n = compose.slice(compose.indexOf("\n  n8n:\n"), compose.indexOf("\n  mcp-server:\n"));
+  for (const line of ['N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"', "BPM_TEAM: ${BPM_TEAM:-}", "BPM_PERSON: ${BPM_PERSON:-}"]) assert.ok(n8n.includes(`\n      ${line}\n`), line);
+});
+
+test("the check asks every collection the workflows may read", async () => {
+  const listed = readFileSync(new URL("../init/n8n-qdrant-collections.txt", dir), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const asked = [];
+  await run(checkCode(), { httpRequest: ownersIn({}, asked) });
+  assert.deepEqual(asked.map((a) => a.split("/")[2]).sort(), [...listed].sort());
+  for (const name of listed) await assert.rejects(run(checkCode(), { httpRequest: ownersIn({ [name]: [{ owner: "ana" }] }) }), /does not run in team mode/);
+});
+
+test("one person: the check passes on exactly what it got", async () => {
+  const input = [{ json: { a: 1 }, pairedItem: 0 }, { json: { b: [2] } }];
+  for (const $env of [{}, { BPM_TEAM: "" }, { BPM_TEAM: "off" }]) {
+    assert.equal(await run(checkCode(), { $env, httpRequest: ownersIn({ claude_memories: [{}], audit_log: [] }), input }), input);
+  }
+});
+
+// ── The memory gateway, from the request to the answer ───────────────────────
+
+/** Follows one request through the gateway's nodes. Gives the answer and every call but those of the check itself. */
+async function gateway(v, { action, $env, httpRequest, key = "k" }) {
+  const calls = [], seen = { "Memory Webhook": { headers: { "x-api-key": key }, body: { action, query: "q", content: "c" } } };
+  const env = { WEBHOOK_API_KEY: "k", ...$env };
+  const $ = (name) => ({ item: { json: seen[name] }, first: () => ({ json: seen[name] }) });
+  const value = (x, $json) => typeof x === "string" && x.startsWith("={{") && x.endsWith("}}") && !x.slice(3, -2).includes("{{")
+    ? new Function("$env", "$json", "$", "return (" + x.slice(3, -2) + ")")(env, $json, $) : x;
+  const holds = (c, $json) => c.conditions.every(({ leftValue, rightValue, operator: { operation } }) => {
+    const l = value(leftValue, $json), r = value(rightValue, $json);
+    if (operation === "equals") return l === r;
+    assert.ok(["empty", "notEmpty"].includes(operation));
+    return (l === "") === (operation === "empty");
+  });
+  let name = "Memory Webhook", json = seen[name];
+  for (;;) {
+    const node = v.nodes.find((n) => n.name === name), p = node.parameters;
+    let out = 0;
+    assert.equal(node.onError ?? node.continueOnFail, undefined, name);
+    if (node.type.endsWith(".if")) out = holds(p.conditions, json) ? 0 : 1;
+    else if (node.type.endsWith(".switch")) out = p.rules.values.findIndex((r) => holds(r.conditions, json));
+    else if (node.type.endsWith(".respondToWebhook")) return { calls, status: value(p.options.responseCode, json), body: JSON.parse(value(p.responseBody, json)) };
+    else if (node.type.endsWith(".httpRequest")) { calls.push(name); json = name.startsWith("Generate") ? { embedding: [1] } : name.startsWith("Search") ? { result: [] } : { content: [{ text: "stored" }] }; }
+    else if (isCheck(node)) [{ json }] = await run(p.jsCode, { $env: env, httpRequest, input: [{ json }] });
+    else if (name === "Prepare Store Request") json = { tool: "memory_store", args: {} };
+    else assert.ok(name === "Memory Webhook" || name === "Read Store Result", name);
+    seen[name] = json;
+    name = v.connections[name]?.main?.[out]?.[0]?.node;
+    if (!name) return { calls };
+  }
+}
+const ACTIONS = { store: ["Store via MCP Server"], recall: ["Generate Recall Embedding", "Search Qdrant"], rag_search: ["Generate RAG Embedding", "Search Obsidian Docs"] };
+const nobody = ownersIn({ claude_memories: [{}] });
+const broken = async () => { throw new Error("secret detail"); };
+
+test("gateway: every action refuses before any search or model call, and says why", async () => {
+  const vs = versions(read("claude-memory-gateway.json"));
+  assert.equal(vs.length, 2);
+  for (const v of vs) {
+    assert.deepEqual(v.nodes.find((n) => n.name === "Route Action").parameters.rules.values.map((r) => r.outputKey).sort(), Object.keys(ACTIONS).sort());
+    for (const action of [...Object.keys(ACTIONS), "other", undefined]) {
+      for (const [what, status, message] of [
+        [{ $env: { BPM_TEAM: "on" }, httpRequest: nobody }, 403, /does not run in team mode/],
+        [{ $env: { BPM_PERSON: "ana" }, httpRequest: nobody }, 403, /does not run in team mode/],
+        [{ httpRequest: ownersIn({ claude_memories: [{}, { owner: "ana" }] }) }, 403, /does not run in team mode/],
+        [{ httpRequest: broken }, 503, /store could not be read/],
+      ]) {
+        const r = await gateway(v, { action, ...what });
+        assert.deepEqual([r.calls, r.status, r.body.error], [[], status, "Refused"]);
+        assert.match(r.body.message, message);
+        assert.doesNotMatch(r.body.message, /secret/);
+      }
+    }
+  }
+});
+test("gateway: one person gets what they asked for, and a wrong key gets nothing", async () => {
+  for (const v of versions(read("claude-memory-gateway.json"))) {
+    for (const [action, calls] of Object.entries(ACTIONS)) {
+      const r = await gateway(v, { action, httpRequest: nobody });
+      assert.deepEqual([r.calls, r.status, r.body.success], [calls, 200, true]);
+      const wrong = await gateway(v, { action, httpRequest: nobody, key: "x" });
+      assert.deepEqual([wrong.calls, wrong.status], [[], 401]);
+    }
+  }
+});
+
+// ── Installing ──────────────────────────────────────────────────────────────
+
+/** Runs a script of this repo in a copy, with a fake docker and n8n. Gives its output and the state each workflow was set to. */
+function install(script, { host = {}, container = {}, dotenv = "" }) {
+  const tmp = mkdtempSync(join(tmpdir(), "bpm-team-install-"));
+  try {
+    const repo = join(tmp, "a repo"), bin = join(tmp, "bin"), log = join(tmp, "set.log");
+    const exe = (path, text) => { writeFileSync(path, "#!/usr/bin/env bash\n" + text + "\n"); chmodSync(path, 0o755); };
+    for (const d of [bin, join(repo, "init")]) mkdirSync(d, { recursive: true });
+    cpSync(fileURLToPath(dir), join(repo, "workflows"), { recursive: true });
+    cpSync(new URL("../install.sh", dir), join(repo, "install.sh"));
+    writeFileSync(join(repo, ".env"), dotenv);
+    for (const f of ["ensure-secrets", "ensure-session-secret", "ensure-qdrant-tokens", "init-pg-roles", "run-init", "seed-canary-fixtures"]) exe(join(repo, "init", f + ".sh"), "exit 0");
+    exe(join(bin, "sleep"), "exit 0");
+    const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n");
+    writeFileSync(join(tmp, "list"), list + "\n");
+    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) echo "$2 $3" >> "' + log + '" ;; esac');
+    const inside = Object.entries({ BPM_TEAM: "", BPM_PERSON: "", ...container }).map(([k, v]) => k + "='" + v + "'").join(" ");
+    exe(join(bin, "docker"), [
+      'if [ "$1 $2" = "compose ps" ]; then case "$*" in *Health*) echo healthy ;; *) echo id ;; esac; exit 0; fi',
+      '[ "$1" = exec ] || exit 0',
+      'shift 2',
+      'case "$1" in node) shift 2; exec node "' + join(repo, "workflows", "prepare-import.mjs") + '" "' + join(repo, "workflows") + '" ;; psql) echo p ;; *) exec env ' + inside + ' "$@" ;; esac',
+    ].join("\n"));
+    const r = spawnSync("bash", [join(repo, script)], { cwd: repo, encoding: "utf8",
+      env: { PATH: bin + ":" + process.env.PATH, HOME: tmp, TMPDIR: tmp, DOCKER: join(bin, "docker"), BPM_CLAUDE_HOOKS: "0", ...host } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const set = Object.fromEntries(readFileSync(log, "utf8").trim().split("\n").map((l) => l.replace("--id=", "").split(" --active=")));
+    return { out: r.stdout, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+const refusing = files.filter((f) => RULE[f.slice(0, -5)] === REFUSES);
+const IMPORT = "workflows/import-workflows.sh", LINE = /^==> Team mode: 25 workflows .* stay inactive/gm;
+
+for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n" }], ["install.sh", { dotenv: "BPM_PERSON=ana\n" }], [IMPORT, { host: { BPM_TEAM: " ON " } }],
+  [IMPORT, { container: { BPM_TEAM: "on" } }], [IMPORT, { container: { BPM_TEAM: "off", BPM_PERSON: "ana" } }]]) {
+  test(script + " leaves the refusing workflows inactive in team mode: " + JSON.stringify(how), () => {
+    const r = install(script, how);
+    assert.deepEqual(r.inactive, refusing);
+    assert.deepEqual(r.active, files.filter((f) => !refusing.includes(f)));
+    assert.equal(r.out.match(LINE)?.length, 1);
+  });
+}
+for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n" }], [IMPORT, {}], [IMPORT, { host: { BPM_TEAM: "off" } }]]) {
+  test(script + " activates every workflow for one person: " + JSON.stringify(how), () => {
+    const r = install(script, how);
+    assert.deepEqual([r.active, r.inactive], [files, []]);
+    assert.doesNotMatch(r.out, /Team mode/);
+  });
+}
+
+// ── Exact dedup ─────────────────────────────────────────────────────────────
+
+/** Runs the dedup over `payloads` (all with the same project and text) and gives the numbers of those that stay. */
+async function dedup(payloads) {
+  const left = new Map(payloads.map((p, i) => [`00000000-0000-4000-8000-00000000000${i}`, { project: "blue", content: "same", created_at: `2026-01-0${i + 1}`, ...p }]));
+  const code = versions(read("memory-exact-dedup-daily-2am.json"))[0].nodes.find((n) => n.name === "Dedup Cycle").parameters.jsCode;
+  const point = (id) => ({ id, payload: structuredClone(left.get(id)) });
+  const httpRequest = async ({ url, body }) => {
+    const [, , coll, , op] = new URL(url).pathname.split("/"), b = JSON.parse(body);
+    if (coll === "workflow_runs") return { result: {} };
+    if (coll !== "claude_memories") return { result: { points: [], next_page_offset: null } };
+    if (op === "scroll") return { result: { points: [...left.keys()].map(point), next_page_offset: null } };
+    const idsIn = (flt) => flt.should ? flt.should.flatMap(idsIn) : flt.must.find((c) => c.has_id).has_id;
+    if (op === "payload") { for (const id of idsIn(b.filter)) Object.assign(left.get(id), b.payload); return { result: { status: "completed" } }; }
+    if (op === "delete") { for (const id of idsIn(b.filter)) left.delete(id); return { result: { status: "completed" } }; }
+    return { result: b.ids.filter((id) => left.has(id)).map(point) };
+  };
+  await run(code, { httpRequest });
+  return [...left.keys()].map((id) => Number(id.slice(-1)));
+}
+const by = (owner, visibility, owner_assurance = "verified") => ({ owner, visibility, owner_assurance });
+
+test("dedup: copies of one person become one, as do copies without an owner", async () => {
+  assert.deepEqual(await dedup([{}, {}]), [1]);
+  assert.deepEqual(await dedup([by("ana", "private"), by("ana", "private")]), [1]);
+  assert.deepEqual(await dedup([by("ana", undefined), by("ana", "private")]), [1]); // a missing value counts as private
+});
+test("dedup: copies of different people, or of different visibility, all stay", async () => {
+  assert.deepEqual(await dedup([by("ana", "private"), by("ben", "private")]), [0, 1]);
+  assert.deepEqual(await dedup([by("ana", "private"), by("ana", "project")]), [0, 1]);
+  assert.deepEqual(await dedup([by("ana", "project"), by("ben", "project")]), [0, 1]);
+  assert.deepEqual(await dedup([by("ana", "private"), by("ana", "private", "self-declared")]), [0, 1]);
+  assert.deepEqual(await dedup([by("ana", "private"), {}]), [0, 1]);
+});
+
+// ── Housekeeping that runs for everybody ────────────────────────────────────
+
+test("decay keeps whose a trail is", async () => {
+  const code = versions(read("memory-stigmergy-decay-daily-4am.json"))[0].nodes.find((n) => n.name === "Apply Decay").parameters.jsCode;
+  const [{ json }] = await run(code, { input: [{ json: { result: { points: [{ id: 1, vector: [1], payload: { ...by("ana", "private"), strength: 1 } }] } } }] });
+  const { owner, visibility, owner_assurance } = json.updates[0].payload;
+  assert.deepEqual({ owner, visibility, owner_assurance }, by("ana", "private"));
+});
+
+test("the pruning report has numbers and fixed words only", async () => {
+  const wf = versions(read("memory-active-pruning-weekly-sun-5am.json"))[0], node = (n) => wf.nodes.find((x) => x.name === n).parameters.jsCode;
+  const old = { ...by("ana", "private"), content: "zebra-private-text", created_at: "2020-01-01", project: "p" };
+  const found = await run(node("Find Prune Candidates"), { input: [{ json: { result: { points: [{ id: 1, payload: old }, { id: 2, payload: { ...old, status: "superseded" } }] } } }] });
+  assert.equal(found.length, 2);
+  const $ = (name) => ({ all: () => found, first: () => ({ json: { moved: 2 } }), name });
+  const report = await new (Object.getPrototypeOf(async () => {}).constructor)("$", node("Summarize Pruned"))($);
+  assert.doesNotMatch(JSON.stringify(report), /zebra|ana/);
+});

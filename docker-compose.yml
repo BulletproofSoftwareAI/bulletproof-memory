@@ -107,6 +107,9 @@ services:
       # The governance workflows call mcp-server:5681 with this key (x-api-key).
       # Must equal the mcp-server value below; the bridge does not accept QDRANT_API_KEY.
       GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # Several people on one store: the same settings as mcp-server. See docs/TEAM-MEMORY.md.
+      BPM_TEAM: ${BPM_TEAM:-}
+      BPM_PERSON: ${BPM_PERSON:-}
       # Where the workflows reach the memory server. Set MEMORY_SERVER_URL in .env when it runs elsewhere.
       MEMORY_SERVER_URL: ${MEMORY_SERVER_URL:-http://mcp-server:5681}
       # Ollama endpoint and embedding model the workflows use (same values as mcp-server).
@@ -278,6 +281,9 @@ services:
       # Signs the login cookie. Required: an empty value once signed sessions with an
       # empty key (forgeable). install.sh writes a random one via init/ensure-session-secret.sh.
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is empty - run bash init/ensure-session-secret.sh or set 32+ random characters in .env}
+      # Several people on one store: the same settings as mcp-server. See docs/TEAM-MEMORY.md.
+      BPM_TEAM: ${BPM_TEAM:-}
+      BPM_PERSON: ${BPM_PERSON:-}
       N8N_HEALTH_URL: http://n8n:5678/healthz
       MEMGRAPH_HOST: memgraph
       # Memgraph is opt-in (profile "graph"), so /health reports "memgraph": "disabled"

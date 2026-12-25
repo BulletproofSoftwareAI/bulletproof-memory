@@ -882,10 +882,12 @@ breaks; flipping it in a major release is tracked in [#124](https://github.com/B
 **Several people on one store.** Give each principal a `person` (an id such as
 `"person": "alex"`) and its own `key_env`: memories are then hidden from teammates unless they
 are shared with the project. They are not encrypted per person: whoever runs the server, and anyone
-with the store's keys or a backup, can read them. Set `BPM_TEAM=on` as well. The shipped `docker-compose.yml` passes `BPM_TEAM`,
-`BPM_PERSON` and `BPM_UNOWNED_OWNER` from `.env`. Before you turn it on for a store that is in
-use, read [Team memory](TEAM-MEMORY.md): the memories already there have no owner, and the
-dashboard and the scheduled workflows do not apply the rule.
+with the store's keys or a backup, can read them. Set `BPM_TEAM=on` as well. The dashboard and n8n
+do not read the policy, so they need that setting. The shipped `docker-compose.yml` passes
+`BPM_TEAM` and `BPM_PERSON` from `.env` to the server, the dashboard and n8n, and
+`BPM_UNOWNED_OWNER` to the server. Before you turn it on for a store that is in use, read
+[Team memory](TEAM-MEMORY.md): the memories already there have no owner, the dashboard shows
+project memories only, and most scheduled workflows do not run.
 
 **Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
 `AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a

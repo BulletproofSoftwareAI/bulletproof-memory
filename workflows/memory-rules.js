@@ -117,3 +117,32 @@ function sha256(text) {
 const deriveOnServer = (workflow, kind, text, points) => askServer('/memory/derive', { workflow, version: SERVER_VERSION, kind, text,
   sources: points.map((p) => ({ id: String(p.id), content_sha256: sha256(p.payload.content) })) });
 // <<< server requests
+
+// How a workflow that cannot tell people apart refuses to run in team mode (docs/TEAM-MEMORY.md): a Code node after each
+// trigger. The same: word for word. tests/team-mode.test.mjs in this folder says which workflows refuse and why the others may run.
+// >>> team mode
+// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.
+// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).
+// The collections are those of init/n8n-qdrant-collections.txt.
+async function refuseInTeamMode() {
+  let mode, person;
+  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }
+  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to "false" for n8n, as docker-compose.yml does.'); }
+  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);
+  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');
+  let team = !['', 'off'].includes(mode.toLowerCase()) || person !== '';
+  for (const name of team ? [] : collections) {
+    let points;
+    try {
+      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;
+      if (!Array.isArray(points)) throw new Error('no points');
+    } catch (e) {
+      if (missing(e)) continue; // no such collection: nothing in it
+      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');
+    }
+    if (points.length > 0) { team = true; break; }
+  }
+  if (team) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');
+}
+// <<< team mode
