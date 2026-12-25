@@ -443,3 +443,82 @@ def test_every_service_that_reads_the_store_gets_the_servers_team_settings():
             readers.add(name)
             assert (env.get("BPM_TEAM"), env.get("BPM_PERSON")) == ("${BPM_TEAM:-}", "${BPM_PERSON:-}"), (f, name)
     assert readers == {"mcp-server", "n8n", "dashboard"}
+
+
+# ── Owners that only Postgres knows ─────────────────────────────────────────
+
+class RowsConn(FakeConn):
+    """Transcripts in Postgres. "owner": a row names one; "missing": there are no tables; "broken": the question fails."""
+    state = "none"
+
+    async def fetchval(self, sql, *a):
+        FakeConn.asked.append(sql)
+        if "IS NOT NULL)" not in sql:
+            return 7
+        if RowsConn.state == "broken":
+            raise RuntimeError("no answer")
+        if RowsConn.state == "missing":
+            raise type("NoTable", (Exception,), {"sqlstate": "42P01"})()
+        return RowsConn.state == "owner" and "session_transcripts" in sql
+
+
+class RowsPool(FakePool):
+    async def __aenter__(self):
+        return RowsConn()
+
+
+ROW_ROUTES = ["/api/sessions", "/api/pg2/tables", "/api/pg2/table/memory/session_transcripts"]
+
+
+@pytest.fixture
+def rows(load):
+    def _start(state):
+        main = load(FakeStore(_plain_records()))
+        main.mempg_pool = RowsPool()
+        RowsConn.state = state
+        return main, TestClient(main.app)
+    return _start
+
+
+def test_a_row_with_an_owner_in_postgres_turns_the_rule_on(rows):
+    main, client = rows("owner")
+    for path in ROW_ROUTES:
+        assert SECRET not in client.get(path).text, path
+    assert client.get("/api/sessions").json()["transcripts"]["count"] == 0
+    assert UNOWNED not in client.get("/api/memories").text  # and every other page keeps the rule from then on
+    assert main.team.signs_in()
+
+
+def test_a_page_that_reads_no_rows_notices_it_too(rows):
+    _, client = rows("owner")
+    assert UNOWNED not in client.get("/api/memories").text
+
+
+def test_rows_are_hidden_while_postgres_does_not_say_whether_they_have_owners(rows):
+    _, client = rows("broken")
+    for path in ROW_ROUTES:
+        assert SECRET not in client.get(path).text, path
+    said = client.get("/api/sessions").json()["transcripts"]
+    assert (said["count"], said["recent"], said["available"]) == (0, [], False)
+    # The memories are in the other store, which did say that no record has an owner.
+    assert UNOWNED in client.get("/api/memories").text
+
+
+@pytest.mark.parametrize("state", ["none", "missing"])
+def test_one_person_sees_the_rows_as_before(rows, state):
+    _, client = rows(state)
+    shown = client.get("/api/sessions")
+    assert shown.json()["transcripts"]["count"] == 7 and SECRET in shown.text
+    assert client.get("/api/pg2/tables").status_code == 200
+    assert UNOWNED in client.get("/api/memories").text
+
+
+def test_pages_without_rows_ask_postgres_at_most_once_a_minute(rows, monkeypatch):
+    main, client = rows("none")
+    for _ in range(3):
+        client.get("/api/memories")
+    first = len(FakeConn.asked)
+    assert 0 < first <= 4  # one question for each table
+    monkeypatch.setattr(main.team, "ROWS_AGAIN", 0)
+    client.get("/api/memories")
+    assert len(FakeConn.asked) == 2 * first

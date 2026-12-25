@@ -127,7 +127,7 @@ async def api_collection(
 
 @router.get("/api/pg2/tables")
 async def api_pg2_tables():
-    pool = await _deps["ensure_mempg_pool"]()
+    pool = None if team.rows_hidden() else await _deps["ensure_mempg_pool"]()
     if pool is None:
         return JSONResponse(
             {"error": "memory Postgres not connected", "tables": []},
@@ -145,7 +145,7 @@ async def api_pg2_table(
 ):
     if not (discovery.validate_pg_identifier(schema) and discovery.validate_pg_identifier(table)):
         return JSONResponse({"error": "Invalid identifier"}, status_code=400)
-    pool = await _deps["ensure_mempg_pool"]()
+    pool = None if team.rows_hidden() else await _deps["ensure_mempg_pool"]()
     if pool is None:
         return JSONResponse({"error": "memory Postgres not connected"}, status_code=503)
     if not await discovery.pg_table_exists(pool, schema, table):
@@ -270,7 +270,7 @@ async def api_sessions():
     if people.viewer() is not None:
         data["transcripts"] = await _own_transcripts()
         return data
-    pool = None if team.on() else await _deps["ensure_mempg_pool"]()
+    pool = None if team.rows_hidden() else await _deps["ensure_mempg_pool"]()
     if pool is not None:
         try:
             async with pool.acquire() as conn:

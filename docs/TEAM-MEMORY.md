@@ -189,7 +189,9 @@ grants and the rule above allow. The memory server decides that at every request
   asks the store at every request, and changes nothing when it cannot read it. It asks every
   collection. One that is missing holds nothing. One that fails is asked a second time; if it
   fails again, edits and deletes are refused with 503 until it answers, also when one person uses
-  the store, and the message names the collection. If the very first record with
+  the store, and the message names the collection. It asks Postgres too: at every request that shows or
+  counts rows from there (past sessions, statistics, the table browser), and otherwise at most once a
+  minute until it has seen an owner. Without an answer from Postgres no rows are shown. If the very first record with
   an owner is stored while a page is being answered, that one answer may still count it; its text
   is left out.
 - **Most scheduled workflows do not run on a team's store** (`workflows/`). 25 of the 33 read

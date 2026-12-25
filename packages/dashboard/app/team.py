@@ -8,10 +8,10 @@ see project memories only and change nothing. Three gates, all closed for what t
 
   ROUTES        every route of the app; one that is not listed is refused
   guarded()     every Qdrant request (main.qdrant_request)
-  guard_pool()  every Postgres connection; rows there have no owner
+  guard_pool()  every Postgres connection; rows are read for a person by the memory server only
 
 Team mode is on by setting, or, for one request of a browser, because the store holds a record
-with an owner (`look`). A store that cannot be read is treated the same: nothing is changed.
+with an owner (`look`, `look_at_rows`). A store that cannot be read is treated the same: nothing is changed.
 
 Outside team mode a request gets no filter; where it asks for part of a payload it also asks
 for the fields of the rule, which are taken out of the answer again. Only a private memory
@@ -84,6 +84,55 @@ async def look(send) -> None:
     except Exception as err:  # noqa: BLE001 - whatever went wrong, nobody has said that one person uses the store
         _found.set(UNREADABLE)
         _unread.set(err.what if isinstance(err, Unread) else LIST)
+
+
+# Where Postgres names the owner of a row (packages/mcp-server/db/init/011_session_owner.sql).
+ROW_OWNERS = (("memory.session_transcripts", "payload->>'owner'"), ("memory.session_concepts", "owner"),
+              ("memory.episodes", "payload->>'owner'"), ("memory.memories_cold", "payload->>'owner'"))
+ROWS_AGAIN, ROWS_WAIT = 60.0, 2.0  # seconds: for the pages that show no rows
+_rows = {"owned": False, "asked": None}
+_rows_unread: contextvars.ContextVar[bool] = contextvars.ContextVar("team_rows_unread", default=False)
+
+
+def rows_hidden() -> bool:
+    """Whether this request gets no rows of Postgres: under the rule, or because it is not known whether they have owners."""
+    return on() or _rows_unread.get()
+
+
+async def rows_have_owners(pool) -> bool:
+    async with pool.acquire() as conn:
+        for table, owner in ROW_OWNERS:
+            try:
+                if await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE {owner} IS NOT NULL)") is True:  # nosec B608 - constants
+                    return True
+            except Exception as err:  # noqa: BLE001
+                if getattr(err, "sqlstate", None) not in ("42P01", "42703"):  # no such table or column: it names no owner
+                    raise
+    return False
+
+
+async def look_at_rows(pool, shows_rows: bool) -> None:
+    """After `look`: the same question to Postgres, whose rows can be the first with an owner. `await pool()` gives the
+    connections or None. A request that shows rows always asks, and shows none without an answer. The others go by an
+    owner that was seen, and ask at most once in ROWS_AGAIN seconds: a table without an owner is read to its end for it."""
+    global seen
+    if on():
+        return
+    if not shows_rows and not _rows["owned"]:
+        if _rows["asked"] is not None and time.monotonic() - _rows["asked"] < ROWS_AGAIN:
+            return
+        _rows["asked"] = time.monotonic()
+    if shows_rows or not _rows["owned"]:
+        try:
+            connections = await pool()
+            if connections is None:
+                raise Unread("Postgres")
+            _rows["owned"] = await asyncio.wait_for(rows_have_owners(connections), None if shows_rows else ROWS_WAIT)
+        except Exception:  # noqa: BLE001 - whatever went wrong, nobody has said that the rows have no owner
+            _rows_unread.set(True)
+    if _rows["owned"]:
+        _found.set(OWNERS)
+        seen = True
 
 
 class Unread(Exception):

@@ -779,6 +779,15 @@ def _at_base(path: str) -> str:
     return BASE_PATH + path
 
 
+# The routes that show or count rows of the memory Postgres, with those under /api/pg2/.
+_ROW_ROUTES = {"/api/stats", "/api/sessions"}
+
+
+async def _mempg_as_it_is():
+    """The connections as they are: a page that needs none does not wait for a new one."""
+    return mempg_pool
+
+
 @app.middleware("http")
 async def team_middleware(request: Request, call_next):
     """In team mode, also when only the store shows it, just the routes with an entry in team.ROUTES run.
@@ -786,6 +795,8 @@ async def team_middleware(request: Request, call_next):
     path = request.url.path
     if not (path in _PUBLIC_PATHS or path.startswith("/static/")):
         await team.look(lambda m, p, b: _qdrant_send(m, p, b, 10))
+        rows = path in _ROW_ROUTES or path.startswith("/api/pg2/")
+        await team.look_at_rows(ensure_mempg_pool if rows else _mempg_as_it_is, rows)
     if team.known():
         _policy.get()["strict"] = True
     if not team.signs_in() or team.on():
@@ -1345,7 +1356,7 @@ async def api_stats():
     unprocessed = None
     processed = None
     try:
-        mempg = None if team.on() else await ensure_mempg_pool()
+        mempg = None if team.rows_hidden() else await ensure_mempg_pool()
         if mempg:
             async with mempg.acquire() as conn:
                 unprocessed = await conn.fetchval(
