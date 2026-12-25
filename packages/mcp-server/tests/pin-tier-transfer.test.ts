@@ -22,10 +22,11 @@ type Json = Record<string, any>;
 let store: Record<string, Map<string, Json>>;
 const col = (c: string): Map<string, Json> => (store[c] ??= new Map());
 
-/** Qdrant has_id / match.value / must / must_not selection (throws on anything else). */
+/** Qdrant has_id / match.value / is_empty / must / must_not selection, nested too (throws on anything else). */
 function select(filter: Json, c: string): string[] {
   for (const k of Object.keys(filter)) if (k !== "must" && k !== "must_not") throw new Error(`unsupported clause ${k}`);
   const holds = (id: string, p: Json, cond: Json): boolean => {
+    if ("must" in cond || "must_not" in cond) return select(cond, c).includes(id);
     if ("has_id" in cond) return cond.has_id.includes(id);
     if ("is_empty" in cond) return p?.[cond.is_empty.key] === undefined || p?.[cond.is_empty.key] === null;
     if (typeof cond.key === "string" && cond.match && "value" in cond.match) return p?.[cond.key] === cond.match.value;

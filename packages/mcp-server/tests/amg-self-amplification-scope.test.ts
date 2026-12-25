@@ -357,10 +357,11 @@ describe("items 9 and 10: memory_organize never merges or summarizes across proj
     const idx = await load();
     await callTool(idx, "memory_organize", cluster("identify", { project: "alpha" }));
     const searched = calls.filter((c) => c.collection === "claude_memories" && /\/points\/search$/.test(c.path));
-    expect(searched.at(-1)!.body.filter).toEqual({ must: [{ key: "project", match: { value: "alpha" } }] });
+    const notRetired = [{ key: "status", match: { value: "retired" } }, { must_not: [{ is_empty: { key: "retired_by_rollback" } }] }];
+    expect(searched.at(-1)!.body.filter).toEqual({ must: [{ must: [{ key: "project", match: { value: "alpha" } }] }], must_not: notRetired });
     await callTool(idx, "memory_organize", cluster("identify", { project: "alpha", include_all_projects: true }));
     const again = calls.filter((c) => c.collection === "claude_memories" && /\/points\/search$/.test(c.path));
-    expect(again.at(-1)!.body.filter).toBeUndefined();
+    expect(again.at(-1)!.body.filter).toEqual({ must_not: notRetired });
   });
 });
 
