@@ -416,7 +416,7 @@ async def _person_change(memory_id: str, action: str, request: Request | None) -
         body = None
     body = body if isinstance(body, dict) else {}
     sent = {"action": action, "id": root}
-    if body.get("content_sha256") is not None:
+    if body.get("content_sha256") is not None and action != "take_back":  # the page sends it with every change; the server takes none here
         sent["content_sha256"] = body["content_sha256"]
     if action == "edit":
         sent["fields"] = {k: v for k, v in body.items() if k in _EDITABLE}

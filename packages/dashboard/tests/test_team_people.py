@@ -350,7 +350,7 @@ def test_changes_go_to_the_server_as_the_person(two):
         ("POST", one + "/confirm", {"content_sha256": SHA}, {"action": "confirm", "content_sha256": SHA}),
         ("POST", one + "/release", {"content_sha256": SHA}, {"action": "release", "content_sha256": SHA}),
         ("POST", one + "/share", {"content_sha256": SHA}, {"action": "share", "content_sha256": SHA}),
-        ("POST", one + "/take-back", {}, {"action": "take_back"}),
+        ("POST", one + "/take-back", {"content_sha256": SHA}, {"action": "take_back"}),  # the page sends it; the server refuses it here
         ("DELETE", one, {"content_sha256": SHA}, {"action": "forget", "content_sha256": SHA}),
         ("DELETE", one, None, {"action": "forget"}),
     ]:
