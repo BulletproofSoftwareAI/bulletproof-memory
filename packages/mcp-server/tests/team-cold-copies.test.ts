@@ -48,6 +48,20 @@ describe("the undo of a supersession and a row in the cold tier with the same id
   });
 });
 
+describe("promoting a copy of a teammate's private memory", () => {
+  const SECRET = "the zebra keys are under the third flower pot";
+  beforeEach(() => b.start(false, { BPM_PERSON: "bob" }));
+
+  it.each<[string, Json]>([["retired", { status: "retired", retired_by_rollback: "x" }], ["superseded", { status: "superseded", superseded_by: uuid(3) }]])("says that it is %s, and neither its text nor its ids", async (word, marks) => {
+    put(b.store, MAIN, A, owned("alice", "private", { content: SECRET, ...marks }));
+    put(b.store, "working_memory", B, owned("bob", "private", { content: "bob's own words", source_memory_id: A, owner_assurance: "self-declared" }));
+    const answer = await b.server.call("memory_promote", { memory_id: B, from_tier: "working", to_tier: "long_term", type: "fact" });
+    expect(answer.isError, answer.text).toBe(true);
+    expect(answer.text).toContain(`is ${word}`);
+    for (const hidden of [SECRET, A, uuid(3), "alice"]) expect(answer.text).not.toContain(hidden);
+  });
+});
+
 // The server keeps one list of retired texts for everybody and uses the last one it read when a store does not answer.
 describe("the list of retired texts, for two people", () => {
   beforeEach(() => b.start(true));

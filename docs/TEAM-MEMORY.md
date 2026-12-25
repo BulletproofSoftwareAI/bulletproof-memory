@@ -359,8 +359,8 @@ grants and the rule above allow. The memory server decides that at every request
   and the gateway takes no person's own key.
   The shipped `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` from `.env` to the server,
   the dashboard and n8n alike.
-- **A promotion can tell that its source is retired.** Whoever promotes a shared text made from a private memory of a
-  teammate can learn from the answer that this memory was retired, but not what it says.
+- **A promotion can tell that its source is retired or superseded.** Whoever promotes a shared text made from a private
+  memory of a teammate can learn from the answer that this memory was retired or superseded, but not what it says.
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
   If a delete could not finish, the person who started it has to repeat it.
