@@ -644,6 +644,8 @@ stack's Caddy):
 
 - **Off by default.** Unset or empty, the dashboard has only its cookie login, and a
   request carrying any header is handled exactly as before.
+- **In team mode** (`BPM_TEAM=on`) the header opens only the sign-in page, and names nobody. Each
+  person then signs in with their own key (docs/TEAM-MEMORY.md, "The dashboard").
 - **The trust boundary.** With the mode on, **every process that can open a loopback
   connection to the dashboard is trusted as the operator**, with no password. That
   includes any relay or sidecar in the dashboard's network namespace, **and every client

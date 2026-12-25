@@ -387,7 +387,10 @@ def test_the_only_routes_that_write_are_the_ones_read_only_refuses(monkeypatch):
     assert non_get == {("POST", "/login"), ("POST", "/api/search"),
                        ("PUT", "/api/memories/{memory_id}"), ("DELETE", "/api/memories/{memory_id}"),
                        # ASI06 P0: operator trust actions; each refuses read-only mode itself.
-                       ("POST", "/api/memories/{memory_id}/confirm"), ("POST", "/api/memories/{memory_id}/release")}
+                       ("POST", "/api/memories/{memory_id}/confirm"), ("POST", "/api/memories/{memory_id}/release"),
+                       # Only for a person (team.ONLY_IN_TEAM_MODE). Sharing refuses read-only mode itself; the others change no memory.
+                       ("POST", "/api/memories/{memory_id}/share"), ("POST", "/api/memories/{memory_id}/take-back"),
+                       ("POST", "/api/rights"), ("POST", "/login/key"), ("POST", "/logout/everywhere")}
     assert {m for m, _ in non_get} - {"POST"} <= main._READ_ONLY_REFUSED_METHODS
 
 
@@ -396,7 +399,8 @@ def test_read_only_memories_page_has_no_edit_or_delete(monkeypatch):
     html = _client(main).get("/memories", cookies=_cookie()).text
     assert "var READ_ONLY = true;" in html
     assert "Read-only here" in html
-    assert "if (!READ_ONLY) {" in html
+    for action in ("edit", "forget"):
+        assert f"if (!READ_ONLY && may(m, '{action}')) {{" in html
 
 
 def test_memories_page_without_read_only_keeps_its_controls(monkeypatch):

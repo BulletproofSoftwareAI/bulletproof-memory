@@ -7,6 +7,7 @@ from main's auth_middleware (every path starts with /api/).
 
 main wires its helpers in via bind() to avoid a circular import.
 """
+import json
 import logging
 import time
 
@@ -14,6 +15,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 import discovery
+import people
 import team
 from backend_errors import safe_backend_error
 
@@ -39,8 +41,9 @@ async def _collections_read() -> tuple[list[dict], bool]:
     malformed answer gives ([], False) and is not cached, so a page never reports
     collections as missing because the store could not be read."""
     now, audience = time.time(), team.audience()
-    if _col_cache["data"] is not None and audience and _col_cache.get("audience") == audience and now - _col_cache["ts"] < _COL_TTL:
-        return _col_cache["data"], True
+    kept = team.cache("collections", _col_cache)
+    if kept["data"] is not None and audience and kept.get("audience") == audience and now - kept["ts"] < _COL_TTL:
+        return kept["data"], True
     cfg = _deps["get_config"]()
     try:
         res = await _deps["qdrant_request"]("GET", "/collections")
@@ -51,7 +54,7 @@ async def _collections_read() -> tuple[list[dict], bool]:
         return [], False
     data = await discovery.list_collections(_deps["qdrant_request"], cfg.get("categories", {}), listing=res)
     if audience:
-        _col_cache.update(data=data, audience=audience, ts=now)
+        kept.update(data=data, audience=audience, ts=now)
     return data, True
 
 
@@ -247,6 +250,15 @@ async def api_governance():
     return await _summary(names)
 
 
+async def _own_transcripts() -> dict:
+    """The past sessions of the person who is signed in, as the memory server gives them."""
+    answer = await _deps["person_answer"]("/person/read", {"read": "sessions", "limit": 100})
+    rows = json.loads(answer.body).get("sessions") if answer.status_code == 200 else None
+    if not isinstance(rows, list):
+        return {"count": 0, "recent": [], "available": False, "error": "Your past sessions could not be read."}
+    return {"count": len(rows), "available": True, "recent": [{k: _coerce(v) for k, v in r.items()} for r in rows[:10] if isinstance(r, dict)]}
+
+
 @router.get("/api/sessions")
 async def api_sessions():
     cfg = _deps["get_config"]()
@@ -255,6 +267,9 @@ async def api_sessions():
     # session_transcripts live in memory Postgres (memory schema)
     transcripts = {"count": 0, "recent": [], "available": False,
                    "error": team.NO_TRANSCRIPTS if team.known() else team.not_read() if team.on() else "memory Postgres not connected"}
+    if people.viewer() is not None:
+        data["transcripts"] = await _own_transcripts()
+        return data
     pool = None if team.on() else await _deps["ensure_mempg_pool"]()
     if pool is not None:
         try:

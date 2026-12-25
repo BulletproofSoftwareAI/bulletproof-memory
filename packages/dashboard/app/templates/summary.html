@@ -10,7 +10,7 @@
 <div id="sections"></div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script{{ nonce() }}>
 var ENDPOINT = {{ api_endpoint | tojson }};
 
 function esc(s) { return (s == null ? '' : String(s)); }

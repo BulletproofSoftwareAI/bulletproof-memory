@@ -153,15 +153,39 @@ person's id in the access policy, and `owner_assurance` is `verified` only if th
 the person by their own key, otherwise `self-declared`. A summary takes both from its transcript.
 When the server writes a row without knowing a person, it says so in its log.
 
+## The dashboard
+
+A person signs in with the key whose entry in the access policy has `"sign_in": true` and `person`.
+They see their own memories and the shared ones they may read, each with a label that says who sees
+it, and their own past sessions. They can edit, confirm, delete, share and take back what their
+grants and the rule above allow. The memory server decides that at every request.
+
+- Give the sign-in key to the person only, not to their assistant: whoever has it can confirm a
+  memory as guidance in that person's name.
+- **From another computer** the key can be typed only where the connection is encrypted. Either put
+  an HTTPS proxy in front and set `DASHBOARD_PUBLIC_URL=https://memory.example.org` in `.env`, or
+  each person opens an SSH tunnel, `ssh -L 8092:127.0.0.1:8092 server`, and then
+  `http://localhost:8092`.
+- Give the dashboard a host name of its own. A browser sends its cookies to every port of a host.
+- A sign-in ends after 12 hours without use, after 7 days in any case, when the dashboard restarts,
+  and when the key is removed from the policy and the server restarted. "Sign out everywhere" ends
+  all sign-ins of that person.
+- The raw database tables are shown to nobody in team mode, because their rows do not say whose
+  they are.
+- With the trusted header on (docs/ADMINISTRATOR.md), the header in team mode only opens the sign-in
+  page: each person still needs their own key.
+
 ## What it does not guarantee
 
 - **`self-declared` is not proof.** Whoever can change the launch configuration can name another
   person. Use a key per person where people must not read each other's memories.
 - **Whoever holds the store's own credentials reads everything**: the Qdrant key, Postgres, a
   backup, the maintenance commands. Memories are not encrypted per person.
-- **The dashboard has one sign-in** and does not know who is looking. In team mode it shows and
-  counts project memories only, and changes nothing. Nobody sees their own private memories
-  there. It does the same when no setting reaches it but a record in the store has an owner; it
+- **The dashboard password is the operator's and names nobody.** In team mode it shows and
+  counts project memories only, and changes nothing. A person signs in with a key of their own
+  instead ("The dashboard" above). While people are signed in, the dashboard holds their keys in
+  its memory: whoever takes over that process can act as them.
+- **Team mode without the setting.** The dashboard also applies the rule when no setting reaches it but a record in the store has an owner; it
   asks the store at every request, and changes nothing when it cannot read it. It asks every
   collection. One that is missing holds nothing. One that fails is asked a second time; if it
   fails again, edits and deletes are refused with 503 until it answers, also when one person uses

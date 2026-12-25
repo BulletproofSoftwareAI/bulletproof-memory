@@ -203,7 +203,8 @@ def _answers(main):
     client = TestClient(main.app, follow_redirects=False)
     got = {p: client.get(p) for p in READS}
     got["search"] = client.post("/api/search", json={"query": "text", "limit": 50})
-    return {k: (r.status_code, r.text) for k, r in got.items()}
+    # The nonce of the scripts is another one in every answer (FrameHeaders).
+    return {k: (r.status_code, re.sub(r"nonce=\"[^\"]+\"", "nonce", r.text)) for k, r in got.items()}
 
 
 @pytest.mark.parametrize("deaf", [False, True])

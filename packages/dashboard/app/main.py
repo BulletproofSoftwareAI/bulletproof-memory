@@ -26,10 +26,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
+from markupsafe import Markup
 from starlette.routing import Match
 
+import backend_errors
 import discovery
 import credential_hosts
+import people
 import secret_files
 import team
 import trusted_header
@@ -134,6 +137,12 @@ READ_ONLY = _read_only_value == "true"
 _READ_ONLY_REFUSED_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
 if READ_ONLY:
     log.info("Read-only mode is on: PUT, PATCH and DELETE are refused")
+
+# The https address the dashboard is reached at. A person's key is typed there or on this machine only (people.py).
+try:
+    PUBLIC_ORIGIN = people.public_origin(os.environ)
+except ValueError as _exc:
+    raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
 
 _SESSION_SECRET_MIN_LEN = 32
 
@@ -355,8 +364,67 @@ _QDRANT_TARGET_RE = re.compile(r"(?:/[A-Za-z0-9._~%-]*)+(?:\?wait=true)?")
 async def qdrant_request(
     method: str, path: str, body: dict | None = None, timeout: float = 10
 ) -> dict:
-    """Every Qdrant request of the app: under the team memory rule (team.py)."""
+    """Every Qdrant request of the app: a person's goes to the memory server, any other is under the team memory rule (team.py)."""
+    if people.viewer() is not None:
+        return await _person_read(method, path, body, timeout)
     return await team.guarded(method, path, body, lambda m, p, b: _qdrant_send(m, p, b, timeout))
+
+
+async def _ask_server(method: str, path: str, key: str, body: dict | None, timeout: float = 10):
+    """One request to the memory server with a person's key. `path` is one of the fixed ones of the callers."""
+    return await http_client.request(method, f"{governance_url}{path}", headers={"x-api-key": key}, json=body, timeout=timeout,
+                                     follow_redirects=False)  # a request carrying the key never follows one
+
+
+async def _person_read(method: str, path: str, body: dict | None, timeout: float) -> dict:
+    """A read of the store for the person who is signed in: the memory server makes it, and leaves out what they may not see."""
+    read = people.as_read(method, path, body)
+    if read is None:
+        raise team.Refused("this store request is not a read")
+    resp = await _ask_server("POST", "/person/read", people.viewer().key, read, timeout)
+    if resp.status_code == 404:
+        return qdrant_error_answer(404, {"status": {"error": backend_errors.QDRANT_MISSING_POINT if read["read"] == "point" else backend_errors.QDRANT_MISSING_COLLECTION}})
+    return _qdrant_answer(resp, method, path)
+
+
+async def _person_answer(path: str, body: dict, timeout: float = 30) -> JSONResponse:
+    """The memory server's own answer to the person who is signed in."""
+    try:
+        resp = await _ask_server("POST", path, people.viewer().key, body, timeout)
+        answer = resp.json()
+    except Exception as e:  # noqa: BLE001 - no answer, whatever the reason
+        log.warning("The memory server did not answer: %s", safe_backend_error(e, "memory server", "request"))
+        return JSONResponse({"error": "The memory server did not answer."}, status_code=502)
+    if not isinstance(answer, dict) or echoes_credential(answer):
+        return JSONResponse({"error": "The memory server's answer cannot be shown."}, status_code=502)
+    return JSONResponse(answer, status_code=resp.status_code)
+
+
+_CHANGE_TAKES = 120  # seconds: a delete searches every collection
+
+
+async def _person_change(memory_id: str, action: str, request: Request | None) -> JSONResponse:
+    """A change by the person who is signed in. The memory server decides whether they may, and makes it."""
+    if READ_ONLY:
+        return JSONResponse({"error": "Forbidden: this dashboard is read-only here"}, status_code=403)
+    viewer, root = people.viewer(), _normalize_id(memory_id)
+    if not _POINT_ID_RE.fullmatch(root):
+        return JSONResponse({"error": "Memory not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    sent = {"action": action, "id": root}
+    if body.get("content_sha256") is not None:
+        sent["content_sha256"] = body["content_sha256"]
+    if action == "edit":
+        sent["fields"] = {k: v for k, v in body.items() if k in _EDITABLE}
+    answer = await _person_answer("/memory/change", sent, _CHANGE_TAKES)
+    viewer.caches = {}  # also when it failed: a part of it may be done
+    if answer.status_code == 502 and b"The memory server" in answer.body:
+        return JSONResponse({"error": "It is not known whether the change was made. Load the memory again."}, status_code=502)
+    return answer
 
 
 async def _qdrant_send(method: str, path: str, body: dict | None, timeout: float) -> dict:
@@ -689,15 +757,21 @@ app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan, redirect_slashes
 templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
 # Every template writes its URLs as {{ base }}/..., and its scripts as BASE + '/...'.
 templates.env.globals["base"] = BASE_PATH
-templates.env.globals["read_only"] = lambda: READ_ONLY or team.known()
+templates.env.globals["read_only"] = lambda: READ_ONLY or (team.known() and people.viewer() is None)
 templates.env.globals["team_mode"] = team.known
+templates.env.globals["person"] = people.viewer
+templates.env.globals["page_value"] = lambda: people.viewer().page if people.viewer() else people.OPERATOR_PAGE
+# The nonce attribute of every script element: in team mode the browser runs no other script (FrameHeaders).
+templates.env.globals["nonce"] = lambda: Markup(f' nonce="{_policy.get()["nonce"]}"') if _policy.get()["strict"] else ""
 # The pages' two third-party scripts (Chart.js, d3) are served from here, copied from
 # their npm releases (static/vendor/README.md), never from another origin: on a front
 # door's origin a script from a CDN would run with that origin's signed-in session.
 app.mount("/static", StaticFiles(directory=str(_APP_DIR / "static")), name="static")
 
 # Public paths that don't require auth
-_PUBLIC_PATHS = {"/health", "/login", "/logout"}
+_PUBLIC_PATHS = {"/health", "/login", "/login/key", "/logout"}
+# How strict the answer of this request is; FrameHeaders makes it, the middleware may turn "strict" on.
+_policy: contextvars.ContextVar[dict] = contextvars.ContextVar("policy", default={"nonce": "", "strict": False})
 
 
 def _at_base(path: str) -> str:
@@ -712,9 +786,15 @@ async def team_middleware(request: Request, call_next):
     path = request.url.path
     if not (path in _PUBLIC_PATHS or path.startswith("/static/")):
         await team.look(lambda m, p, b: _qdrant_send(m, p, b, 10))
-    if team.on():
+    if team.known():
+        _policy.get()["strict"] = True
+    if not team.signs_in() or team.on():
         for route in app.router.routes:
             if route.matches(request.scope)[0] is Match.FULL:
+                if not team.on():
+                    if getattr(route, "path", "") in team.ONLY_IN_TEAM_MODE:
+                        return JSONResponse({"error": "Not Found"}, status_code=404)
+                    break
                 reason = team.refusal(request.method, getattr(route, "path", ""))
                 if reason and not team.known():
                     return JSONResponse({"error": team.not_read()}, status_code=503)
@@ -745,7 +825,28 @@ async def auth_middleware(request: Request, call_next):
         return JSONResponse({"error": _HEADER_MODE_LOGIN_REFUSED}, status_code=403)
     if path in _PUBLIC_PATHS or path.startswith("/static/"):
         return await call_next(request)
-    user = get_request_user(request)
+    # With the header on, a person needs both: their session, and to come through the front door.
+    session = people.find(request)
+    if session is not None and TRUSTED_HEADER is not None and not get_trusted_header_user(request):
+        session = None
+    try:
+        if session is not None and not await people.still(session, _ask_server):
+            session = None
+    except people.NoAnswer:
+        said = "The memory server does not answer, so nothing can be shown now. You are still signed in. Try again in a moment."
+        if path.startswith("/api/"):
+            return JSONResponse({"error": said}, status_code=503)
+        return HTMLResponse(f"<!doctype html><title>No answer</title><p>{said}</p>", status_code=503)
+    people.answer_for(session)
+    # In team mode the header alone says that somebody came through the front door, not who.
+    user = session.person if session else None if TRUSTED_HEADER is not None and team.TEAM else get_request_user(request)
+    if user and team.signs_in():
+        writes = session is not None and request.method not in ("GET", "HEAD", "OPTIONS")
+        if writes and people.own_origin(request, PUBLIC_ORIGIN) is None:
+            return JSONResponse({"error": "Forbidden: this request does not come from a page of this dashboard."}, status_code=403)
+        page = request.headers.get(people.PAGE_HEADER)
+        if (page is not None or writes) and page != (session.page if session else people.OPERATOR_PAGE):
+            return JSONResponse({"error": "Another person signed in here. Reload.", "other_person": True}, status_code=409)
     if not user:
         if path.startswith("/api/"):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -793,7 +894,11 @@ class FrameHeaders:
     ``Content-Security-Policy: frame-ancestors 'self'``, and ``X-Frame-Options:
     SAMEORIGIN`` for a browser that does not read frame-ancestors. A front door that
     shows these pages inside its own frame serves both from one origin. Added last, so
-    it is the outermost layer and the barrier's own 500 carries them too."""
+    it is the outermost layer and the barrier's own 500 carries them too.
+
+    In team mode a page can show what a teammate wrote, next to the session of the one who reads
+    it. So there the browser runs only scripts of this app (its own files, and the elements that
+    carry the nonce of this one answer), sends requests only here, and keeps no copy."""
 
     HEADERS = (
         (b"content-security-policy", b"frame-ancestors 'self'"),
@@ -808,11 +913,22 @@ class FrameHeaders:
             await self.inner(scope, receive, send)
             return
 
+        policy = {"nonce": secrets.token_urlsafe(18), "strict": team.signs_in()}
+        _policy.set(policy)
+        fixed = scope.get("path", "").startswith("/static/")
+
         async def framed_send(message):
             if message["type"] == "http.response.start":
-                names = {k for k, _ in self.HEADERS}
+                own = list(self.HEADERS)
+                if policy["strict"]:
+                    own[0] = (own[0][0], (
+                        f"default-src 'self'; script-src 'self' 'nonce-{policy['nonce']}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                        "connect-src 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'").encode())
+                    if not fixed:
+                        own.append((b"cache-control", b"no-store"))
+                names = {k for k, _ in own}
                 headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in names]
-                message = {**message, "headers": headers + list(self.HEADERS)}
+                message = {**message, "headers": headers + own}
             await send(message)
 
         await self.inner(scope, receive, framed_send)
@@ -826,6 +942,12 @@ app.add_middleware(FrameHeaders)
 # ---------------------------------------------------------------------------
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, error: str = Query(None)):
+    if team.signs_in() and (TRUSTED_HEADER is None or get_trusted_header_user(request)):
+        if people.find(request):
+            return RedirectResponse(_at_base("/"), status_code=307)
+        return templates.TemplateResponse(request, "login.html", {
+            "request": request, "error": people.ERRORS.get(error, people.ERRORS["invalid"]) if error else None, "with_key": True,
+            "may_sign_in": people.may_sign_in_at(request, PUBLIC_ORIGIN), "with_password": TRUSTED_HEADER is None})
     if get_request_user(request):
         return RedirectResponse(_at_base("/"), status_code=307)
     if TRUSTED_HEADER is not None:
@@ -834,11 +956,44 @@ async def login_page(request: Request, error: str = Query(None)):
             + _HEADER_MODE_LOGIN_REFUSED + "</p>",
             status_code=403,
         )
-    return templates.TemplateResponse(request, "login.html", {"request": request, "error": error})
+    return templates.TemplateResponse(request, "login.html", {
+        "request": request, "error": people.ERRORS["invalid"] if error else None, "with_key": False, "with_password": True})
+
+
+@app.post("/login/key")
+async def login_with_key(request: Request, key: str = Form("")):
+    """Signing in as a person, with their own key of the memory server (people.py)."""
+    if not team.signs_in():
+        return JSONResponse({"error": "Not Found"}, status_code=404)
+    if TRUSTED_HEADER is not None and not get_trusted_header_user(request):
+        return JSONResponse({"error": _HEADER_MODE_LOGIN_REFUSED}, status_code=403)
+    origin = people.own_origin(request, PUBLIC_ORIGIN)
+    if origin is None:
+        return JSONResponse({"error": "Forbidden: a key can be sent only from this dashboard's own sign-in page, over https or on this machine."}, status_code=403)
+    sid, code = await people.sign_in(key, governance_api_key, _ask_server)
+    if sid is None:
+        log.warning("Sign-in with a key failed (%s)", code)
+        return RedirectResponse(_at_base(f"/login?error={code}"), status_code=303)
+    before = people.find(request)
+    if before is not None:
+        people.end(before)
+    response = RedirectResponse(_at_base("/"), status_code=303)
+    response.delete_cookie("session", path=BASE_PATH or "/")  # a browser is one person's, or the operator's, never both
+    response.set_cookie(people.COOKIE, sid, httponly=True, samesite="strict", secure=origin.startswith("https:"), max_age=people.LONGEST, path=BASE_PATH or "/")
+    log.info("A person signed in with a key")
+    return response
+
+
+@app.post("/logout/everywhere")
+async def logout_everywhere():
+    people.end_all(people.viewer().person)
+    response = JSONResponse({"status": "ok"})
+    response.delete_cookie(people.COOKIE, path=BASE_PATH or "/")
+    return response
 
 
 @app.post("/login")
-async def login_submit(username: str = Form(...), password: str = Form(...)):
+async def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
     if username == DASH_USER and verify_password(password):
         token = create_session_token(username)
         response = RedirectResponse(_at_base("/"), status_code=303)
@@ -849,6 +1004,11 @@ async def login_submit(username: str = Form(...), password: str = Form(...)):
             max_age=SESSION_MAX_AGE,
             path=BASE_PATH or "/",
         )
+        before = people.find(request)
+        if before is not None:
+            people.end(before)
+        if people.COOKIE in request.cookies:
+            response.delete_cookie(people.COOKIE, path=BASE_PATH or "/")
         log.info("Login successful for %s", _lg(username))
         return response
     log.warning("Login failed for %s", _lg(username))
@@ -856,13 +1016,18 @@ async def login_submit(username: str = Form(...), password: str = Form(...)):
 
 
 @app.get("/logout")
-async def logout():
+async def logout(request: Request):
     # Ends the dashboard's own cookie session only. With the trusted header on there is
     # none (no cookie is accepted): the next request carries the header again and is
     # signed in again. The front door owns that session, and signing out there is what
     # ends it. Harmless either way.
     response = RedirectResponse(_at_base("/login"), status_code=303)
     response.delete_cookie("session", path=BASE_PATH or "/")
+    session = people.find(request)
+    if session is not None:
+        people.end(session)
+    if people.COOKIE in request.cookies:
+        response.delete_cookie(people.COOKIE, path=BASE_PATH or "/")
     return response
 
 
@@ -1037,8 +1202,9 @@ _STATS_UNREAD_TTL = 10  # seconds: an answer that could not read something is as
 @app.get("/api/stats")
 async def api_stats():
     now, audience = time.time(), team.audience()
-    if _stats_cache["data"] is not None and audience and _stats_cache.get("audience") == audience and now - _stats_cache["ts"] < _stats_cache.get("ttl", _STATS_TTL):
-        return _stats_cache["data"]
+    kept = team.cache("stats", _stats_cache)
+    if kept["data"] is not None and audience and kept.get("audience") == audience and now - kept["ts"] < kept.get("ttl", _STATS_TTL):
+        return kept["data"]
     collections = config.get("collections", {})
     # A number that could not be read is null here, never 0, and its label is listed in
     # "unread", which the pages show. A collection Qdrant listed without it is absent
@@ -1244,7 +1410,7 @@ async def api_stats():
     # something for 10 s only, so it is asked again soon but a degraded store is not
     # scrolled in full on every load.
     if audience:
-        _stats_cache.update(data=result, audience=audience, ts=time.time(), ttl=_STATS_TTL if not unread else _STATS_UNREAD_TTL)
+        kept.update(data=result, audience=audience, ts=time.time(), ttl=_STATS_TTL if not unread else _STATS_UNREAD_TTL)
     return result
 
 
@@ -1421,6 +1587,7 @@ async def api_memories(
             "guard_outcome": (payload.get("guard") or {}).get("outcome") if isinstance(payload.get("guard"), dict) else None,
             "guard_rules": (payload.get("guard") or {}).get("rules") if isinstance(payload.get("guard"), dict) else None,
             "verification_count": len(payload.get("verification_history") or []),
+            **team.sharing(payload),
         })
 
     total_pages = None if total is None else max(1, (total + page_size - 1) // page_size)
@@ -1480,6 +1647,7 @@ async def api_recent(limit: int = Query(10, ge=1, le=50)):
                 "type": pt.get("payload", {}).get("type", "unknown"),
                 "project": pt.get("payload", {}).get("project", ""),
                 "created_at": pt.get("payload", {}).get("created_at", ""),
+                **team.sharing(pt.get("payload")),
             }
             for pt in recent
         ]
@@ -1535,6 +1703,7 @@ async def api_search(request: Request):
                 "project": r.get("payload", {}).get("project", ""),
                 "tags": r.get("payload", {}).get("tags", []),
                 "created_at": r.get("payload", {}).get("created_at", ""),
+                **team.sharing(r.get("payload")),
             }
             for r in results
         ],
@@ -1679,13 +1848,14 @@ async def _build_project_view(
     """
     audience = team.audience()
     cache_key = (audience, links_collection, long_term, round(min_strength, 3))
+    kept = team.cache("projects", _project_graph_cache)
     if (
         audience
-        and _project_graph_cache["data"] is not None
-        and _project_graph_cache["key"] == cache_key
-        and time.time() - _project_graph_cache["ts"] < _PROJECT_CACHE_TTL
+        and kept["data"] is not None
+        and kept["key"] == cache_key
+        and time.time() - kept["ts"] < _PROJECT_CACHE_TTL
     ):
-        return _project_graph_cache["data"]
+        return kept["data"]
 
     # 1) Build memory_id -> project map by scrolling all memories
     id_project: dict[str, str] = {}
@@ -1763,7 +1933,7 @@ async def _build_project_view(
 
     result = {"nodes": nodes, "edges": edges, "count": len(edges), "view": "project"}
     if audience:
-        _project_graph_cache.update(data=result, key=cache_key, ts=time.time())
+        kept.update(data=result, key=cache_key, ts=time.time())
     return result
 
 
@@ -1853,6 +2023,7 @@ def _decision_view(pt: dict) -> dict:
         "status": payload.get("status") if isinstance(payload.get("status"), str) and payload.get("status") else "active",
         "tags": [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else [],
         "decided_at": created if isinstance(created, str) and created else None,
+        **team.sharing(payload),
     }
 
 
@@ -1906,8 +2077,13 @@ async def api_decisions(
 # ---------------------------------------------------------------------------
 # API: Edit Memory
 # ---------------------------------------------------------------------------
+_EDITABLE = frozenset({"content", "type", "project", "tags", "sensitivity", "temporal_class", "status"})
+
+
 @app.put("/api/memories/{memory_id}")
 async def api_edit_memory(memory_id: str, request: Request):
+    if people.viewer() is not None:
+        return await _person_change(memory_id, "edit", request)
     body = await request.json()
     collections = config.get("collections", {})
     long_term = collections.get("long_term", "claude_memories")
@@ -1931,8 +2107,7 @@ async def api_edit_memory(memory_id: str, request: Request):
         return JSONResponse({"error": "Memory not found"}, status_code=404)
 
     # Build update payload from allowed fields
-    allowed = {"content", "type", "project", "tags", "sensitivity", "temporal_class", "status"}
-    update = {k: v for k, v in body.items() if k in allowed}
+    update = {k: v for k, v in body.items() if k in _EDITABLE}
     if not update:
         return JSONResponse({"error": "No valid fields to update"}, status_code=400)
     stale = _seen_text_error(body.get("content_sha256"), [old_payload])
@@ -2229,6 +2404,8 @@ async def _set_on_copies(action: str, root: str, copies: list, todo: list, field
 
 @app.post("/api/memories/{memory_id}/confirm")
 async def api_confirm_memory(memory_id: str, request: Request):
+    if people.viewer() is not None:
+        return await _person_change(memory_id, "confirm", request)
     if READ_ONLY:  # POST is not in _READ_ONLY_REFUSED_METHODS (login and search use it)
         return JSONResponse({"error": "Forbidden: this dashboard is read-only here"}, status_code=403)
     root = _normalize_id(memory_id)
@@ -2261,6 +2438,8 @@ async def api_confirm_memory(memory_id: str, request: Request):
 
 @app.post("/api/memories/{memory_id}/release")
 async def api_release_memory(memory_id: str, request: Request):
+    if people.viewer() is not None:
+        return await _person_change(memory_id, "release", request)
     if READ_ONLY:  # POST is not in _READ_ONLY_REFUSED_METHODS (login and search use it)
         return JSONResponse({"error": "Forbidden: this dashboard is read-only here"}, status_code=403)
     root = _normalize_id(memory_id)
@@ -2286,6 +2465,52 @@ async def api_release_memory(memory_id: str, request: Request):
         "released_content_sha256": _content_sha256(todo[0][1]),
     }
     return await _set_on_copies("release", root, copies, todo, fields, {})
+
+
+# ---------------------------------------------------------------------------
+# API: What only a person can do (team.ONLY_IN_TEAM_MODE; team.refusal lets nobody else in)
+# ---------------------------------------------------------------------------
+@app.post("/api/memories/{memory_id}/share")
+async def api_share_memory(memory_id: str, request: Request):
+    return await _person_change(memory_id, "share", request)
+
+
+@app.post("/api/memories/{memory_id}/take-back")
+async def api_take_back_memory(memory_id: str, request: Request):
+    return await _person_change(memory_id, "take_back", request)
+
+
+@app.post("/api/rights")
+async def api_rights(request: Request):
+    """What the person may do with these memories. The server is asked again when they do it."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not 0 < len(ids) <= 200:
+        return JSONResponse({"error": "ids: 1 to 200 ids of memories"}, status_code=400)
+    asked = [root for root in map(_normalize_id, ids) if _POINT_ID_RE.fullmatch(root)]
+    if not asked:
+        return {"memories": []}
+    return await _person_answer("/person/rights", {"collection": config.get("collections", {}).get("long_term", "claude_memories"), "ids": asked})
+
+
+@app.get("/api/my-sessions")
+async def api_my_sessions(query: str = Query(None, max_length=1000), limit: int = Query(50, ge=1, le=100)):
+    """The person's own past sessions, or the turns of them that hold these words."""
+    query = (query or "").strip()
+    return await _person_answer("/person/read", {"read": "sessions", "limit": limit, **({"query": query} if query else {})})
+
+
+@app.get("/api/my-sessions/{session_id}")
+async def api_my_session(session_id: str, from_turn: int = Query(0, ge=0)):
+    if len(session_id) > 200:
+        return JSONResponse({"error": "Session not found"}, status_code=404)
+    answer = await _person_answer("/person/read", {"read": "session", "id": session_id, **({"from_turn": from_turn} if from_turn else {})})
+    if answer.status_code == 200 and json.loads(answer.body).get("found") is not True:
+        return JSONResponse({"error": "Session not found"}, status_code=404)
+    return answer
 
 
 # ---------------------------------------------------------------------------
@@ -4324,7 +4549,9 @@ def _delete_notes(res: dict, maybe=(), kept=()) -> tuple[dict, str]:
 
 
 @app.delete("/api/memories/{memory_id}")
-async def api_delete_memory(memory_id: str):
+async def api_delete_memory(memory_id: str, request: Request = None):
+    if people.viewer() is not None:
+        return await _person_change(memory_id, "forget", request)
     long_term = config.get("collections", {}).get("long_term", "claude_memories")
     root = _normalize_id(memory_id)  # any spelling Qdrant accepts (braces, urn:uuid:, any case)
     if not _POINT_ID_RE.fullmatch(root):
@@ -4571,6 +4798,7 @@ import routes_extended  # noqa: E402
 routes_extended.bind({
     "qdrant_request": qdrant_request,
     "scroll_points": scroll_points,
+    "person_answer": _person_answer,
     "ensure_mempg_pool": ensure_mempg_pool,
     "get_config": lambda: config,
 })

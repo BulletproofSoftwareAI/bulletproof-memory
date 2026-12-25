@@ -1,9 +1,10 @@
 """Team memory on the dashboard: the one place for the rule (docs/TEAM-MEMORY.md).
 
-The rule is `canSee` of packages/mcp-server/src/visibility.ts, for a caller without a
-person: the dashboard has one sign-in, so it knows that somebody may enter, not who it is.
-In team mode it shows project memories only and changes nothing. Three gates, all closed
-for what they do not know:
+Somebody who signed in with a key of their own (people.py) is a person: the memory server
+answers for them, and this rule is not asked. Everybody else (the operator's password, a front
+door's header, the read token) may enter without the dashboard knowing who it is. For them the
+rule is `canSee` of packages/mcp-server/src/visibility.ts for a caller without a person: they
+see project memories only and change nothing. Three gates, all closed for what they do not know:
 
   ROUTES        every route of the app; one that is not listed is refused
   guarded()     every Qdrant request (main.qdrant_request)
@@ -22,6 +23,7 @@ import os
 import re
 import time
 
+import people
 from backend_errors import QDRANT_MISSING_POINT, qdrant_error_answer
 
 
@@ -41,14 +43,23 @@ _unread: contextvars.ContextVar[str] = contextvars.ContextVar("team_unread", def
 RETRY_AFTER, SHORT = 0.2, 2.0  # seconds; what took longer to fail is not asked again
 
 
+# Whether a record with an owner was seen since the start: then a person can sign in, also without the setting.
+seen = False
+
+
+def signs_in() -> bool:
+    """Whether a person can sign in with a key of their own."""
+    return TEAM or seen
+
+
 def on() -> bool:
     """Whether this request is answered under the rule."""
-    return TEAM or _found.get() is not None
+    return TEAM or _found.get() is not None or people.viewer() is not None
 
 
 def known() -> bool:
     """Whether several people use the store, as opposed to a store that could not be read."""
-    return TEAM or _found.get() == OWNERS
+    return TEAM or _found.get() == OWNERS or people.viewer() is not None
 
 
 def audience() -> str | None:
@@ -56,12 +67,20 @@ def audience() -> str | None:
     return "team" if known() else None if on() else "one person"
 
 
+def cache(name: str, shared: dict) -> dict:
+    """Where an answer of this request is kept: a person's with their session, any other in `shared`."""
+    viewer = people.viewer()
+    return shared if viewer is None else viewer.caches.setdefault(name, {"data": None, "key": None, "ts": 0.0})
+
+
 async def look(send) -> None:
     """Ask the store, for this request, whether a record has an owner. Nothing is kept: the next request asks again."""
-    if TEAM:
+    global seen
+    if TEAM or people.viewer() is not None:
         return
     try:
         _found.set(OWNERS if await has_owners(send) else None)
+        seen = seen or _found.get() == OWNERS
     except Exception as err:  # noqa: BLE001 - whatever went wrong, nobody has said that one person uses the store
         _found.set(UNREADABLE)
         _unread.set(err.what if isinstance(err, Unread) else LIST)
@@ -110,8 +129,8 @@ class Refused(Exception):
 
 
 _NO_PERSON = ("Forbidden: in team mode the dashboard changes no memory, because it does not know which person is signed in. "
-              "Use the memory tools of a person.")
-_NO_OWNER = "Forbidden: database tables are not shown in team mode, because their rows do not say whose they are."
+              "Sign in with your own key.")
+_NO_OWNER = "These rows do not say whose they are, so nobody can see them here in team mode. The operator can read them in the database."
 NO_TRANSCRIPTS = "Past sessions are not shown in team mode, because their rows do not say whose they are."
 
 
@@ -129,21 +148,34 @@ ROUTES: dict[tuple[str, str], str | None] = {
         "/api/collection/{name}", "/api/tiers", "/api/knowledge", "/api/governance", "/api/sessions")},
     ("*", "/static"): None,
     ("POST", "/login"): None,
+    ("POST", "/login/key"): None,
     ("POST", "/api/search"): None,
     ("PUT", "/api/memories/{memory_id}"): _NO_PERSON,
     ("DELETE", "/api/memories/{memory_id}"): _NO_PERSON,
     ("POST", "/api/memories/{memory_id}/confirm"): _NO_PERSON,
     ("POST", "/api/memories/{memory_id}/release"): _NO_PERSON,
+    ("POST", "/api/memories/{memory_id}/share"): _NO_PERSON,
+    ("POST", "/api/memories/{memory_id}/take-back"): _NO_PERSON,
+    ("POST", "/api/rights"): _NO_PERSON,
+    ("GET", "/api/my-sessions"): _NO_PERSON,
+    ("GET", "/api/my-sessions/{session_id}"): _NO_PERSON,
+    ("POST", "/logout/everywhere"): _NO_PERSON,
     ("GET", "/api/pg2/tables"): _NO_OWNER,
     ("GET", "/api/pg2/table/{schema}/{table}"): _NO_OWNER,
 }
+
+
+# These are there for a person only; where one person uses the store they do not exist.
+ONLY_IN_TEAM_MODE = frozenset({"/login/key", "/logout/everywhere", "/api/rights", "/api/my-sessions", "/api/my-sessions/{session_id}",
+                               "/api/memories/{memory_id}/share", "/api/memories/{memory_id}/take-back"})
 
 
 def refusal(method: str, route: str) -> str | None:
     """Why this route is refused in team mode, or None."""
     for key in ((method, route), ("*", route)):
         if key in ROUTES:
-            return ROUTES[key]
+            why = ROUTES[key]
+            return None if why is _NO_PERSON and people.viewer() is not None else why
     return "Forbidden: this page has no team memory rule."
 
 
@@ -154,6 +186,20 @@ def can_see(payload) -> bool:
         return not on()
     project = payload.get("project")
     return payload.get("visibility") == "project" and isinstance(project, str) and project != ""
+
+
+def sharing(payload) -> dict:
+    """{"sharing": whose this memory is and who sees it}, in team mode."""
+    if not known():
+        return {}
+    p, viewer = payload if isinstance(payload, dict) else {}, people.viewer()
+    owner, project = p.get("owner"), p.get("project")
+    if owner is None:  # the memory server shows it to the one the operator named only (BPM_UNOWNED_OWNER)
+        return {"sharing": {"text": "Yours (from before team mode)", "mine": viewer is not None, "shared": False}}
+    mine = viewer is not None and owner == viewer.person
+    if p.get("visibility") != "project" or not isinstance(project, str) or not project:
+        return {"sharing": {"text": "Private: only you", "mine": mine, "shared": False}}
+    return {"sharing": {"text": f"Shared by {'you' if mine else owner} with {'everybody' if project == 'global' else project}", "mine": mine, "shared": True}}
 
 
 # can_see as a Qdrant filter.
