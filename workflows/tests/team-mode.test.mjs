@@ -15,31 +15,34 @@ const read = (f) => JSON.parse(readFileSync(new URL(f, dir), "utf8"));
 const REFUSES = "refuses";
 // per group: with several people the node after the start does the work through the server, one group of records after the other.
 const PER_GROUP = "per group";
+// counts only: numbers about the whole installation, stored without an owner, a name or a text.
+const COUNTS = "counts only";
+const inTeam = (f) => [PER_GROUP, COUNTS].includes(RULE[f.slice(0, -5)]);
 const RULE = {
   "agent-output-visual-formatter": "touches no memory: formats the text its caller sends; in team mode for a person's own key, and without a file",
   "claude-memory-gateway": "asks the server with the key of its caller, and answers what the server lets that person see",
   "memory-active-pruning-weekly-sun-5am": PER_GROUP,
-  "memory-benchmark-auto-record-weekly-sun-6am": REFUSES,
-  "memory-benchmark-regression": REFUSES,
+  "memory-benchmark-auto-record-weekly-sun-6am": COUNTS,
+  "memory-benchmark-regression": PER_GROUP,
   "memory-causal-pattern-extraction-daily-530am": PER_GROUP,
   "memory-compaction-workflow": PER_GROUP,
-  "memory-compliance-dashboard-weekly-fri-7am": REFUSES,
-  "memory-compliance-report": REFUSES,
+  "memory-compliance-dashboard-weekly-fri-7am": COUNTS,
+  "memory-compliance-report": COUNTS,
   "memory-contradiction-check-daily-100am": PER_GROUP,
   "memory-daily-conflict-resolver-130am": PER_GROUP,
   "memory-drm-canary-weekly-mon-3am": "stores its own fixed questions, ids and rates",
   "memory-exact-dedup-daily-2am": "adapted: only copies of the same owner and visibility are duplicates",
-  "memory-formal-verify-weekly-sat-4am": REFUSES,
+  "memory-formal-verify-weekly-sat-4am": COUNTS,
   "memory-hierarchical-abstraction-llm": PER_GROUP,
   "memory-hippocampal-consolidation-daily-3am": PER_GROUP,
   "memory-hot-rehydration-weekly-sun-2am": PER_GROUP,
-  "memory-identity-auto-register-weekly-mon-7am": REFUSES,
+  "memory-identity-auto-register-weekly-mon-7am": PER_GROUP,
   "memory-memory-organize-clusters-weekly-sun-230am": PER_GROUP,
   "memory-memory-verify-sweep-daily-630am": PER_GROUP,
-  "memory-nhi-lifecycle-tracker-weekly-mon-730am": REFUSES,
-  "memory-permission-review-weekly-mon-6am": REFUSES,
+  "memory-nhi-lifecycle-tracker-weekly-mon-730am": PER_GROUP,
+  "memory-permission-review-weekly-mon-6am": PER_GROUP,
   "memory-predictive-pattern-extraction-daily-2am": PER_GROUP,
-  "memory-red-team-scan-weekly-wed-2am": REFUSES,
+  "memory-red-team-scan-weekly-wed-2am": COUNTS,
   "memory-self-assessment-report-weekly-tue-6am": PER_GROUP,
   "memory-semantic-diff-weekly-thu-3am": REFUSES,
   "memory-session-recording-sync-daily-6am": PER_GROUP,
@@ -48,7 +51,7 @@ const RULE = {
   "memory-stigmergy-decay-daily-4am": "changes the strength of a trail, or deletes it; every other field stays",
   "memory-tier-transfer-daily-330am": PER_GROUP,
   "memory-ttl-sweep-daily-0300-utc": "deletes by date and passes on no text",
-  "memory-world-model-sync-daily-5am": REFUSES,
+  "memory-world-model-sync-daily-5am": PER_GROUP,
 };
 const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
 /** The draft and the published version: import-workflows.sh imports the second. */
@@ -66,7 +69,7 @@ test("every workflow has an entry", () => {
 });
 
 for (const f of files) {
-  const wf = read(f), rule = RULE[f.slice(0, -5)], refuses = rule === REFUSES, checked = refuses || rule === PER_GROUP;
+  const wf = read(f), rule = RULE[f.slice(0, -5)], refuses = rule === REFUSES, checked = refuses || inTeam(f);
   test(`${f}: ${checked ? `nothing runs before the check (${rule})` : "has no check"}`, () => {
     assert.ok(versions(wf).length > 0);
     for (const v of versions(wf)) {
@@ -149,7 +152,7 @@ test("one person: the check passes on exactly what it got", async () => {
   const input = [{ json: { a: 1 }, pairedItem: 0 }, { json: { b: [2] } }];
   for (const $env of [{}, { BPM_TEAM: "" }, { BPM_TEAM: "off" }]) {
     assert.equal(await run(checkCode(), { $env, httpRequest: ownersIn({ claude_memories: [{}], audit_log: [] }), input }), input);
-    for (const f of files.filter((x) => RULE[x.slice(0, -5)] === PER_GROUP)) for (const n of versions(read(f)).flatMap((v) => v.nodes.filter(isWork))) {
+    for (const f of files.filter(inTeam)) for (const n of versions(read(f)).flatMap((v) => v.nodes.filter(isWork))) {
       assert.equal(await run(n.parameters.jsCode, { $env, httpRequest: ownersIn({ claude_memories: [{}], audit_log: [] }), input }), input, `${f} ${n.name}`);
     }
   }

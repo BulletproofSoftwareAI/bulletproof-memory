@@ -6,13 +6,15 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanEnvironment, createStore, put, restoreEnvironment, serve as twoPeople, uuid, type Server, type Store } from "./helpers/two-people.js";
-import { CONSOLIDATION, PRUNING, runWorkflow, serve, TRANSFER, type Bridge, type Options } from "./helpers/workflow-run.js";
+import { CONSOLIDATION, loadWorkflow, PRUNING, runNode, runWorkflow, serve, TRANSFER, type Bridge, type Options } from "./helpers/workflow-run.js";
 
 type Json = Record<string, any>;
 const REHYDRATION = "memory-hot-rehydration-weekly-sun-2am.json", COMPACTION = "memory-compaction-workflow.json", VERIFY = "memory-memory-verify-sweep-daily-630am.json";
 const CAUSAL = "memory-causal-pattern-extraction-daily-530am.json", ABSTRACTION = "memory-hierarchical-abstraction-llm.json", PREDICTIVE = "memory-predictive-pattern-extraction-daily-2am.json";
 const SKILLS = "memory-skill-discovery.json", TRAILS = "memory-stigmergy-auto-reinforce-daily-430am.json", RECORDINGS = "memory-session-recording-sync-daily-6am.json", ASSESSMENT = "memory-self-assessment-report-weekly-tue-6am.json";
 const CONFLICTS = "memory-daily-conflict-resolver-130am.json", CONTRADICTIONS = "memory-contradiction-check-daily-100am.json", CLUSTERS = "memory-memory-organize-clusters-weekly-sun-230am.json";
+const BENCHMARKS = "memory-benchmark-regression.json", IDENTITIES = "memory-identity-auto-register-weekly-mon-7am.json", LIFECYCLE = "memory-nhi-lifecycle-tracker-weekly-mon-730am.json";
+const PERMISSIONS = "memory-permission-review-weekly-mon-6am.json", WORLD = "memory-world-model-sync-daily-5am.json", RECORD = "memory-benchmark-auto-record-weekly-sun-6am.json", REPORT = "memory-compliance-report.json";
 const key = () => randomBytes(24).toString("hex");
 const KEYS = { operator: key(), workflows: key(), ann: key(), ben: key() };
 const grants = ["read", "write", "forget", "all_projects"];
@@ -156,6 +158,73 @@ describe("the workflows that find patterns", () => {
     expect(reports.map(whose).sort()).toEqual(activeMarks);
     for (const r of reports) expect(Object.keys(r.details).length).toBeGreaterThan(0);
     nothingCrossed();
+  });
+});
+
+describe("the workflows about agents and runs", () => {
+  it("regression: the newest run against the one before, of one group", async () => {
+    each("benchmark_runs", 2, (n) => ({ timestamp: ago(n), avg_cost: n === 0 ? 3 : 2, completion_rate: 0.9 }));
+    await run(BENCHMARKS);
+    const found = all("audit_log").filter((p) => JSON.stringify(p).includes("change_pct"));
+    expect(found.map(whose).sort()).toEqual(activeMarks);
+    for (const p of found) expect(JSON.stringify(p)).toContain('"metric":"avg_cost","current":3,"previous":2,"change_pct":50');
+    nothingCrossed();
+  });
+
+  it("identities, their activity, permissions and projects: from the log of one group", async () => {
+    each("audit_log", 3, () => ({ action: "store", caller: "builder", timestamp: ago(0.5) }));
+    each("nhi_lifecycle", 1, () => ({ state: "ACTIVE", permissions: ["read", "write"], permission_usage: { read: ago(2), write: ago(60) } }));
+    await run(PERMISSIONS);
+    expect(audits("PERMISSION_REVIEW").map((a) => [whose(a), a.details.agents_checked, a.details.unused_count]).sort()).toEqual(activeMarks.map((m) => [m, 1, 1]));
+    await run(WORLD);
+    expect(all("world_model").map((p) => [whose(p), p.name]).sort()).toEqual(activeMarks.map((m) => [m, "alpha"]));
+    await run(IDENTITIES); await run(IDENTITIES);
+    const builders = all("agent_identities").filter((p) => p.name === "builder");
+    expect(builders.map((p) => [whose(p), p.action_count]).sort()).toEqual(activeMarks.map((m) => [m, 3]));
+    await run(LIFECYCLE);
+    const lives = all("nhi_lifecycle").filter((p) => p.name === "builder");
+    expect(lives.map((p) => [whose(p), p.lifecycle_status, p.weekly_actions]).sort()).toEqual(activeMarks.map((m) => [m, "active", 3]));
+    nothingCrossed();
+  });
+});
+
+describe("the workflows that only count", () => {
+  const ownerless = (p: Json) => { expect(p.owner).toBeUndefined(); for (const m of [...marks, "SECRET-PROJECT"]) expect(JSON.stringify(p)).not.toContain(m); };
+  it("weekly numbers and the monthly report: counts of everything, owned by nobody, without a name or a text", async () => {
+    each("audit_log", 2, (n) => ({ action: "store", timestamp: ago(1), project: "SECRET-PROJECT", ...(n === 0 ? { error: "ANN-PRIVATE failed" } : {}) }));
+    for (const c of ["benchmarks", "compliance_trends"]) put(store, c, uuid(1), { seed: true });
+    await run(RECORD); await run(REPORT);
+    const [numbers] = all("benchmarks").filter((p) => !p.seed), [report] = all("compliance_trends").filter((p) => !p.seed), [note] = audits("compliance_report_generated");
+    expect(numbers.metrics).toEqual({ total_operations: 12, stores: 12, recalls: 0, errors: 6, error_rate_pct: 50, project_count: 1 });
+    expect(report).toMatchObject({ total_events: 12, action_breakdown: { store: 12 } });
+    for (const p of [numbers, report, note]) ownerless(p);
+  });
+
+  it.each(["memory-compliance-dashboard-weekly-fri-7am.json", "memory-formal-verify-weekly-sat-4am.json", "memory-red-team-scan-weekly-wed-2am.json"])("%s: the server makes the report", async (name) => {
+    each("claude_memories", 1, () => ({ created_at: ago(1) }));
+    const asked: Options["asked"] = [], direct: string[] = [];
+    await run(name, { asked, direct });
+    expect(asked!.map((a) => [a.path, a.status])).toEqual([["/workflow/system", 200]]); expect(direct).toEqual([]);
+    for (const p of all("audit_log")) ownerless(p);
+  });
+});
+
+describe("a start by web address", () => {
+  const webhooks = [CAUSAL, IDENTITIES, LIFECYCLE, RECORDINGS, TRAILS, WORLD, RECORD];
+  it("needs WEBHOOK_API_KEY in team mode, in all seven, and changes nothing without it", async () => {
+    const hook = key();
+    each("audit_log", 3, () => ({ action: "store", caller: "builder", error: "disk full", timestamp: ago(0.5) }));
+    for (const name of webhooks) {
+      expect(loadWorkflow(name).activeVersion.nodes.some((n: Json) => n.type.endsWith(".webhook")), name).toBe(true);
+      const before = JSON.stringify(store.dump());
+      const go = (headers: Json, more: Json = {}) => runNode(name, "Team Mode Check 2", { headers }, bridge, { env: { BPM_TEAM: "on", BPM_WORKFLOW_KEY: KEYS.workflows, WEBHOOK_API_KEY: hook, ...more } });
+      await expect(go({}), name).rejects.toThrow(/no valid x-api-key/);
+      await expect(go({ "x-api-key": KEYS.ann }), name).rejects.toThrow(/no valid x-api-key/);
+      await expect(go({ "x-api-key": "" }, { WEBHOOK_API_KEY: "" }), name).rejects.toThrow(/needs WEBHOOK_API_KEY/);
+      expect(JSON.stringify(store.dump()), name).toBe(before);
+    }
+    await runNode(CAUSAL, "Team Mode Check 2", { headers: { "x-api-key": hook } }, bridge, { env: { BPM_TEAM: "on", BPM_WORKFLOW_KEY: KEYS.workflows, WEBHOOK_API_KEY: hook } });
+    expect(all("causal_analysis").map(whose).sort()).toEqual(activeMarks);
   });
 });
 
