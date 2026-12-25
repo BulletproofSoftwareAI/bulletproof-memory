@@ -1564,6 +1564,26 @@ function earlierWordings(payload: Record<string, unknown>, ids: ReadonlySet<stri
 }
 
 /**
+ * In team mode an edit's entry belongs to the owner of the memory, because it holds the earlier wording. Whoever may
+ * delete the memory deletes that wording too: visit the entries of edits of these memories that the caller does not see,
+ * and leave alone those of an id under which somebody has a memory that the caller does not see (mayNote).
+ */
+async function editsOfOthers(collection: string, deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, ids: ReadonlySet<string>, visit: (p: Pt & { id: PointId }) => Promise<void>): Promise<string | null> {
+  const viewer = currentViewer();
+  if (!viewer.team || viewer.system || ids.size === 0) return null;
+  const may = new Map<string, boolean>();
+  try {
+    for (const id of ids) may.set(id, await mayNote(deps, id));
+  } catch (err) {
+    return message(err);
+  }
+  const mine = [...ids].filter((id) => may.get(id));
+  if (mine.length === 0) return null;
+  return asSystem(() => scanAudit(collection, deps, async (p) => { if (!canSee(viewer, p.payload ?? {})) await visit(p); },
+    { must: [{ key: "action", match: { value: EDIT_ACTION } }, { key: "details.memory_id", match: { any: mine } }] }));
+}
+
+/**
  * The erased memories' earlier texts that only the audit log still holds: an
  * edit entry (the dashboard's `dashboard_edit`) that names an erased id keeps
  * `changes.<field>.from`, the text before the edit. Every audit entry is read;
@@ -1573,17 +1593,18 @@ function earlierWordings(payload: Record<string, unknown>, ids: ReadonlySet<stri
  */
 export async function preEditTexts(
   ids: ReadonlySet<string>,
-  deps: Pick<AuditStripDeps, "scrollPoints">,
+  deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">,
   own: ReadonlySet<string> = new Set(),
   collection = "audit_log",
 ): Promise<{ texts: ErasedText[]; error: string | null }> {
   const texts: ErasedText[] = [];
   if (ids.size === 0) return { texts, error: null };
-  const error = await scanAudit(collection, deps, async (p) => {
+  const visit = async (p: Pt): Promise<void> => {
     const payload = p.payload ?? {};
     if (typeof payload.action === "string" && ERASURE_AUDIT_ACTIONS.has(payload.action)) return;
     texts.push(...earlierWordings(payload, ids, own));
-  });
+  };
+  const error = await scanAudit(collection, deps, visit) ?? await editsOfOthers(collection, deps, ids, visit);
   return { texts, error };
 }
 
@@ -1751,7 +1772,9 @@ export async function stripAuditText(
     return JSON.stringify(next) === JSON.stringify(body) ? null : { ...next, ...ownerOf(payload) }; // nothing about an erased memory, or already stripped
   };
 
-  const scan = await scanAudit(collection, deps, async (p) => {
+  const everyEntry = async (visit: (p: Pt & { id: PointId }) => Promise<void>): Promise<string | null> =>
+    await scanAudit(collection, deps, visit) ?? await editsOfOthers(collection, deps as ErasureDeps, ids, visit);
+  const scan = await everyEntry(async (p) => {
     const pid = normalizePointId(p.id);
     try {
       const done = await replaceEntry(deps, collection, pid, p.payload ?? {}, (read) => rewrite(read, pid));
@@ -1773,7 +1796,7 @@ export async function stripAuditText(
 
   // Read back: an entry still holding the text is an error, not a success.
   const failed = new Set(errors.map((e) => e.id));
-  const check = await scanAudit(collection, deps, async (p) => {
+  const check = await everyEntry(async (p) => {
     const pid = normalizePointId(p.id);
     if (failed.has(pid)) return;
     try { if (await rewrite(p.payload ?? {}, pid)) errors.push({ id: pid, error: STILL_HOLDS }); } catch (err) { errors.push({ id: pid, error: message(err) }); }

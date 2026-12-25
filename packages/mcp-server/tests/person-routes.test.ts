@@ -1,66 +1,25 @@
 // The routes for a program that acts for one signed-in person (src/person-routes.ts), over HTTP
 // against the bridge's own handler, with a key per person.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { createServer, type Server as HttpServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
 import { parseAccessPolicy } from "../src/access-control.js";
-import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/two-people.js";
+import { DASHBOARD, MAIN, owned, personBridge } from "./helpers/person-bridge.js";
+import { PROJECT, put, uuid, type Store } from "./helpers/two-people.js";
 
 type Json = Record<string, any>;
-const MAIN = "claude_memories";
-const realFetch = globalThis.fetch;
-const key = (): string => randomBytes(24).toString("hex");
-const DASHBOARD = ["read", "write", "verify", "forget"];
-const PRINCIPALS: Record<string, Json> = {
+const b = personBridge({
   alice: { grants: ["read", "write"], person: "alice" },
   "alice-dashboard": { grants: DASHBOARD, person: "alice", sign_in: true },
   "bob-dashboard": { grants: DASHBOARD, person: "bob", sign_in: true, projects: ["beta"] },
   "carol-dashboard": { grants: ["read"], person: "carol", sign_in: true },
   bot: { grants: ["*"] },
-};
-const KEYS: Record<string, string> = { operator: key(), nobody: key(), ...Object.fromEntries(Object.keys(PRINCIPALS).map((p) => [p, key()])) };
-const envOf = (principal: string): string => `PERSON_TEST_${principal.replaceAll("-", "_").toUpperCase()}`;
-const owned = (owner: string, visibility: string, more: Json = {}): Json =>
-  ({ content: `text of ${owner}, ${visibility}`, type: "context", project: PROJECT, created_at: "2026-01-02T03:04:05.000Z", owner, owner_assurance: "verified", visibility, ...more });
-
-let store: Store, server: Server, http: HttpServer, base = "";
-async function bridge(env: Record<string, string>): Promise<void> {
-  server = await serve({ GOVERNANCE_API_KEY: KEYS.operator, ...env });
-  http = createServer((req, res) => { void server.idx.governanceRequestHandler(req, res); });
-  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
-  base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
-}
-function teamPolicy(): string {
-  const file = join(mkdtempSync(join(tmpdir(), "person-policy-")), "policy.json");
-  const principals = Object.fromEntries(Object.entries(PRINCIPALS).map(([id, p]) => [id, { ...p, key_env: envOf(id) }]));
-  writeFileSync(file, JSON.stringify({ version: 1, name: "team", principals }), { mode: 0o600 });
-  for (const id of Object.keys(PRINCIPALS)) process.env[envOf(id)] = KEYS[id];
-  return file;
-}
-beforeEach(() => { cleanEnvironment(); process.env.GOVERNANCE_HTTP_PORT = "0"; store = createStore(); store.install(); });
-afterEach(async () => {
-  await new Promise<void>((r) => http.close(() => r()));
-  await server.close();
-  store.restore();
-  for (const id of Object.keys(PRINCIPALS)) delete process.env[envOf(id)];
-  delete process.env.GOVERNANCE_HTTP_PORT;
-  restoreEnvironment();
 });
-async function ask(as: string, path: string, body?: unknown): Promise<{ status: number; text: string; json: any }> {
-  const r = await realFetch(`${base}${path}`, {
-    method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", "x-api-key": KEYS[as] }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const text = await r.text();
-  return { status: r.status, text, json: JSON.parse(text) };
-}
+const ask = b.ask;
+let store: Store;
+beforeEach(() => { store = b.store; });
 const read = (as: string, body: Json) => ask(as, "/person/read", body);
 
 describe("sign_in in the access policy", () => {
-  beforeEach(() => bridge({}));
+  beforeEach(() => b.start(false));
   const parse = (entry: Json) => parseAccessPolicy({ version: 1, principals: { p: entry } }, "f", "");
   it("is off unless the entry sets it, and needs a person and a key", () => {
     expect(parse({ grants: ["read"], person: "a", key_env: "K" }).principals.get("p")).not.toHaveProperty("signIn");
@@ -73,7 +32,7 @@ describe("sign_in in the access policy", () => {
 
 describe("one-person use", () => {
   it("has no person routes for the operator's key", async () => {
-    await bridge({});
+    await b.start(false);
     put(store, MAIN, uuid(1), { content: "a text", project: PROJECT });
     for (const [path, body] of [["/person", undefined], ["/person/read", { read: "scroll", collection: MAIN }], ["/person/rights", { collection: MAIN, ids: [uuid(1)] }]] as const) {
       const a = await ask("operator", path, body);
@@ -84,7 +43,7 @@ describe("one-person use", () => {
 });
 
 describe("a team", () => {
-  beforeEach(() => bridge({ BPM_ACCESS_POLICY: teamPolicy() }));
+  beforeEach(() => b.start(true));
 
   it("says whose key it is", async () => {
     expect((await ask("alice-dashboard", "/person")).json).toEqual({ person: "alice", assurance: "verified", principal: "alice-dashboard", sign_in: true, grants: DASHBOARD, projects: ["*"] });

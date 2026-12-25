@@ -3,6 +3,7 @@
  *   GET  /person         whose key this is, and what it may do
  *   POST /person/read    one read from the store, as this person sees it
  *   POST /person/rights  for memories by id: whose they are, and what this person may do with them
+ *   POST /memory/change  one change to a memory (person-change.ts)
  *
  * All of them need a key whose entry in the access policy names a person; the operator's key and a
  * key without a person are refused. The list of reads is closed, and each goes through the one
@@ -19,7 +20,7 @@ type Payload = Record<string, unknown>;
 export interface Reply { status: number; json: unknown }
 export interface Caller { principal: Principal; viewer: Viewer; activeProject: string }
 
-export const PERSON_ROUTES: Readonly<Record<string, string>> = Object.freeze({ "/person": "GET", "/person/read": "POST", "/person/rights": "POST" });
+export const PERSON_ROUTES: Readonly<Record<string, string>> = Object.freeze({ "/person": "GET", "/person/read": "POST", "/person/rights": "POST", "/memory/change": "POST" });
 /** Held writes and the notes of unfinished deletes have their own review: here they are collections that do not exist. */
 const INTERNAL: ReadonlySet<string> = new Set([QUARANTINE_COLLECTION, OPEN_DELETES]);
 export const MAX_PAGE = 10_000;
