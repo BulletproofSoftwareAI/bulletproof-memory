@@ -2,7 +2,7 @@
 // what a signed-in person reads of their own past sessions over POST /person/read.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DASHBOARD, personBridge } from "./helpers/person-bridge.js";
-import { PROJECT } from "./helpers/two-people.js";
+import { PROJECT, put, uuid } from "./helpers/two-people.js";
 
 type Json = Record<string, any>;
 const PG = { CLAUDE_MEMORY_PG_USER: "u", CLAUDE_MEMORY_PG_DB: "d", CLAUDE_MEMORY_PG_PASSWORD: "p", CLAUDE_MEMORY_PG_HOST: "127.0.0.1", CLAUDE_MEMORY_PG_PORT: "1" };
@@ -137,6 +137,21 @@ describe("POST /person/read, past sessions", () => {
     await start(true, { BPM_UNOWNED_OWNER: "bob" }); await pool();
     expect((await read("bob", { read: "sessions" })).json.sessions.map((s: Json) => s.session_id).sort()).toEqual(["S-bob", "S-none"]);
     expect((await read("alice", { read: "sessions" })).text).not.toContain("S-none");
+  });
+
+  // Bob writes a guess into his own session. Would the text of Alice's retired memory be replaced there, he could tell it is right.
+  it("a retired memory changes the sessions of those who may see it, and nobody else's", async () => {
+    const answers = async (as: string, visibility: string | null): Promise<string> => {
+      await start(true); await pool();
+      b.store.empty();
+      for (const [n, id] of ["S-alice", "S-bob"].entries()) if (visibility) put(b.store, "claude_memories", uuid(n + 1), {
+        content: `zebra ${id}`, type: "fact", project: PROJECT, status: "retired", owner: "alice", owner_assurance: "verified", visibility });
+      const all = [await read(as, { read: "sessions" }), await read(as, { read: "sessions", query: "zebra" }), await read(as, { read: "session", id: `S-${as}` })];
+      await b.server.close();
+      return all.map((x) => `${x.status} ${x.text}`).join("\n").replace(/"(generated_at|as_of|checked_at)":"[^"]*"/g, "");
+    };
+    expect(await answers("bob", "private")).toBe(await answers("bob", null));
+    for (const text of [await answers("alice", "private"), await answers("bob", "project")]) expect(text).toContain("[RETIRED MEMORY]");
   });
 
   it("never reads the session files on the server's disk", async () => {
