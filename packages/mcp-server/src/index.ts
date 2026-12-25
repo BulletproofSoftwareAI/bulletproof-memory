@@ -13046,6 +13046,8 @@ const graphDeps: GraphDeps = {
     const points = await scrollPoints(COLLECTIONS.LINKS, must.length > 0 ? { must } : undefined, limit) as Array<{ id: unknown; payload?: Record<string, unknown> }>;
     return points.map((p) => ({ id: String(p.id), payload: p.payload ?? {} }));
   },
+  // In team mode the id is per person: one that follows from the ends alone would show that a teammate has the link.
+  linkId: (id) => (ownKey(id) === id ? id : keyToUUID(ownKey(id))),
   upsertLink: (id, vector, payload) => storePoint(COLLECTIONS.LINKS, id, vector, payload),
   embed: (text) => generateEmbedding(text),
   hydrate: (ids) => hydrateAcrossTiers(ids),
