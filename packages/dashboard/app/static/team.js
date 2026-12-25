@@ -1,11 +1,12 @@
 // Team mode only (docs/TEAM-MEMORY.md): every request of a page says for whom the page was
 // made, so an answer for somebody else who signed in since is not shown in it.
 (function() {
-    var send = window.fetch.bind(window), told = false;
+    var send = window.fetch.bind(window), told = '';
 
     function tell(text, address) {
-        if (told) return;
-        told = true;
+        var kind = address ? 'signed out' : 'other person';
+        if (told === kind || told === 'other person') return;
+        told = kind;
         var bar = document.createElement('div');
         bar.setAttribute('role', 'alert');
         bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:200;background:#b91c1c;color:#fff;padding:12px 16px;font-size:14px;display:flex;gap:12px;justify-content:center;align-items:center';
@@ -15,8 +16,15 @@
         go.textContent = address ? 'Sign in' : 'Reload';
         go.addEventListener('click', function() { if (address) location.href = address; else location.reload(); });
         bar.appendChild(go);
+        // The page is somebody else's: nothing of it stays readable. Signed out alone keeps it, with a text being typed.
+        if (!address) document.body.replaceChildren();
         document.body.appendChild(bar);
     }
+
+    // A page that opens tells the other tabs of this browser for which sign-in it was made: an idle one asks nothing.
+    var tabs = new BroadcastChannel('bpm-page');
+    tabs.addEventListener('message', function(e) { if (e.data !== PAGE) tell('There is a new sign-in in this browser. Reload.'); });
+    document.addEventListener('DOMContentLoaded', function() { tabs.postMessage(PAGE); });
 
     window.fetch = function(address, options) {
         options = options || {};

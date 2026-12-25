@@ -6,7 +6,9 @@ writes down every request, so the tests see who asked for what. Nothing is diall
 """
 import importlib
 import json
+import pathlib
 import re
+import subprocess
 import sys
 
 import httpx
@@ -627,3 +629,36 @@ def test_the_log_has_no_key(two, caplog):
     ana.get("/api/memories")
     for key in (ANA, BEN, "wrong" * 9, json.dumps(ana.http.cookies["bpm_person"])[1:-1]):
         assert key not in caplog.text
+
+
+# ── A tab that was made for somebody else ───────────────────────────────────
+
+TAB = r"""
+const { readFileSync } = require('node:fs'), vm = require('node:vm');
+const [file, what] = process.argv.slice(1), sent = [], heard = [], ready = [];
+const el = () => ({ style: {}, kids: ['private text'], setAttribute() {}, addEventListener() {}, appendChild(k) { this.kids.push(k); }, replaceChildren(...k) { this.kids = k; } });
+const body = el(), answer = { status: what.startsWith('signed-out') ? 401 : 409, clone: () => ({ json: async () => ({ error: 'Another person', other_person: true }) }) };
+class BroadcastChannel { postMessage(m) { sent.push(m); } addEventListener(_, f) { heard.push(f); } }
+const box = { Headers, Object, BroadcastChannel, PAGE: 'page-of-ana', BASE: '', location: {}, confirm: () => true, alert() {},
+  document: { body, createElement: el, createTextNode: t => t, addEventListener(_, f) { ready.push(f); }, getElementById: () => null } };
+box.window = box; box.fetch = async () => answer;
+vm.runInNewContext(readFileSync(file, 'utf8'), box);
+(async () => {
+  ready.forEach(f => f());
+  if (what === 'same') heard.forEach(f => f({ data: 'page-of-ana' }));
+  else if (what === 'other-tab') heard.forEach(f => f({ data: 'page-of-ben' }));
+  else await box.fetch('/api/memories');
+  await new Promise(r => setTimeout(r, 20));
+  if (what === 'signed-out-then-other') heard.forEach(f => f({ data: 'page-of-ben' }));
+  console.log(JSON.stringify({ kept: body.kids.includes('private text'), bar: body.kids.some(k => k.kids), sent }));
+})();
+"""
+
+
+@pytest.mark.parametrize("what,kept,bar", [("answer", False, True), ("other-tab", False, True), ("same", True, False), ("signed-out", True, True), ("signed-out-then-other", False, True)])
+def test_a_tab_made_for_somebody_else_is_emptied(what, kept, bar):
+    """With an answer of 409, and without any request when a page of another sign-in opens in the same browser.
+    Signed out alone keeps the page, so that a text being typed is not lost."""
+    script = pathlib.Path(__file__).parent.parent / "app/static/team.js"
+    out = json.loads(subprocess.run(["node", "-e", TAB, str(script), what], capture_output=True, text=True, check=True, timeout=30).stdout)
+    assert out == {"kept": kept, "bar": bar, "sent": ["page-of-ana"]}
