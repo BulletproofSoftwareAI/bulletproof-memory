@@ -19,6 +19,10 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - A caller without a person sees project memories only and cannot write. `memory_journal` and `POST /memory/rollback` are refused in team mode; past sessions and tools that keep their state in the server's process work over stdio only. `sessions_search`, `sessions_list` and `sessions_read` then read the server's own session files and refuse the summaries and transcripts in Postgres, whose rows name no owner.
   - The dashboard, the scheduled workflows and the operator commands read the store directly and do not apply the rule. Every server and hook on a shared store must be set to team mode.
 
+### Fixed
+
+- **A federation sync merges two similar memories only when the same people see both.** Before, the newer text was written over the older record in any case, also over one that is shared.
+
 ### Removed
 
 - **The npm publishing workflow.** The server is published on GitHub only, as signed images and as

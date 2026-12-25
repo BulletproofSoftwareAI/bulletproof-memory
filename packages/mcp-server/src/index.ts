@@ -1454,9 +1454,9 @@ async function changePayload(collection: string, id: string | number, fields: Re
  * Change a stored memory that was read: only the fields that differ, only while nobody changed it
  * since (false when somebody did, and then nothing was written), and never making a point. `next`
  * has another text; a point without a content field gets a new REV_FIELD. A text the screen holds
- * back goes to quarantine as a store's would ("held"), under the same condition.
+ * back goes to quarantine as a store's would ("held"), under the same condition. `also`: more that must still hold.
  */
-async function rewriteStored(collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]): Promise<boolean | "held"> {
+async function rewriteStored(collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[], also: Record<string, unknown>[] = []): Promise<boolean | "held"> {
   if (typeof next.content !== "string") next = { ...next, [REV_FIELD]: generateUUID() };
   const screened = applyWriteGuard(collection, next);
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
@@ -1467,7 +1467,7 @@ async function rewriteStored(collection: string, id: string, read: Record<string
   }
   const { payload } = screened;
   const fields = Object.fromEntries(Object.entries(payload).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(read[k])));
-  await changePayload(collection, id, fields, asRead(read));
+  await changePayload(collection, id, fields, also.length > 0 ? { must: [asRead(read), ...also] } : asRead(read));
   const now = (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload;
   if (!now || JSON.stringify(asRead(now)) !== JSON.stringify(asRead(payload))) return false;
   if (screened.guard) reportGuardDecision(screened, {}, collection, id, appliedFor(screened.guard, collection), collection);

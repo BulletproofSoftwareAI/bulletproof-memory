@@ -14,7 +14,8 @@
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
 import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
-import { COPIED_BY, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
+import { COPIED_BY, isOrLacks, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
+import { audienceOf } from "./visibility.js";
 import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
@@ -69,7 +70,7 @@ export interface AdvancedMemoryDeps {
   /** Replace an audit entry only while it is as it was read (index.ts replaceAuditEntry). */
   replaceAuditEntry?: (id: string, embedding: number[] | null, read: Record<string, unknown>, entry: Record<string, unknown>) => Promise<boolean>;
   /** Change a stored memory's text, only while it is as it was read (index.ts rewriteStored). */
-  rewriteStored?: (collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]) => Promise<boolean | "held">;
+  rewriteStored?: (collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[], also?: Record<string, unknown>[]) => Promise<boolean | "held">;
   /**
    * Erasure of the recall-trace sink (recall-trace.ts stripRecallTraceQueries):
    * hash every audit.recall_trace query `matches` accepts. Absent: no sink.
@@ -627,25 +628,29 @@ export class FederationManager {
       const existingEmb = await this.deps.generateEmbedding(existingContent);
       if (!existingEmb) continue;
 
-      const existing = await this.deps.searchPoints(
+      const near = (await this.deps.searchPoints(
         collection,
         existingEmb,
-        1,
+        10,
         0.95
-      ) as any[];
+      ) as any[]).filter((r) => r.score > 0.95);
 
-      if (existing.length > 0 && existing[0].score > 0.95) {
+      if (near.length > 0) {
+        // One is written over the other only when the same people see both: a private text never lands in a shared
+        // record. Without such a record there is nothing to merge, and this memory is in the collection already.
+        const twin = near.find((r) => audienceOf(r.payload) === audienceOf(memPayload));
+        if (!twin) continue;
         // Conflict: use latest timestamp wins
-        const existingTs = existing[0].payload?.updated_at || existing[0].payload?.created_at || "";
+        const existingTs = twin.payload?.updated_at || twin.payload?.created_at || "";
         const localTs = memPayload.updated_at || memPayload.created_at || "";
         if (localTs > existingTs) {
           // The target point now holds this memory's text: it records the source.
-          const intoOther = normalizePointId(existing[0].id) !== normalizePointId(mem.id);
-          const read = existing[0].payload ?? {};
+          const intoOther = normalizePointId(twin.id) !== normalizePointId(mem.id);
+          const read = twin.payload ?? {};
           const wrote = this.deps.generateUUID();
           const next = { ...read, ...syncPayload, [COPIED_BY]: wrote, ...(intoOther ? copyOfLiving(memPayload, mem.id) : {}) };
-          if (await this.deps.rewriteStored!(collection, String(existing[0].id), read, next, existingEmb) === true) { // else edited meanwhile (the edit stays), or held in quarantine
-            if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: existing[0].id, wrote }, "over");
+          if (await this.deps.rewriteStored!(collection, String(twin.id), read, next, existingEmb, ["visibility", "owner", "project"].map((k) => isOrLacks(read, k))) === true) { // else edited or shared meanwhile (that stays), or held in quarantine
+            if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: twin.id, wrote }, "over");
             conflictsResolved++;
           }
         }
