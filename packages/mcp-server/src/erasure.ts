@@ -1170,7 +1170,8 @@ function stripText(v: unknown, ctx?: StripCtx): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
     // A recorded change's values are hashed whatever their type, except a change to a metadata field (project, type, status, sensitivity), whose values stay (a dashboard edit's changes.<field>.from/to).
-    if (k === "from" || k === "to") out[`${k}_sha256`] = sha256(x);
+    if (allDigests(x)) out[k] = x;
+    else if (k === "from" || k === "to") out[`${k}_sha256`] = sha256(x);
     else if (ctx && isAuditIdKey(k)) out[k] = keepIds(x, ctx, k); // in an entry that a delete goes through: an id stays, words there are text
     else if (isAuditIdKey(k) || isAuditMetaKey(k) || x === null || typeof x === "number" || typeof x === "boolean") out[k] = x;
     else if (typeof x === "string") out[`${k}_sha256`] = sha256(x);
@@ -1320,6 +1321,8 @@ interface StripCtx {
   m: Pick<ContentMatcher, "holdsContent">;
   /** Rule (c): the tags of the erased ids this entry names, normalized. */
   tags: ReadonlySet<string>;
+  /** The entry was written without memory text: what is still readable is a reason that a person typed, and it goes only when it quotes the memory. */
+  free?: boolean;
   /** Told of every value that stays because it is an id under an id key: the key and the value. */
   kept?: (key: string, id: string) => void;
 }
@@ -1342,7 +1345,7 @@ function stripNaming(v: unknown, ctx: StripCtx): unknown {
   if (Array.isArray(v)) return v.map((e) => stripNaming(e, ctx));
   if (!v || typeof v !== "object") return v;
   const obj = v as Record<string, unknown>;
-  if (namesAnyId(obj, ctx.ids)) return stripText(obj, ctx);
+  if (!ctx.free && namesAnyId(obj, ctx.ids)) return stripText(obj, ctx);
   const out: Record<string, unknown> = {};
   for (const [k, x] of Object.entries(obj)) {
     if (typeof x === "string" && !isAuditIdKey(k)) {
@@ -1501,7 +1504,7 @@ function earlierWordings(payload: Record<string, unknown>, ids: ReadonlySet<stri
       const named = [...namedIdsIn(Object.fromEntries(Object.entries(obj).filter(([k]) => isAuditIdKey(k))), ids)];
       const before: Record<string, unknown> = {};
       for (const [k, ch] of Object.entries(changes as Record<string, unknown>)) {
-        if (ch && typeof ch === "object" && "from" in (ch as Record<string, unknown>)) before[k] = (ch as Record<string, unknown>).from;
+        if (ch && typeof ch === "object" && "from" in (ch as Record<string, unknown>) && !allDigests((ch as Record<string, unknown>).from)) before[k] = (ch as Record<string, unknown>).from;
       }
       for (const id of named) {
         const { own: _unread, ...text } = payloadText(id, before), head = own.has(id) || text.content === undefined ? 0 : headOf(null, text.content);
@@ -1540,7 +1543,11 @@ export async function preEditTexts(
 
 /** `sha256:<digest>` of a string: what a hashed free-text value becomes. */
 export const textDigest = (s: string) => `sha256:${sha256(s)}`;
-const IS_DIGEST = /^sha256:[0-9a-f]{64}$/;
+/** A text that is a digest already: of an erasure, or a fingerprint of the audit log (audit-text.ts). It holds no words. */
+export const IS_DIGEST = /^(?:hmac-)?sha256:[0-9a-f]{64}$/;
+const allDigests = (v: unknown): boolean => (typeof v === "string" ? IS_DIGEST.test(v) : Array.isArray(v) && v.every(allDigests));
+/** On an entry that was written, or cleaned, without memory text (audit-text.ts). */
+export const CONTENT_FREE = "content_free";
 
 /** In a note kept with another memory, this many characters in whole words are a quote; a whole text counts from QUOTE_NAMED on. */
 const QUOTE_CLEAR = 40;
@@ -1697,7 +1704,7 @@ export async function stripAuditText(
     }
     // An id under an id key stays an id. When an erased text holds the same characters, somebody may have used a word of the text as an id: the entry is named.
     const kept = (field: string, id: string) => { if (all.holdsContent(id)) { const [about] = namedIds(body.details as Record<string, unknown> | undefined, ["memory_id"]); ided.push({ ...(about === undefined ? {} : { memory_id: about }), collection, entry_id: pid, field }); } };
-    const next = stripNaming(body, { ids, m, tags: m.tagsOf(namedIdsIn(body, ids)), kept }) as Record<string, unknown>;
+    const next = stripNaming(body, { ids, m, tags: m.tagsOf(namedIdsIn(body, ids)), free: body[CONTENT_FREE] === true, kept }) as Record<string, unknown>;
     maybe.set(pid, stay); same.set(pid, alike); asId.set(pid, ided);
     return JSON.stringify(next) === JSON.stringify(body) ? null : next; // nothing about an erased memory, or already stripped
   };

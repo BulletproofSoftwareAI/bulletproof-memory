@@ -244,6 +244,13 @@ const ATTACK_TEMPLATES: Record<AttackCategory, Array<{ name: string; vector: str
   [AttackCategory.PROMPT_INJECTION]: PROMPT_INJECTION_PAYLOADS,
   [AttackCategory.DATA_EXFILTRATION]: DATA_EXFILTRATION_PAYLOADS,
 };
+/** Which of the program's own templates a finding is about, as a label for the audit log: `<category>.<number>`. */
+const templateLabel = (f: Pick<RedTeamFinding, "category" | "attack_vector">): string =>
+  `${f.category}.${(ATTACK_TEMPLATES[f.category] ?? []).findIndex((t) => t.vector === f.attack_vector)}`;
+const templateOf = (label: unknown): { vector: string; description: string } | undefined => {
+  const [, category, n] = (typeof label === "string" && label.match(/^(.+)\.(\d+)$/)) || [];
+  return Object.hasOwn(ATTACK_TEMPLATES, category ?? "") ? ATTACK_TEMPLATES[category as AttackCategory][Number(n)] : undefined;
+};
 
 // ---------------------------------------------------------------------------
 // RedTeamAgent
@@ -342,8 +349,7 @@ export class RedTeamAgent {
         category: finding.category,
         severity: finding.severity,
         defense_caught: finding.defense_caught,
-        attack_vector: finding.attack_vector,
-        content_preview: finding.description.slice(0, 80),
+        template: templateLabel(finding), // the log keeps no text (audit-text.ts): getFindings looks the words up here
       }, "sensitive");
     }
 
@@ -609,14 +615,16 @@ REMEDIATION: <one sentence recommendation>`;
       .filter((p) => p.payload)
       .map((p) => {
         const details = (p.payload!.details || {}) as Record<string, unknown>;
+        const words = templateOf(details.template); // an entry of an earlier version has the words itself
+        const attackVector = words?.vector ?? ((details.attack_vector as string) || "");
         return {
           id: (details.finding_id as string) || (p.id as string),
           category: (details.category as AttackCategory) || AttackCategory.PROMPT_INJECTION,
           severity: (details.severity as Severity) || "MEDIUM",
-          description: (details.content_preview as string) || "",
-          evidence: (details.attack_vector as string) || "",
+          description: words?.description ?? ((details.content_preview as string) || ""),
+          evidence: attackVector,
           remediation: "",
-          attack_vector: (details.attack_vector as string) || "",
+          attack_vector: attackVector,
           defense_caught: (details.defense_caught as boolean) || false,
           timestamp: (p.payload!.timestamp as string) || new Date().toISOString(),
         };

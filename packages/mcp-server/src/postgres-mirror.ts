@@ -14,10 +14,9 @@
 // they come from module-local constants (never from user input).
 
 import { Pool, type PoolConfig } from "pg";
-import { createHash } from "node:crypto";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
-import { isErasedTextMetaKey } from "./erasure.js";
+import { auditDetails, contentFree } from "./audit-text.js";
 import type { SecurityEvent } from "./security-events.js";
 
 // --- env loading (process.env, or the <NAME>_FILE the operator named; src/secret-env.ts) ---
@@ -43,7 +42,7 @@ export function postgresConfigured(): boolean {
 /**
  * How the audit log is mirrored to operational.audit_log (OWASP AMG P2 item 12):
  *   content_free  whenever Postgres is configured (STAGE_8_DUAL_WRITE or not):
- *                 every free-text string becomes `sha256:<digest>` (ids, times,
+ *                 every free-text string becomes a fingerprint (audit-text.ts; ids, times,
  *                 digests and short vocabulary values stay). The table is
  *                 append-only for every role (db/init/010), so it must never hold
  *                 memory text that an erasure would have to remove; the full
@@ -55,32 +54,6 @@ export function auditMirrorMode(): "content_free" | "off" {
   const v = (process.env.BPM_AUDIT_MIRROR ?? "").trim().toLowerCase();
   if (v === "off" || v === "false" || v === "0" || v === "no") return "off";
   return postgresConfigured() || dualWriteEnabled() ? "content_free" : "off";
-}
-
-// Audit vocabulary kept verbatim in the content-free mirror, beside the erasure
-// metadata keys: the action, and the classifier's, polarity's and the guard's fixed labels.
-const AUDIT_VOCABULARY_KEYS = new Set([
-  "action", "classifier", "classifier_used", "assigned_level", "guard_outcome", "guard_rules", "guard_redacted",
-  "outcome", "rules", "redacted", "mode", "via", "fallback_reason",
-]);
-// A kept value must also look like a label, id, time or digest, never prose: a
-// caller cannot smuggle text in by choosing a metadata-shaped key.
-const VOCABULARY_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.:+\-]{0,127}$/;
-
-/** Every free-text string at any depth becomes `sha256:<digest>`; metadata keys keep short label-shaped values. */
-export function contentFree(value: unknown, key: string | null = null, depth = 0): unknown {
-  if (depth > 16) return null;
-  if (typeof value === "string") {
-    return key !== null && (isErasedTextMetaKey(key) || AUDIT_VOCABULARY_KEYS.has(key)) && VOCABULARY_VALUE.test(value)
-      ? value : `sha256:${createHash("sha256").update(value).digest("hex")}`;
-  }
-  if (Array.isArray(value)) return value.map((v) => contentFree(v, key, depth + 1));
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = contentFree(v, k, depth + 1);
-    return out;
-  }
-  return value;
 }
 
 // Stage #13: independent flag. STAGE_8 and STAGE_13 dual-writes are
@@ -403,7 +376,7 @@ export interface ComplianceTrendsPayload {
 export async function mirrorAuditLog(id: string, payload: AuditLogPayload): Promise<boolean> {
   const mode = auditMirrorMode();
   if (mode === "off") return true;
-  const row = contentFree(payload) as AuditLogPayload;
+  const row = { ...contentFree(payload) as AuditLogPayload, details: auditDetails(payload.action, payload.details) };
   return execInsert(
     "audit_log",
     "operational.audit_log",

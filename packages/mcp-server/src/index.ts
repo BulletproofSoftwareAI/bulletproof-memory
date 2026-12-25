@@ -296,7 +296,8 @@ import { deleteTimes, isBeingDeleted, partIsGoing, unfinishedDeletes } from "./d
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { coldFailed, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { auditDetails, auditVectorText } from "./audit-text.js";
+import { CONTENT_FREE, coldFailed, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -2244,15 +2245,13 @@ export async function logAudit(
   read: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }> = [],
 ): Promise<string | null> {
   try {
-    const contentPreview = typeof details.content_preview === "string"
-      ? details.content_preview : "";
-    const text = `${action} ${project} ${sensitivity} ${contentPreview}`;
-    const embedding = await generateEmbedding(text);
+    details = auditDetails(action, details); // no memory text from here on (audit-text.ts)
+    const embedding = await generateEmbedding(auditVectorText(action));
 
     const id = generateUUID();
     const ts = new Date().toISOString();
-    const about = textOf(action, details, read);
-    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
+    const about = textOf(action, details, read); // only when a typed reason is left in it
+    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, [CONTENT_FREE]: true, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
     await storeAuditEntry(id, embedding, entry);
     if (about.length > 0) await settleEntry(settleDeps, id, entry, read)
       .catch((err: unknown) => console.error("An audit entry could not be compared with the deletes at work; it is looked at again within the hour:", err instanceof Error ? err.message : err));
@@ -5211,8 +5210,6 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
                  : (typeof r.score === "number" ? r.score : null),
           tier: r.tier ?? null,
         })),
-        deleted: async () => (await Promise.all((finalResults as any[]).map((r) => isBeingDeleted({ getPoint }, r.id, r.payload)))).includes(true),
-        digest: textDigest,
       }));
 
       // `degraded` is omitted only when NOTHING is degraded AND every configured component

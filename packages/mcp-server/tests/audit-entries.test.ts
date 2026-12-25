@@ -145,9 +145,9 @@ const OFF: Array<[string, boolean, boolean]> = [["on", false, false], ["off for 
 describe.each([[768], [1024]])("an entry of a change is written again by the delete, model size %s", (model) => {
   it.each(OFF)("embedder %s", async (_n, change, erase) => {
     q.size = model;
-    const { logAudit } = await import("../src/index.js");
-    q.embedDown = change;
-    expect(await logAudit("store", { memory_id: A, content_preview: TEXT })).toEqual(expect.any(String));
+    const { _storeAuditEntryForTests: storeAuditEntry } = await import("../src/index.js");
+    // As an earlier version wrote it, with a vector of the text or without one.
+    await storeAuditEntry(OLDER, change ? null : new Array(model).fill(0.01), { action: "store", details: { memory_id: A, content_preview: TEXT } });
     q.embedDown = erase;
     const r = await forget();
     expect([r.json?.success, r.json?.audit_entries_stripped, r.json?.audit_entries_missing], r.text).toEqual([true, 1, undefined]);

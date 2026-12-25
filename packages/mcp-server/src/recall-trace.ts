@@ -14,6 +14,7 @@
 // without disturbing the cold-search pool. Duplication is intentional and small.
 
 import { Pool, type PoolConfig } from "pg";
+import { fingerprint } from "./audit-text.js";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
 
@@ -94,15 +95,13 @@ export interface TraceResultInput {
 
 export interface WriteTraceInput {
   trace_id: string;          // caller-generated uuid (response can include it BEFORE the write completes)
+  /** What was asked. The row gets its fingerprint (audit-text.ts), never the words. */
   query: string;
   project: string | null;
   strategy: string | null;
   session_id?: string | null;
   agent_id?: string | null;
   results: TraceResultInput[];
-  /** Whether a memory among the results is being deleted, or was: asked after the row is stored. */
-  deleted?: () => Promise<boolean>;
-  digest?: (text: string) => string;
 }
 
 /**
@@ -129,7 +128,7 @@ export async function writeRecallTrace(input: WriteTraceInput): Promise<void> {
              (trace_id, query, project, strategy, result_count, session_id, agent_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7)
            ON CONFLICT (trace_id) DO NOTHING`,
-          [input.trace_id, input.query, input.project, input.strategy,
+          [input.trace_id, fingerprint(input.query), input.project, input.strategy,
            input.results.length, input.session_id ?? null, input.agent_id ?? null]
         );
         for (const r of input.results.slice(0, 50)) {
@@ -142,8 +141,6 @@ export async function writeRecallTrace(input: WriteTraceInput): Promise<void> {
           );
         }
         await client.query("COMMIT");
-        // A delete that began before may have searched the table before this row was in it.
-        if (input.digest && await input.deleted?.()) await client.query("UPDATE audit.recall_trace SET query = $2 WHERE trace_id = $1::uuid", [input.trace_id, input.digest(input.query)]);
       } catch (e) {
         try { await client.query("ROLLBACK"); } catch { /* ignore */ }
         throw e; // caught by the outer catch -> swallowed
@@ -292,7 +289,7 @@ export async function settleRecallTraces(times: ReadonlyArray<{ ids: string[]; f
       `SELECT DISTINCT t.trace_id::text AS trace_id, t.query FROM audit.recall_trace t
          JOIN audit.recall_trace_result r ON r.trace_id = t.trace_id
          JOIN unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS d(id, began, ended) ON r.memory_id = d.id
-        WHERE t.query NOT LIKE 'sha256:%' AND t.created_at >= d.began - interval '1 minute'
+        WHERE t.query NOT LIKE 'sha256:%' AND t.query NOT LIKE 'hmac-sha256:%' AND t.created_at >= d.began - interval '1 minute'
           AND (d.ended IS NULL OR t.created_at <= d.ended + interval '${TRACE_LATE}')`,
       [rows.map((r) => r[0]), rows.map((r) => r[1]), rows.map((r) => r[2])],
     );
