@@ -19,7 +19,7 @@ set -euo pipefail
 ENV_FILE="${1:-.env}"
 [ -f "$ENV_FILE" ] || { echo "ensure-secrets: $ENV_FILE not found" >&2; exit 1; }
 
-NAMES="QDRANT_API_KEY MEMPG_PASSWORD N8N_ENCRYPTION_KEY WEBHOOK_API_KEY GOVERNANCE_API_KEY"
+NAMES="QDRANT_API_KEY MEMPG_PASSWORD N8N_ENCRYPTION_KEY WEBHOOK_API_KEY GOVERNANCE_API_KEY BPM_AUDIT_KEY"
 
 for name in $NAMES; do
   if grep -qE "^${name}=.*[^[:space:]\"']" "$ENV_FILE"; then

@@ -96,7 +96,7 @@ def test_ensure_secrets_keeps_values_that_are_set(tmp_path):
     env_file.write_text("".join(f"{n}={v}\n" for n, v in keep.items()))
     proc = subprocess.run(["bash", ENSURE, str(env_file)], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
-    assert _env(env_file) == keep
+    assert {n: v for n, v in _env(env_file).items() if n != "BPM_AUDIT_KEY"} == keep
     assert "WARNING" not in proc.stderr
 
 
@@ -107,7 +107,7 @@ def test_ensure_secrets_names_old_placeholders_without_replacing_them(tmp_path):
     env_file.write_text("".join(f"{n}={v}\n" for n, v in OLD_PLACEHOLDERS.items()))
     proc = subprocess.run(["bash", ENSURE, str(env_file)], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
-    assert _env(env_file) == OLD_PLACEHOLDERS
+    assert {n: v for n, v in _env(env_file).items() if n != "BPM_AUDIT_KEY"} == OLD_PLACEHOLDERS
     for n in NAMES:
         assert re.search(rf"WARNING: {n} .*placeholder", proc.stderr), n
 
@@ -115,3 +115,13 @@ def test_ensure_secrets_names_old_placeholders_without_replacing_them(tmp_path):
 def test_install_sh_runs_ensure_secrets_before_compose_up():
     text = open(os.path.join(REPO, "install.sh")).read()
     assert text.index("bash init/ensure-secrets.sh .env") < text.index("compose up -d")
+
+
+def test_the_audit_key_is_generated_and_shared_and_the_stack_starts_without_it(tmp_path):
+    """An install from before this setting has none in its settings file: compose must not refuse to start."""
+    assert _compose().count("BPM_AUDIT_KEY: ${BPM_AUDIT_KEY:-}") == 2, "the server and the dashboard get the same key"
+    assert "BPM_AUDIT_KEY:?" not in _compose()
+    env_file = tmp_path / "stack.env"
+    env_file.write_text("OTHER=1\n")
+    subprocess.run(["bash", ENSURE, str(env_file)], check=True, capture_output=True, timeout=30)
+    assert re.fullmatch("[0-9a-f]{64}", _env(env_file)["BPM_AUDIT_KEY"])
