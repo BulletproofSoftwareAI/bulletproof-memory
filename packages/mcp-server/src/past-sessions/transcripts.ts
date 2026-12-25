@@ -18,10 +18,11 @@
 // `unavailable` (or `turns: null`) with a classified reason.
 
 import { inColdReadOnlyTransaction } from "../postgres-cold.js";
+import { ownRows } from "../visibility.js";
 import { maskText } from "./mask.js";
 import type { Hide } from "./retired.js";
 import {
-  queryTerms, termRegex, snippetAround, toIsoDate, hasScope, failureStatus, NO_SCOPE_STATUS, NO_OWNER_STATUS, rowsHaveNoOwner,
+  queryTerms, termRegex, snippetAround, toIsoDate, hasScope, failureStatus, NO_SCOPE_STATUS, ownSessions,
 } from "./summaries.js";
 import {
   PG_TIMEOUT_MS,
@@ -100,6 +101,9 @@ export function splitTranscriptTurns(content: string): Turn[] {
   return turns;
 }
 
+/** Whose a transcript is stands in its payload, as in memories_cold. */
+const ownTranscripts = (params: unknown[]) => ownSessions("payload->>'owner'", "payload->>'owner_assurance'", params);
+
 /** Escape LIKE metacharacters so a project path matches literally as a prefix. */
 function likePrefix(value: string): string {
   return value.replace(/[\\%_]/g, "\\$&");
@@ -147,15 +151,15 @@ export async function searchTranscripts(
   limit: number,
   hide: Hide = (t) => t
 ): Promise<{ hits: SessionHit[]; status: SourceStatus }> {
-  if (rowsHaveNoOwner()) return { hits: [], status: { ...NO_OWNER_STATUS } };
   if (!hasScope(scope)) return { hits: [], status: { ...NO_SCOPE_STATUS } };
   if (query.trim() === "") return { hits: [], status: { status: "searched" } };
 
   const sql = (live: string[], params: unknown[]): string => {
-    const where = ["content_tsv @@ websearch_to_tsquery('english', $1)", ...transcriptFilters(scope, params, live)];
+    const own = ownTranscripts(params);
+    const where = ["content_tsv @@ websearch_to_tsquery('english', $1)", ...transcriptFilters(scope, params, live), ...own.where];
     params.push(clamp(limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX));
     return `SELECT session_id, project, ${STARTED_AT} AS started_at, content, ` +
-      `ts_rank(content_tsv, websearch_to_tsquery('english', $1)) AS score ` +
+      `ts_rank(content_tsv, websearch_to_tsquery('english', $1)) AS score${own.columns} ` +
       `FROM memory.session_transcripts ` +
       `WHERE ${where.join(" AND ")} ` +
       `ORDER BY score DESC, started_at DESC ` +
@@ -166,7 +170,7 @@ export async function searchTranscripts(
     const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => {
       const params: unknown[] = [query];
       const text = sql(await liveRowFilters(q), params);
-      return (await q(text, params)).rows;
+      return ownRows((await q(text, params)).rows);
     });
     const terms = queryTerms(query);
     const termRes = terms.map((t) => termRegex([t])!);
@@ -192,13 +196,13 @@ export async function searchTranscripts(
 }
 
 export async function readTranscriptTurns(sessionId: string): Promise<{ turns: Turn[] | null; reason?: string }> {
-  if (rowsHaveNoOwner()) return { turns: null, reason: NO_OWNER_STATUS.reason };
+  const params: unknown[] = [sessionId], own = ownTranscripts(params);
   const sql = (live: string[]): string =>
-    `SELECT content FROM memory.session_transcripts ` +
-    `WHERE session_id = $1 AND ${live.join(" AND ")} ` +
+    `SELECT content${own.columns} FROM memory.session_transcripts ` +
+    `WHERE session_id = $1 AND ${[...live, ...own.where].join(" AND ")} ` +
     `LIMIT 1`;
   try {
-    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => (await q(sql(await liveRowFilters(q)), [sessionId])).rows);
+    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => ownRows((await q(sql(await liveRowFilters(q)), params)).rows));
     if (rows.length === 0 || typeof rows[0].content !== "string") return { turns: null, reason: "archived or absent" };
     return {
       turns: splitTranscriptTurns(rows[0].content).map((t) => ({ ...t, text: maskText(t.text).text })),
@@ -212,13 +216,13 @@ export async function listTranscriptSessions(
   scope: ScopeOpts,
   limit: number
 ): Promise<{ rows: { session_id: string; project: string; date: string; turns: number }[]; status: SourceStatus }> {
-  if (rowsHaveNoOwner()) return { rows: [], status: { ...NO_OWNER_STATUS } };
   if (!hasScope(scope)) return { rows: [], status: { ...NO_SCOPE_STATUS } };
 
   const sql = (live: string[], params: unknown[]): string => {
-    const where = transcriptFilters(scope, params, live);
+    const own = ownTranscripts(params);
+    const where = [...transcriptFilters(scope, params, live), ...own.where];
     params.push(clamp(limit, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX));
-    return `SELECT session_id, project, ${STARTED_AT} AS started_at, ${SQL_TURN_COUNT} AS turns ` +
+    return `SELECT session_id, project, ${STARTED_AT} AS started_at, ${SQL_TURN_COUNT} AS turns${own.columns} ` +
       `FROM memory.session_transcripts ` +
       `WHERE ${where.join(" AND ")} ` +
       `ORDER BY started_at DESC ` +
@@ -229,7 +233,7 @@ export async function listTranscriptSessions(
     const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => {
       const params: unknown[] = [];
       const text = sql(await liveRowFilters(q), params);
-      return (await q(text, params)).rows;
+      return ownRows((await q(text, params)).rows);
     });
     return {
       rows: rows.map((row) => ({

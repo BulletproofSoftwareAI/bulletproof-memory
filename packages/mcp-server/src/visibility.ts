@@ -194,6 +194,39 @@ export function visibilitySql(column: string, first: number): { sql: string; par
   }
   return { sql: ` AND (${any.length > 0 ? any.join(" OR ") : "false"})`, params };
 }
+/**
+ * "The row is the caller's own" as an SQL condition over the two expressions that hold a row's
+ * owner and its assurance: isOwner, for rows that are never shared (past sessions). Its first
+ * parameter is $`first`. Empty outside team mode.
+ */
+export function ownRowsSql(owner: string, assurance: string, first: number): { sql: string; params: unknown[] } {
+  const v = currentViewer(), me = v.person;
+  if (!v.team || v.system) return { sql: "", params: [] };
+  if (me === null) return { sql: "(false)", params: [] };
+  const mine = `(${owner} = $${first}::text${me.assurance === "verified" ? "" : ` AND ${assurance} IS DISTINCT FROM 'verified'`})`;
+  return { sql: v.unownedOwner === me.id ? `(${mine} OR ${owner} IS NULL)` : mine, params: [me.id] };
+}
+/** ownRowsSql, checked again on the rows that came back (with `owner` and `owner_assurance`). */
+export function ownRows<T>(rows: T[]): T[] {
+  const v = currentViewer();
+  return !v.team || v.system ? rows : rows.filter((r) => isOwner(v, r));
+}
+
+/**
+ * The payload of a Postgres row, with its owner: the one of the record it copies (`copied`), else
+ * the caller. Never a guess: a row that neither names stays without an owner, which hides it.
+ */
+export function withRowOwner<T extends object>(payload: T, table: string, copied?: object): T {
+  const v = currentViewer();
+  if (!v.team) return payload;
+  const from = (copied ?? (v.person ? { owner: v.person.id, owner_assurance: v.person.assurance } : {})) as Payload;
+  const row = withoutOwner(payload as Payload) as T;
+  if (isUnowned(from)) {
+    process.stderr.write(`[team] a row of memory.${table} was written without an owner, because no person is known for it: it stays hidden until BPM_UNOWNED_OWNER names one\n`);
+    return row;
+  }
+  return { ...row, owner: from.owner, ...(from.owner_assurance === undefined ? {} : { owner_assurance: from.owner_assurance }) };
+}
 const both = (a: unknown, b: Payload): Payload => (a ? { must: [a, b] } : b);
 
 /** Ask for the fields the rule needs; `strip` takes out again what the caller did not ask for. */

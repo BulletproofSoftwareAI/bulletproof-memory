@@ -120,11 +120,11 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 | Share and take back (`memory_share`) | `src/memory-share.ts` | reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it |
 | Forget, cascading delete | `src/index.ts:7360`, `12168`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
 | Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1824`, `1845` | the same rule as SQL, and checked again on every row that is returned |
-| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5326`–`5341`, `5512` | only over stdio. `sessions_*` read the session files on that server's disk; the summaries and transcripts in Postgres are refused, because the rows do not say whose they are. `session_recalled` answers from the server's own process |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5326`–`5341`, `5512` | only over stdio. `sessions_*` read the session files on that server's disk, and in Postgres the rows whose owner is the person (`ownRowsSql`, checked again on every row); see "Past sessions" below. `session_recalled` answers from the server's own process |
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
 | Journal and rollback | `src/index.ts:9644`, `12966` | refused: they cover everybody's changes |
 | Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:13030`, `12903`, `13000` | the person of the key; guard |
-| Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard; the quarantine and the notes of unfinished deletes are answered as missing |
+| Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard, and the person's own past sessions from Postgres; the quarantine and the notes of unfinished deletes are answered as missing |
 | Bridge: `/memory/change` (edit, confirm, release, share, take back, forget) | `src/person-change.ts` | only for a key that belongs to a person; the memory is read through the guard first, and a hidden one is answered as missing. Then the rights in the memory's own project count, and the text must be the one the person had on screen. The audit entry of an edit holds the earlier wording, so it belongs to the memory's owner; whoever may delete the memory deletes that wording too |
 | Bridge: `/governance/report`, collection counts | `src/index.ts:13057`, `412` | guard: only what the caller sees is counted |
 | Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; it reads Qdrant itself only when the server answers that team mode is off |
@@ -132,6 +132,24 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 
 `tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
 the private records in the store, and fails when an answer holds their text or differs.
+
+## Past sessions
+
+A past session belongs to one person and is never shared. In team mode a person finds their own
+transcripts and summaries, and a row that names no owner is hidden until `BPM_UNOWNED_OWNER`
+names somebody. That person then sees every row without an owner. The server never guesses one.
+
+| Row | Written by | Where its owner stands |
+|---|---|---|
+| `memory.episodes` | the server, when `STAGE_13_DUAL_WRITE` is on | `owner` and `owner_assurance` in `payload`: those of the stored episode, or of the caller for a new one |
+| `memory.session_transcripts` | your own capture program, through `mirrorSessionTranscript` or directly; the stage-13 migration, which copies the payload as it is | the same two fields in `payload` |
+| `memory.session_concepts` (summaries) | your own summary program; bulletproof-memory ships none | the columns `owner` and `owner_assurance`, which `bulletproof-memory-init` adds |
+| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A key without a person cannot store it |
+
+A program that writes transcripts or summaries itself must fill in both fields: `owner` is the
+person's id in the access policy, and `owner_assurance` is `verified` only if the program knows
+the person by their own key, otherwise `self-declared`. A summary takes both from its transcript.
+When the server writes a row without knowing a person, it says so in its log.
 
 ## What it does not guarantee
 

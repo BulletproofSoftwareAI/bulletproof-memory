@@ -6146,7 +6146,7 @@ server.tool(
           // For now we accept that the Postgres row reflects state-at-start; final
           // state lands on completion. A future "ON CONFLICT DO UPDATE" path can
           // be added when stricter parity is required.
-          await mirrorEpisode(args.episode_id, payload).catch(() => {});
+          await mirrorEpisode(args.episode_id, payload, point.payload || {}).catch(() => {});
 
           return {
             content: [{
@@ -6178,7 +6178,7 @@ server.tool(
           const held = await saveUpdate(COLLECTIONS.EPISODES, args.episode_id, point.payload || {}, payload, embedding);
           // Stage #13 dual-write (flag-gated, non-fatal). On completion the row
           // may already exist (from `start`) — ON CONFLICT DO NOTHING preserves it.
-          await mirrorEpisode(args.episode_id, payload).catch(() => {});
+          await mirrorEpisode(args.episode_id, payload, point.payload || {}).catch(() => {});
 
           return {
             content: [{

@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, safeBackendError } from "./backend-error.js";
 import { isErasedTextMetaKey } from "./erasure.js";
+import { withRowOwner } from "./visibility.js";
 import type { SecurityEvent } from "./security-events.js";
 
 // --- env loading (process.env, or the <NAME>_FILE the operator named; src/secret-env.ts) ---
@@ -754,7 +755,10 @@ async function execInsertStage13(
   }
 }
 
-export async function mirrorEpisode(id: string, payload: EpisodePayload): Promise<void> {
+/** `copied` is the stored episode that is mirrored again: the row is its owner's, whoever changed it. */
+export async function mirrorEpisode(id: string, given: EpisodePayload, copied?: object): Promise<void> {
+  if (!dualWriteEnabledStage13()) return;
+  const payload = withRowOwner(given, "episodes", copied);
   // C-S13-G: sensitivity preserved in hot column AND payload JSONB.
   // metadata is built as the legacy_created_at carrier (Risk #1).
   const metadata: Record<string, unknown> = {};
@@ -862,7 +866,9 @@ function resolveTranscriptExpiry(
   return new Date(baseMs + windowMs).toISOString();
 }
 
-export async function mirrorSessionTranscript(id: string, payload: SessionTranscriptPayload): Promise<void> {
+export async function mirrorSessionTranscript(id: string, given: SessionTranscriptPayload): Promise<void> {
+  if (!dualWriteEnabledStage13()) return;
+  const payload = withRowOwner(given, "session_transcripts");
   const recordedAt = asTimestamp(payload.created_at);
   await execInsertStage13(
     "session_transcripts",

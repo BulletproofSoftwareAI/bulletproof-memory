@@ -13,6 +13,7 @@ import { z } from "zod";
 import { authorize, teamRefusal, type AccessRequest, type Operation, type Principal } from "./access-control.js";
 import { BackendError } from "./backend-error.js";
 import { OPEN_DELETES } from "./open-delete.js";
+import { personSessions } from "./past-sessions/service.js";
 import { QUARANTINE_COLLECTION } from "./quarantine.js";
 import { isOwner, type Viewer } from "./visibility.js";
 
@@ -83,6 +84,9 @@ export const ReadSchema = z.discriminatedUnion("read", [
   z.strictObject({ read: z.literal("scroll"), collection, ...page, offset: pointId.optional(), order_by: z.strictObject({ key: z.string().min(1).max(200), direction: z.enum(["asc", "desc"]).optional() }).optional() }),
   z.strictObject({ read: z.literal("search"), collection, ...page, vector: z.array(z.number()).min(1).max(8192), score_threshold: z.number().optional() }),
   z.strictObject({ read: z.literal("count"), collection, filter: filter.optional(), exact: z.boolean().optional() }),
+  // The person's own past sessions, as stored in Postgres. They are never shared.
+  z.strictObject({ read: z.literal("sessions"), query: z.string().trim().min(1).max(1000).optional(), limit: z.number().int().min(1).max(100).optional() }),
+  z.strictObject({ read: z.literal("session"), id: z.string().min(1).max(200), from_turn: z.number().int().nonnegative().optional() }),
 ]);
 export const RightsSchema = z.strictObject({ collection, ids: z.array(pointId).min(1).max(MAX_IDS) });
 
@@ -122,6 +126,8 @@ async function readAs(deps: PersonDeps, raw: unknown): Promise<Reply> {
       return { ...answer, result: { ...answer.result, collections: (answer.result?.collections ?? []).filter((c) => !INTERNAL.has(String(c.name))) } };
     });
   }
+  if (r.read === "sessions") return fromStore(deps, () => (r.query === undefined ? personSessions.list(r.limit) : personSessions.search(r.query, r.limit)));
+  if (r.read === "session") return fromStore(deps, () => personSessions.read(r.id, r.from_turn));
   if (INTERNAL.has(r.collection)) return NOT_FOUND;
   const at = `/collections/${r.collection}`;
   if (r.read === "collection") return fromStore(deps, () => deps.store("GET", at));

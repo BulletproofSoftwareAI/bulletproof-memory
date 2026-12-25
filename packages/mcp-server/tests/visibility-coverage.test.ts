@@ -244,8 +244,8 @@ describe("a teammate's rows in Postgres, through every tool", () => {
   };
 
   it("bob's answers never hold her text, and only these tables are read", async () => {
-    // memories_cold carries the rule in its SQL and on every row. A new table here needs one too.
-    expect(await sweep(bob)).toEqual({ shows: [], tables: ["memory.memories_cold"] });
+    // Each carries the rule in its SQL and on every row (visibilitySql, ownRowsSql). A new table here needs one too.
+    expect(await sweep(bob)).toEqual({ shows: [], tables: ["memory.memories_cold", "memory.session_concepts", "memory.session_transcripts"] });
   }, 600_000);
 
   it("control: without a team the same calls show the rows", async () => {

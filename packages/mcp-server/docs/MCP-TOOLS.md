@@ -859,6 +859,8 @@ Guarantees, enforced in server code (`src/past-sessions/`):
   read, `sessions_search` and `sessions_read` answer with an error and show nothing.
 - **The current session is excluded.** JSONL records at or after the server's start are
   never searched (a stdio server is started by, and lives for, one client session).
+- **Team mode.** The rows in Postgres are searched for the caller's own sessions only
+  ([Past sessions](../../../docs/TEAM-MEMORY.md#past-sessions)).
 - **MCP only.** These tools are not in `HTTP_TOOL_ALLOWLIST`, so they are not callable on
   the governance HTTP bridge.
 - **Scoping.** `sessions_search` and `sessions_list` require `project` or
