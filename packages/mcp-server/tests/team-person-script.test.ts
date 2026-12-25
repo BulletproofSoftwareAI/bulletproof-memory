@@ -1,6 +1,6 @@
 // init/team-person.sh in a temporary folder, its result read with the server's own policy code.
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,9 @@ const run = (...args: string[]) => {
   const r = spawnSync(existsSync("/bin/bash") ? "/bin/bash" : "bash", [script, ...args], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: dir } });
   return { code: r.status, out: r.stdout + r.stderr };
 };
+const start = (...args: string[]) => new Promise<number | null>((done) => {
+  spawn(existsSync("/bin/bash") ? "/bin/bash" : "bash", [script, ...args], { cwd: dir, stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: dir } }).on("close", done);
+});
 const env = (): Record<string, string> => Object.fromEntries(text(".env").split("\n").filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
 const keys = (): Record<string, string> => Object.fromEntries(text("team/keys.env").split("\n").filter((l) => /^[A-Z]/.test(l)).map((l) => l.split("=") as [string, string]));
 const policy = (file = "team/access-policy.json") => loadAccessPolicy({ BPM_ACCESS_POLICY: at(file) });
@@ -152,5 +155,50 @@ describe("init/team-person.sh remove and new-key", () => {
     chmodSync(at("team/keys.env"), 0o600);
     run("remove", "alex");
     expect(text("team/keys.env")).toBe(`# mine\nBPM_N8N_BRIDGE_KEY=${"9".repeat(64)}\n`);
+  });
+});
+
+describe("init/team-person.sh twice at once", () => {
+  it("keeps both changes: the removed person is gone and the new one is there", async () => {
+    for (let round = 0; round < 12; round++) {
+      run("add", "alex", "--projects", "website");
+      expect(await Promise.all([start("remove", "alex"), start("add", "sam", "--projects", "website"), start("add", "kim", "--projects", "docs")])).toEqual([0, 0, 0]);
+      expect([...policy().principals.keys()].sort(), `round ${round}`).toEqual(["kim", "kim-dashboard", "local", "sam", "sam-dashboard"]);
+      expect(Object.keys(keys()).sort()).toEqual(["BPM_PERSON_KEY_KIM", "BPM_PERSON_KEY_KIM_DASHBOARD", "BPM_PERSON_KEY_SAM", "BPM_PERSON_KEY_SAM_DASHBOARD"]);
+      run("remove", "sam"); run("remove", "kim");
+    }
+  }, 90_000);
+});
+
+describe("init/team-person.sh and what is in team/ already", () => {
+  it("closes the folder of the key sheets every time", () => {
+    mkdirSync(at("team/people"), { recursive: true });
+    chmodSync(at("team/people"), 0o755);
+    expect(run("add", "alex", "--projects", "website").code).toBe(0);
+    expect(mode("team/people")).toBe("700");
+  });
+
+  it.each([["the key sheet", "team/people/alex.txt", "elsewhere.txt"], ["its folder", "team/people", "elsewhere"]])("refuses a link as %s, and changes nothing", (_what, link, target) => {
+    mkdirSync(at(dirname(link)), { recursive: true });
+    if (target.endsWith(".txt")) writeFileSync(at(target), "mine"); else mkdirSync(at(target));
+    symlinkSync(at(target), at(link));
+    const before = everything(), r = run("add", "alex", "--projects", "website");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("is a link");
+    expect(everything()).toEqual(before);
+    if (target.endsWith(".txt")) expect(text(target)).toBe("mine"); else expect(existsSync(at("elsewhere/alex.txt"))).toBe(false);
+  });
+});
+
+describe("init/team-person.sh says", () => {
+  it("that the old keys work until the server is restarted", () => {
+    expect(run("add", "alex", "--projects", "website").out).not.toContain("still work");
+    expect(run("new-key", "alex").out).toContain("Until then alex's old keys still work.");
+    expect(run("remove", "alex").out).toContain("Until then alex's old keys still work.");
+  });
+
+  it("that the memories belong to the name, when it is given and when it is taken away", () => {
+    expect(run("add", "alex", "--projects", "website").out).toContain("Memories belong to the name");
+    expect(run("remove", "alex").out).toContain("Do not give the name alex to somebody else");
   });
 });

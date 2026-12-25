@@ -10,11 +10,12 @@
 #   team/keys.env             the keys, for the memory server only (mode 600)
 #   team/people/alex.txt      Alex's two keys, to hand over and delete (mode 600)
 # and sets BPM_TEAM=on, BPM_ACCESS_POLICY_FILE and BPM_PEOPLE_KEYS_FILE in .env. No key is printed.
-# Everything is checked first: a refusal changes nothing. Needs python3 (standard library only).
+# Everything is checked first: a refusal changes nothing. A second run waits until the first has finished.
+# Needs python3 (standard library only).
 set -euo pipefail
 command -v python3 >/dev/null 2>&1 || { echo "team-person: python3 not found" >&2; exit 1; }
 exec python3 -I - "$@" <<'PY'
-import json, os, re, secrets, sys, tempfile
+import fcntl, json, os, re, secrets, sys, tempfile
 
 USE = """Usage:
   bash init/team-person.sh add NAME --projects PROJECT[,PROJECT...]
@@ -70,6 +71,8 @@ def main(args):
         stop(f"{name!r} cannot be a name here: use a-z, 0-9 and -, starting with a letter, at most 40; not operator, local or ...-dashboard")
     if not os.path.isfile(".env"):
         stop(".env not found: run this in the folder of bulletproof-memory, after install.sh")
+    # From before the first read to after the last write: the lock is on this folder, and ends with this process.
+    fcntl.flock(os.open(".", os.O_RDONLY), fcntl.LOCK_EX)
     env = read(".env")
     policy_file = setting(env, "BPM_ACCESS_POLICY_FILE") or "./team/access-policy.json"
     keys_file = setting(env, "BPM_PEOPLE_KEYS_FILE") or "./team/keys.env"
@@ -116,9 +119,15 @@ def main(args):
     if len(text.encode()) > 64 * 1024:
         stop(f"{policy_file} would be larger than the 64 KiB the server reads")
 
+    sheet = f"team/people/{name}.txt"
+    for path in ("team/people", sheet):
+        if os.path.islink(path):
+            stop(f"{path} is a link, and keys are not written through one: remove it first")
+
     # Nothing is written before this line. The keys come first: an entry without its key lets nobody in.
-    os.makedirs("team/people", mode=0o700, exist_ok=True)
-    keys, sheet = without(keys, variables), f"team/people/{name}.txt"
+    os.makedirs("team/people", exist_ok=True)
+    os.chmod("team/people", 0o700)
+    keys = without(keys, variables)
     if action != "remove":
         new = [secrets.token_hex(32) for _ in both]
         keys += ("" if not keys or keys.endswith("\n") else "\n") + "".join(f"{v}={k}\n" for v, k in zip(variables, new))
@@ -143,13 +152,18 @@ Assistant key (GOVERNANCE_API_KEY in the env file of your Claude Code hooks):
 
     if action == "remove":
         print(f"Removed {name}. Shared memories stay. Private ones stay in the store, where no teammate sees them.")
+        print(f"Do not give the name {name} to somebody else: the memories belong to it.")
     else:
         print(f"{'Added' if action == 'add' else 'New keys for'} {name}. The keys are in {sheet}: hand them over on a safe channel, then delete the file.")
+    if action == "add":
+        print(f"Memories belong to the name: if somebody else was {name} here before, their private ones are now this person's.")
     if first:
         print("Team mode is on now. The assistant's stdio session on this server keeps the rights it had.")
     if action == "add" and not setting(env, "BPM_UNOWNED_OWNER"):
         print("Memories stored without an owner, such as those from before team mode, are hidden until you name one in .env: BPM_UNOWNED_OWNER=NAME")
     print(f"To apply it, run:\n  {APPLY}")
+    if action != "add":
+        print(f"Until then {name}'s old keys still work.")
 
 
 try:
