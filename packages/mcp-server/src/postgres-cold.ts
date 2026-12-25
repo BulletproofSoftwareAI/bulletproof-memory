@@ -294,7 +294,9 @@ export async function touchColdAccess(qdrantId: string): Promise<void> {
 }
 
 /**
- * Delete a cold memory row by qdrant_id (used by recall's expiration sweep).
+ * Delete a cold memory row that has expired (only recall's expiration sweep uses this; an erasure uses deleteColdPoint).
+ * The row may have changed since the search, so the statement itself checks that it is still expired, not pinned and
+ * not retired by a rollback (isRetired). A missing date, or one that is no date, is not expired.
  * True when a row was deleted; an error is logged and counts as no.
  */
 export async function deleteColdRow(qdrantId: string): Promise<boolean> {
@@ -305,7 +307,12 @@ export async function deleteColdRow(qdrantId: string): Promise<boolean> {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       const seen = visibilitySql("payload", 2);
       const res = await client.query(
-        `DELETE FROM memory.memories_cold WHERE qdrant_id = $1${seen.sql}`,
+        `DELETE FROM memory.memories_cold WHERE qdrant_id = $1${seen.sql}
+           AND payload->'pinned' IS DISTINCT FROM 'true'::jsonb
+           AND payload->>'status' IS DISTINCT FROM 'retired'
+           AND jsonb_typeof(payload->'retired_by_rollback') IS DISTINCT FROM 'string'
+           AND CASE WHEN payload->>'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' AND pg_input_is_valid(payload->>'expires_at', 'timestamptz')
+             THEN (payload->>'expires_at')::timestamptz < now() ELSE false END`,
         [qdrantId, ...seen.params]
       );
       return (res.rowCount ?? 0) > 0;

@@ -80,6 +80,11 @@ describe("POST /memory/move", () => {
     expect(r.json.results).toEqual([A, B, C, D, id(999)].map((x) => ({ id: x, result: "refused", reason: "not_available" })));
     expect([q.col(HOT).size, r.json.refused, r.json.failed]).toEqual([0, 5, 0]);
   });
+  it.each([["warm_to_hot", WARM], ["prune", LT]])("%s: one with only the status of a retired memory stays where it is", async (name, from) => {
+    q.col(from).set(A, mem({ status: "retired" }));
+    expect((await move(name, [A])).json.results).toEqual([{ id: A, result: "refused", reason: "not_available" }]);
+    expect([q.col(HOT).size, q.col(COLD).size]).toEqual([0, 0]);
+  });
   it("leaves a newer text in the target", async () => {
     q.col(WARM).set(A, mem()); q.col(LT).set(A, mem({ content: "a newer text", updated_at: "2026-06-01T00:00:00Z" }));
     expect((await move("warm_to_long_term", [A])).json.results).toEqual([{ id: A, result: "refused", reason: "target_differs" }]);

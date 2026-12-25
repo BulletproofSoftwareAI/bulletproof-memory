@@ -205,7 +205,7 @@ async function runWith(m: Mover, k: number, act: () => Promise<void>): Promise<b
     finished ||= m.after !== undefined && path === `/collections/${m.after}/points/payload`;
     if (!finished && n++ === k) await act();
   };
-  await m.run().catch((e: Error) => { if (!/was changed, pinned or hidden (while|meanwhile)|not found|was not moved/.test(e.message)) throw e; });
+  await m.run().catch((e: Error) => { if (!/was changed, pinned or hidden (while|meanwhile)|not found|was not moved|is retired by a rollback/.test(e.message)) throw e; });
   step = async () => {};
   return n > k;
 }

@@ -34,6 +34,11 @@ const CONDITIONS: Array<[RegExp, Condition]> = [
   [/^NOT \(payload \? '(\w+)'\)$/, (m, _id, r) => !(m[1] in r.payload)],
   [/^coalesce\(payload->>'status', ''\) NOT IN \('superseded', 'retired'\)$/, (_m, _id, r) => !["superseded", "retired"].includes(r.payload.status)],
   [/^coalesce\(content, payload->>'content'\) IS NOT DISTINCT FROM \$(\d+)::text$/, (m, _id, r, p) => text(r) === p[+m[1] - 1]],
+  [/^payload->'pinned' IS DISTINCT FROM 'true'::jsonb$/, (_m, _id, r) => r.payload.pinned !== true],
+  [/^jsonb_typeof\(payload->'(\w+)'\) IS DISTINCT FROM 'string'$/, (m, _id, r) => typeof r.payload[m[1]] !== "string"],
+  // The two halves of the CASE in deleteColdRow, which has an AND inside.
+  [/^CASE WHEN payload->>'(\w+)' ~ '\^\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}'$/, (m, _id, r) => /^\d{4}-\d{2}-\d{2}/.test(String(r.payload[m[1]] ?? ""))],
+  [/^pg_input_is_valid\(payload->>'(\w+)', 'timestamptz'\)\s+THEN \(payload->>'\1'\)::timestamptz < now\(\) ELSE false END$/, (m, _id, r) => Date.parse(r.payload[m[1]]) < Date.now()],
   // Who sees a row (visibilitySql in src/visibility.ts).
   [/^payload->>'(\w+)' = \$(\d+)::text$/, (m, _id, r, p) => r.payload[m[1]] === p[+m[2] - 1]],
   [/^payload->>'(\w+)' = ANY\(\$(\d+)::text\[\]\)$/, (m, _id, r, p) => p[+m[2] - 1].includes(r.payload[m[1]])],

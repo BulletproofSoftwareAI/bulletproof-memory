@@ -20,6 +20,7 @@ import { asSystem, groupKey, groupOf, withoutOwner, WORKFLOWS_OWNER, type Group,
 import { asRead, entryDigest, isUnfinished, UNFINISHED } from "./stored-text.js";
 import { contentDigest, isMissingCollection, normalizePointId } from "./erasure.js";
 import { beingDeleted } from "./deletion-note.js";
+import { isRetired } from "./rollback.js";
 import { WORKFLOW_SOURCES } from "./workflow-results.js";
 import type { Reply } from "./person-routes.js";
 
@@ -263,7 +264,7 @@ export function recordId(kind: string, g: Group, key: readonly unknown[]): strin
   const h = createHash("sha256").update(JSON.stringify(["workflow", kind, groupKey(g), key])).digest("hex");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
-const isLeftOut = (p: Payload): boolean => Boolean(p.retired_by_rollback) || p.quarantine_status === "quarantined" || isUnfinished(p);
+const isLeftOut = (p: Payload): boolean => isRetired(p) || p.quarantine_status === "quarantined" || isUnfinished(p);
 /** What workflows note about their own calls is not a person's activity. */
 const isOwnNote = (collection: string, p: Payload): boolean => collection === "audit_log" && said(p.action).startsWith("workflow_");
 const noteOf = (g: Group): Payload => ({ principal: WORKFLOWS_OWNER, group: g });
@@ -301,7 +302,7 @@ async function listGroups(deps: WorkflowDeps, body: unknown): Promise<Reply> {
   // About nobody in particular, so the entry has no owner, like those of systemJob.
   const entry = await deps.as(WORKFLOWS, () => deps.audit("workflow_groups", { principal: WORKFLOWS_OWNER, kind, collections }));
   if (!entry) return refused(NOT_ON_RECORD, 502);
-  const wanted = ["owner", "owner_assurance", "visibility", "project", "retired_by_rollback", "quarantine_status", UNFINISHED, ...(collections.includes("audit_log") ? ["action"] : [])];
+  const wanted = ["owner", "owner_assurance", "visibility", "project", "status", "retired_by_rollback", "quarantine_status", UNFINISHED, ...(collections.includes("audit_log") ? ["action"] : [])];
   for (const collection of new Set(collections)) {
     for (let offset: unknown; ;) {
       const request = { limit: 1000, with_payload: wanted, with_vector: false, ...(offset === undefined ? {} : { offset }) };

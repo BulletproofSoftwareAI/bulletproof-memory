@@ -88,6 +88,29 @@ describe("the workflows that move records", () => {
     nothingCrossed();
   });
 
+  it.each<[string, Json]>([["as a rollback writes it", { status: "retired", retired_by_rollback: "rb-1" }], ["with another status since", { status: "superseded", retired_by_rollback: "rb-1" }], ["by its status only", { status: "retired" }]])(
+    "tier transfer: a retired memory of anybody stays, %s, also when it is retired during the run", async (_shape, retired) => {
+      const expired = (n: number) => ({ created_at: ago(90), retention_expires: ago(1), ...(n === 1 ? retired : {}) });
+      each("memories_cold", 3, expired);
+      each("memories_warm", 1, () => ({ created_at: ago(30), ...retired }));
+      const inner = globalThis.fetch;
+      globalThis.fetch = (async (u: any, o: any) => {
+        if (String(u).includes("/collections/memories_cold/points/delete")) PEOPLE.forEach((_, who) => Object.assign(store.col("memories_cold").get(id(who, 2))!, retired));
+        return inner(u, o);
+      }) as typeof fetch;
+      try { await run(TRANSFER); } finally { globalThis.fetch = inner; }
+      const cold = Object.keys(store.dump().memories_cold ?? {});
+      for (let who = 0; who < PEOPLE.length; who++) expect([0, 1, 2].map((n) => cold.includes(id(who, n)))).toEqual([false, true, true]);
+      expect(all("claude_memories")).toEqual([]);
+      nothingCrossed();
+    });
+
+  it("tier transfer: retired copies take no place on the page of expired ones", async () => {
+    for (let n = 0; n < 120; n++) put(store, "memories_cold", uuid(n + 1), { content: "x", created_at: ago(90), retention_expires: ago(1), ...(n < 110 ? { status: "retired", retired_by_rollback: "rb-1" } : {}) });
+    await run(TRANSFER);
+    expect(all("memories_cold")).toHaveLength(110);
+  });
+
   it("consolidation: counts, promotes and prunes inside a group", async () => {
     each("episodes", 2, (n) => ({ created_at: ago(n === 0 ? 1 : 5) }));
     each("claude_memories", 3, (n) => ({ created_at: ago(10), access_count: n === 0 ? 3 : n === 1 ? 0 : 1 }));

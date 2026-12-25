@@ -46,6 +46,21 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The prompt hook reads Qdrant itself only when the server says that team mode is off.** Before, it did not notice team mode that comes from the access policy alone. `GET /governance/health` has the new field `team` for this. With an older server the hook shows no pointers to past episodes and trajectories.
 - **The optional `remember` step at session end does not run in team mode unless the person is named** (`BPM_PERSON` in the hook's environment or in the `env` of the server's entry). The log then says `remember=person-unknown`. The memory server that the step starts is asked for the mode, so in one-person use the step runs as before, also with an older server or while the bridge does not answer. `mcp-stdio.sh` passes `BPM_PERSON` on to the server in the container.
 
+## 3.1.2 — 2026-12-25 Rolled-back memories stay until the undo
+
+### Fixed
+
+- **Import three workflows again with this update:** `memory-ttl-sweep-daily-0300-utc.json`, `memory-tier-transfer-daily-330am.json` and `memory-contradiction-check-daily-100am.json`. The update of the server does not change workflows that are already imported. Seven other workflow files change only in the version number.
+- **A memory retired by a rollback is no longer deleted by a scheduled job or a prune.** The TTL sweep, the cold-tier expiry in the tier transfer, the prune step of the consolidation cycle and `memory_organize` with `operation: "prune"` removed it when it was old enough, and the undo then had nothing to restore. They now leave it alone until the undo, also when it is retired between the read and the delete. `memory_prune` and `tier_transfer` refuse it.
+- **Recall leaves an expired memory alone when a rollback retired it.** `memory_recall` removes expired memories that it finds. It now checks right before the removal, in every tier, that the memory is still expired, not pinned and not retired. In the Postgres cold tier this needs PostgreSQL 16 or later, the version that the compose stack ships; on an older version recall logs an error and leaves expired cold memories stored, but does not return them.
+- **A federation sync leaves retired memories alone.** It could copy one, or write the text of a similar memory over it.
+- **The text of a retired memory stays out of more places:** the contradiction check (the workflow and `contradiction_check`), clusters in `memory_organize`, the preload of a session, and the search by jurisdiction.
+- **An explicit delete still removes a retired memory:** `memory_forget` and Delete in the dashboard work as before.
+
+### Known limits
+
+- A digital twin snapshot still includes retired memories. It is held in the server process and not stored.
+
 ## 3.1.1 — 2026-12-24 Retire and delete cover every copy
 
 ### Added

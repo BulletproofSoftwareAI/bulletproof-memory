@@ -186,6 +186,7 @@ describe("reading a group", () => {
   it("leaves out what is retired, held, unfinished or being deleted", async () => {
     const { noteId } = await import("../src/deletion-note.js");
     put(store, "claude_memories", uuid(11), of("ann", "alpha", { content: "RETIRED", retired_by_rollback: "x" }));
+    put(store, "claude_memories", uuid(16), of("ann", "alpha", { content: "RETIRED BY STATUS", status: "retired" }));
     put(store, "claude_memories", uuid(12), of("ann", "alpha", { content: "HELD", quarantine_status: "quarantined" }));
     put(store, "claude_memories", uuid(13), of("ann", "alpha", { content: "UNFINISHED", unfinished_until: "2099-01-01T00:00:00Z" }));
     put(store, "claude_memories", uuid(14), of("ann", "alpha", { content: "GOING" }));
@@ -638,7 +639,7 @@ describe("a source that is out of use", () => {
 
   it("is not counted in the group list", async () => {
     put(store, "episodes", uuid(41), of("ann", "alpha", { task: "a" }));
-    [{ retired_by_rollback: "x" }, { quarantine_status: "quarantined" }, { unfinished_until: "2099-01-01T00:00:00Z" }].forEach((more, n) => put(store, "episodes", uuid(42 + n), of("ann", "alpha", { task: "a", ...more })));
+    [{ retired_by_rollback: "x" }, { status: "retired" }, { quarantine_status: "quarantined" }, { unfinished_until: "2099-01-01T00:00:00Z" }].forEach((more, n) => put(store, "episodes", uuid(42 + n), of("ann", "alpha", { task: "a", ...more })));
     const r = await team.post("/workflow/groups", { kind: "owner", collections: ["episodes"] });
     expect(r.json.groups).toEqual([{ group: group("ann", "alpha"), counts: { episodes: 1 } }]);
   });

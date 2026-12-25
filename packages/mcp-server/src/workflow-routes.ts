@@ -7,6 +7,7 @@
  * held or being deleted from one that does not exist.
  */
 import { MOVE_REASONS } from "./program-text.js";
+import { isRetired } from "./rollback.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { COPIED_BY, isUnfinished, asRead, removeAsRead, settleCopy, storeDerived, storeOver, type StoreDeps } from "./stored-text.js";
@@ -54,7 +55,7 @@ const FAILED: readonly unknown[] = ["store_error", "no_embedding"];
 const read = async (deps: StoreDeps, collection: string, id: string): Promise<Payload | null> => (await deps.getPoint(collection, id) as { payload?: Payload } | null)?.payload ?? null;
 /** Whether a workflow may work with this memory. */
 const isAvailable = async (deps: StoreDeps, id: string, p: Payload | null): Promise<boolean> =>
-  p !== null && typeof p.content === "string" && p.content !== "" && !p.retired_by_rollback && p.quarantine_status !== "quarantined" && !isUnfinished(p) && !(await isBeingDeleted(deps, id, p));
+  p !== null && typeof p.content === "string" && p.content !== "" && !isRetired(p) && p.quarantine_status !== "quarantined" && !isUnfinished(p) && !(await isBeingDeleted(deps, id, p));
 
 async function moveOne(deps: RouteDeps, move: Move, id: string, reason: string): Promise<Omit<MoveResult, "id">> {
   const refused = (why: Reason) => ({ result: "refused" as const, reason: why });

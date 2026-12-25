@@ -1,7 +1,7 @@
 // The rules every workflow follows that changes memories. n8n Code nodes cannot import a file, so this block stands
 // word for word in each of them, between the two markers; tests/workflow-memory-rules.test.ts compares them.
 // >>> memory rules
-const RULES_VERSION = '3.1.1';
+const RULES_VERSION = '3.1.2';
 const store = (method, path, body) => helpers.httpRequest({ method, url: `http://qdrant:6333/collections/${path}`,
   headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body), json: true });
 const isMissing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);
@@ -49,7 +49,7 @@ async function reportRun(id, workflow) {
 // How a workflow lets the memory server copy a memory or store a text made from memories. The same: word for word in
 // each Code node that uses it. The workflow chooses, the server writes. Without the server nothing is written.
 // >>> server requests
-const SERVER_VERSION = '3.1.1';
+const SERVER_VERSION = '3.1.2';
 const SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\/+$/, '');
 async function askServer(path, body) {
   let answer, why = 'gave no answer that can be read';

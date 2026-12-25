@@ -191,6 +191,12 @@ jobs:
             console.log("pg-roles tests: total=" + r.numTotalTests + " passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + (r.numPendingTests + r.numTodoTests));
             if (r.numFailedTests !== 0 || r.numPassedTests < 10) process.exit(1);
           '
+      # The delete of recall's own expiry (deleteColdRow) on the same cluster, in the database that
+      # apply-schema.sh filled: an expired row goes; a pinned, retired or undated one stays. The unit
+      # tests fake the table. Fails without a connection, on a logged error and when no row was checked.
+      - name: Expiry of cold rows (deleteColdRow on real rows)
+        working-directory: packages/mcp-server
+        run: npx tsx scripts/check-cold-expiry.ts
 
   graph-integration:
     # neo4j-driver against a live Memgraph: the Bolt round trip in

@@ -65,4 +65,16 @@ describe("federation sync and who sees a record", () => {
       expect((await sync(s, whose)).conflicts_resolved).toBe(1);
       expect(store.col(MAIN).get(uuid(1))?.content).toBe(OWN);
     });
+
+  it.each<[string, Record<string, string>, Json]>([["one-person install", {}, {}], ["team mode", { BPM_PERSON: "alice" }, of("alice", "private")]])(
+    "%s: a retired near-duplicate is not written over, and hides no other one", async (_, env, whose) => {
+      const s = await start(env);
+      put(store, MAIN, uuid(1), record(SHARED, OLDER, { ...whose, status: "retired", retired_by_rollback: "rb-1" }));
+      put(store, MAIN, uuid(2), record("the service listens on 8443", OLDER, whose));
+      put(store, MAIN, uuid(3), record(OWN, NEWER, whose));
+      const before = store.dump()[MAIN];
+      expect((await sync(s, whose)).conflicts_resolved).toBe(1);
+      expect(store.dump()[MAIN][uuid(1)]).toEqual(before[uuid(1)]);
+      expect(store.col(MAIN).get(uuid(2))?.content).toBe(OWN);
+    });
 });
