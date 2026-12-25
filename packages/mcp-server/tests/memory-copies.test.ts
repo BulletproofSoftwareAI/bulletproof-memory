@@ -224,6 +224,83 @@ describe("supersede and its copies", () => {
     expect((await link(alice)).json.success).toBe(true);
     expect(at(WORK, COPY).status).toBeUndefined();
   });
+
+  it("memory_promote refuses a working copy whose memory is superseded, also one that has no mark; the successor itself can be promoted", async () => {
+    put(store, MAIN, A, record({ status: "superseded", superseded_by: B })); put(store, WORK, COPY, preloaded(A)); put(store, WORK, B, preloaded(A));
+    const promote = (id: string) => s.call("memory_promote", { memory_id: id, from_tier: "working", to_tier: "long_term", type: "fact" });
+    const p = await promote(COPY);
+    expect(p.isError, p.text).toBe(true);
+    expect(p.text).toMatch(/superseded/);
+    expect([...store.col(MAIN).keys()]).toEqual([A]);
+    expect((await promote(B)).isError).toBe(false);
+  });
+
+  it("by the id it had before memory_promote", async () => {
+    put(store, WORK, COPY, preloaded(A)); put(store, MAIN, A, record()); put(store, MAIN, B, record({ content: "the report stays inside" }));
+    const p = await s.call("memory_promote", { memory_id: COPY, from_tier: "working", to_tier: "long_term", type: "fact" });
+    const now = p.json.new_id as string;
+    expect((await link(s)).json.success).toBe(true);
+    expect(at(MAIN, now)).toMatchObject({ status: "superseded", superseded_by: B });
+  });
+});
+
+describe("from the preload to the promotion", () => {
+  const PATTERN = uuid(70);
+  const preload = async (): Promise<string> => {
+    put(store, "predictive_patterns", PATTERN, { id: PATTERN, strength: 1, likely_needed_memories: [A], memory_queries: [], usage_count: 0 });
+    const r = await s.call("predictive_preload", { operation: "preload", session_context: "weekly report" });
+    expect(r.isError, r.text).toBe(false);
+    const [id] = [...store.col(WORK).keys()];
+    expect(at(WORK, id)).toMatchObject({ content: TEXT, source_memory_id: A });
+    return id;
+  };
+  const shownAfterPromote = async (id: string): Promise<string> => {
+    await s.call("memory_promote", { memory_id: id, from_tier: "working", to_tier: "long_term", type: "fact" });
+    store.searchHits[MAIN] = [...store.col(MAIN).keys()];
+    return recalled();
+  };
+
+  it("a memory that was retired after the preload does not come back", async () => {
+    put(store, MAIN, A, record());
+    const id = await preload();
+    await retire({ ids: [A] });
+    expect(await shownAfterPromote(id)).not.toContain("outside address");
+  });
+
+  it("a memory that was superseded after the preload does not come back", async () => {
+    put(store, MAIN, A, record()); put(store, MAIN, B, record({ content: "the report stays inside" }));
+    const id = await preload();
+    await s.call("memory_supersede", { operation: "link", new_id: B, old_ids: [A] });
+    const shown = await shownAfterPromote(id);
+    expect(shown).toContain("stays inside");
+    for (const c of store.col(MAIN).keys()) if (![A, B].includes(c)) expect(shown).not.toContain(c);
+  });
+
+  it("supersede by an id that is gone after memory_promote says so, and changes nothing", async () => {
+    put(store, "short_term_memory", A, record({ expires_at: SOON() })); put(store, MAIN, B, record({ content: "the report stays inside" }));
+    const now = (await s.call("memory_promote", { memory_id: A, from_tier: "short_term", to_tier: "long_term", type: "fact" })).json.new_id as string;
+    const r = await s.call("memory_supersede", { operation: "link", new_id: B, old_ids: [A] });
+    expect(r.isError, r.text).toBe(true);
+    expect(at(MAIN, now).status).toBeUndefined();
+    expect((await s.call("memory_supersede", { operation: "link", new_id: B, old_ids: [now] })).json.success).toBe(true);
+  });
+});
+
+describe("a copy that came back before copies were followed", () => {
+  const BACK = uuid(8);
+  for (const [how, marks] of Object.entries({ retired: { status: "retired", retired_by_rollback: "x" }, superseded: { status: "superseded", superseded_by: B } })) {
+    it(`stays visible; a dry run by the id of the ${how} memory lists it, and the same retire hides it`, async () => {
+      put(store, MAIN, A, record(marks)); put(store, MAIN, BACK, record({ original_id: COPY, original_ids: [COPY, A], source_memory_id: A }));
+      expect(await recalled()).toContain(BACK);
+      const before = store.dump();
+      expect(await retire({ ids: [A] }, { dry_run: true })).toMatchObject({ matched: 1, retired: [BACK], copies_included: [BACK] });
+      expect({ ...store.dump(), audit_log: 0 }).toEqual({ ...before, audit_log: 0 });
+      const r = await retire({ ids: [A] });
+      expect(await recalled()).not.toContain("outside address");
+      expect(at(MAIN, A)).toMatchObject(marks);
+      expect((await rollback({ operation: "undo", rollback_id: r.rollback_id })).restored).toEqual([BACK]);
+    });
+  }
 });
 
 describe("past sessions and retired texts", () => {
@@ -240,7 +317,7 @@ describe("past sessions and retired texts", () => {
 
   it("the text is replaced, whole, in part and re-wrapped; the rest of the turn stays, and undo shows it again", async () => {
     put(store, MAIN, A, record());
-    await said(`quokka before: ${TEXT} after quokka`, `cut: ${TEXT.slice(12, 52)}`, JSON.stringify({ content: TEXT.replace(" the ", "\n  THE ") }), "the weekly report is due");
+    await said(`quokka before: ${TEXT} after quokka`, `cut: ${TEXT.slice(0, 52)}`, JSON.stringify({ content: TEXT.replace(" the ", "\n  THE ") }), "the weekly report is due");
     expect((await search()).text).toContain("outside address");
     const r = await retire({ ids: [A] });
     const found = await search(), all = await read();
@@ -269,7 +346,30 @@ describe("past sessions and retired texts", () => {
     expect((await read()).json.turns[0].text).toBe("quokka: [RETIRED MEMORY]");
   });
 
-  it("nothing is shown while the store cannot say which memories are retired", async () => {
+  it("a memory that is still valid keeps its words, a summary of the retired one does not protect them", async () => {
+    const start = "The user wants to deploy the application to production", retired = `${start} on Friday`;
+    put(store, MAIN, A, record({ content: retired })); put(store, MAIN, B, record({ content: `${start} on Monday, never before` }));
+    await said(`quokka ${start} on Monday, never before`, `quokka ${retired}`);
+    const r = await retire({ ids: [A] });
+    expect((await read()).json.turns.map((t: Json) => t.text)).toEqual([`quokka ${start} on Monday, never before`, "quokka [RETIRED MEMORY]"]);
+    expect((await search()).text).toContain("on Monday, never before");
+    // the same text once more, as a memory of its own
+    put(store, MAIN, COPY, record({ content: retired }));
+    expect((await read()).json.turns[1].text).toBe(`quokka ${retired}`);
+    for (const more of [{ is_summary: true, summarized_from: [A] }, { status: "superseded" }, { expires_at: AT }]) {
+      store.col(MAIN).set(COPY, record({ content: retired, ...more }));
+      expect((await read()).json.turns[1].text, JSON.stringify(more)).toBe("quokka [RETIRED MEMORY]");
+    }
+    // which memories are valid cannot be read: then everything that matches is replaced
+    store.col(MAIN).set(COPY, record({ content: retired }));
+    store.failScroll = (c, body) => c === MAIN && !body?.filter?.should;
+    expect((await read()).json.turns[1].text).toBe("quokka [RETIRED MEMORY]");
+    store.failScroll = null;
+    await rollback({ operation: "undo", rollback_id: r.rollback_id });
+    expect((await read()).text).toContain("on Friday");
+  });
+
+  it("nothing is shown while the store cannot say which memories are retired, and never could since the start", async () => {
     await said(`quokka ${TEXT}`);
     store.failScroll = (c) => c === MAIN;
     for (const a of [await search(), await read()]) {
@@ -279,5 +379,45 @@ describe("past sessions and retired texts", () => {
     }
     store.failScroll = null;
     expect((await read()).isError).toBe(false);
+  });
+
+  it("while a store does not answer, the last list and what the others say are used, and the answer says so", async () => {
+    const other = "the second secret lies below the old oak behind the northern gate", third = "nobody may read the blue folder that stands on the lowest shelf";
+    put(store, MAIN, A, record()); await retire({ ids: [A] });
+    await said(`quokka ${TEXT}`, `quokka ${other}`, `quokka ${third}`);
+    const before = await read();
+    expect(before.json.note).toBeUndefined();
+    expect(before.text).toContain("old oak");
+
+    store.failScroll = (c) => c === MAIN;
+    put(store, "memories_warm", B, record({ content: other, status: "retired", retired_by_rollback: "x" })); // by another server, during the outage
+    for (const a of [await search(), await read()]) {
+      expect(a.isError, a.text).toBe(false);
+      expect(a.text).not.toMatch(/outside address|old oak/);
+      expect(a.json.note).toMatch(/last list this server read/);
+    }
+    expect((await read()).text).toContain("blue folder");
+    store.col("memories_warm").delete(B); // undone during the outage: still hidden, which is the safe side
+    expect((await read()).text).not.toContain("old oak");
+    store.failScroll = null;
+    const after = await read();
+    expect(after.json.note).toBeUndefined();
+    expect(after.text).toContain("old oak");
+    expect(after.text).not.toContain("outside address");
+  });
+
+  it("what this server retired right before the outage is hidden", async () => {
+    put(store, MAIN, A, record());
+    await said(`quokka ${TEXT}`);
+    expect((await read()).text).toContain("outside address");
+    await retire({ ids: [A] }, { dry_run: true });
+    store.failScroll = (c) => c === "memories_warm";
+    expect((await read()).text).toContain("outside address");
+    store.failScroll = null;
+    await retire({ ids: [A] });
+    store.failScroll = (c) => c === MAIN;
+    const a = await read();
+    expect(a.isError).toBe(false);
+    expect(a.text).not.toContain("outside address");
   });
 });

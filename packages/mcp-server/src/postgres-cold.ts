@@ -11,7 +11,7 @@
 import { Pool, type PoolConfig } from "pg";
 import { classifyFailure, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { configValue } from "./secret-env.js";
-import { guardPgPool, safeBackendError } from "./backend-error.js";
+import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
 import { seesPayload, visibilitySql } from "./visibility.js";
 
 // process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
@@ -24,6 +24,13 @@ function readEnv(name: string): string {
 }
 
 let pool: Pool | null = null;
+
+/**
+ * The longest wait for one answer from the cold tier. A Postgres that hangs takes a statement and never answers, and
+ * the limit that a statement sets on the server does not end it then. Longer than those limits (5 s), so that a
+ * Postgres that is only slow ends a statement itself.
+ */
+export const COLD_QUERY_TIMEOUT_MS = 6_000;
 
 function buildPoolConfig(): PoolConfig {
   const user = readEnv("CLAUDE_MEMORY_PG_USER");
@@ -40,6 +47,7 @@ function buildPoolConfig(): PoolConfig {
     max: 3,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 2_000,
+    query_timeout: COLD_QUERY_TIMEOUT_MS,
     application_name: "claude-memory-mcp.stage11-cold",
   };
 }
@@ -234,7 +242,7 @@ export async function searchColdPostgresOutcome(
   }
 
   try {
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '500ms'");
       const r = await client.query(sql, params);
@@ -266,7 +274,7 @@ export async function searchColdPostgresOutcome(
 export async function touchColdAccess(qdrantId: string): Promise<void> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       const seen = visibilitySql("payload", 2);
@@ -292,7 +300,7 @@ export async function touchColdAccess(qdrantId: string): Promise<void> {
 export async function deleteColdRow(qdrantId: string): Promise<boolean> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       const seen = visibilitySql("payload", 2);
@@ -318,7 +326,7 @@ export async function deleteColdRow(qdrantId: string): Promise<boolean> {
 export async function getColdRow(qdrantId: string): Promise<{ id: string; content: string | null; payload: Record<string, unknown> } | null> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       const seen = visibilitySql("payload", 2);
@@ -393,11 +401,27 @@ export async function rewriteColdPoint(id: string, content: unknown, next: Recor
   return (r.rowCount ?? 0) > 0;
 }
 
-/** The texts of the rows that a rollback retired and whose payload passes `sees`. Throws; a table that does not exist has none. */
-export async function retiredColdTexts(sees: (payload: unknown) => boolean): Promise<string[]> {
+/**
+ * The texts of the rows that a rollback retired, everybody's: each with its payload, by which the caller of this decides
+ * who may know of it. Throws; a table that does not exist has none.
+ */
+export async function retiredColdTexts(): Promise<Array<{ id: string; text: string; payload: Record<string, unknown> | null }>> {
   try {
-    const r = await getPool().query("SELECT content, payload->>'content' AS stored, payload FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
-    return (r.rows as Array<{ content?: unknown; stored?: unknown; payload?: unknown }>).filter((row) => sees(row.payload)).flatMap((row) => [row.content, row.stored]).filter((t): t is string => typeof t === "string");
+    const r = await getPool().query("SELECT qdrant_id AS id, content, payload->>'content' AS stored, payload FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
+    return (r.rows as Array<{ id: unknown; content?: unknown; stored?: unknown; payload?: Record<string, unknown> | null }>).flatMap((row) =>
+      [row.content, row.stored].filter((t): t is string => typeof t === "string").map((text) => ({ id: String(row.id), text, payload: row.payload ?? null })));
+  } catch (err) {
+    if (noTable(err)) return [];
+    throw err;
+  }
+}
+
+/** Up to 50,000 rows that the caller sees and that are neither retired nor superseded. Throws; a table that does not exist has none. */
+export async function coldMemories(): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
+  const seen = visibilitySql("payload", 1);
+  try {
+    const r = await getPool().query(`SELECT qdrant_id AS id, payload, content FROM memory.memories_cold WHERE coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')${seen.sql} LIMIT 50000`, seen.params);
+    return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null; content?: unknown }>).filter((row) => seesPayload(row.payload ?? {})).map((row) => ({ id: String(row.id), payload: { ...row.payload, content: row.content ?? row.payload?.content } }));
   } catch (err) {
     if (noTable(err)) return [];
     throw err;
@@ -502,7 +526,7 @@ export async function mirrorMemoryCold(id: string, payload: MemoriesColdPayload)
 
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       await client.query(sql, params);
@@ -642,7 +666,7 @@ async function inColdPolarityTransaction<T>(
   readOnly: boolean,
   work: (q: (sql: string, params: unknown[]) => Promise<{ rowCount?: number | null; rows: any[] }>) => Promise<T>
 ): Promise<T> {
-  const client = await getPool().connect();
+  const client = await pgClient(getPool());
   let broken: Error | undefined;
   try {
     await client.query(readOnly ? "BEGIN READ ONLY" : "BEGIN");
@@ -677,7 +701,7 @@ export async function inColdReadOnlyTransaction<T>(
     throw new Error("postgres-cold: read-only timeout must be a positive integer of milliseconds");
   }
   const timeoutSql = `SET LOCAL statement_timeout = '${timeoutMs}ms'`;
-  const client = await getPool().connect();
+  const client = await pgClient(getPool());
   let broken: Error | undefined;
   try {
     await client.query("BEGIN READ ONLY");

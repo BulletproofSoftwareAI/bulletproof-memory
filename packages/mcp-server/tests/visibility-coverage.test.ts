@@ -275,11 +275,11 @@ describe("every way to the store goes through the guard", () => {
   });
 
   it("the statements on the cold tier's table that serve a caller carry the rule", () => {
-    // One each: search, touch, delete, read by id; the current copy for supersede; the two changes of one memory; the four of a delete (read, scan, delete, rewrite).
-    expect(matching(/\bvisibilitySql\("payload"/g)).toEqual({ "postgres-cold.ts": 8, "memory-journal.ts": 1, "index.ts": 2 });
+    // One each: search, touch, delete, read by id; the current copy for supersede; the two changes of one memory; the four of a delete (read, scan, delete, rewrite); the valid memories for past sessions.
+    expect(matching(/\bvisibilitySql\("payload"/g)).toEqual({ "postgres-cold.ts": 9, "memory-journal.ts": 1, "index.ts": 2 });
     // Every statement on the table: a new one that serves a caller needs the rule. Without it are rollback
     // (index.ts, refused in team mode), the copies of a superseded memory (index.ts), the retired texts to hide, the journal's own scan, and mirror and polarity in postgres-cold.ts.
-    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 20, "memory-journal.ts": 2, "index.ts": 8 });
+    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 21, "memory-journal.ts": 2, "index.ts": 8 });
   });
 
   it("the files that make a request themselves are these; the Qdrant ones use the guard", () => {

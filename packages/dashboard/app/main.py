@@ -2386,7 +2386,7 @@ class StoreReadError(Exception):
 
 async def _stored(coll: str, root: str) -> dict | None:
     """The payload of a point as it is now, None when there is none."""
-    got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [root], "with_payload": True, "with_vector": False})
+    got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [root], "with_payload": True, "with_vector": False})
     if _qdrant_error(got):
         raise StoreReadError(f"{coll} could not be read")
     found = got.get("result") or []
@@ -2717,6 +2717,89 @@ async def _still_at_work() -> None:
         await _AT_WORK.get().renew()
 
 
+# erasure.ts COLD_TABLE: the Postgres cold tier, which a delete treats as one more collection.
+COLD_TABLE = "memory.memories_cold"
+_COLD_ERROR: contextvars.ContextVar = contextvars.ContextVar("cold_error", default=None)  # in a delete: [the first error, whether it was a timeout], then it is not asked again
+
+
+_COLD_ANSWER_S = 6  # as postgres-cold.ts: a Postgres that says nothing for so long counts as one that is down
+
+
+async def _in_time(work):
+    """The result of `work`, or TimeoutError after _COLD_ANSWER_S. Not asyncio.wait_for: that waits until the work has
+    ended, and asyncpg, cancelled, still waits for the server."""
+    task = asyncio.ensure_future(work)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=_COLD_ANSWER_S)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if done:
+        return task.result()
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # nobody asks for its error any more
+    task.cancel()
+    raise TimeoutError
+
+
+async def _store_request(method: str, path: str, body: dict | None = None) -> dict:
+    """qdrant_request, and for COLD_TABLE the same from Postgres: only the requests a delete makes, answered in Qdrant's form."""
+    prefix = f"/collections/{COLD_TABLE}/points"
+    if not path.startswith(prefix):
+        return await qdrant_request(method, path, body)
+    held = _COLD_ERROR.get()
+    if held:
+        return {"cold_error": held[0]}
+
+    async def ask():
+        pool = await ensure_mempg_pool()
+        if pool is None:
+            raise StoreReadError(f"{COLD_TABLE}: memory Postgres unreachable")
+        async with pool.acquire() as conn:
+            return await _cold_rows(conn, path[len(prefix):].split("?")[0], body or {})
+    try:
+        return {"result": await _in_time(ask()), "status": "ok"}
+    except Exception as e:  # noqa: BLE001 - reported, the delete is then incomplete
+        if getattr(e, "sqlstate", None) == "42P01":  # no such table: it has no rows
+            return {"status": {"error": f"Not found: Collection `{COLD_TABLE}` doesn't exist!"}}
+        error = str(e) if isinstance(e, StoreReadError) else f"{COLD_TABLE}: {safe_backend_error(e, 'postgres', 'delete')}"
+        if held is not None:
+            held += [error, isinstance(e, TimeoutError)]
+        return {"cold_error": error}
+
+
+async def _cold_rows(conn, what: str, body: dict):
+    """postgres-cold.ts coldPoint, coldPointsWith, deleteColdPoint, rewriteColdPoint."""
+    def points(rows):
+        out = []
+        for r in rows:
+            payload = json.loads(r["payload"]) if isinstance(r["payload"], str) else r["payload"]
+            out.append({"id": r["id"], "payload": {**(payload or {}), **({} if r["content"] is None else {"content": r["content"]})}})
+        return out
+    if what == "":
+        return points(await conn.fetch(f"SELECT qdrant_id AS id, content, payload FROM {COLD_TABLE} WHERE qdrant_id = ANY($1::text[])", [str(i) for i in body["ids"]]))
+    if what == "/scroll":
+        fields = [c["must_not"][0]["is_empty"]["key"] for c in body["filter"]["should"]]
+        return {"points": points(await conn.fetch(
+            f"SELECT qdrant_id AS id, content, payload FROM {COLD_TABLE} WHERE payload ?| $1::text[] AND qdrant_id >= $2 ORDER BY qdrant_id LIMIT $3",
+            fields, str(body.get("offset") or ""), body["limit"]))}
+    if what == "/vectors":  # the text search follows the content
+        return {}
+    # Only while the row has the text that was read (_as_read).
+    must = body["filter"]["must"]
+    pid = str(must[0]["has_id"][0])
+    text = next((c["match"]["value"] for c in must if c.get("key") == "content" and "match" in c), None)
+    same = "qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text"
+    if what == "/delete":
+        await conn.execute(f"DELETE FROM {COLD_TABLE} WHERE {same}", pid, text)
+        return {}
+    if what != "/payload":
+        raise ValueError(f"no such request for {COLD_TABLE}")
+    fields = {k: v for k, v in body["payload"].items() if v is not None}
+    await conn.execute(f"UPDATE {COLD_TABLE} SET content = coalesce($3::text, content), payload = (coalesce(payload, '{{}}'::jsonb) - $4::text[]) || $5::jsonb WHERE {same}",
+                       pid, text, fields.get("content"), [k for k, v in body["payload"].items() if v is None], json.dumps(fields))
+    return {}
+
+
 async def _scan_all(coll: str, flt: dict, with_payload):
     """(points, error): every point in coll matching flt, page by page (the offset
     is inclusive, as Qdrant's). A missing collection has none; another error is returned."""
@@ -2728,7 +2811,7 @@ async def _scan_all(coll: str, flt: dict, with_payload):
             body["filter"] = flt
         if offset is not None:
             body["offset"] = offset
-        resp = await qdrant_request("POST", f"/collections/{coll}/points/scroll", body)
+        resp = await _store_request("POST", f"/collections/{coll}/points/scroll", body)
         err = _qdrant_error(resp)
         if err:
             return (out, None) if err == "missing" else (None, err)
@@ -2855,6 +2938,8 @@ def _qdrant_error(resp: dict) -> str | None:
     """None for a successful Qdrant answer; "missing" for a collection that does not exist; else the error."""
     if isinstance(resp, dict) and "result" in resp:
         return None
+    if isinstance(resp, dict) and "cold_error" in resp:  # _store_request
+        return resp["cold_error"]
     err = (resp or {}).get("status", {}) if isinstance(resp, dict) else {}
     msg = err.get("error", "") if isinstance(err, dict) else ""
     if isinstance(msg, str) and msg.startswith("Not found: Collection"):
@@ -2880,7 +2965,7 @@ def _time_of(v) -> float | None:
 
 
 # erasure.ts DELETE_COVERS
-_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows, trajectories and episodes that tell the same in their own words, the world model, sandbox runs, copies in Postgres other than the memory's own rows in the cold tier, Memgraph, and backups."
+_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups."
 _NOTE_MISSING = "the record of this delete could not be written: what was found is removed, but a move at the same time may have left a copy; repeat the delete"
 
 
@@ -2898,6 +2983,7 @@ OPEN_DELETES, _OPEN_DELETES_SIZE = "open_deletes", 4  # open-delete.ts
 # erasure.ts NOTHING_REMOVED, SEARCH_UNFINISHED
 _MAY_STILL_QUOTE = "If it was deleted before with `collection`, or with a memory it was merged into, notes of other memories, and the log entries of their edits, may still quote it."
 _NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary"
+_COLD_UNFINISHED = "The delete is incomplete: Postgres did not finish, so a row of the memory in the cold tier may be left. What the other collections held is removed. Repeat the delete to finish it; that also works when the memory is gone there."
 _SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone."
 
 
@@ -3098,7 +3184,7 @@ async def _open_deletes() -> list[dict]:
 
 
 async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
-    """Delete memory_id from every collection, plus every point that names it as
+    """Delete memory_id from every collection and the Postgres cold tier, plus every point that names it as
     the source of a copy (and that copy's own id, transitively); re-scan once
     more for copies made mid-erasure; rewrite or delete the summaries built from
     the erased ids. Ids are compared in canonical form on this side (a Qdrant
@@ -3106,6 +3192,9 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     Returns the erased points, the summaries handled, Qdrant errors (a missing
     collection is not one) and anything still readable."""
     root = _normalize_id(memory_id)
+    if _mempg_params:  # first, so that no row is left to copy from when the points are gone
+        collections = [COLD_TABLE, *collections]
+        _COLD_ERROR.set([])
     erased, derived, errors, reported, still_present, noted = [], [], [], set(), [], set()
     started = datetime.now(timezone.utc).isoformat()
     open_, inseparable = _OpenDelete(root, started), []
@@ -3154,7 +3243,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             errors.append({"collection": coll, "id": pid, "error": msg})
 
     async def read(coll, pid):
-        got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
+        got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
         err = _qdrant_error(got)
         if err:
             if err != "missing":
@@ -3187,7 +3276,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         while queue:
             pid = queue.pop(0)
             for coll in collections:
-                got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
+                got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
                 err = _qdrant_error(got)
                 if err:
                     if err != "missing":
@@ -3206,7 +3295,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
                     if isinstance(payload.get("content"), str):
                         contents.setdefault(pid, set()).add(payload["content"])
                     only = _as_read(_qid(pid), payload)
-                    derr = _qdrant_error(await qdrant_request("POST", f"/collections/{coll}/points/delete?wait=true", {"filter": only}))
+                    derr = _qdrant_error(await _store_request("POST", f"/collections/{coll}/points/delete?wait=true", {"filter": only}))
                     if derr:
                         fail(coll, pid, derr)
                         break
@@ -3263,7 +3352,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         """Whether a point has this id; None when a collection could not be read (reported)."""
         known = True
         for coll in collections:
-            got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": False, "with_vector": False})
+            got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": False, "with_vector": False})
             err = _qdrant_error(got)
             if err and err != "missing":
                 fail(coll, pid, err)
@@ -3323,7 +3412,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             fail(coll, pid, "too many summaries are built from each other; retry the erasure")
             return "failed"
         try:
-            got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
+            got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
             err = _qdrant_error(got)
             if err:
                 if err == "missing":
@@ -3369,9 +3458,9 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
                     return "failed"
                 new = _canonicalize_id_fields(plan["payload"])
                 fields = {k: new.get(k) for k in {**payload, **new} if new.get(k) != payload.get(k)}
-                err = _qdrant_error(await qdrant_request("POST", f"{points}/payload?wait=true", {"payload": fields, "filter": only}))
+                err = _qdrant_error(await _store_request("POST", f"{points}/payload?wait=true", {"payload": fields, "filter": only}))
             else:
-                err = _qdrant_error(await qdrant_request("POST", f"{points}/delete?wait=true", {"filter": only}))
+                err = _qdrant_error(await _store_request("POST", f"{points}/delete?wait=true", {"filter": only}))
             if err:
                 fail(coll, pid, err)
                 return "failed"
@@ -3391,7 +3480,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             fail(coll, pid, safe_backend_error(e, "Qdrant", "summary"))
             return "failed"
         try:
-            ranked = not _qdrant_error(await qdrant_request("PUT", f"{points}/vectors?wait=true", {"points": [{"id": _qid(pid), "vector": vector}], "update_filter": written}))
+            ranked = not _qdrant_error(await _store_request("PUT", f"{points}/vectors?wait=true", {"points": [{"id": _qid(pid), "vector": vector}], "update_filter": written}))
         except Exception:
             ranked = False
         if not ranked:
@@ -3413,7 +3502,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         nonlocal text_read
         try:
             for _ in range(_MAX_TRIES):
-                got = await qdrant_request("POST", f"/collections/{audit}/points", {"ids": [_note_id(pid)], "with_payload": True, "with_vector": False})
+                got = await _store_request("POST", f"/collections/{audit}/points", {"ids": [_note_id(pid)], "with_payload": True, "with_vector": False})
                 if (_qdrant_error(got) or "missing") != "missing":
                     raise StoreReadError(f"{audit} could not be read")
                 there = ((got.get("result") or [None])[0] or {}).get("payload") or None
@@ -3426,7 +3515,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
                     err = await _put_audit_entry(audit, _note_id(pid), None, entry, "?wait=true")
                     break
                 at = there.get("finished_at")
-                err = _qdrant_error(await qdrant_request("POST", f"/collections/{audit}/points/payload?wait=true", {
+                err = _qdrant_error(await _store_request("POST", f"/collections/{audit}/points/payload?wait=true", {
                     "payload": {k: entry.get(k) for k in {**there, **entry}},
                     "filter": {"must": [_as_read(_note_id(pid), there), {"key": "finished_at", "match": {"value": at}} if at else {"is_empty": {"key": "finished_at"}}]}}))
                 if err or {k: v for k, v in (await _stored(audit, _note_id(pid)) or {}).items() if v is not None} == entry:
@@ -3441,7 +3530,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             noted.add(pid)
 
     # A delete that stopped halfway: its other ids belong to this one, except where a new entry was made since under one.
-    got = await qdrant_request("POST", f"/collections/{audit}/points", {"ids": [_note_id(root)], "with_payload": True, "with_vector": False})
+    got = await _store_request("POST", f"/collections/{audit}/points", {"ids": [_note_id(root)], "with_payload": True, "with_vector": False})
     err = _qdrant_error(got)
     if err and err != "missing":
         fail(audit, root, err)
@@ -3482,7 +3571,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         texts, there_now = [], []
         for pid in sorted(doomed):
             for coll in collections:
-                got = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
+                got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
                 there = [p.get("payload") or {} for p in ([] if _qdrant_error(got) else got.get("result") or [])]
                 texts += [t for p in there for t in texts_of(pid, p)]
                 there_now += [(pid, p) for p in there]
@@ -3942,52 +4031,6 @@ async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None =
     return texts, None
 
 
-COLD_TABLE = "memory.memories_cold"
-_COLD_LEFT = "The delete is incomplete: the memory's row in the Postgres cold tier, which holds its text, may still be there. Repeat the delete to finish it; that also works when the memory is gone."
-
-
-async def _erase_cold_rows(res: dict) -> None:
-    """The rows of the erased ids in the Postgres cold tier, and the rows that name one as the memory they are a copy of.
-    Each goes while it has the text that was read, which is kept for the search in other records first. A table that does
-    not exist has no rows; any other error makes the delete incomplete, and a repeat finds the row by its id."""
-    if not _mempg_params:
-        return
-
-    def fail(pid: str, msg: str) -> None:
-        res["errors"].append({"collection": COLD_TABLE, "id": pid, "error": msg})
-    pool = await ensure_mempg_pool()
-    if pool is None:
-        return fail(res["root"], "memory Postgres unreachable")
-    ids = {res["root"], *res["ids"], *(p["id"] for p in res["erased"]), *(d["id"] for d in res["derived"] if d["action"] == "deleted")}
-    try:
-        async with pool.acquire() as conn:
-            for _ in range(_MAX_TRIES):
-                rows = await conn.fetch(
-                    f"SELECT qdrant_id AS id, content, payload::text AS payload FROM {COLD_TABLE} WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]",
-                    sorted(ids), list(COPY_LINK_FIELDS))
-                found = []
-                for r in rows:
-                    payload = json.loads(r["payload"])
-                    pid = _normalize_id(r["id"])
-                    if pid in ids or ids & set(_named_ids(payload, COPY_LINK_FIELDS)):
-                        ids.add(pid)
-                        found.append((r["id"], pid, payload if r["content"] is None else {**payload, "content": r["content"]}))
-                if not found:
-                    return
-                for stored_id, pid, payload in found:
-                    await res["open"].keep([pid], _erased_texts(res["root"], [{"id": pid, "payload": payload}]))
-                    text = payload.get("content")
-                    done = await conn.execute(
-                        f"DELETE FROM {COLD_TABLE} WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text",
-                        stored_id, text if isinstance(text, str) else None)
-                    if done != "DELETE 0":
-                        res["erased"].append({"collection": COLD_TABLE, "id": pid, "payload": payload})
-            fail(res["root"], "a row kept changing while it was deleted")
-    except Exception as e:  # noqa: BLE001 - reported, the delete is then incomplete
-        if getattr(e, "sqlstate", None) != "42P01":
-            fail(res["root"], safe_backend_error(e, "postgres", "delete"))
-
-
 async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
     """recall-trace.ts stripRecallTraceQueries: every audit.recall_trace query in
     the memory Postgres that quotes an erased id or holds an erased text becomes
@@ -3997,7 +4040,8 @@ async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
         return False, 0, None
     ids = {_normalize_id(i) for i in ids}
     m = _ContentMatcher(texts)
-    pool = await ensure_mempg_pool()
+    # Not asked again when it did not answer for the cold rows of this delete. After any other error it is.
+    pool = None if (_COLD_ERROR.get() or [False])[-1] else await ensure_mempg_pool()
     if pool is None:
         return True, 0, "audit.recall_trace: memory Postgres unreachable"
     stripped = 0
@@ -4216,7 +4260,7 @@ async def _copies_of(collections, pid) -> list:
     says nothing; an id the store cannot have is not there."""
     found = []
     for c in collections if _is_point_id(pid) else ():
-        got = await qdrant_request("POST", f"/collections/{c}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
+        got = await _store_request("POST", f"/collections/{c}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
         if (_qdrant_error(got) or "missing") != "missing":
             raise StoreReadError(f"{c} could not be read")
         found += [p.get("payload") or {} for p in got.get("result") or []]
@@ -4631,8 +4675,6 @@ async def api_delete_memory(memory_id: str, request: Request = None):
     except Exception as e:  # as on the server: what cannot be compared now is compared the next time
         log.warning("The notes of copies of a memory could not be compared: %s", safe_backend_error(e, "Qdrant", "notes"))
     res = await _erase_everywhere(root, collections)
-    if not res.get("not_started"):
-        await _erase_cold_rows(res)
 
     # Audit trail: one entry per erased point and per summary rewritten or
     # deleted; each holds the id, collection, time and a sha256 of the content,
@@ -4677,8 +4719,9 @@ async def api_delete_memory(memory_id: str, request: Request = None):
         return JSONResponse({"status": "incomplete", **body, "errors": res["errors"], "still_present": res["still_present"], "error": f"Incomplete. {said}"}, status_code=500)
     if res["errors"] and not res["still_present"]:
         closed = all(e["error"] == _TEXT_GONE for e in res["errors"])  # a repeat finds nothing more
-        return JSONResponse({"status": "incomplete", **body, "removed": True, "search_unfinished": True, **({"closed": True} if closed else {}), "errors": res["errors"], "still_present": [],
-                             "error": f"{_TEXT_GONE}." if closed else _COLD_LEFT if any(e["collection"] == COLD_TABLE for e in res["errors"]) else _SEARCH_UNFINISHED}, status_code=500)
+        cold = any(e["error"].startswith(f"{COLD_TABLE}: ") for e in res["errors"])  # a row may be left: not "removed"
+        return JSONResponse({"status": "incomplete", **body, **({} if cold else {"removed": True}), "search_unfinished": True, **({"closed": True} if closed else {}), "errors": res["errors"], "still_present": [],
+                             "error": f"{_TEXT_GONE}." if closed else _COLD_UNFINISHED if cold else _SEARCH_UNFINISHED}, status_code=500)
     if res["errors"] or res["still_present"]:
         return JSONResponse(
             {"status": "incomplete", **body,

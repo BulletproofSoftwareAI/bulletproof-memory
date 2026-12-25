@@ -16,7 +16,7 @@
 import { Pool, type PoolConfig } from "pg";
 import { createHash } from "node:crypto";
 import { configValue } from "./secret-env.js";
-import { guardPgPool, safeBackendError } from "./backend-error.js";
+import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
 import { isErasedTextMetaKey } from "./erasure.js";
 import { withRowOwner } from "./visibility.js";
 import type { SecurityEvent } from "./security-events.js";
@@ -117,6 +117,8 @@ function buildPoolConfig(): PoolConfig {
     // so every statement on every client from this pool is bounded even before the
     // per-checkout SET below runs. Same 250ms budget.
     statement_timeout: 250,
+    // That limit is the server's own. A server that hangs does not keep it, and callers wait for these statements.
+    query_timeout: 1_000,
     application_name: "claude-memory-mcp.stage8-mirror",
   };
 }
@@ -246,7 +248,7 @@ async function execInsert(
   const p = getPool();
   let client;
   try {
-    client = await p.connect();
+    client = await pgClient(p);
     try {
       // Session-scoped SET, not SET LOCAL: this INSERT is a standalone implicit
       // transaction, and `SET LOCAL` outside a transaction block is a warning-only
@@ -428,7 +430,7 @@ export async function mirrorAuditLog(id: string, payload: AuditLogPayload): Prom
  */
 export async function insertSecurityEvent(ev: SecurityEvent): Promise<void> {
   if (!postgresConfigured()) return;
-  const client = await getPool().connect();
+  const client = await pgClient(getPool());
   try {
     await client.query("SET statement_timeout = '250ms'");
     const action = ev.decision?.action ?? ev.model_pin?.state ?? ev.audit_failure?.reason ?? null;
@@ -733,7 +735,7 @@ async function execInsertStage13(
   const p = getPool();
   let client;
   try {
-    client = await p.connect();
+    client = await pgClient(p);
     try {
       // Session-scoped SET, not SET LOCAL — see execInsert: SET LOCAL outside a
       // transaction block is a warning-only no-op and leaves the timeout unlimited.

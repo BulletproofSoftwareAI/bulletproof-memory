@@ -291,13 +291,13 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { changeColdRow, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { changeColdRow, coldMemories, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { coldFailed, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
@@ -315,7 +315,7 @@ import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetai
 import { settleRecallTraces, writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
 import {
   JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createJournalReader, createStoreReader, defaultAnchorFile,
-  getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
+  getColdRowsPool, getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
   type JournalDeps, type StoreReader,
 } from "./memory-journal.js";
 import {
@@ -333,8 +333,10 @@ import {
 import {
   SessionsSearchShape, SessionsListShape, SessionsReadShape,
   SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, SESSIONS_READ_DESCRIPTION,
-  handleSessionsSearch, handleSessionsList, handleSessionsRead, setRetiredTexts,
+  handleSessionsSearch, handleSessionsList, handleSessionsRead, setRetiredReader,
 } from "./past-sessions/service.js";
+import { RetiredList } from "./past-sessions/retired.js";
+import { failureStatus } from "./past-sessions/summaries.js";
 // *_FILE credentials: values read from files, never copied into process.env.
 import { SecretConfigError, configValue, loadServerFileSettings, registerHeldSecret, resolveFileSettings } from "./secret-env.js";
 // AMG P2 item 16: per-principal grants, and the authz broker as an optional grant source.
@@ -1789,7 +1791,7 @@ let storeReaderCache: StoreReader | null = null;
 
 function memoryStoreReader(): StoreReader {
   if (!storeReaderCache) {
-    storeReaderCache = createStoreReader(qdrantRequest, journalEnabled() ? getJournalPool() : null);
+    storeReaderCache = createStoreReader(qdrantRequest, journalEnabled() ? getColdRowsPool() : null);
   }
   return storeReaderCache;
 }
@@ -1835,7 +1837,7 @@ async function updateEverywhere(id: string, fields: Record<string, unknown>): Pr
   }
   if (journalEnabled()) {
     const seen = visibilitySql("payload", 3);
-    const res = await getJournalPool().query(
+    const res = await getColdRowsPool().query(
       `UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1${seen.sql}`,
       [id, JSON.stringify(fields), ...seen.params],
     );
@@ -1847,20 +1849,21 @@ async function updateEverywhere(id: string, fields: Record<string, unknown>): Pr
 
 async function deleteKeysEverywhere(id: string, keys: string[]): Promise<number> {
   let n = 0;
+  // The row first: it is what can fail while the collections answer, and an undo that is repeated looks at them first.
+  if (journalEnabled()) {
+    const seen = visibilitySql("payload", 3);
+    const res = await getColdRowsPool().query(
+      `UPDATE memory.memories_cold SET payload = payload - $2::text[] WHERE qdrant_id = $1${seen.sql}`,
+      [id, keys, ...seen.params],
+    );
+    n += res.rowCount ?? 0;
+  }
   for (const collection of MEMORY_COLLECTIONS) {
     let point: unknown = null;
     try { point = await getPoint(collection, id); } catch { continue; }
     if (!point) continue;
     await qdrantRequest("POST", `/collections/${collection}/points/payload/delete`, { keys, points: [id] });
     n += 1;
-  }
-  if (journalEnabled()) {
-    const seen = visibilitySql("payload", 3);
-    const res = await getJournalPool().query(
-      `UPDATE memory.memories_cold SET payload = payload - $2::text[] WHERE qdrant_id = $1${seen.sql}`,
-      [id, keys, ...seen.params],
-    );
-    n += res.rowCount ?? 0;
   }
   scheduleJournalSync([id]);
   return n;
@@ -1884,7 +1887,7 @@ const WITH_COPIES = [...MEMORY_COLLECTIONS, ...COPY_COLLECTIONS];
 async function updateCopies(id: string, successor: string, fields: Record<string, unknown> | null): Promise<number> {
   const caller = currentViewer(), memory = normalizePointId(id), marks = ["status", "superseded_by", "superseded_at", SUPERSEDED_WITH];
   const replaced = caller.team ? (await memoryStoreReader().readCurrent([memory])).get(memory) : null, target = caller.team ? audienceOf(replaced) : "";
-  const pool = journalEnabled() ? getJournalPool() : null;
+  const pool = journalEnabled() ? getColdRowsPool() : null;
   const changed = await asSystem(async () => {
     const seen: Record<string, unknown>[] = [], synced: string[] = [];
     if (fields === null) {
@@ -1923,23 +1926,51 @@ async function updateCopies(id: string, successor: string, fields: Record<string
   return changed.filter((p) => seesPayload(p)).length;
 }
 
-/** Whether one of the memories this one was copied from is retired now. Looked up as the system: a copy names its source. */
-async function sourceIsRetired(payload: Record<string, unknown> | undefined): Promise<boolean> {
+/**
+ * Why the memories that this one was copied from keep it from being used again: one is retired, or superseded by
+ * another memory than this one. Null when none is. Looked up as the system: a copy names its source.
+ */
+async function hiddenSource(id: string, payload: Record<string, unknown> | undefined): Promise<"retired" | "superseded" | null> {
   const sources = namedIds(payload, COPY_LINK_FIELDS);
-  return sources.length > 0 && [...(await asSystem(() => memoryStoreReader().readCurrent(sources))).values()].some(isRetired);
+  if (sources.length === 0) return null;
+  const now = [...(await asSystem(() => memoryStoreReader().readCurrent(sources))).values()];
+  if (now.some(isRetired)) return "retired";
+  return now.some((p) => p?.status === "superseded" && normalizePointId(p.superseded_by) !== normalizePointId(id)) ? "superseded" : null;
 }
 
-// What past sessions must not show: the text of every retired memory that the caller sees. One they do not see
-// is left out: a guess in a session of their own would be replaced only if it is right, which tells them the text.
-// A list that is kept for later must hold the payloads and be filtered for each caller, never the texts of one.
-setRetiredTexts(() => {
-  const caller = currentViewer(), sees = (payload: unknown): boolean => canSee(caller, payload);
-  return asSystem(async () => {
-    const filter = { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] };
-    const texts = coldTierConfigured() ? await retiredColdTexts(sees) : [];
-    for (const c of WITH_COPIES) for (const p of await everyMatch(c, filter)) if (typeof p.payload.content === "string" && sees(p.payload)) texts.push(p.payload.content);
+// What past sessions must not show: the text of every retired memory that the caller sees. One they do not see is left
+// out: a guess in a session of their own would be replaced only if it is right, which tells them the text. The list is
+// one for all callers and is read as the system, so every entry keeps what says whose it is, and is checked for each
+// caller. An entry that does not say it is for nobody in team mode.
+interface RetiredText { text: string; at: string; who?: Record<string, unknown> }
+const retiredText = (where: string, id: string, text: string, payload: Record<string, unknown> | null): RetiredText =>
+  ({ text, at: `${where} ${normalizePointId(id)}`, ...(payload ? { who: { ...ownerOf(payload), project: payload.project } } : {}) });
+const contentOf = (p: PointRef): string[] => (typeof p.payload.content === "string" ? [p.payload.content] : []);
+const retiredList = new RetiredList<RetiredText>(() => [
+  ...(coldTierConfigured() ? [async () => (await retiredColdTexts()).map((r) => retiredText("postgres_cold", r.id, r.text, r.payload))] : []),
+  ...WITH_COPIES.map((c) => async () => (await everyMatch(c, { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] })).flatMap((p) => contentOf(p).map((t) => retiredText(c, p.id, t, p.payload)))),
+], (err) => { failureStatus(err, "retired memories"); }, (t) => `${t.at} ${t.text}`);
+
+/** Whether a memory speaks for itself: not hidden, not expired, and no summary or merge, whose words can be a retired memory's. */
+const isValidMemory = (p: Record<string, unknown>): boolean =>
+  !isHidden(p) && !madeFromSeveral(p) && !(typeof p.expires_at === "string" && Date.parse(p.expires_at) <= Date.now());
+setRetiredReader({
+  async read() {
+    const caller = currentViewer();
+    const { texts, outdated } = await asSystem(() => retiredList.read());
+    return { texts: texts.filter((t) => canSee(caller, t.who)).map((t) => t.text), outdated };
+  },
+  // As the caller: that a memory they do not see says the same would tell them so.
+  async valid() {
+    const parts = [
+      ...(coldTierConfigured() ? [coldMemories] : []),
+      ...MEMORY_COLLECTIONS.map((c) => async () => (await scrollAll(c, { must_not: [CARRIES_ROLLBACK, { key: "status", match: { any: ["superseded", RETIRED_STATUS] } }] }, SCAN_LIMIT)).points),
+    ];
+    const texts: string[] = [];
+    // One that does not answer protects nothing: its words stay replaced.
+    for (const part of parts) try { texts.push(...(await part()).filter((p) => isValidMemory(p.payload)).flatMap(contentOf)); } catch (err) { failureStatus(err, "valid memories"); }
     return texts;
-  });
+  },
 });
 
 function supersessionDeps(): SupersessionDeps {
@@ -2050,7 +2081,7 @@ async function rollbackPayloadWrite(path: "payload" | "payload/delete", collecti
 
 function coldRollbackStore(): RollbackDeps["cold"] {
   if (!journalEnabled()) return null;
-  const pool = getJournalPool();
+  const pool = getColdRowsPool();
   const NOT_RETIRABLE = "coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')";
   const rows = (r: { rows: Array<{ qdrant_id: string; payload: Record<string, unknown> }> }): PointRef[] =>
     r.rows.map((x) => ({ id: String(x.qdrant_id), payload: x.payload ?? {} }));
@@ -2110,6 +2141,7 @@ function rollbackDeps(): RollbackDeps {
     journal: (ids) => scheduleJournalSync(ids),
     now: () => new Date().toISOString(),
     newId: () => generateUUID(),
+    hiding: (texts) => retiredList.note(texts.map((text) => ({ text, at: "" }))),
   };
 }
 
@@ -3637,12 +3669,17 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // Spec §4.1 step 3: retire the targets this write may retire (never deletes).
     // A quarantined write retires nothing: it is not a memory until an operator releases it.
     let supersessionResult: { retired: string[]; copies_updated: number; link_failures: number } | null = null;
+    let supersessionOpen: string | null = null; // the memory is stored, whatever becomes of this
     if (!quarantined && supersession && supersession.retire.length > 0) {
-      supersessionResult = await applySupersession(supersessionDeps(), id, supersession);
+      try {
+        supersessionResult = await applySupersession(supersessionDeps(), id, supersession);
+      } catch (err) {
+        supersessionOpen = err instanceof Error ? err.message : String(err);
+      }
       await logAudit("supersede", {
         memory_id: id,
-        superseded_ids: supersessionResult.retired,
-        copies_updated: supersessionResult.copies_updated,
+        superseded_ids: supersessionResult?.retired ?? supersession.retire,
+        ...(supersessionResult ? { copies_updated: supersessionResult.copies_updated } : { incomplete: true }),
         project,
       }, sensitivity, project);
     }
@@ -3706,6 +3743,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           ...(pol ? { polarity: pol.polarity, polarity_source: pol.polarity_source } : {}),
           ...(args.gov_approval_status ? { gov_approval_status: "pending_review" as const } : {}),
           ...(supersessionResult ? { superseded: supersessionResult.retired } : {}),
+          ...(supersessionOpen !== null ? { supersession_incomplete: supersession!.retire } : {}),
           ...(quarantined && supersession && supersession.retire.length > 0
             ? { supersession_note: "Not retired: a quarantined write retires nothing. Release it, then link with memory_supersede." }
             : {}),
@@ -3715,6 +3753,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
               supersession_note: "Not retired: these are instruction-grade memories and this one is not user_confirmed. Confirm with memory_supersede link from a user_confirmed memory.",
             }
             : {}),
+          ...(supersessionOpen !== null ? { supersession_note: `This memory is stored; do not store it again. ${supersessionOpen}` } : {}),
           // ASI06 P0: what the screen and the provenance cap did to this write.
           ...(guard && guard.outcome !== "allow" ? { guard: { outcome: guard.outcome, rules: guard.rules, mode: guard.mode } } : {}),
           ...(guard && guard.redacted.length > 0 ? { redacted: guard.redacted } : {}),
@@ -5829,7 +5868,9 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
     // Get source point
     const point = await getPoint(sourceCollection, memory_id) as any;
     if (!point) throw new Error("Memory not found in source tier");
-    if (isRetired(point.payload) || await sourceIsRetired(point.payload)) throw new Error("The memory is retired by a rollback (undo the rollback first), and nothing was promoted");
+    const hidden = isRetired(point.payload) ? "retired" : await hiddenSource(memory_id, point.payload);
+    if (hidden === "retired") throw new Error("The memory is retired by a rollback (undo the rollback first), and nothing was promoted");
+    if (hidden) throw new Error("The memory it is a copy of is superseded (undo that with memory_supersede first), and nothing was promoted");
 
     // Generate new embedding if needed (content might have been modified)
     const content = point.payload?.content;
@@ -7381,7 +7422,7 @@ server.tool(
 
 server.tool(
   "memory_forget",
-  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. To remove a memory everywhere, delete it without `collection` from the start: after a delete with it has taken the last copy, no later one can find the notes of other memories that quote it. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a value in the form of a UUID under an id key of an entry stays, and the entry is named in may_quote when the erased text holds the same characters; the entry is re-embedded without the text. The entry of a dashboard edit of another memory that does not name the erased one goes by the rule for other notes, below. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. Other notes of other memories change only for a clear quote (the id, 40 characters in whole words, or the whole of a text of 20 to 39 characters); a note that may be a quote, or that quotes what only a text made from several memories (a summary, a merge) said, stays and is named in may_quote (memory and field, and the entry in the audit log), a match under 20 characters is not named. An edit in the dashboard keeps the old wording in the audit log until the edited memory is deleted. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, Postgres cold-tier rows and the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
+  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. To remove a memory everywhere, delete it without `collection` from the start: after a delete with it has taken the last copy, no later one can find the notes of other memories that quote it. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a value in the form of a UUID under an id key of an entry stays, and the entry is named in may_quote when the erased text holds the same characters; the entry is re-embedded without the text. The entry of a dashboard edit of another memory that does not name the erased one goes by the rule for other notes, below. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. Other notes of other memories change only for a clear quote (the id, 40 characters in whole words, or the whole of a text of 20 to 39 characters); a note that may be a quote, or that quotes what only a text made from several memories (a summary, a merge) said, stays and is named in may_quote (memory and field, and the entry in the audit log), a match under 20 characters is not named. An edit in the dashboard keeps the old wording in the audit log until the edited memory is deleted. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
   MemoryForgetSchema.shape,
   async (args) => {
     try {
@@ -7581,7 +7622,7 @@ server.tool(
               failed,
               ...(finished.length > 0 ? { finished } : {}),
               ...(notStarted.length > 0 ? { not_started: notStarted } : {}),
-              ...(searchUnfinished && !more.fields.merged_to_check ? { removed: true, search_unfinished: true } : {}),
+              ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) ? {} : { removed: true }), search_unfinished: true } : {}),
               ...(invalid.length > 0 ? { invalid } : {}),
               ...(Object.keys(stillPresent).length > 0 ? { still_present: stillPresent } : {}),
               ...(onlyRecordMissing ? { removed: true, record_missing: true } : {}),
@@ -12190,7 +12231,7 @@ server.tool(
 // REQ-EVO-019: Data Sovereignty Zones
 server.tool(
   "data_sovereignty",
-  "Per-memory jurisdiction tagging, cascading erasure, and jurisdiction-filtered recall. Operations: tag (assign jurisdiction), cascading_delete (erases the memory and the memories derived from it, found through memory_links and followed only from origin to derived: derived_from and caused_by from target to source, informed from source to target, never the other way, so erasing a derived memory keeps its parent; other link types are not followed, and neither is a link memory_store inferred from a similarity score (marked inferred_from: \"similarity\", or, stored before 1.1.13, an auto_generated link with evidence), nor a link bulletproof-memory-memgraph-import copied from Memgraph (marked imported_from: \"memgraph\" or inferred_from: \"memgraph-import\"; either marker is enough): each such derived_from, caused_by or informed link out of the memory or one of its descendants is listed in the response as imported_links_not_followed ({link_id, source_id, target_id, relationship}, at most 100, with imported_links_not_followed_count the full number), and the memory at its derived end is not erased through it; the derived_from links consolidation writes are followed. For each: every copy, pinned or not, in every memory collection, plus copies made under another id that name it as their source, and its section of any summary built from it (rewritten, or deleted when nothing is left or it cannot be split); earlier audit entries, other memories' conflict reasons and audit.recall_trace queries lose the erased text by the same rules as memory_forget: an entry naming or quoting an erased id loses the text of the object that names it and any string equal to one of its tags, and in every entry a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of an erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; the entry of a dashboard edit of another memory that does not name an erased one, and notes of other memories, change only for a clear quote, and what may be a quote (20 characters in a row or more) stays and is named in may_quote, as does an entry with a UUID from the text under an id key; a root memory_forget already erased still has its derived memories erased; not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, Postgres cold-tier rows and the other opt-in Postgres mirrors, Memgraph, the memory_links entries, and anything outside these stores; a collection outside the memory collections is refused; success and gdpr_compliant are false if any copy is still readable or any step reported an error: Qdrant, the pre-edit scan, an audit pass or the read-back, the conflict-reason strip, or the recall-trace sink), filter (recall with jurisdiction filter).",
+  "Per-memory jurisdiction tagging, cascading erasure, and jurisdiction-filtered recall. Operations: tag (assign jurisdiction), cascading_delete (erases the memory and the memories derived from it, found through memory_links and followed only from origin to derived: derived_from and caused_by from target to source, informed from source to target, never the other way, so erasing a derived memory keeps its parent; other link types are not followed, and neither is a link memory_store inferred from a similarity score (marked inferred_from: \"similarity\", or, stored before 1.1.13, an auto_generated link with evidence), nor a link bulletproof-memory-memgraph-import copied from Memgraph (marked imported_from: \"memgraph\" or inferred_from: \"memgraph-import\"; either marker is enough): each such derived_from, caused_by or informed link out of the memory or one of its descendants is listed in the response as imported_links_not_followed ({link_id, source_id, target_id, relationship}, at most 100, with imported_links_not_followed_count the full number), and the memory at its derived end is not erased through it; the derived_from links consolidation writes are followed. For each: every copy, pinned or not, in every memory collection, plus copies made under another id that name it as their source, and its section of any summary built from it (rewritten, or deleted when nothing is left or it cannot be split); earlier audit entries, other memories' conflict reasons and audit.recall_trace queries lose the erased text by the same rules as memory_forget: an entry naming or quoting an erased id loses the text of the object that names it and any string equal to one of its tags, and in every entry a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of an erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; the entry of a dashboard edit of another memory that does not name an erased one, and notes of other memories, change only for a clear quote, and what may be a quote (20 characters in a row or more) stays and is named in may_quote, as does an entry with a UUID from the text under an id key; a root memory_forget already erased still has its derived memories erased; not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, the other opt-in Postgres mirrors, Memgraph, the memory_links entries, and anything outside these stores; a collection outside the memory collections is refused; success and gdpr_compliant are false if any copy is still readable or any step reported an error: Qdrant, the pre-edit scan, an audit pass or the read-back, the conflict-reason strip, or the recall-trace sink), filter (recall with jurisdiction filter).",
   z.object({
     operation: z.enum(["tag", "cascading_delete", "filter"])
       .describe("Sovereignty operation"),
@@ -13081,7 +13122,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
           res.end(JSON.stringify(out));
         } catch (err) {
           if (err instanceof RollbackError) {
-            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" ? 409 : err.code === "Partial" ? 500 : 400;
+            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" ? 409 : err.code === "Partial" || err.code === "StoreFailed" ? 500 : 400;
             res.writeHead(status);
             res.end(JSON.stringify({ success: false, error: err.message, ...err.detail }));
             return;

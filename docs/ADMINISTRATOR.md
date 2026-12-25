@@ -399,26 +399,26 @@ process holds is refused whole, with the class `credential in answer`
 
 | Site | Backend | Could carry text | Now |
 |---|---|---|---|
-| `index.ts:1227` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
-| `index.ts:413` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
-| `stigmergy-tools.ts:12` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
-| `advanced-memory.ts:2456` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
+| `index.ts` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
+| `index.ts` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
+| `stigmergy-tools.ts` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
+| `advanced-memory.ts` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
 | `advanced-memory.ts:3648, 3726, 4084, 3122, 3133` | A2A gateway, cred | `detail`; a bad `job_id` (quoted and recorded); job status; job error text | fixed phrases, lengths only, status `other` (changed) |
-| `guardrail-proofs.ts:522` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
-| `index.ts:1159` generateEmbedding, `stigmergy-tools.ts:37` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
-| `index.ts:2345` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
-| `index.ts:2626, 3190` rerank | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
+| `guardrail-proofs.ts` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
+| `index.ts` generateEmbedding, `stigmergy-tools.ts` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
+| `index.ts` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
+| `index.ts` rerankDocuments, probeRerankHealth | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
 | `constitutional-monitor.ts:514`, `dx-tooling.ts:2039`, `polarity.ts:309, 672` | Ollama, no cred | parse error | caught silently or to a fixed outcome; unchanged |
-| `postgres-cold.ts:48`, `postgres-mirror.ts:73`, `recall-trace.ts:60` | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
+| `postgres-cold.ts`, `postgres-mirror.ts`, `recall-trace.ts`: getPool | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
 | `store-init.ts:185, 617` | Qdrant and PostgreSQL, cred | bodies, driver messages | status, SQLSTATE or errno only; unchanged |
 | `memgraph-link-import.ts` (`httpLinkStore`, `ollamaEmbedder`, `boltGraphSource`) | Qdrant, Memgraph (Bolt), cred; Ollama, no cred | bodies, driver messages | HTTP status, Bolt error code or errno only (added with the tool) |
 | `polarity-backfill-cli.ts:370`, `polarity-tunnel.ts:346` | Qdrant, cred | parse error | `null` on failure, shapes checked by the callers; unchanged |
 | `lib/mgconsole-parser.ts:68, 150` | Memgraph, no cred (docker exec) | stdout of a failed query | fixed phrase (150 changed) |
-| `main.py:383` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
-| `main.py:468` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
-| `main.py:693` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
-| `routes_extended.py:268` | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
-| `discovery.py:39, 83` | Qdrant, PostgreSQL | shapes | through `_qdrant_answer` and the barrier |
+| `main.py` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
+| `main.py` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
+| `main.py` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
+| `routes_extended.py` api_sessions | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
+| `discovery.py` list_collections, list_pg_tables | Qdrant, PostgreSQL | shapes | through `_qdrant_answer` and the barrier |
 | `init/init-qdrant.sh`, `init-collections-v3.sh`, `init-session-transcripts.sh`, `init-evo-indexes.sh` | Qdrant, cred | bodies printed (`jq .`, raw, `head -c 200`) | `HTTP <code>`; numbers or names only (changed) |
 | `integrations/claude-code/hooks/*.sh`, `init/backup-qdrant.sh` | Qdrant, cred | parse errors | `2>/dev/null`; output is stored data; unchanged |
 

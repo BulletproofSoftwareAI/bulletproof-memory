@@ -27,7 +27,7 @@ import * as jsonlSource from "./jsonl.js";
 import { resolveJsonlDir, type JsonlDeps } from "./jsonl.js";
 import { failureStatus } from "./summaries.js";
 import { maskText } from "./mask.js";
-import { hideRetired, type Hide } from "./retired.js";
+import { hideRetired, stillValid, type Hide } from "./retired.js";
 import {
   SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX,
   READ_MAX_TURNS, READ_TURN_CHARS, READ_MAX_CHARS,
@@ -48,23 +48,43 @@ export interface PastSessionsDeps {
   transcripts: Pick<typeof transcriptsSource, "searchTranscripts" | "readTranscriptTurns" | "listTranscriptSessions">;
   jsonl: Pick<typeof jsonlSource, "searchJsonl" | "readJsonlTurns" | "listJsonlSessions">;
   jsonlDeps: JsonlDeps;
-  /** The texts of the retired memories. Throws when they cannot be read. */
-  retiredTexts?: () => Promise<string[]>;
+  retired?: RetiredReader;
 }
 
-let readRetired: PastSessionsDeps["retiredTexts"];
+export interface RetiredReader {
+  /** The texts of the retired memories; `outdated` when a store did not answer and its last known ones were used. Throws when there are none to use. */
+  read(): Promise<{ texts: string[]; outdated: boolean }>;
+  /** The texts of the memories that are still valid. */
+  valid(): Promise<string[]>;
+}
+let retiredReader: RetiredReader | undefined;
 /** Where the server reads the retired memories from (index.ts). */
-export function setRetiredTexts(read: NonNullable<PastSessionsDeps["retiredTexts"]>): void { readRetired = read; }
+export function setRetiredReader(reader: RetiredReader): void { retiredReader = reader; }
 
 const RETIRED_UNREADABLE = "the retired memories could not be read, so nothing is shown: a past session may quote one. Try again when the memory store answers";
+const RETIRED_OUTDATED = "Not all retired memories could be read just now. The last list this server read is used for the rest: a memory that another server retired since may still be shown, and one that was restored since may still read [RETIRED MEMORY].";
 class RetiredUnreadable extends Error {}
-/** Passages of retired memories are replaced, and nothing is shown while it is not known which are retired. */
-async function hider(deps: PastSessionsDeps): Promise<Hide> {
-  if (!deps.retiredTexts) return (t) => t;
-  try { return hideRetired(await deps.retiredTexts()); } catch (err) {
+
+/**
+ * Run a read with the passages of retired memories replaced. Only when something was replaced are the valid memories
+ * read, and the read is repeated without replacing what one of them says too.
+ */
+async function withoutRetired<T extends object>(deps: PastSessionsDeps, run: (hide: Hide) => Promise<T>): Promise<T & { note?: string }> {
+  if (!deps.retired) return run((t) => t);
+  let list: { texts: string[]; outdated: boolean };
+  try { list = await deps.retired.read(); } catch (err) {
     failureStatus(err, "service:retired"); // logged there
     throw new RetiredUnreadable(RETIRED_UNREADABLE);
   }
+  const found = new Set<string>();
+  let out = await run(hideRetired(list.texts, { found }));
+  if (found.size > 0) {
+    let valid: string[] = [];
+    try { valid = await deps.retired.valid(); } catch (err) { failureStatus(err, "service:valid"); } // then all of it stays replaced
+    const keep = stillValid(found, valid);
+    if (keep.size > 0) out = await run(hideRetired(list.texts, { keep }));
+  }
+  return list.outdated ? { ...out, note: RETIRED_OUTDATED } : out;
 }
 
 function defaultDeps(): PastSessionsDeps {
@@ -73,7 +93,7 @@ function defaultDeps(): PastSessionsDeps {
     transcripts: transcriptsSource,
     jsonl: jsonlSource,
     jsonlDeps: { dir: resolveJsonlDir(process.env, homedir()), now: Date.now, processStart: PROCESS_START },
-    ...(readRetired ? { retiredTexts: readRetired } : {}),
+    ...(retiredReader ? { retired: retiredReader } : {}),
   };
 }
 
@@ -114,12 +134,17 @@ function normalise(hits: SessionHit[]): SessionHit[] {
 export async function sessionsSearch(
   args: { query: string; sources?: SourceName[]; limit?: number } & ScopeOpts,
   deps: PastSessionsDeps = defaultDeps()
+): Promise<{ hits: SessionHit[]; sources: SourcesBlock; note?: string }> {
+  return withoutRetired(deps, (hide) => searchHiding(args, deps, hide));
+}
+
+async function searchHiding(
+  args: Parameters<typeof sessionsSearch>[0], deps: PastSessionsDeps, hide: Hide
 ): Promise<{ hits: SessionHit[]; sources: SourcesBlock }> {
   const scope: ScopeOpts = { project: args.project, include_all_projects: args.include_all_projects, since: args.since, until: args.until };
   const limit = clamp(args.limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX);
   const requested = new Set<SourceName>(args.sources && args.sources.length > 0 ? args.sources : SOURCE_ORDER);
   const sources: SourcesBlock = { summary: { ...NOT_REQUESTED }, transcript: { ...NOT_REQUESTED }, jsonl: { ...NOT_REQUESTED } };
-  const hide = await hider(deps);
   const runs: Record<SourceName, () => Promise<{ hits: SessionHit[]; status: SourceStatus }>> = {
     summary: () => deps.summaries.searchSummaries(args.query, scope, limit, hide),
     transcript: () => deps.transcripts.searchTranscripts(args.query, scope, limit, hide),
@@ -213,10 +238,15 @@ function readWindow(
 export async function sessionsRead(
   args: { session_id: string; source?: "jsonl" | "transcript"; around_turn?: number; from_turn?: number; to_turn?: number },
   deps: PastSessionsDeps = defaultDeps()
-): Promise<{ found: boolean; reason?: string; source?: "jsonl" | "transcript"; turns: Turn[]; truncated: boolean }> {
+): Promise<ReadAnswer & { note?: string }> {
+  return withoutRetired(deps, (hide) => readHiding(args, deps, hide));
+}
+
+type ReadAnswer = { found: boolean; reason?: string; source?: "jsonl" | "transcript"; turns: Turn[]; truncated: boolean };
+
+async function readHiding(args: Parameters<typeof sessionsRead>[0], deps: PastSessionsDeps, hide: Hide): Promise<ReadAnswer> {
   const order: Array<"jsonl" | "transcript"> = args.source ? [args.source] : ["jsonl", "transcript"];
   const reasons: string[] = [];
-  const hide = await hider(deps);
   for (const name of order) {
     let read: { turns: Turn[] | null; reason?: string };
     try {

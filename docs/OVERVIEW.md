@@ -50,7 +50,7 @@ access pattern:
 | Tier | Store | Purpose |
 |------|-------|---------|
 | **Hot / Warm / Short-term / Long-term** | Qdrant (vectors) | Semantic recall over the active pool. Kept small so every query has low competitor density. |
-| **Cold** | Postgres (FTS + trigram) | Full-text search tier. Nothing in this release writes it: `memory_prune` moves memories, and the scheduled active pruning copies them, to the Qdrant `memories_cold` collection instead (kept 90 days, not searched by recall). |
+| **Cold** | Postgres (FTS + trigram) | Full-text search tier. Nothing in this release adds memories to it: `memory_prune` moves memories, and the scheduled active pruning copies them, to the Qdrant `memories_cold` collection instead (kept 90 days, not searched by recall). |
 | **Episodes / Transcripts / Audit** | Postgres (relational) | Rich structured records: multi-step episodes, session transcripts (searchable), and the audit trail. |
 | **Links** | Qdrant (`memory_links`) | Typed links between memories (`graph_store`, `memory_organize`), read by graph-first recall, `memory_trace`, the `graph_*` tools and the dashboard graph. |
 
@@ -104,7 +104,7 @@ of a dashboard edit of another memory that does not name this one, change only f
 erasure incomplete. Not covered: a paraphrase or a model's summary in other words; text under 12
 characters (except a short content as whole words); a hyphen-less id inside free text;
 `pheromone_trails.task_context`; `recall_trace_result.ignore_reason`; the words another memory uses itself; the opt-in Postgres audit mirror; anything outside these stores; also
-not Postgres cold-tier rows or the other opt-in Postgres mirrors, Memgraph or `memory_links`),
+not the other opt-in Postgres mirrors, Memgraph or `memory_links`),
 `memory_forget`,
 `episode`, `graph_*` (link graph), `procedure` / `trajectory` (reusable how-tos),
 `memory_provenance`, and a large surface of consolidation, governance, and analysis
