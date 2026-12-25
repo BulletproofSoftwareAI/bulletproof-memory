@@ -65,7 +65,7 @@ bash init/run-init.sh
 say "Importing memory workflows into n8n"
 # Give n8n a moment to finish first-boot migrations.
 sleep 15
-bash workflows/import-workflows.sh || echo "   (workflow import had issues — see n8n UI at the n8n port)"
+bash workflows/import-workflows.sh || die "The workflows were not imported and switched as they should be (see above). The rest of the stack runs. When the cause is fixed, run this script again."
 
 # 6b. Restart n8n so the imported webhook workflows register their endpoints,
 # then seed the DRM-canary fixture memories the weekly canary probes against.

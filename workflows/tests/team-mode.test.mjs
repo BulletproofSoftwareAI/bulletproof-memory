@@ -212,8 +212,9 @@ test("gateway: one person gets what they asked for, and a wrong key gets nothing
 
 // ── Installing ──────────────────────────────────────────────────────────────
 
-/** Runs a script of this repo in a copy, with a fake docker and n8n. Gives its output and the state each workflow was set to. */
-function install(script, { host = {}, container = {}, dotenv = "" }) {
+/** Runs a script of this repo in a copy, with a fake docker and n8n. Gives its exit code, its output and the state each workflow was set to.
+ *  `broken`: "import", or the id of a workflow whose state cannot be set. */
+function install(script, { host = {}, container = {}, dotenv = "", broken = "" }) {
   const tmp = mkdtempSync(join(tmpdir(), "bpm-team-install-"));
   try {
     const repo = join(tmp, "a repo"), bin = join(tmp, "bin"), log = join(tmp, "set.log");
@@ -222,11 +223,12 @@ function install(script, { host = {}, container = {}, dotenv = "" }) {
     cpSync(fileURLToPath(dir), join(repo, "workflows"), { recursive: true });
     cpSync(new URL("../install.sh", dir), join(repo, "install.sh"));
     writeFileSync(join(repo, ".env"), dotenv);
-    for (const f of ["ensure-secrets", "ensure-session-secret", "ensure-qdrant-tokens", "init-pg-roles", "run-init", "seed-canary-fixtures"]) exe(join(repo, "init", f + ".sh"), "exit 0");
+    for (const f of ["ensure-secrets", "ensure-session-secret", "ensure-qdrant-tokens", "init-pg-roles", "run-init", "seed-canary-fixtures"]) exe(join(repo, "init", f + ".sh"), `echo "ran ${f}"`);
     exe(join(bin, "sleep"), "exit 0");
     const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n");
     writeFileSync(join(tmp, "list"), list + "\n");
-    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) echo "$2 $3" >> "' + log + '" ;; esac');
+    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
+    writeFileSync(log, "");
     const inside = Object.entries({ BPM_TEAM: "", BPM_PERSON: "", ...container }).map(([k, v]) => k + "='" + v + "'").join(" ");
     exe(join(bin, "docker"), [
       'if [ "$1 $2" = "compose ps" ]; then case "$*" in *Health*) echo healthy ;; *) echo id ;; esac; exit 0; fi',
@@ -236,18 +238,18 @@ function install(script, { host = {}, container = {}, dotenv = "" }) {
     ].join("\n"));
     const r = spawnSync("bash", [join(repo, script)], { cwd: repo, encoding: "utf8",
       env: { PATH: bin + ":" + process.env.PATH, HOME: tmp, TMPDIR: tmp, DOCKER: join(bin, "docker"), BPM_CLAUDE_HOOKS: "0", ...host } });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
     const set = Object.fromEntries(readFileSync(log, "utf8").trim().split("\n").map((l) => l.replace("--id=", "").split(" --active=")));
-    return { out: r.stdout, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
+    return { status: r.status, out: r.stdout + r.stderr, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 const refusing = files.filter((f) => RULE[f.slice(0, -5)] === REFUSES);
 const IMPORT = "workflows/import-workflows.sh", LINE = /^==> Team mode: 25 workflows .* stay inactive/gm;
 
-for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n" }], ["install.sh", { dotenv: "BPM_PERSON=ana\n" }], [IMPORT, { host: { BPM_TEAM: " ON " } }],
+for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n", container: { BPM_TEAM: "on" } }], ["install.sh", { dotenv: "BPM_PERSON=ana\n", container: { BPM_PERSON: "ana" } }], [IMPORT, { host: { BPM_TEAM: " ON " }, container: { BPM_TEAM: "on" } }],
   [IMPORT, { container: { BPM_TEAM: "on" } }], [IMPORT, { container: { BPM_TEAM: "off", BPM_PERSON: "ana" } }]]) {
   test(script + " leaves the refusing workflows inactive in team mode: " + JSON.stringify(how), () => {
     const r = install(script, how);
+    assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.inactive, refusing);
     assert.deepEqual(r.active, files.filter((f) => !refusing.includes(f)));
     assert.equal(r.out.match(LINE)?.length, 1);
@@ -256,10 +258,47 @@ for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n" }], ["inst
 for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n" }], [IMPORT, {}], [IMPORT, { host: { BPM_TEAM: "off" } }]]) {
   test(script + " activates every workflow for one person: " + JSON.stringify(how), () => {
     const r = install(script, how);
+    assert.equal(r.status, 0, r.out);
     assert.deepEqual([r.active, r.inactive], [files, []]);
     assert.doesNotMatch(r.out, /Team mode/);
   });
 }
+
+test("a failed import activates nothing, and says so with its exit code", () => {
+  for (const container of [{}, { BPM_TEAM: "on" }]) {
+    const r = install(IMPORT, { container, broken: "import" });
+    assert.notEqual(r.status, 0);
+    assert.deepEqual(r.active, []);
+    assert.match(r.out, /import failed/);
+    // What n8n still has may be from before team mode, with a dedup that removes a teammate's copy.
+    assert.deepEqual(r.inactive, container.BPM_TEAM ? files : []);
+  }
+  const all = install("install.sh", { broken: "import" });
+  assert.notEqual(all.status, 0);
+  assert.deepEqual(all.active, []);
+  assert.doesNotMatch(all.out, /ran seed-canary-fixtures|Install complete/);
+});
+test("a workflow whose state could not be set is named; one that should be inactive makes the script fail", () => {
+  const id = (f) => read(f).id, on = files.find((f) => !refusing.includes(f));
+  const off = install(IMPORT, { container: { BPM_TEAM: "on" }, broken: id(refusing[0]) });
+  assert.notEqual(off.status, 0);
+  assert.ok(off.out.includes(id(refusing[0])));
+  const one = install(IMPORT, { broken: id(on) });
+  assert.equal(one.status, 0, one.out);
+  assert.ok(one.out.includes(id(on)));
+});
+test("team mode that has not reached the n8n container yet stops the script, with the commands to run", () => {
+  for (const how of [{ dotenv: "BPM_TEAM=on\n" }, { dotenv: "BPM_TEAM=\nBPM_PERSON='ana' # me\n" }, { dotenv: 'export BPM_TEAM="on"\n' }, { host: { BPM_TEAM: "on" } }, { dotenv: "BPM_TEAM=off\nBPM_TEAM=on\n" }]) {
+    const r = install(IMPORT, how);
+    assert.notEqual(r.status, 0, JSON.stringify(how));
+    assert.deepEqual([r.active, r.inactive], [[], []]);
+    assert.match(r.out, /docker compose up -d[^]*import-workflows\.sh[^]*docker compose restart n8n/);
+  }
+  // compose lets the shell win over .env
+  for (const how of [{ dotenv: "BPM_TEAM=on\n", host: { BPM_TEAM: "off" } }, { dotenv: "# BPM_TEAM=on\nBPM_TEAM=off # not yet\n" }, { dotenv: "BPM_TEAM=\n" }]) {
+    assert.deepEqual(install(IMPORT, how).active, files, JSON.stringify(how));
+  }
+});
 
 // ── Exact dedup ─────────────────────────────────────────────────────────────
 

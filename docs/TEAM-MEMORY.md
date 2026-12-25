@@ -146,8 +146,10 @@ the private records in the store, and fails when an answer holds their text or d
   what several people stored and cannot say whose the result is, so in team mode they stop with
   a message before they read any text. This includes the summaries, the reports and the memory
   gateway, whose caller gets an error. `install.sh` and `workflows/import-workflows.sh` leave
-  them inactive when `BPM_TEAM` or `BPM_PERSON` is set; if you set it later, run the second
-  again and restart n8n. They detect team mode by `BPM_TEAM` or `BPM_PERSON` in n8n's
+  them inactive when `BPM_TEAM` or `BPM_PERSON` is set. If you set it later in `.env`, run
+  `docker compose up -d` (a restart alone does not give a container new settings), then
+  `bash workflows/import-workflows.sh`, then `docker compose restart n8n`. The script stops
+  with these commands when n8n does not have the setting yet. They detect team mode by `BPM_TEAM` or `BPM_PERSON` in n8n's
   environment, or by a record with an owner in the store. The other 8 move or delete by age, date or use, remove
   exact copies of the same owner and visibility, or handle no stored memory text. This holds
   for the workflows as shipped here: import them again if n8n has an older version. n8n can keep
