@@ -405,10 +405,11 @@ def test_an_edit_whose_memory_a_merge_took_right_after_it_was_stored_stays_on_re
     assert r.status_code == 404 and new in store[LT][M]["content"]
     assert b"Nothing was saved" not in r.body and b"look for your edit in the merged memory" in r.body
     entry, = [p for p in store["audit_log"].values() if p["action"] == "dashboard_edit"]
-    assert entry["details"]["changes"]["content"]["from"] == TX and entry["details"]["outcome"] == "unknown"
+    assert entry["details"]["changes"]["content"]["from"].startswith("hmac-sha256:") and entry["details"]["outcome"] == "unknown"
     monkeypatch.setattr(main, "qdrant_request", inner)
-    assert _done(asyncio.run(_delete(main, X)))  # knows the earlier wording from the log
-    assert _where(env, TX) == [] and new not in json.dumps(store[LT]) and store[LT][M]["content"] == TB
+    r = asyncio.run(_delete(main, X))  # knows from the log that there was an earlier wording, not which
+    assert _done(r) and r["earlier_wording_not_checked"] == [X] and "audit_log" not in " ".join(_where(env, TX))
+    assert new not in json.dumps(store[LT]) and store[LT][M]["content"] == TB
 
 
 def test_both_sides_have_the_same_note_fields_and_words(env):  # noqa: F811
@@ -464,7 +465,8 @@ def test_an_edit_that_a_delete_overtakes_leaves_nothing_of_the_memory_in_the_log
         monkeypatch.setattr(main, "embed_text", embed)
         if state["said"] is None:
             return False
-        if _done(state["said"]) and (_where(env, TX) or _where(env, NEW)):
+        # A delete after the edit cannot look for the earlier wording, and says so.
+        if _done(state["said"]) and ((_where(env, TX) and state["said"].get("earlier_wording_not_checked") != [X]) or _where(env, NEW)):
             bad.append(f"{n}: left in {_where(env, TX) + _where(env, NEW)}")
         return True
     for n in range(1, 60):
@@ -503,7 +505,9 @@ def test_a_delete_after_an_edit_that_broke_off_still_knows_the_earlier_text(env,
         except Ended:
             ended = True
         monkeypatch.setattr(main, "qdrant_request", inner)
-        if ended and _done(await _delete(main, X)) and _where(env, TX):
+        # Either nothing of the earlier wording is left, or the answer says that it was not looked for.
+        said = await _delete(main, X) if ended else {}
+        if ended and _done(said) and _where(env, TX) and said.get("earlier_wording_not_checked") != [X]:
             bad.append(f"{n}: left in {_where(env, TX)}")
         return ended
     for n in range(1, 60):

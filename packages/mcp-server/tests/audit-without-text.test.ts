@@ -125,4 +125,13 @@ describe("a delete and an entry without text", () => {
     expect(await strip()).toMatchObject({ stripped: 2, errors: [] });
     expect(JSON.stringify(log())).not.toContain(MARK);
   });
+  it("a delete says that it could not look for a wording of which the log has only a fingerprint", async () => {
+    q.col("claude_memories").set(A, { content: "what it says now, after the edit" });
+    q.col(LOG).set(id(1), { action: "dashboard_edit", content_free: true, details: { memory_id: A, changes: { content: { from: `hmac-sha256:${"a".repeat(64)}`, to: `hmac-sha256:${"b".repeat(64)}` } } } });
+    const r = await callTool("memory_forget", { mode: "delete", memory_ids: [A], confirm: true });
+    expect(r.json.earlier_wording_not_checked, r.text).toEqual([A]);
+    expect(r.text).toContain("before an edit in the dashboard");
+    q.col("claude_memories").set(id(5), { content: "a memory that nobody has edited" });
+    expect((await callTool("memory_forget", { mode: "delete", memory_ids: [id(5)], confirm: true })).json).not.toHaveProperty("earlier_wording_not_checked");
+  });
 });

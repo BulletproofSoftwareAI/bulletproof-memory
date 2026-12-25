@@ -1530,15 +1530,17 @@ export async function preEditTexts(
   deps: Pick<AuditStripDeps, "scrollPoints">,
   own: ReadonlySet<string> = new Set(),
   collection = "audit_log",
-): Promise<{ texts: ErasedText[]; error: string | null }> {
-  const texts: ErasedText[] = [];
-  if (ids.size === 0) return { texts, error: null };
+): Promise<{ texts: ErasedText[]; unread: string[]; error: string | null }> {
+  const texts: ErasedText[] = [], unread = new Set<string>();
+  if (ids.size === 0) return { texts, unread: [], error: null };
   const error = await scanAudit(collection, deps, async (p) => {
     const payload = p.payload ?? {};
     if (typeof payload.action === "string" && ERASURE_AUDIT_ACTIONS.has(payload.action)) return;
     texts.push(...earlierWordings(payload, ids, own));
+    const details = payload.details as Record<string, any> | undefined, from = details?.changes?.content?.from;
+    if (typeof from === "string" && IS_DIGEST.test(from)) for (const id of namedIds(details, ["memory_id"])) if (ids.has(id)) unread.add(id);
   });
-  return { texts, error };
+  return { texts, unread: [...unread].sort(), error };
 }
 
 /** `sha256:<digest>` of a string: what a hashed free-text value becomes. */
@@ -2070,7 +2072,7 @@ export async function stripToolRecords(ids: ReadonlySet<string>, texts: readonly
 export const MAY_STILL_QUOTE = "If it was deleted before with `collection`, or with a memory it was merged into, notes of other memories, and the log entries of their edits, may still quote it.";
 const MAY_QUOTE_SHOWN = 50;
 /** What the answer to a delete says beyond its lists: both server deletes, and the dashboard in the same words (main.py _delete_notes). */
-export function deleteNotes(results: readonly ErasureResult[], { may_quote: maybe, kept_for: kept }: Pick<FinishResult, "may_quote" | "kept_for"> = { may_quote: [], kept_for: [] }): { fields: Record<string, unknown>; text: string } {
+export function deleteNotes(results: readonly ErasureResult[], { may_quote: maybe, kept_for: kept, earlier_unread: unread }: Pick<FinishResult, "may_quote" | "kept_for" | "earlier_unread"> = { may_quote: [], kept_for: [], earlier_unread: [] }): { fields: Record<string, unknown>; text: string } {
   const asked = new Set(results.map((r) => r.root_id));
   const merged = results.flatMap((r) => r.inseparable.map((x) => ({ memory_id: r.root_id, ...x })));
   const sources: Record<string, string[]> = {};
@@ -2080,12 +2082,13 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
   }
   const made = Object.values(sources).flat();
   return {
-    fields: { ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}) },
+    fields: { ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}), ...(unread.length > 0 ? { earlier_wording_not_checked: unread } : {}) },
     text: [
       ...(merged.length > 0 ? [`Not finished: ${merged.map((x) => x.id).join(", ")} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete.`] : []),
       ...(made.length > 0 ? [`The memories it was made from were not deleted: ${made.join(", ")}. A merge has already removed its own.`] : []),
-      ...(maybe.length > 0 ? [`Not completely deleted, perhaps: ${maybe.length} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log${maybe.length > MAY_QUOTE_SHOWN ? `; only the first ${MAY_QUOTE_SHOWN} are listed` : ""}). Look at them, and delete or change the memory they belong to if the words should go. An edit in the dashboard keeps the old wording in the audit log until the edited memory is deleted.`] : []),
+      ...(maybe.length > 0 ? [`Not completely deleted, perhaps: ${maybe.length} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log${maybe.length > MAY_QUOTE_SHOWN ? `; only the first ${MAY_QUOTE_SHOWN} are listed` : ""}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words.`] : []),
       ...(kept.length > 0 ? [`Text of it is still kept internally for a delete that is not finished: ${kept.join(", ")}. Repeat that delete, and it is gone.`] : []),
+      ...(unread.length > 0 ? [`Not looked for: what ${unread.join(", ")} said before an edit in the dashboard. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory.`] : []),
     ].join(" "),
   };
 }
@@ -2144,6 +2147,8 @@ export interface FinishResult {
   may_quote: MaybeQuote[];
   /** Other deletes that are not finished and still have text of these memories on record (open-delete.ts). */
   kept_for: string[];
+  /** Memories that were edited in the dashboard, and the log has only a fingerprint of what they said before. */
+  earlier_unread: string[];
   /** What a limited delete took the last copy of: no later delete can look for its text. */
   last_copy: string[];
   errors: StripError[];
@@ -2178,7 +2183,7 @@ function stillAtWork<T extends Pick<ErasureDeps, "scrollPoints">>(deps: T, open:
  * `limited`: the memory lives on in other collections, so records that may show it are left as they are.
  */
 export async function finishErasure(all: readonly ErasureResult[], deps: FinishDeps, collections: readonly ErasureCollection[], limited: boolean, alsoIds: Iterable<string> = []): Promise<FinishResult> {
-  const out: FinishResult = { audit_entries_stripped: 0, conflict_reasons_stripped: 0, previews_stripped: 0, tool_records_stripped: 0, recall_traces: { configured: false, stripped: 0 }, to_check: [], may_quote: [], kept_for: [], last_copy: [], errors: [] };
+  const out: FinishResult = { audit_entries_stripped: 0, conflict_reasons_stripped: 0, previews_stripped: 0, tool_records_stripped: 0, recall_traces: { configured: false, stripped: 0 }, to_check: [], may_quote: [], earlier_unread: [], kept_for: [], last_copy: [], errors: [] };
   const results = all.filter((r) => !r.not_started); // nothing was removed: its quotes stay too
   if (results.length === 0) return out;
   deps = stillAtWork(deps, () => results.map((r) => r.open));
@@ -2189,6 +2194,7 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
     if (round >= MAX_ROUNDS) { out.errors.push({ collection: OPEN_DELETES, id: "*", error: "other deletes of the same memory kept adding to the search; repeat the delete" }); break; }
     const pointIds = new Set([...alsoIds, ...results.flatMap((r) => [r.root_id, ...(limited ? [] : r.ids), ...r.erased.map((p) => p.id), ...r.derived.map((p) => p.id), ...r.open.related])]);
     const own = ownWords(results.flatMap((r) => r.erased), results.flatMap((r) => r.open.texts)), preEdit = await preEditTexts(pointIds, deps, own);
+    out.earlier_unread = preEdit.unread;
     if (preEdit.error) { out.errors.push({ collection: NOTE_COLLECTION, id: "*", error: preEdit.error }); break; }
     try {
       for (const r of results) if (!finished.has(r)) await r.open.keep([], preEdit.texts, r.derived.map((p) => p.id));

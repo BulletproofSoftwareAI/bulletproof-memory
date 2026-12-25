@@ -1027,7 +1027,9 @@ def test_r14_rv10d_2_a_dashboard_edit_then_the_contradiction_check_then_delete(e
                           cid(101): {"action": "recall", "details": {"query": "customer IBAN DE89 3704 0044 0532 0130 00"}}}
     old_payload = dict(store["claude_memories"][X])
     store["claude_memories"][X].update({"content": new})
-    asyncio.run(env["main"]._log_audit("edit", X, "claude_memories", old_payload, {"content": new, "updated_at": "t"}))
+    # As an earlier version logged the edit, with the wording. A new entry has a fingerprint (test_audit_without_text.py).
+    store["audit_log"][cid(102)] = {"action": "dashboard_edit", "timestamp": "2026-01-01T00:00:00Z", "session_id": "dashboard", "details": {
+        "memory_id": X, "collection": "claude_memories", "content_preview": old[:200], "changes": {"content": {"from": old_payload["content"], "to": new}}}}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert [i for i, e in store["audit_log"].items() if "DE89 3704" in json.dumps(e) or "0532 0130" in json.dumps(e)] == []
