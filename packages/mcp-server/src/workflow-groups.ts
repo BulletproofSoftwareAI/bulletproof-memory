@@ -381,7 +381,13 @@ async function writeRecord(deps: WorkflowDeps, principal: Principal, body: unkno
   const sources = await readSources(deps, w.from, asked);
   if (!sources) return done("refused");
   await deps.storePoint(w.to, key, vector, { ...w.record(fields.data, sources, group, now.toISOString()), ...(group.project ? { project: group.project } : {}) });
-  return done(await exists(w.to) ? "stored" : "held", { id: key });
+  const landed = await exists(w.to) ? w.to : "memory_quarantine";
+  // A delete that began after the last look does not know this record: it is taken back.
+  if (!await readSources(deps, w.from, asked)) {
+    await deps.store("POST", `/collections/${landed}/points/delete?wait=true`, { points: [key] });
+    return done("refused");
+  }
+  return done(landed === w.to ? "stored" : "held", { id: key });
 }
 
 async function tagConflict(deps: WorkflowDeps, req: z.infer<typeof WriteSchema>, done: (result: string, more?: Payload) => Promise<Reply>): Promise<Reply> {

@@ -263,6 +263,22 @@ describe("writing for a group", () => {
     expect(store.dump().discovered_skills ?? {}).toEqual({});
   });
 
+  it("takes its record back when a source was deleted while it was stored", async () => {
+    put(store, "episodes", uuid(41), of("ann", "alpha", { task: "ANN task", status: "completed" }));
+    const g = group("ann", "alpha"), sources = await sourcesOf(g, "episodes"), inner = globalThis.fetch;
+    let stored = 0;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const answer = await inner(url, init);
+      if (init?.method === "PUT" && String(url).includes("/collections/session_recordings/points")) { stored++; store.col("episodes").delete(uuid(41)); }
+      return answer;
+    }) as typeof fetch;
+    let r: any;
+    try { r = await team.post("/workflow/write", { ...RUN, group: g, kind: "recording", fields: {}, sources }); } finally { globalThis.fetch = inner; }
+    expect(stored).toBe(1);
+    expect(r.json).toEqual({ result: "refused" });
+    expect(store.dump().session_recordings ?? {}).toEqual({});
+  });
+
   it("copies a recording's fields itself", async () => {
     put(store, "episodes", uuid(41), of("ann", "alpha", { task: "ANN task", status: "completed", tools_used: ["Read"], files_modified: ["a.ts"], started_at: OLD }));
     const g = group("ann", "alpha"), sources = await sourcesOf(g, "episodes");
