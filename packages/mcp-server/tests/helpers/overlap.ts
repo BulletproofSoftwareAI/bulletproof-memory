@@ -310,10 +310,11 @@ export const notSaid = (text: string, answer: any): string[] => {
 };
 /** After an edit the log has a fingerprint of the earlier wording: a delete cannot find who quotes that, and its answer says so. */
 const notLookedFor = (answer: any): boolean => [answer?.earlier_wording_not_checked ?? []].flat().includes(A);
-/** A place that has nothing to do with A but the quote: an audit entry that names another memory only, or a note of one. */
+/** A place that is another memory's: an audit entry that names that one only, or a note of it. It may be in conflict with A; the reason of that conflict still has to go. */
 const ofAnother = (w: string): boolean => {
   const [, c, x, list] = /^(.*)\/(.*)\((.*)\)$/.exec(w)!, p = q.col(c!).get(x!);
-  return x !== A && !!p && !JSON.stringify(p).includes(A) && (c === "audit_log" || list!.split(",").every((f) => NOTES.includes(f)));
+  const inConflict = p?.conflict_related_id === A, names = JSON.stringify(inConflict ? { ...p, conflict_related_id: null } : p ?? null).includes(A);
+  return x !== A && !!p && !names && (c === "audit_log" || list!.split(",").every((f) => NOTES.includes(f) && !(inConflict && f === "conflict_reason")));
 };
 /**
  * After a delete took the last text of A (see above), a full one of A cannot find what quotes it in the notes of other
