@@ -298,6 +298,7 @@ import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { answerPerson, PERSON_ROUTES } from "./person-routes.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -12827,6 +12828,27 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
       void movesHealth().catch(() => ({ ok: false, detail: STORE_UNREAD })).then((moves) => {
         res.writeHead(200);
         res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves, team: teamSettings.team }));
+      });
+      return;
+    }
+
+    // A program that acts for one signed-in person: who they are, what they see, what they may do (person-routes.ts).
+    if (req.url !== undefined && Object.hasOwn(PERSON_ROUTES, req.url) && req.method === PERSON_ROUTES[req.url]) {
+      const path = req.url;
+      const respond = async (body: unknown): Promise<void> => {
+        // "global" is readable by everyone: a person limited to some projects is not refused, the guard shows them theirs.
+        if (!(await requireBridgeAccess(res, principal, { operation: "read", target: path, scope: "explicit", project: "global" }))) return;
+        const deps = { store: qdrantRequest, log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
+        const reply = await answerPerson(deps, { principal, viewer: viewerOf(principal, teamSettings), activeProject: ACTIVE_PROJECT }, path, body)
+          .catch((err: unknown) => { deps.log(err); return { status: 500, json: { error: "The request failed; the server's log has the reason" } }; });
+        res.writeHead(reply.status);
+        res.end(JSON.stringify(reply.json));
+      };
+      if (req.method === "GET") { await respond(null); return; }
+      readBoundedRequestBody(req, res, async (body) => {
+        let raw: unknown;
+        try { raw = JSON.parse(body); } catch { raw = null; }
+        await respond(raw);
       });
       return;
     }

@@ -83,6 +83,8 @@ export interface Principal {
   denyAll?: string;
   /** The person this principal acts for (src/visibility.ts): verified by its own bridge key, else self-declared. */
   person?: { id: string; assurance: "self-declared" | "verified" };
+  /** Its key is made for signing in (the dashboard): only such a key confirms or releases a memory (person-routes.ts). */
+  signIn?: true;
   /** The bridge request's X-AAB-Principal header, for the broker grant source. */
   aabHeader?: string;
 }
@@ -95,6 +97,8 @@ const PrincipalEntrySchema = z.strictObject({
   description: z.string().max(500).optional(),
   /** The person it acts for: turns team mode on (docs/TEAM-MEMORY.md). */
   person: z.string().regex(PERSON_ID).optional(),
+  /** The person signs in to the dashboard with this key. Default: no. */
+  sign_in: z.boolean().optional(),
 });
 
 const AccessPolicyFileSchema = z.strictObject({
@@ -111,6 +115,7 @@ export interface PolicyPrincipal {
   keyEnv?: string;
   writeRatePerMin?: number;
   person?: string;
+  signIn?: true;
 }
 
 export interface AccessPolicy {
@@ -162,6 +167,7 @@ export function parseAccessPolicy(doc: unknown, source: string, sha256: string):
       if (keyEnvs.has(entry.key_env)) throw new AccessPolicyError(`principals.${id}.key_env: ${entry.key_env} is already another principal's credential`);
       keyEnvs.add(entry.key_env);
     }
+    if (entry.sign_in && (entry.person === undefined || entry.key_env === undefined)) throw new AccessPolicyError(`principals.${id}.sign_in: signing in needs "person" and "key_env"`);
     principals.set(id, {
       id,
       grants: expandGrants(entry.grants, `principals.${id}.grants`),
@@ -169,6 +175,7 @@ export function parseAccessPolicy(doc: unknown, source: string, sha256: string):
       ...(entry.key_env ? { keyEnv: entry.key_env } : {}),
       ...(entry.write_rate_per_min ? { writeRatePerMin: entry.write_rate_per_min } : {}),
       ...(entry.person !== undefined ? { person: entry.person } : {}),
+      ...(entry.sign_in ? { signIn: true as const } : {}),
     });
   }
   return {
@@ -319,6 +326,7 @@ export function bridgePrincipal(p: PolicyPrincipal): Principal {
     id: p.id, via: "bridge", grants: p.grants, projects: p.projects, ...(p.writeRatePerMin ? { writeRatePerMin: p.writeRatePerMin } : {}),
     // The request carried this principal's own key.
     ...(p.person !== undefined ? { person: { id: p.person, assurance: "verified" as const } } : {}),
+    ...(p.signIn ? { signIn: true as const } : {}),
   };
 }
 
