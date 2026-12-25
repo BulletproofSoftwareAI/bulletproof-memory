@@ -296,7 +296,7 @@ import { deleteTimes, isBeingDeleted, partIsGoing, unfinishedDeletes } from "./d
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { coldFailed, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -311,7 +311,7 @@ import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetai
 import { settleRecallTraces, writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
 import {
   JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createStoreReader, defaultAnchorFile,
-  getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
+  getColdRowsPool, getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
   type JournalDeps, type StoreReader,
 } from "./memory-journal.js";
 import {
@@ -1733,7 +1733,7 @@ let storeReaderCache: StoreReader | null = null;
 
 function memoryStoreReader(): StoreReader {
   if (!storeReaderCache) {
-    storeReaderCache = createStoreReader(qdrantRequest, journalEnabled() ? getJournalPool() : null);
+    storeReaderCache = createStoreReader(qdrantRequest, journalEnabled() ? getColdRowsPool() : null);
   }
   return storeReaderCache;
 }
@@ -1778,7 +1778,7 @@ async function updateEverywhere(id: string, fields: Record<string, unknown>): Pr
     n += 1;
   }
   if (journalEnabled()) {
-    const res = await getJournalPool().query(
+    const res = await getColdRowsPool().query(
       "UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1",
       [id, JSON.stringify(fields)],
     );
@@ -1790,19 +1790,20 @@ async function updateEverywhere(id: string, fields: Record<string, unknown>): Pr
 
 async function deleteKeysEverywhere(id: string, keys: string[]): Promise<number> {
   let n = 0;
+  // The row first: it is what can fail while the collections answer, and an undo that is repeated looks at them first.
+  if (journalEnabled()) {
+    const res = await getColdRowsPool().query(
+      "UPDATE memory.memories_cold SET payload = payload - $2::text[] WHERE qdrant_id = $1",
+      [id, keys],
+    );
+    n += res.rowCount ?? 0;
+  }
   for (const collection of MEMORY_COLLECTIONS) {
     let point: unknown = null;
     try { point = await getPoint(collection, id); } catch { continue; }
     if (!point) continue;
     await qdrantRequest("POST", `/collections/${collection}/points/payload/delete`, { keys, points: [id] });
     n += 1;
-  }
-  if (journalEnabled()) {
-    const res = await getJournalPool().query(
-      "UPDATE memory.memories_cold SET payload = payload - $2::text[] WHERE qdrant_id = $1",
-      [id, keys],
-    );
-    n += res.rowCount ?? 0;
   }
   scheduleJournalSync([id]);
   return n;
@@ -1820,7 +1821,7 @@ const WITH_COPIES = [...MEMORY_COLLECTIONS, ...COPY_COLLECTIONS];
 /** SupersessionDeps.updateCopies. */
 async function updateCopies(id: string, successor: string, fields: Record<string, unknown> | null): Promise<number> {
   const memory = normalizePointId(id), marks = ["status", "superseded_by", "superseded_at", SUPERSEDED_WITH];
-  const pool = journalEnabled() ? getJournalPool() : null;
+  const pool = journalEnabled() ? getColdRowsPool() : null;
   const synced: string[] = [];
   let changed = 0;
   if (fields === null) {
@@ -2001,7 +2002,7 @@ async function rollbackPayloadWrite(path: "payload" | "payload/delete", collecti
 
 function coldRollbackStore(): RollbackDeps["cold"] {
   if (!journalEnabled()) return null;
-  const pool = getJournalPool();
+  const pool = getColdRowsPool();
   const NOT_RETIRABLE = "coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')";
   const rows = (r: { rows: Array<{ qdrant_id: string; payload: Record<string, unknown> }> }): PointRef[] =>
     r.rows.map((x) => ({ id: String(x.qdrant_id), payload: x.payload ?? {} }));
@@ -3556,12 +3557,17 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // Spec §4.1 step 3: retire the targets this write may retire (never deletes).
     // A quarantined write retires nothing: it is not a memory until an operator releases it.
     let supersessionResult: { retired: string[]; copies_updated: number; link_failures: number } | null = null;
+    let supersessionOpen: string | null = null; // the memory is stored, whatever becomes of this
     if (!quarantined && supersession && supersession.retire.length > 0) {
-      supersessionResult = await applySupersession(supersessionDeps(), id, supersession);
+      try {
+        supersessionResult = await applySupersession(supersessionDeps(), id, supersession);
+      } catch (err) {
+        supersessionOpen = err instanceof Error ? err.message : String(err);
+      }
       await logAudit("supersede", {
         memory_id: id,
-        superseded_ids: supersessionResult.retired,
-        copies_updated: supersessionResult.copies_updated,
+        superseded_ids: supersessionResult?.retired ?? supersession.retire,
+        ...(supersessionResult ? { copies_updated: supersessionResult.copies_updated } : { incomplete: true }),
         project,
       }, sensitivity, project);
     }
@@ -3623,6 +3629,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           ...(pol ? { polarity: pol.polarity, polarity_source: pol.polarity_source } : {}),
           ...(args.gov_approval_status ? { gov_approval_status: "pending_review" as const } : {}),
           ...(supersessionResult ? { superseded: supersessionResult.retired } : {}),
+          ...(supersessionOpen !== null ? { supersession_incomplete: supersession!.retire } : {}),
           ...(quarantined && supersession && supersession.retire.length > 0
             ? { supersession_note: "Not retired: a quarantined write retires nothing. Release it, then link with memory_supersede." }
             : {}),
@@ -3632,6 +3639,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
               supersession_note: "Not retired: these are instruction-grade memories and this one is not user_confirmed. Confirm with memory_supersede link from a user_confirmed memory.",
             }
             : {}),
+          ...(supersessionOpen !== null ? { supersession_note: `This memory is stored; do not store it again. ${supersessionOpen}` } : {}),
           // ASI06 P0: what the screen and the provenance cap did to this write.
           ...(guard && guard.outcome !== "allow" ? { guard: { outcome: guard.outcome, rules: guard.rules, mode: guard.mode } } : {}),
           ...(guard && guard.redacted.length > 0 ? { redacted: guard.redacted } : {}),
@@ -7483,7 +7491,7 @@ server.tool(
               failed,
               ...(finished.length > 0 ? { finished } : {}),
               ...(notStarted.length > 0 ? { not_started: notStarted } : {}),
-              ...(searchUnfinished && !more.fields.merged_to_check ? { removed: true, search_unfinished: true } : {}),
+              ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) ? {} : { removed: true }), search_unfinished: true } : {}),
               ...(invalid.length > 0 ? { invalid } : {}),
               ...(Object.keys(stillPresent).length > 0 ? { still_present: stillPresent } : {}),
               ...(onlyRecordMissing ? { removed: true, record_missing: true } : {}),
@@ -12837,7 +12845,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
           res.end(JSON.stringify(out));
         } catch (err) {
           if (err instanceof RollbackError) {
-            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" ? 409 : err.code === "Partial" ? 500 : 400;
+            const status = err.code === "NotFound" ? 404 : err.code === "TooMany" || err.code === "ScanIncomplete" || err.code === "RequestConflict" ? 409 : err.code === "Partial" || err.code === "StoreFailed" ? 500 : 400;
             res.writeHead(status);
             res.end(JSON.stringify({ success: false, error: err.message, ...err.detail }));
             return;

@@ -2394,7 +2394,26 @@ async def _still_at_work() -> None:
 
 # erasure.ts COLD_TABLE: the Postgres cold tier, which a delete treats as one more collection.
 COLD_TABLE = "memory.memories_cold"
-_COLD_ERROR: contextvars.ContextVar = contextvars.ContextVar("cold_error", default=None)  # in a delete: [the first error], then it is not asked again
+_COLD_ERROR: contextvars.ContextVar = contextvars.ContextVar("cold_error", default=None)  # in a delete: [the first error, whether it was a timeout], then it is not asked again
+
+
+_COLD_ANSWER_S = 6  # as postgres-cold.ts: a Postgres that says nothing for so long counts as one that is down
+
+
+async def _in_time(work):
+    """The result of `work`, or TimeoutError after _COLD_ANSWER_S. Not asyncio.wait_for: that waits until the work has
+    ended, and asyncpg, cancelled, still waits for the server."""
+    task = asyncio.ensure_future(work)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=_COLD_ANSWER_S)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if done:
+        return task.result()
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # nobody asks for its error any more
+    task.cancel()
+    raise TimeoutError
 
 
 async def _store_request(method: str, path: str, body: dict | None = None) -> dict:
@@ -2405,18 +2424,21 @@ async def _store_request(method: str, path: str, body: dict | None = None) -> di
     held = _COLD_ERROR.get()
     if held:
         return {"cold_error": held[0]}
-    try:
+
+    async def ask():
         pool = await ensure_mempg_pool()
         if pool is None:
             raise StoreReadError(f"{COLD_TABLE}: memory Postgres unreachable")
         async with pool.acquire() as conn:
-            return {"result": await _cold_rows(conn, path[len(prefix):].split("?")[0], body or {}), "status": "ok"}
+            return await _cold_rows(conn, path[len(prefix):].split("?")[0], body or {})
+    try:
+        return {"result": await _in_time(ask()), "status": "ok"}
     except Exception as e:  # noqa: BLE001 - reported, the delete is then incomplete
         if getattr(e, "sqlstate", None) == "42P01":  # no such table: it has no rows
             return {"status": {"error": f"Not found: Collection `{COLD_TABLE}` doesn't exist!"}}
         error = str(e) if isinstance(e, StoreReadError) else f"{COLD_TABLE}: {safe_backend_error(e, 'postgres', 'delete')}"
         if held is not None:
-            held.append(error)
+            held += [error, isinstance(e, TimeoutError)]
         return {"cold_error": error}
 
 
@@ -2636,6 +2658,7 @@ OPEN_DELETES, _OPEN_DELETES_SIZE = "open_deletes", 4  # open-delete.ts
 # erasure.ts NOTHING_REMOVED, SEARCH_UNFINISHED
 _MAY_STILL_QUOTE = "If it was deleted before with `collection`, or with a memory it was merged into, notes of other memories, and the log entries of their edits, may still quote it."
 _NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary"
+_COLD_UNFINISHED = "The delete is incomplete: Postgres did not finish, so a row of the memory in the cold tier may be left. What the other collections held is removed. Repeat the delete to finish it; that also works when the memory is gone there."
 _SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone."
 
 
@@ -3692,7 +3715,8 @@ async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
         return False, 0, None
     ids = {_normalize_id(i) for i in ids}
     m = _ContentMatcher(texts)
-    pool = await ensure_mempg_pool()
+    # Not asked again when it did not answer for the cold rows of this delete. After any other error it is.
+    pool = None if (_COLD_ERROR.get() or [False])[-1] else await ensure_mempg_pool()
     if pool is None:
         return True, 0, "audit.recall_trace: memory Postgres unreachable"
     stripped = 0
@@ -4368,8 +4392,9 @@ async def api_delete_memory(memory_id: str):
         return JSONResponse({"status": "incomplete", **body, "errors": res["errors"], "still_present": res["still_present"], "error": f"Incomplete. {said}"}, status_code=500)
     if res["errors"] and not res["still_present"]:
         closed = all(e["error"] == _TEXT_GONE for e in res["errors"])  # a repeat finds nothing more
-        return JSONResponse({"status": "incomplete", **body, "removed": True, "search_unfinished": True, **({"closed": True} if closed else {}), "errors": res["errors"], "still_present": [],
-                             "error": f"{_TEXT_GONE}." if closed else _SEARCH_UNFINISHED}, status_code=500)
+        cold = any(e["error"].startswith(f"{COLD_TABLE}: ") for e in res["errors"])  # a row may be left: not "removed"
+        return JSONResponse({"status": "incomplete", **body, **({} if cold else {"removed": True}), "search_unfinished": True, **({"closed": True} if closed else {}), "errors": res["errors"], "still_present": [],
+                             "error": f"{_TEXT_GONE}." if closed else _COLD_UNFINISHED if cold else _SEARCH_UNFINISHED}, status_code=500)
     if res["errors"] or res["still_present"]:
         return JSONResponse(
             {"status": "incomplete", **body,

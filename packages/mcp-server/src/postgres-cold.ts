@@ -11,7 +11,7 @@
 import { Pool, type PoolConfig } from "pg";
 import { classifyFailure, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { configValue } from "./secret-env.js";
-import { guardPgPool, safeBackendError } from "./backend-error.js";
+import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
 
 // process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
@@ -23,6 +23,13 @@ function readEnv(name: string): string {
 }
 
 let pool: Pool | null = null;
+
+/**
+ * The longest wait for one answer from the cold tier. A Postgres that hangs takes a statement and never answers, and
+ * the limit that a statement sets on the server does not end it then. Longer than those limits (5 s), so that a
+ * Postgres that is only slow ends a statement itself.
+ */
+export const COLD_QUERY_TIMEOUT_MS = 6_000;
 
 function buildPoolConfig(): PoolConfig {
   const user = readEnv("CLAUDE_MEMORY_PG_USER");
@@ -39,6 +46,7 @@ function buildPoolConfig(): PoolConfig {
     max: 3,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 2_000,
+    query_timeout: COLD_QUERY_TIMEOUT_MS,
     application_name: "claude-memory-mcp.stage11-cold",
   };
 }
@@ -230,7 +238,7 @@ export async function searchColdPostgresOutcome(
   }
 
   try {
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '500ms'");
       const r = await client.query(sql, params);
@@ -262,7 +270,7 @@ export async function searchColdPostgresOutcome(
 export async function touchColdAccess(qdrantId: string): Promise<void> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       await client.query(
@@ -287,7 +295,7 @@ export async function touchColdAccess(qdrantId: string): Promise<void> {
 export async function deleteColdRow(qdrantId: string): Promise<boolean> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       const res = await client.query(
@@ -312,7 +320,7 @@ export async function deleteColdRow(qdrantId: string): Promise<boolean> {
 export async function getColdRow(qdrantId: string): Promise<{ id: string; content: string | null; payload: Record<string, unknown> } | null> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       const r = await client.query(
@@ -483,7 +491,7 @@ export async function mirrorMemoryCold(id: string, payload: MemoriesColdPayload)
 
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
       await client.query(sql, params);
@@ -623,7 +631,7 @@ async function inColdPolarityTransaction<T>(
   readOnly: boolean,
   work: (q: (sql: string, params: unknown[]) => Promise<{ rowCount?: number | null; rows: any[] }>) => Promise<T>
 ): Promise<T> {
-  const client = await getPool().connect();
+  const client = await pgClient(getPool());
   let broken: Error | undefined;
   try {
     await client.query(readOnly ? "BEGIN READ ONLY" : "BEGIN");
@@ -658,7 +666,7 @@ export async function inColdReadOnlyTransaction<T>(
     throw new Error("postgres-cold: read-only timeout must be a positive integer of milliseconds");
   }
   const timeoutSql = `SET LOCAL statement_timeout = '${timeoutMs}ms'`;
-  const client = await getPool().connect();
+  const client = await pgClient(getPool());
   let broken: Error | undefined;
   try {
     await client.query("BEGIN READ ONLY");

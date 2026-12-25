@@ -2,9 +2,13 @@
 (packages/mcp-server/tests/delete-cold-row.test.ts). While Postgres does not answer, the delete is not a success."""
 import asyncio
 import json
+import time
+from pathlib import Path
 
 import pytest
 from test_delete_erasure import C1, KEEP, SECRET, X, Y, _FakePool, env  # noqa: F401 - env is the fixture
+
+SERVER = Path(__file__).resolve().parents[2] / "mcp-server"
 
 
 class _ColdConn:
@@ -126,6 +130,44 @@ def test_no_success_while_postgres_does_not_answer_and_a_repeat_finishes(env, co
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert cold.rows == {}
+
+
+@pytest.mark.parametrize("where", ["the connection", "the query"])
+def test_a_postgres_that_hangs_counts_as_one_that_does_not_answer(env, cold, monkeypatch, where):  # noqa: F811
+    """It may accept a connection and then say nothing: the answer comes after a few seconds and is true."""
+    main = env["main"]
+    monkeypatch.setattr(main, "_COLD_ANSWER_S", 0.05, raising=False)
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    cold.rows[X] = _row()
+    asked = []
+
+    async def hang(*_a):
+        asked.append(where)
+        try:
+            await asyncio.sleep(3)
+        except asyncio.CancelledError:
+            await asyncio.sleep(3)  # as asyncpg, which waits for the server also when it is cancelled
+        raise RuntimeError("too late")
+    if where == "the query":
+        monkeypatch.setattr(cold, "fetch", hang)
+    else:
+        monkeypatch.setattr(main, "ensure_mempg_pool", hang)
+
+    async def timed():
+        start = time.monotonic()
+        r = await main.api_delete_memory(X)
+        return r, time.monotonic() - start
+    loop = asyncio.new_event_loop()
+    try:
+        r, took = loop.run_until_complete(timed())
+    finally:
+        loop.close()
+    body = json.loads(r.body)
+    assert took < 1 and r.status_code == 500 and asked == [where]
+    assert body["status"] == "incomplete" and "removed" not in body, body
+    assert body["error"] == main._COLD_UNFINISHED
+    assert f'COLD_UNFINISHED = "{main._COLD_UNFINISHED}"' in (SERVER / "src/erasure.ts").read_text()
+    assert X not in env["store"]["claude_memories"] and list(cold.rows) == [X]
 
 
 def test_a_table_that_does_not_exist_has_no_rows(env, cold):  # noqa: F811

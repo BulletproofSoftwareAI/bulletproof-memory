@@ -93,7 +93,7 @@ export const RollbackRequestSchema = z.discriminatedUnion("operation", [
 ]);
 export type RollbackRequest = z.infer<typeof RollbackRequestSchema>;
 
-export type RollbackErrorCode = "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "ScanIncomplete" | "NotFound" | "Partial" | "RequestConflict";
+export type RollbackErrorCode = "PredicateEmpty" | "PredicateInvalid" | "TooMany" | "ScanIncomplete" | "NotFound" | "Partial" | "StoreFailed" | "RequestConflict";
 export class RollbackError extends Error {
   constructor(readonly code: RollbackErrorCode, message: string, readonly detail: Record<string, unknown> = {}) {
     super(`${code}: ${message}`);
@@ -124,8 +124,8 @@ export interface RollbackDeps {
   journal(ids: string[]): void;
   now(): string;
   newId(): string;
-  /** Told the texts of the memories that are about to be retired, before the first write. */
-  hiding?(texts: string[]): void;
+  /** Told the texts of the memories that are about to be retired, before the first write; what it returns is called when the retire has ended. */
+  hiding?(texts: string[]): () => void;
 }
 
 export interface ColdRollbackStore {
@@ -315,13 +315,28 @@ export interface RetireResult {
   incomplete?: string[];
 }
 
-async function retiredState(deps: RollbackDeps, rollbackId: string): Promise<Map<string, string[]>> {
+/** With `unread`, a store that cannot be read is named there; without it, that is an error. */
+async function retiredState(deps: RollbackDeps, rollbackId: string, unread?: string[]): Promise<Map<string, string[]>> {
   const where = new Map<string, string[]>(); // id -> stores holding a copy under this rollback
   const filter = retiredByFilter(rollbackId);
-  const add = (id: string, store: string) => { const k = canonicalId(id); where.set(k, [...(where.get(k) ?? []), store]); };
-  for (const c of stores(deps)) for (const pt of (await deps.scroll(c, filter, HARD_MAX)).points) add(pt.id, c);
-  if (deps.cold) for (const pt of await deps.cold.retiredBy(rollbackId, HARD_MAX)) add(pt.id, COLD_ROWS);
+  const { cold } = deps;
+  const reads: Array<[store: string, read: () => Promise<PointRef[]>]> = stores(deps).map((c) => [c, async () => (await deps.scroll(c, filter, HARD_MAX)).points]);
+  if (cold) reads.push([COLD_ROWS, () => cold.retiredBy(rollbackId, HARD_MAX)]);
+  for (const [store, read] of reads) {
+    let held: PointRef[] = [];
+    try { held = await read(); } catch (err) { if (!unread) throw err; unread.push(store); }
+    for (const pt of held) { const k = canonicalId(pt.id); where.set(k, [...(where.get(k) ?? []), store]); }
+  }
   return where;
+}
+
+const why = (err: unknown): string => (err instanceof Error ? err.message : "store error");
+/** Reads before the first write: when one fails, the caller is told that nothing was changed. */
+async function beforeWriting<T>(done: string, read: () => Promise<T>): Promise<T> {
+  try { return await read(); } catch (err) {
+    if (err instanceof RollbackError) throw err;
+    throw new RollbackError("StoreFailed", `a store could not be read (${why(err)}); nothing was ${done} by this call`);
+  }
 }
 
 function copyCounts(state: Map<string, string[]>): Record<string, number> {
@@ -367,6 +382,20 @@ export async function retireByPredicate(
   req: { predicate: RetirePredicate; actor: string; reason: string; dry_run?: boolean; max?: number; request_id?: string },
 ): Promise<RetireResult> {
   assertSelective(req.predicate);
+  const ended: Array<() => void> = [];
+  const hiding = (texts: string[]) => { if (deps.hiding) ended.push(deps.hiding(texts)); };
+  try {
+    const next = await beforeWriting("retired", () => planRetire(deps, req, hiding));
+    return typeof next === "function" ? await next() : next;
+  } finally {
+    for (const end of ended) end();
+  }
+}
+
+/** Reads what the request selects. The answer, or, when there is something to retire, the function that retires it. */
+async function planRetire(
+  deps: RollbackDeps, req: Parameters<typeof retireByPredicate>[1], hiding: (texts: string[]) => void,
+): Promise<RetireResult | (() => Promise<RetireResult>)> {
   const sha = predicateSha256(req.predicate);
   // A repeated request_id continues the rollback it started: a retry after a part-way
   // failure retires what is still live under the same rollback id, and a retry after
@@ -421,78 +450,82 @@ export async function retireByPredicate(
     return { rollback_id: prior, dry_run: false, matched: state.size, retired: sorted(state.keys()), copies: copyCounts(state), replayed: true, resumed: [] };
   }
 
-  const rollbackId = prior ?? deps.newId();
-  // Recorded before the first write, so a retire that fails part-way still leaves its id in the audit log.
-  const started = await deps.audit("rollback_retire_started", {
-    rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate, memory_ids: ids, count: ids.length,
-    ...(req.request_id ? { request_id: req.request_id, resumed: prior !== null } : {}),
-  });
-  const fields = {
-    status: RETIRED_STATUS,
-    retired_by_rollback: rollbackId,
-    retired_at: (prior && priorAt) || deps.now(),
-    retired_by: req.actor,
-    retired_reason: req.reason,
-    ...(req.request_id ? { retired_request_id: req.request_id, retired_request_sha256: sha } : {}),
-  };
-  const fail = async (err: unknown, what: string, assumed: string[] = []): Promise<never> => {
-    const partial = await retiredState(deps, rollbackId).catch(() => new Map<string, string[]>(assumed.map((x) => [x, []])));
-    deps.journal(journaled(deps, partial));
-    await deps.audit("rollback_retire_failed", { rollback_id: rollbackId, actor: req.actor, retired_so_far: sorted(partial.keys()) });
-    throw new RollbackError("Partial",
-      `${what} (${err instanceof Error ? err.message : "store error"}); retry with the same request_id to finish it, or undo rollback ${rollbackId} to restore what was retired`,
-      { rollback_id: rollbackId, retired_so_far: sorted(partial.keys()), copies: copyCounts(partial) });
-  };
+  return async () => {
+    const rollbackId = prior ?? deps.newId();
+    // Recorded before the first write, so a retire that fails part-way still leaves its id in the audit log.
+    const started = await deps.audit("rollback_retire_started", {
+      rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate, memory_ids: ids, count: ids.length,
+      ...(req.request_id ? { request_id: req.request_id, resumed: prior !== null } : {}),
+    });
+    const fields = {
+      status: RETIRED_STATUS,
+      retired_by_rollback: rollbackId,
+      retired_at: (prior && priorAt) || deps.now(),
+      retired_by: req.actor,
+      retired_reason: req.reason,
+      ...(req.request_id ? { retired_request_id: req.request_id, retired_request_sha256: sha } : {}),
+    };
+    const fail = async (err: unknown, what: string, assumed: string[] = []): Promise<never> => {
+      const unread: string[] = [];
+      const partial = await retiredState(deps, rollbackId, unread);
+      for (const x of assumed) if (!partial.has(x)) partial.set(x, []);
+      deps.journal(journaled(deps, partial));
+      await deps.audit("rollback_retire_failed", { rollback_id: rollbackId, actor: req.actor, retired_so_far: sorted(partial.keys()), ...(unread.length ? { not_read: unread } : {}) });
+      throw new RollbackError("Partial",
+        `${what} (${why(err)}); ${unread.length ? `${unread.join(", ")} could not be read, so what is retired there is not known; ` : ""}a change that was already sent may still be made; retry with the same request_id to finish it, or undo rollback ${rollbackId} to restore what was retired`,
+        { rollback_id: rollbackId, retired_so_far: sorted(partial.keys()), copies: copyCounts(partial), ...(unread.length ? { not_read: unread } : {}) });
+    };
 
-  let incomplete: string[] = [];
-  deps.hiding?.([...found.values()].map((m) => m.text));
-  try {
-    for (const c of stores(deps)) await deps.setPayload(c, target, fields);
-    if (deps.cold) await deps.cold.retire(ids, fields);
-    // A whole-payload write that read the memory before this retire (a tier job's
-    // write-back, say) can land after it and drop the fields; re-check and re-apply.
-    // So can a copy that was being made of a memory retired here.
-    for (let pass = 0; pass < VERIFY_PASSES; pass++) {
-      const more = await addCopies(deps, found, ids);
-      if (more.length) {
-        deps.hiding?.(more.map((id) => found.get(id)!.text));
-        ids = sorted([...ids, ...more]);
-        target = liveOf(ids);
-        if (deps.cold) await deps.cold.retire(more, fields);
-      }
-      incomplete = await stragglers(deps, target, ids.length);
-      if (incomplete.length === 0) break;
+    let incomplete: string[] = [];
+    hiding([...found.values()].map((m) => m.text));
+    try {
       for (const c of stores(deps)) await deps.setPayload(c, target, fields);
+      if (deps.cold) await deps.cold.retire(ids, fields);
+      // A whole-payload write that read the memory before this retire (a tier job's
+      // write-back, say) can land after it and drop the fields; re-check and re-apply.
+      // So can a copy that was being made of a memory retired here.
+      for (let pass = 0; pass < VERIFY_PASSES; pass++) {
+        const more = await addCopies(deps, found, ids);
+        if (more.length) {
+          hiding(more.map((id) => found.get(id)!.text));
+          ids = sorted([...ids, ...more]);
+          target = liveOf(ids);
+          if (deps.cold) await deps.cold.retire(more, fields);
+        }
+        incomplete = await stragglers(deps, target, ids.length);
+        if (incomplete.length === 0) break;
+        for (const c of stores(deps)) await deps.setPayload(c, target, fields);
+      }
+      if (incomplete.length) incomplete = await stragglers(deps, target, ids.length);
+    } catch (err) {
+      return fail(err, "the retire failed part-way");
     }
-    if (incomplete.length) incomplete = await stragglers(deps, target, ids.length);
-  } catch (err) {
-    return fail(err, "the retire failed part-way");
-  }
 
-  // Report what the store now holds under this rollback, not what was asked for.
-  let state: Map<string, string[]>;
-  try {
-    state = await retiredState(deps, rollbackId);
-  } catch (err) {
-    return fail(err, "the retire was written but could not be read back", ids);
-  }
-  const retired = sorted(state.keys());
-  deps.journal(journaled(deps, state));
-  const done = await deps.audit("rollback_retire", {
-    rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate,
-    memory_ids: retired, count: retired.length, ...(incomplete.length ? { incomplete } : {}),
-    ...(req.request_id ? { request_id: req.request_id, resumed: prior !== null } : {}),
-  });
-  return {
-    rollback_id: rollbackId, dry_run: false, matched: prior ? retired.length : ids.length, retired, copies: copyCounts(state), ...included(retired),
-    still_superseded: stillSuperseded, audit_recorded: started && done,
-    ...(incomplete.length ? { incomplete } : {}),
-    ...(prior ? { replayed: true, resumed } : {}),
+    // Report what the store now holds under this rollback, not what was asked for.
+    let state: Map<string, string[]>;
+    try {
+      state = await retiredState(deps, rollbackId);
+    } catch (err) {
+      return fail(err, "the retire was written but could not be read back", ids);
+    }
+    const retired = sorted(state.keys());
+    deps.journal(journaled(deps, state));
+    const done = await deps.audit("rollback_retire", {
+      rollback_id: rollbackId, actor: req.actor, reason: req.reason, predicate: req.predicate,
+      memory_ids: retired, count: retired.length, ...(incomplete.length ? { incomplete } : {}),
+      ...(req.request_id ? { request_id: req.request_id, resumed: prior !== null } : {}),
+    });
+    return {
+      rollback_id: rollbackId, dry_run: false, matched: prior ? retired.length : ids.length, retired, copies: copyCounts(state), ...included(retired),
+      still_superseded: stillSuperseded, audit_recorded: started && done,
+      ...(incomplete.length ? { incomplete } : {}),
+      ...(prior ? { replayed: true, resumed } : {}),
+    };
   };
 }
 
 export async function undoRollback(deps: RollbackDeps, req: { rollback_id: string; actor: string }): Promise<{ rollback_id: string; restored: string[]; audit_recorded: boolean; incomplete?: string[] }> {
-  const state = await retiredState(deps, req.rollback_id);
+  const state = await beforeWriting("restored", () => retiredState(deps, req.rollback_id));
   if (state.size === 0) {
     throw new RollbackError("NotFound", `no memory is retired by rollback ${req.rollback_id} (unknown id, or already undone)`);
   }
@@ -508,16 +541,24 @@ export async function undoRollback(deps: RollbackDeps, req: { rollback_id: strin
       await deps.deleteKeys(c, byRollback, RETIRE_KEYS_BUT_STATUS);
     }
   };
-  await restoreQdrant();
-  if (deps.cold) await deps.cold.restore(req.rollback_id, restoredFields);
-  // A whole-payload write from a snapshot taken before the undo can put the fields back; re-check.
   let incomplete: string[] = [];
-  for (let pass = 0; pass < VERIFY_PASSES; pass++) {
-    incomplete = await stragglers(deps, byRollback, ids.length);
-    if (incomplete.length === 0) break;
+  try {
     await restoreQdrant();
+    if (deps.cold) await deps.cold.restore(req.rollback_id, restoredFields);
+    // A whole-payload write from a snapshot taken before the undo can put the fields back; re-check.
+    for (let pass = 0; pass < VERIFY_PASSES; pass++) {
+      incomplete = await stragglers(deps, byRollback, ids.length);
+      if (incomplete.length === 0) break;
+      await restoreQdrant();
+    }
+    if (incomplete.length) incomplete = await stragglers(deps, byRollback, ids.length);
+  } catch (err) {
+    deps.journal(journaled(deps, state));
+    await deps.audit("rollback_undo_failed", { rollback_id: req.rollback_id, actor: req.actor, memory_ids: ids });
+    throw new RollbackError("Partial",
+      `the undo is not finished (${why(err)}); some copies may be restored and others not, and a change that was already sent may still be made; repeat the undo of rollback ${req.rollback_id} to finish it (NotFound then means that it is finished)`,
+      { rollback_id: req.rollback_id, memory_ids: ids });
   }
-  if (incomplete.length) incomplete = await stragglers(deps, byRollback, ids.length);
   deps.journal(journaled(deps, state));
   const audited = await deps.audit("rollback_undo", {
     rollback_id: req.rollback_id, actor: req.actor, memory_ids: ids, count: ids.length, ...(incomplete.length ? { incomplete } : {}),

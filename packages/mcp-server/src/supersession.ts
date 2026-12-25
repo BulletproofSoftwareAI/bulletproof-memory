@@ -76,6 +76,18 @@ export class SupersessionError extends Error {
   }
 }
 
+/** A store failed after the first change. What was changed stays, and the same call finishes the rest. */
+export class SupersessionIncomplete extends Error {
+  constructor(what: string, repeat: string, cause: unknown) {
+    super(`SupersessionIncomplete: ${what} is not finished (${cause instanceof Error ? cause.message : "store error"}). Some copies may be changed and others not, and a change that was already sent may still be made. ${repeat}`);
+  }
+}
+async function orIncomplete<T>(what: string, repeat: string, work: () => Promise<T>): Promise<T> {
+  try { return await work(); } catch (err) { throw err instanceof SupersessionIncomplete ? err : new SupersessionIncomplete(what, repeat, err); }
+}
+const linkOpen = (newId: string, targets: string[]): [string, string] =>
+  [`superseding ${targets.join(", ")} by ${newId}`, `To finish it, call memory_supersede with operation link, new_id ${newId} and old_ids ${targets.join(", ")}.`];
+
 export interface SupersessionPlan {
   targets: string[];
   retire: string[];                 // targets this write may retire now
@@ -146,6 +158,9 @@ export async function planSupersession(
 
 /** Retire the plan's targets in favour of newId (call after the new memory is stored). */
 export async function applySupersession(deps: SupersessionDeps, newId: string, plan: SupersessionPlan): Promise<{ retired: string[]; copies_updated: number; link_failures: number }> {
+  return orIncomplete(...linkOpen(newId, plan.retire), () => supersedeTargets(deps, newId, plan));
+}
+async function supersedeTargets(deps: SupersessionDeps, newId: string, plan: SupersessionPlan): Promise<{ retired: string[]; copies_updated: number; link_failures: number }> {
   let copies = 0;
   let linkFailures = 0;
   for (const prev of plan.previously) {
@@ -188,12 +203,14 @@ export async function linkExisting(deps: SupersessionDeps, newId: string, oldIds
   if (pending.length !== priorPending.length || pending.some((p) => !priorPending.includes(p))) {
     fields.supersession_pending = pending;
   }
-  let copies = 0;
-  if (Array.isArray(fields.previously)) copies += await storePreviously(deps, newId, fields, fields.previously as PreviouslyEntry[]);
-  else if (Object.keys(fields).length) copies += await deps.updateEverywhere(newId, fields);
-  if (pending.length === 0 && priorPending.length > 0) copies += await deps.deleteKeysEverywhere(newId, ["supersession_pending"]);
-  const applied = await applySupersession(deps, newId, plan);
-  return { retired: applied.retired, pending, copies_updated: copies + applied.copies_updated };
+  return orIncomplete(...linkOpen(newId, plan.targets), async () => {
+    let copies = 0;
+    if (Array.isArray(fields.previously)) copies += await storePreviously(deps, newId, fields, fields.previously as PreviouslyEntry[]);
+    else if (Object.keys(fields).length) copies += await deps.updateEverywhere(newId, fields);
+    if (pending.length === 0 && priorPending.length > 0) copies += await deps.deleteKeysEverywhere(newId, ["supersession_pending"]);
+    const applied = await applySupersession(deps, newId, plan);
+    return { retired: applied.retired, pending, copies_updated: copies + applied.copies_updated };
+  });
 }
 
 /** memory_supersede undo: restore a retired memory and drop it from its successor's lists. */
@@ -203,20 +220,22 @@ export async function undoSupersession(deps: SupersessionDeps, oldId: string): P
   if (isRetired(cur)) throw new SupersessionError("SupersedesInvalid", `${oldId} is retired by a rollback: undo that rollback instead`);
   if (cur.status !== "superseded") throw new SupersessionError("SupersedesInvalid", `${oldId} is not superseded`);
   const successor = typeof cur.superseded_by === "string" ? cur.superseded_by : null;
-  // First the copies: a repeat after a failure still finds the memory superseded.
-  let copies = successor ? await deps.updateCopies?.(oldId, successor, null) ?? 0 : 0;
-  copies += await deps.deleteKeysEverywhere(oldId, ["status", "superseded_by", "superseded_at"]);
-  copies += await deps.updateEverywhere(oldId, { restored_at: deps.now() });
-  if (successor) {
-    const succ = (await deps.readCurrent([successor])).get(successor);
-    if (succ) {
-      const sup = (Array.isArray(succ.supersedes) ? succ.supersedes.map(String) : []).filter((x) => x !== oldId);
-      const prev = (Array.isArray(succ.previously) ? succ.previously as PreviouslyEntry[] : []).filter((p) => p.id !== oldId);
-      if (sup.length) copies += await storePreviously(deps, successor, { supersedes: sup }, prev);
-      else copies += await deps.deleteKeysEverywhere(successor, ["supersedes", "previously"]);
+  return orIncomplete(`restoring ${oldId}`, `To finish it, repeat the undo; if it then says that ${oldId} is not superseded, the memory is restored.`, async () => {
+    // First the copies: a repeat after a failure still finds the memory superseded.
+    let copies = successor ? await deps.updateCopies?.(oldId, successor, null) ?? 0 : 0;
+    copies += await deps.deleteKeysEverywhere(oldId, ["status", "superseded_by", "superseded_at"]);
+    copies += await deps.updateEverywhere(oldId, { restored_at: deps.now() });
+    if (successor) {
+      const succ = (await deps.readCurrent([successor])).get(successor);
+      if (succ) {
+        const sup = (Array.isArray(succ.supersedes) ? succ.supersedes.map(String) : []).filter((x) => x !== oldId);
+        const prev = (Array.isArray(succ.previously) ? succ.previously as PreviouslyEntry[] : []).filter((p) => p.id !== oldId);
+        if (sup.length) copies += await storePreviously(deps, successor, { supersedes: sup }, prev);
+        else copies += await deps.deleteKeysEverywhere(successor, ["supersedes", "previously"]);
+      }
     }
-  }
-  return { restored: oldId, successor, copies_updated: copies };
+    return { restored: oldId, successor, copies_updated: copies };
+  });
 }
 
 /** Recall filter: drop superseded memories unless asked for them. */

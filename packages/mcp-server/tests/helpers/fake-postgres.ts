@@ -11,6 +11,10 @@ export interface FakePostgres {
   before: ((sql: string, params: any[]) => void) | null;
   /** Answers of the statements for other tables. */
   other: ((sql: string, params: any[]) => Json[]) | null;
+  /** The statements that get no answer. As in pg, one ends only by the pool's query_timeout (here at once), else never. */
+  hang: ((sql: string) => boolean) | null;
+  /** The settings of every pool that was made. */
+  pools: Json[];
   query: (sql: string, params?: any[]) => Promise<{ rows: Json[]; rowCount: number }>;
   module: Json;
 }
@@ -36,7 +40,7 @@ export function fakePostgres(): FakePostgres {
   const rows = new Map<string, Row>();
   const without = (payload: Json, keys: string[]): Json => Object.fromEntries(Object.entries(payload).filter(([k]) => !keys.includes(k)));
   const pg: FakePostgres = {
-    rows, calls: [], before: null, other: null, module: {},
+    rows, calls: [], before: null, other: null, hang: null, pools: [], module: {},
     query: async (sql, params = []) => {
       pg.calls.push({ sql, params });
       pg.before?.(sql, params);
@@ -57,16 +61,26 @@ export function fakePostgres(): FakePostgres {
           if (/SET payload = payload \|\| \$2::jsonb/.test(sql)) r.payload = { ...r.payload, ...JSON.parse(params[1]) };
           else if (removed) r.payload = without(r.payload, params[+removed[1] - 1]);
           else if (/SET payload = \(\(CASE/.test(sql)) r.payload = { ...without(r.payload, [...params[1], ...(r.payload.status === "retired" ? ["status"] : [])]), ...JSON.parse(params[2]) };
+          else if (/SET content = \$3, payload = \$4::jsonb/.test(sql)) { r.content = params[2]; r.payload = JSON.parse(params[3]); }
           else throw new Error(`fake Postgres: unknown update ${sql}`);
         }
       }
       return answer(hit.map(([id, r]) => ({ id, qdrant_id: id, content: r.content, stored: r.payload.content ?? null, payload: structuredClone(r.payload) })));
     },
   };
+  const ask = (config: Json) => (sql: string, params?: any[]): Promise<{ rows: Json[]; rowCount: number }> => {
+    if (!pg.hang?.(sql)) return pg.query(sql, params);
+    pg.calls.push({ sql, params: params ?? [] });
+    return new Promise((_, no) => { if (config.query_timeout > 0) setTimeout(() => no(new Error("Query read timeout")), 5); });
+  };
   class Pool {
-    query = pg.query;
+    query: ReturnType<typeof ask>;
+    connect: () => Promise<Json>;
+    constructor(config: Json = {}) {
+      pg.pools.push(config); this.query = ask(config);
+      this.connect = async () => ({ query: ask(config), release: () => {}, on: () => {} });
+    }
     on() { return this; }
-    connect = async () => ({ query: pg.query, release: () => {}, on: () => {} });
     end = async () => {};
   }
   pg.module = { Pool, default: { Pool } };

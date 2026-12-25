@@ -1,9 +1,10 @@
 // src/past-sessions/retired.ts — passages of retired memories in past sessions.
 //
 // A session keeps what was said, the text of a memory that was retired since among it. A clear match is replaced
-// before a snippet is cut or a turn is returned: the whole text of a retired memory, or a long part of it. Compared
-// are letters and digits only, in lower case, so that other line breaks, quoting or punctuation make no difference.
-// A shorter part, and a text said in other words, stay. So does a passage that a memory which is still valid contains.
+// before a snippet is cut or a turn is returned: the whole text of a retired memory, or a long part of it, both in
+// whole words. Compared are letters and digits only, in lower case, so that other line breaks, quoting or punctuation
+// make no difference. A shorter part, and a text said in other words, stay. So does a passage that a memory which is
+// still valid contains.
 import { maskText } from "./mask.js";
 
 export const RETIRED_TAG = "[RETIRED MEMORY]";
@@ -18,47 +19,71 @@ const SHARE = 2 / 3;
 export const MIN_RUN = 24;
 /** Every run of MIN_RUN holds a whole block of this length that starts at a multiple of it. */
 const BLOCK = 12;
-/** A text shorter than this is replaced only where it is not part of a longer word. */
-const SHORT = 8;
+/** A text of one word is replaced only when it has at least this many characters and a digit. */
+const CODE = 8;
 
 export type Hide = (text: string) => string;
 
 /** A quote may be escaped more than once: every level doubles the backslashes before the letter. */
 const ESCAPE = /\\+(?:u([0-9a-fA-F]{4})|[nrtbf])?/y;
 const LETTER = /[\p{L}\p{N}]/u;
-/** Scripts that put no space between words. Two of their characters count as a word. */
+/** What can follow a letter and belong to it: an accent, or the rest of a Korean syllable. */
+const JOINED = /[\p{M}\u1160-\u11ff]/u;
+/** Scripts that put no space between words, so that a match in them cannot be checked for whole words. */
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
-const WORD = new RegExp(`${UNSPACED.source}{2}|[\\p{L}\\p{N}\\p{M}]+`, "gu");
+/** Finds the words in these scripts by a dictionary. It splits some longer words, so a text needs UNSPACED_TEXT letters too. */
+const SEGMENTS = new Intl.Segmenter("und", { granularity: "word" });
+const UNSPACED_TEXT = 5;
 
 interface Plain { s: string; from: number[]; to: number[] }
-/** The letters and digits of a text in lower case, and where each one stands in it. */
+/** The letters and digits of a text in lower case, an accent in one character with its letter, and where each one stands in it. */
 function plain(text: string): Plain {
   let s = "";
   const from: number[] = [], to: number[] = [];
+  /** The character at `i`, unescaped, and where the next one begins. */
+  const at = (i: number): [ch: string, next: number] => {
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    if (ch !== "\\") return [ch, i + ch.length];
+    ESCAPE.lastIndex = i;
+    const escaped = ESCAPE.exec(text)!;
+    return [escaped[1] ? String.fromCharCode(parseInt(escaped[1], 16)) : " ", i + escaped[0].length];
+  };
   for (let i = 0; i < text.length;) {
-    let ch = String.fromCodePoint(text.codePointAt(i)!), len = ch.length;
-    if (ch === "\\") {
-      ESCAPE.lastIndex = i;
-      const escaped = ESCAPE.exec(text)!;
-      len = escaped[0].length;
-      ch = escaped[1] ? String.fromCharCode(parseInt(escaped[1], 16)) : " ";
+    let [ch, end] = at(i);
+    if (LETTER.test(ch)) {
+      while (end < text.length && (text.charCodeAt(end) > 127 || text[end] === "\\")) {
+        const [more, next] = at(end);
+        if (!JOINED.test(more)) break;
+        ch += more; end = next;
+      }
+      for (const c of ch.normalize("NFC").toLowerCase()) if (LETTER.test(c)) for (const unit of c.split("")) { s += unit; from.push(i); to.push(end); }
     }
-    if (LETTER.test(ch)) for (const unit of ch.toLowerCase().split("")) { s += unit; from.push(i); to.push(i + len); }
-    i += len;
+    i = end;
   }
   return { s, from, to };
 }
 
+/** Whether a word goes on at `q`: the letters before and after it stand together. */
+const inWord = ({ s, from, to }: Plain, q: number): boolean =>
+  q > 0 && q < s.length && to[q - 1] >= from[q] && !UNSPACED.test(s[q - 1]) && !UNSPACED.test(s[q]);
+
 /** One word says too little to be recognised by, unless it is long and has a digit in it, as a code has. */
-function clear(text: string): boolean {
-  const words = text.match(WORD) ?? [];
-  return words.length > 1 || (words.length === 1 && words[0].length >= SHORT && /\p{N}/u.test(words[0]));
+function clear({ s, from, to }: Plain): boolean {
+  for (let q = 1; q < s.length; q++) if (to[q - 1] < from[q]) return true;
+  if (s.length >= CODE && /\p{N}/u.test(s)) return true;
+  return s.length >= UNSPACED_TEXT && UNSPACED.test(s) && [...SEGMENTS.segment(s)].length > 1;
 }
 
-/** Where `t` stands in a text, a short one only as whole words. */
-function* places(t: string, { s, from, to }: Plain): Generator<number> {
-  const inWord = (q: number) => q > 0 && q < s.length && to[q - 1] >= from[q] && !(UNSPACED.test(s[q - 1]) && UNSPACED.test(s[q]));
-  for (let q = s.indexOf(t); q !== -1; q = s.indexOf(t, q + 1)) if (t.length >= SHORT || !(inWord(q) || inWord(q + t.length))) yield q;
+/** Where `t` stands in a text in whole words. */
+function* places(t: string, read: Plain): Generator<number> {
+  if (t === "") return;
+  for (let q = read.s.indexOf(t); q !== -1; q = read.s.indexOf(t, q + 1)) if (!inWord(read, q) && !inWord(read, q + t.length)) yield q;
+}
+
+/** `q`, or the end of the word that it cuts, in the direction of `step`. A cut in a very long word stays: that much of it is clear. */
+function wordEdge(read: Plain, q: number, step: 1 | -1): number {
+  for (let n = 0; n < MIN_RUN; n++) if (!inWord(read, q + n * step)) return q + n * step;
+  return q;
 }
 
 /** The words that mask.ts puts in the place of what it masks. */
@@ -77,12 +102,21 @@ export function stillValid(passages: Iterable<string>, valid: Iterable<string>):
   return kept;
 }
 
+let prepared = new Map<string, string[]>();
+/** What these texts are recognised by, as they are and masked. It depends on nothing but the text, so that of the last call is used again. */
+function recognisable(retired: Iterable<string>): string[] {
+  const now = new Map<string, string[]>();
+  for (const t of retired) now.set(t, prepared.get(t) ?? [t, maskText(t).text].map(plain).filter(clear).map((p) => p.s));
+  prepared = now;
+  return [...new Set([...now.values()].flat())];
+}
+
 /**
  * A function that replaces the passages a text shares with these. Give it text that is already masked. Passages in
  * `keep` stay; `found` gets every one that was replaced (letters and digits only, as stillValid takes them).
  */
 export function hideRetired(retired: Iterable<string>, { keep, found }: { keep?: ReadonlySet<string>; found?: Set<string> } = {}): Hide {
-  const texts = [...new Set([...retired].flatMap((t) => [t, maskText(t).text]).filter(clear).map((t) => plain(t).s))];
+  const texts = recognisable(retired);
   if (texts.length === 0) return (text) => text;
   const short = texts.filter((t) => t.length < MIN_RUN);
   const blocks = new Map<string, Array<[text: number, at: number]>>();
@@ -113,7 +147,8 @@ export function hideRetired(retired: Iterable<string>, { keep, found }: { keep?:
         while (q + end < s.length && at + end < t.length && s[q + end] === t[at + end]) end++;
         while (q - start > 0 && at - start > 0 && s[q - start - 1] === t[at - start - 1]) start++;
         checked.set(line, q + end);
-        if (start + end >= enough(t)) add(q - start, q + end);
+        const first = wordEdge(read, q - start, 1), last = wordEdge(read, q + end, -1);
+        if (last - first >= enough(t)) add(first, last);
       }
     }
     for (const t of short) for (const q of places(t, read)) add(q, q + t.length);
@@ -142,12 +177,19 @@ export class RetiredList {
   private complete = false;
   private turn = 0;
   private newest = 0;
+  private readonly running = new Set<string[]>();
   constructor(private readonly parts: () => Array<() => Promise<string[]>>, private readonly failed: (err: unknown) => void) {}
 
-  /** This server is about to retire memories with these texts. */
-  note(texts: Iterable<string>): void {
-    for (const t of texts) this.known.add(t);
+  /**
+   * This server is about to retire memories with these texts. Until the returned function is called, when the retire
+   * has ended, no read drops them: it may have been made before the write.
+   */
+  note(texts: Iterable<string>): () => void {
+    const batch = [...texts];
+    for (const t of batch) this.known.add(t);
+    this.running.add(batch);
     this.newest = ++this.turn;
+    return () => { if (this.running.delete(batch)) this.newest = ++this.turn; };
   }
 
   /** Throws only when no complete read has succeeded since the start. */
@@ -158,7 +200,7 @@ export class RetiredList {
       try { now.push(...await part()); } catch (err) { this.failed(err); error ??= err; outdated = true; }
     }
     // A read that began before something newer was learned adds to the list and does not replace it.
-    if (!outdated && turn > this.newest) this.known = new Set();
+    if (!outdated && turn > this.newest) this.known = new Set([...this.running].flat());
     for (const t of now) this.known.add(t);
     this.newest = Math.max(this.newest, turn);
     this.complete ||= !outdated;

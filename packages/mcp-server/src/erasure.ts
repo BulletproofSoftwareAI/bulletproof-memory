@@ -87,10 +87,14 @@ export const DELETE_COVERS = "A delete covers the memory collections: every copy
 /** Said when a delete could not begin. The dashboard says the same, and the next one too (main.py). */
 export const NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary";
 export const SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone.";
+/** Said instead while the rows of the cold tier could not be read or removed: then the memory may still be there. */
+export const COLD_UNFINISHED = "The delete is incomplete: Postgres did not finish, so a row of the memory in the cold tier may be left. What the other collections held is removed. Repeat the delete to finish it; that also works when the memory is gone there.";
 /** Said once, by the delete that closes an earlier one whose text nobody can know any more. */
 export const TEXT_GONE = "The memory is gone, but quotes of it in other records could not be looked for: an earlier delete stopped before it had read the text, one with `collection` removed the last copy, or another delete of it finished at the same time, and the text is nowhere now. Search the memories for words from it and delete what you find. This delete is closed, and this is said only once";
+/** The cold tier failed; an error names it by label or by name. */
+export const coldFailed = (errors: ReadonlyArray<{ collection?: string }>): boolean => errors.some((e) => e.collection === COLD_TABLE.label || e.collection === COLD_TABLE.name);
 /** What the answer to a delete says while something is left to do. */
-export const unfinishedText = (errors: ReadonlyArray<{ error: string }>): string => (errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
+export const unfinishedText = (errors: ReadonlyArray<{ error: string; collection?: string }>): string => (coldFailed(errors) ? COLD_UNFINISHED : errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
 export const INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete";
 /** Said when only the record of a delete is missing: what was found is removed. */
 export const NOTE_MISSING = "the record of this delete could not be written: what was found is removed, but a move at the same time may have left a copy; repeat the delete";
