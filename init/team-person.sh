@@ -47,6 +47,15 @@ def write(path, text, mode):
         raise
 
 
+def clear_leftovers(folders):
+    """The temporary files of a run that was killed: they can hold a copy of .env or of keys."""
+    for folder in folders:
+        if os.path.isdir(folder) and not os.path.islink(folder):
+            for name in os.listdir(folder):
+                if re.fullmatch(r"\.team-person-[a-z0-9_]{8}", name):
+                    os.unlink(os.path.join(folder, name))
+
+
 def setting(env, name):
     found = re.findall(rf"^{name}=(.*)$", env, re.M)
     return found[-1].strip().strip("\"'").strip() if found else ""
@@ -72,10 +81,16 @@ def main(args):
     if not os.path.isfile(".env"):
         stop(".env not found: run this in the folder of bulletproof-memory, after install.sh")
     # From before the first read to after the last write: the lock is on this folder, and ends with this process.
-    fcntl.flock(os.open(".", os.O_RDONLY), fcntl.LOCK_EX)
+    folder = os.open(".", os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("team-person: another run is at work here; waiting until it has finished", file=sys.stderr, flush=True)
+        fcntl.flock(folder, fcntl.LOCK_EX)
     env = read(".env")
     policy_file = setting(env, "BPM_ACCESS_POLICY_FILE") or "./team/access-policy.json"
     keys_file = setting(env, "BPM_PEOPLE_KEYS_FILE") or "./team/keys.env"
+    clear_leftovers({os.path.dirname(os.path.realpath(p)) for p in (".env", policy_file, keys_file)} | {"team", "team/people"})
     for var, path in (("BPM_ACCESS_POLICY_FILE", policy_file), ("BPM_PEOPLE_KEYS_FILE", keys_file)):
         if setting(env, var) and not os.path.isfile(path):
             stop(f"{var} in .env names {path}, which is not there")
@@ -102,6 +117,8 @@ def main(args):
             if not re.fullmatch(r"\*|[^\s*]{1,200}\*?", p):
                 stop(f"{p!r} is not a project: use a name, a prefix ending in *, or * for all")
         if any(p in people for p in both):
+            if not all(setting(env, v) for v in ("BPM_TEAM", "BPM_ACCESS_POLICY_FILE", "BPM_PEOPLE_KEYS_FILE")):
+                stop(f"{name} is there already, but .env does not name everything yet: an earlier run was probably cut off. To finish it, run: bash init/team-person.sh new-key {name}")
             stop(f"{name} is there already. For new keys: new-key {name}. For other projects: remove {name}, then add again; the memories stay {name}'s")
         used = {e.get("key_env") for e in people.values() if isinstance(e, dict)}
         if used & set(variables):

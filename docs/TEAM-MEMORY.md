@@ -223,8 +223,13 @@ grants and the rule above allow. The memory server decides that at every request
   and when the key is removed from the policy and the server restarted. "Sign out everywhere" ends
   all sign-ins of that person.
 - Signing out empties the other tabs of that browser. In other browsers, and when a sign-in ends by itself, an
-  open page keeps showing what it showed until it is reloaded or closed; it gets nothing new.
-- A wrong key is answered after a second, and locks nobody out.
+  open page keeps showing what it showed until it is reloaded or closed; it gets nothing new. The same holds for the
+  other tabs when somebody signs out by opening the address `/logout` instead of using the button.
+- A wrong key is answered after a second, and locks nobody out for good. While a flood of sign-ins lasts, and for
+  a short time after it, an honest one can be answered "Too many sign-ins at the moment": with a key when 1000 wait
+  already, with the operator password when 20 wait. Who is signed in already is not affected.
+- A proxy that speaks plain HTTP to the browser must pass on the Host header unchanged, otherwise the operator's
+  password form is refused with 403 in team mode.
 - The raw database tables are shown to nobody in team mode, because their rows do not say whose
   they are.
 - With the trusted header on (docs/ADMINISTRATOR.md), the header in team mode only opens the sign-in

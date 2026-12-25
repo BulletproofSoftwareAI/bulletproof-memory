@@ -1,10 +1,10 @@
 // init/team-person.sh in a temporary folder, its result read with the server's own policy code.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeKeys, loadAccessPolicy, stdioPrincipal, OPERATIONS } from "../src/access-control.js";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "init", "team-person.sh");
@@ -201,4 +201,70 @@ describe("init/team-person.sh says", () => {
     expect(run("add", "alex", "--projects", "website").out).toContain("Memories belong to the name");
     expect(run("remove", "alex").out).toContain("Do not give the name alex to somebody else");
   });
+});
+
+// The script's own program, killed where it would put the new .env in the old one's place.
+const killedBeforeEnv = (...args: string[]) => {
+  const program = readFileSync(script, "utf8").split("<<'PY'\n")[1].replace(/\nPY\n$/, "\n");
+  const kill = "import os\n_put = os.replace\nos.replace = lambda a, b: os.kill(os.getpid(), 9) if b.endswith('/.env') else _put(a, b)\n";
+  return spawnSync("python3", ["-I", "-", ...args], { cwd: dir, input: kill + program, encoding: "utf8" }).signal;
+};
+const leftovers = (folder = "."): string[] => readdirSync(at(folder)).filter((f) => f.startsWith(".team-person-"));
+
+describe("init/team-person.sh after a run that was killed", () => {
+  it("leaves a copy of .env that only its owner can read and git does not see, and the next run removes it", () => {
+    expect(killedBeforeEnv("add", "alex", "--projects", "website")).toBe("SIGKILL");
+    const left = leftovers();
+    expect(left).toHaveLength(1);
+    expect(text(left[0])).toContain("OTHER=stays");
+    expect(mode(left[0])).toBe("600");
+    writeFileSync(at(".gitignore"), readFileSync(join(dirname(script), "..", ".gitignore")));
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    expect(spawnSync("git", ["status", "--porcelain", "-uall"], { cwd: dir, encoding: "utf8" }).stdout).toBe("?? .gitignore\n");
+    expect(run("add", "kim", "--projects", "website").code).toBe(0);
+    expect(leftovers()).toEqual([]);
+  });
+
+  it("removes what is left in the folders of the keys and the policy too, and no other file", () => {
+    const folders = [".", "mine", "team", "team/people"];
+    mkdirSync(at("mine"));
+    run("add", "alex", "--projects", "website");
+    writeFileSync(at("mine/p.json"), text("team/access-policy.json"));
+    writeFileSync(at(".env"), text(".env").replace("./team/access-policy.json", "./mine/p.json"));
+    for (const folder of folders) { writeFileSync(at(`${folder}/.team-person-ab12_xyz`), "left"); writeFileSync(at(`${folder}/.team-person-notes.md`), "mine"); }
+    expect(run("new-key", "alex").code).toBe(0);
+    for (const folder of folders) expect(leftovers(folder), folder).toEqual([".team-person-notes.md"]);
+  });
+
+  it("says how to finish an add that did not get to .env, and that finishes it", () => {
+    killedBeforeEnv("add", "alex", "--projects", "website");
+    expect(env().BPM_TEAM).toBe("");
+    const r = run("add", "alex", "--projects", "website");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("alex is there already");
+    expect(r.out).toContain("To finish it, run: bash init/team-person.sh new-key alex");
+    expect(run("new-key", "alex").code).toBe(0);
+    expect(env()).toMatchObject({ BPM_TEAM: "on", BPM_ACCESS_POLICY_FILE: "./team/access-policy.json", BPM_PEOPLE_KEYS_FILE: "./team/keys.env" });
+    expect(run("add", "alex", "--projects", "website").out).not.toContain("To finish it");
+  });
+});
+
+describe("init/team-person.sh while another run is at work", () => {
+  it("says in one line that it waits, and touches nothing until then", async () => {
+    writeFileSync(at(".team-person-ab12_xyz"), "the other run's");
+    const other = spawn("python3", ["-I", "-c", "import fcntl, os, sys\nfcntl.flock(os.open('.', os.O_RDONLY), fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()"], { cwd: dir });
+    await new Promise((done) => other.stdout.once("data", done));
+    let out = "";
+    const second = spawn(existsSync("/bin/bash") ? "/bin/bash" : "bash", [script, "add", "alex", "--projects", "website"], { cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: dir } });
+    const ended = new Promise((done) => second.on("close", done));
+    for (const from of [second.stdout, second.stderr]) from.on("data", (d) => { out += d; });
+    try {
+      await vi.waitFor(() => expect(out).toBe("team-person: another run is at work here; waiting until it has finished\n"), { timeout: 5_000 });
+      expect([leftovers(), existsSync(at("team"))]).toEqual([[".team-person-ab12_xyz"], false]);
+    } finally { other.stdin.end(); }
+    expect(await ended).toBe(0);
+    expect(out.match(/another run/g)).toHaveLength(1);
+    expect(leftovers()).toEqual([]);
+    expect(run("new-key", "alex").out).not.toContain("another run");
+  }, 20_000);
 });

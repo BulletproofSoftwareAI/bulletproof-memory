@@ -21,12 +21,14 @@ from urllib.parse import quote
 import asyncpg
 import httpx
 import yaml
-from fastapi import FastAPI, Query, Request, Form
+from fastapi import FastAPI, Query, Request, Form, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
 from markupsafe import Markup
+from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
 import backend_errors
@@ -968,7 +970,7 @@ async def login_page(request: Request, error: str = Query(None)):
             status_code=403,
         )
     return templates.TemplateResponse(request, "login.html", {
-        "request": request, "error": people.ERRORS["invalid"] if error else None, "with_key": False, "with_password": True})
+        "request": request, "error": people.ERRORS["busy" if error == "busy" else "invalid"] if error else None, "with_key": False, "with_password": True})
 
 
 @app.post("/login/key")
@@ -1003,17 +1005,63 @@ async def logout_everywhere():
     return response
 
 
+MAX_WAITING = 20  # passwords that wait to be checked; one more is answered "busy" at once
+LONGEST_PASSWORD = 1024  # characters
+LONGEST_FORM = 16 * 1024  # bytes: the longest password with every byte written as %XX, and the name
 _password_turn = asyncio.Lock()
+_waiting = 0
+
+
+async def _login_fields(request: Request) -> tuple[str, str] | None:
+    """Name and password of the form, or None when it is too long: the rest of it is then not read."""
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > LONGEST_FORM:
+                return None
+            body += chunk
+    except ClientDisconnect:
+        raise HTTPException(status_code=400) from None
+
+    async def read_already():
+        return {"type": "http.request", "body": bytes(body), "more_body": False}
+    form = await Request(request.scope, read_already).form()
+    username, password = form.get("username"), form.get("password")
+    missing = [n for n, v in (("username", username), ("password", password)) if not isinstance(v, str) or not v]
+    if missing:
+        raise RequestValidationError([{"type": "missing", "loc": ("body", n), "msg": "Field required", "input": None} for n in missing])
+    return (username, password) if len(password) <= LONGEST_PASSWORD else None
+
+
+async def _password_is_right(password: str) -> bool | None:
+    """None: too many wait already. The check is slow on purpose, so it runs beside the other requests, and one at a time."""
+    global _waiting
+    if _waiting >= MAX_WAITING:
+        return None
+    _waiting += 1
+    try:
+        await _password_turn.acquire()
+    finally:
+        _waiting -= 1
+    try:
+        return await asyncio.to_thread(verify_password, password)
+    finally:
+        _password_turn.release()
 
 
 @app.post("/login")
-async def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
+async def login_submit(request: Request):
     if people.from_elsewhere(request, PUBLIC_ORIGIN, strict=team.signs_in()):
         return JSONResponse({"error": "Forbidden: this request does not come from this dashboard's own sign-in page."}, status_code=403)
-    right = False
-    if username == DASH_USER:
-        async with _password_turn:  # slow on purpose: beside the other requests, and one at a time
-            right = await asyncio.to_thread(verify_password, password)
+    fields = await _login_fields(request)
+    if fields is None:
+        log.warning("Login refused: the form or the password is too long")
+        return RedirectResponse(_at_base("/login?error=invalid"), status_code=303)
+    username, password = fields
+    right = await _password_is_right(password) if username == DASH_USER else False
+    if right is None:
+        log.warning("Login refused: too many passwords wait to be checked")
+        return RedirectResponse(_at_base("/login?error=busy"), status_code=303)
     if right:
         token = create_session_token(username)
         response = RedirectResponse(_at_base("/"), status_code=303)

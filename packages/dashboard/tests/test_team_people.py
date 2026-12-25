@@ -11,6 +11,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 
 import httpx
@@ -321,6 +322,118 @@ def test_the_password_check_does_not_hold_up_the_others(load, monkeypatch):
     waiting, answers = asyncio.run(play())
     assert waiting == 3 and max(most) == 1, "another page answers meanwhile, and one password is checked at a time"
     assert answers == ["/login?error=invalid", "/login?error=invalid", "/"]
+
+
+def _send_password(web, password):
+    return web.post("/login", data={"username": "admin", "password": password})
+
+
+@pytest.mark.parametrize("team", ["on", ""])
+def test_after_a_flood_of_wrong_passwords_the_right_one_gets_through_quickly(load, monkeypatch, team):
+    main = load(FakeTeam(*records()), BPM_TEAM=team)
+    checked = []
+
+    def slow(password):
+        checked.append(password)
+        time.sleep(0.02)
+        return password == "right"
+    monkeypatch.setattr(main, "verify_password", slow)
+
+    async def play():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url=HOST) as web:
+            flood = [asyncio.create_task(_send_password(web, "wrong")) for _ in range(300)]
+            await asyncio.wait(flood, return_when=asyncio.FIRST_COMPLETED)
+            began = time.monotonic()
+            while (r := await _send_password(web, "right")).headers["location"] == "/login?error=busy":
+                await asyncio.sleep(0.02)
+            took = time.monotonic() - began
+            return took, r.headers["location"], {a.headers["location"] for a in await asyncio.gather(*flood)}
+    took, answer, others = asyncio.run(play())
+    assert answer == "/" and took < 2, took
+    assert others == {"/login?error=invalid", "/login?error=busy"} and len(checked) < 60
+
+
+@pytest.mark.parametrize("team", ["on", ""])
+def test_at_most_20_passwords_wait_and_one_more_is_told_so(load, monkeypatch, team):
+    main = load(FakeTeam(*records()), BPM_TEAM=team)
+    go, checked = threading.Event(), []
+    monkeypatch.setattr(main, "verify_password", lambda p: checked.append(p) or (go.wait(20) and p == "right"))
+
+    async def play():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url=HOST) as web:
+            try:
+                tries = [asyncio.create_task(_send_password(web, f"wrong-{n}")) for n in range(21)]  # one is checked, 20 wait
+                await asyncio.sleep(0.3)
+                early = [t for t in tries if t.done()]
+                more = await asyncio.wait_for(_send_password(web, "right"), 5)
+            finally:
+                go.set()
+            return early, more, await asyncio.gather(*tries), await _send_password(web, "right")
+    early, more, tries, after = asyncio.run(play())
+    assert early == [] and more.status_code == 303 and more.headers["location"] == "/login?error=busy" and "session=" not in str(more.headers)
+    assert [r.headers["location"] for r in tries] == ["/login?error=invalid"] * 21
+    assert after.headers["location"] == "/" and len(checked) == 22, "a check that has finished frees its place"
+    assert "Too many sign-ins at the moment" in Browser(main).get("/login?error=busy").text
+
+
+def test_a_password_check_that_fails_frees_its_place(load, monkeypatch):
+    main = load(FakeTeam(*records()), BPM_TEAM="")
+
+    def check(password):
+        if password != "right":
+            raise RuntimeError("no memory left")
+        return True
+    monkeypatch.setattr(main, "verify_password", check)
+
+    async def play():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url=HOST) as web:
+            failed = {(await _send_password(web, "x")).status_code for _ in range(25)}
+            failed |= {r.status_code for r in await asyncio.gather(*(_send_password(web, "x") for _ in range(20)))}
+            return failed, await _send_password(web, "right")
+    failed, right = asyncio.run(play())
+    assert failed == {500} and right.headers["location"] == "/"
+
+
+@pytest.mark.parametrize("password,looked_at", [("a" * 1024, True), ("\U0001f511" * 1024, True), ("a" * 1025, False), ("a" * 900_000, False)],
+                         ids=["1024", "1024 of four bytes", "1025", "900000"])
+def test_a_password_over_1024_characters_is_refused_unchecked(load, monkeypatch, password, looked_at):
+    main = load(FakeTeam(*records()), BPM_TEAM="")
+    checked = []
+    monkeypatch.setattr(main, "verify_password", lambda p: checked.append(p) or True)
+    r = _send_password(Browser(main).http, password)
+    assert r.status_code == 303 and r.headers["location"] == ("/" if looked_at else "/login?error=invalid")
+    assert checked == ([password] if looked_at else [])
+
+
+@pytest.mark.parametrize("kind,first", [
+    ("application/x-www-form-urlencoded", b"username=admin&password="),
+    ("multipart/form-data; boundary=b", b'--b\r\nContent-Disposition: form-data; name="password"\r\n\r\n')])
+def test_an_oversized_sign_in_is_not_read_to_its_end(load, monkeypatch, kind, first):
+    main = load(FakeTeam(*records()), BPM_TEAM="")
+    monkeypatch.setattr(main, "verify_password", lambda p: pytest.fail("checked"))
+    read, sent = [], []
+
+    async def receive():
+        read.append(1)
+        return {"type": "http.request", "body": first if len(read) == 1 else b"x" * 8192, "more_body": len(read) < 200}
+
+    async def send(message):
+        sent.append(message)
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http", "path": "/login", "raw_path": b"/login",
+             "query_string": b"", "root_path": "", "headers": [(b"host", b"localhost"), (b"content-type", kind.encode())], "client": ("127.0.0.1", 1), "server": ("localhost", 80)}
+    asyncio.run(main.app(scope, receive, send))
+    assert len(read) < 10, "8 KB each"
+    assert sent[0]["status"] == 303 and dict(sent[0]["headers"])[b"location"] == b"/login?error=invalid"
+
+
+@pytest.mark.parametrize("form,status", [
+    ({"data": {"username": "admin"}}, 422), ({"data": {}}, 422), ({"files": {"username": (None, "admin"), "password": (None, "right")}}, 303),
+    ({"files": {"username": (None, "admin"), "password": ("a.txt", b"right")}}, 422)], ids=["no password", "nothing", "multipart", "a file"])
+def test_other_forms_at_the_sign_in_are_answered_as_before(load, monkeypatch, form, status):
+    main = load(FakeTeam(*records()), BPM_TEAM="")
+    monkeypatch.setattr(main, "verify_password", lambda p: p == "right")
+    r = Browser(main).http.post("/login", **form)
+    assert r.status_code == status and (status == 422 or r.headers["location"] == "/")
 
 
 @pytest.mark.parametrize("team,headers,status", [
