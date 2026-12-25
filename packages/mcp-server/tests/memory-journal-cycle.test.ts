@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  GENESIS_HASH, computeEntryHash, contentHash, isHighTrustRecord, syncJournal,
+  GENESIS_HASH, computeEntryHash, contentHash, createJournalReader, isHighTrustRecord, syncJournal,
   type JournalEntry, type JournalOrigin, type PendingEvent, type StoreReader,
 } from "../src/memory-journal.js";
 import { describeAlert, runCycle, sendAlertWebhook, type CycleDeps } from "../src/memory-journal-cycle.js";
@@ -267,5 +267,17 @@ describe("sendAlertWebhook", () => {
     expect(await sendAlertWebhook(alerts, { table: "t", exit_code: 1 }, { MEMORY_JOURNAL_ALERT_URL: "http://h/x" }, bad)).toBe("alert webhook answered HTTP 500");
     const down = (async () => { throw new TypeError("fetch failed"); }) as typeof fetch;
     expect(await sendAlertWebhook(alerts, { table: "t", exit_code: 1 }, { MEMORY_JOURNAL_ALERT_URL: "http://h/x" }, down)).toBe("alert webhook failed: TypeError");
+  });
+});
+
+describe("a private row of the Postgres cold tier", () => {
+  it("raises the alert too when it was planted, although the service has no team settings", async () => {
+    const { deps, journal, anchorFile } = setup();
+    await journal.append([{ memory_id: id(1), op: "put", content_hash: "0".repeat(64) }], "server", "test");
+    const planted = { content: SECRET_TEXT, type: "fact", provenance_status: "user_confirmed", owner: "alice", visibility: "private" };
+    const pool = { query: async (sql: string, params: unknown[] = []) => ({ rows: /->>'owner'/.test(sql) || String(params[0] ?? "") > id(7) ? [] : [{ qdrant_id: id(7), payload: planted }] }) };
+    deps.reader = createJournalReader(async (_m: string, path: string) => ({ result: path.endsWith("/scroll") ? { points: [] } : [] }), pool as never);
+    const r = await runCycle(deps, { anchorFile });
+    expect(r.alerts.filter((a) => a.kind === "high_trust_creation").map((a) => a.ids)).toEqual([[id(7)]]);
   });
 });

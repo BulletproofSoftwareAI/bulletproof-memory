@@ -105,24 +105,24 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 
 | Path that returns or uses memory text | Where | How it is covered |
 |---|---|---|
-| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5275`, `5433`, `5328`, `5503`, `7746`, `5841`, `5595` | guard; scratch keys are per person |
-| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:6029`, `6212`, `6468`, `6708`, `13390`, `13448` | guard |
-| Provenance, impact, trace, contradiction check | `src/index.ts:9731`, `7682`, `7596`, `9637` | guard |
-| Graph neighbours, traversal and paths | `src/index.ts:13110`, `13091`, `13128` | guard, for the links and for the memories at both ends |
+| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5284`, `5442`, `5337`, `5512`, `7755`, `5850`, `5604` | guard; scratch keys are per person |
+| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:6038`, `6221`, `6477`, `6717`, `13401`, `13459` | guard |
+| Provenance, impact, trace, contradiction check | `src/index.ts:9740`, `7691`, `7605`, `9646` | guard |
+| Graph neighbours, traversal and paths | `src/index.ts:13121`, `13102`, `13139` | guard, for the links and for the memories at both ends |
 | Trails (`stigmergy_*`) | `src/stigmergy-tools.ts:17` | guard |
-| Merge, summary, consolidation, pruning | `src/index.ts:6905`, `5920`, `9837`, `9961`; `src/stored-text.ts:265` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
+| Merge, summary, consolidation, pruning | `src/index.ts:6914`, `5929`, `9846`, `9970`; `src/stored-text.ts:265` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
 | Counts of a collection | `src/visibility.ts` | what the person sees; with project prefixes in the policy (`alp*`) the records are read to count them |
-| Supersede | `src/index.ts:9511`, `src/supersession.ts`, `src/memory-enhancements.ts:392` | guard; private and project memories cannot replace each other |
+| Supersede | `src/index.ts:9520`, `src/supersession.ts`, `src/memory-enhancements.ts:392` | guard; private and project memories cannot replace each other |
 | Share and take back (`memory_share`) | `src/memory-share.ts` | reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it |
-| Forget, cascading delete | `src/index.ts:7327`, `12131`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
+| Forget, cascading delete | `src/index.ts:7336`, `12140`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
 | Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1812`, `1833` | the same rule as SQL, and checked again on every row that is returned |
-| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5293`–`5308`, `5479` | only over stdio. `sessions_*` read the session files on that server's disk; the summaries and transcripts in Postgres are refused, because the rows do not say whose they are. `session_recalled` answers from the server's own process |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5302`–`5317`, `5488` | only over stdio. `sessions_*` read the session files on that server's disk; the summaries and transcripts in Postgres are refused, because the rows do not say whose they are. `session_recalled` answers from the server's own process |
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
-| Journal and rollback | `src/index.ts:9607`, `12889` | refused: they cover everybody's changes |
-| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:12953`, `12826`, `12923` | the person of the key; guard |
-| Bridge: `/governance/report`, collection counts | `src/index.ts:12980`, `410` | guard: only what the caller sees is counted |
+| Journal and rollback | `src/index.ts:9616`, `12898` | refused: they cover everybody's changes |
+| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:12962`, `12835`, `12932` | the person of the key; guard |
+| Bridge: `/governance/report`, collection counts | `src/index.ts:12989`, `410` | guard: only what the caller sees is counted |
 | Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; it reads Qdrant itself only when the server answers that team mode is off |
-| Background work | `src/index.ts:14100` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
+| Background work | `src/index.ts:14111` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
 
 `tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
 the private records in the store, and fails when an answer holds their text or differs.
