@@ -80,6 +80,34 @@ do not become project memories by themselves: they were written when only one pe
 
 ## Setting it up
 
+With the shipped `docker-compose.yml`, on the server, in the folder of bulletproof-memory:
+
+1. For each person, with the projects they work on (`"*"` for all):
+
+   ```bash
+   bash init/team-person.sh add alex --projects website,docs
+   ```
+
+   You see `Added alex. The keys are in team/people/alex.txt`. The file holds two keys: one to sign in to the
+   dashboard, one for the assistant. Hand it over on a safe channel, then delete it.
+2. Name who the memories without an owner belong to, for example those from before team mode:
+   `BPM_UNOWNED_OWNER=alex` in `.env`. Until then nobody sees them.
+3. Apply it:
+
+   ```bash
+   docker compose up -d --force-recreate mcp-server dashboard n8n
+   ```
+
+Alex opens the dashboard, pastes the dashboard key and is signed in as `alex`. For new keys run
+`bash init/team-person.sh new-key alex`, to take the access away `bash init/team-person.sh remove alex`,
+each followed by step 3. After `remove`, shared memories stay; private ones stay in the store, and no
+teammate sees them. Do not give somebody else the name of a person who left: the memories carry it.
+
+The script writes `team/access-policy.json` and `team/keys.env` and names them in `.env`, with `BPM_TEAM=on`.
+It gives the assistant's stdio session on the server the rights it had, because a policy file replaces
+`BPM_ACCESS_DEFAULT`. That session is nobody in particular: it reads shared memories and writes none,
+unless `BPM_PERSON` names its person. The rest of this section is for a set-up by hand.
+
 One server that all use, each person with their own bridge key (`verified`): give every principal
 in the [access policy](ADMINISTRATOR.md#per-principal-access) a `person`, a `key_env` and its
 `projects`, and set `BPM_TEAM=on` as well, so that an unreadable policy file cannot turn team

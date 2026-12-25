@@ -107,12 +107,13 @@ variable the app reads.
   `true`, `false` or empty refuses to start, as does a bad prefix.
 - **Team mode** (off by default). Set `BPM_TEAM=on` here as on every server of a store that
   several people use ([Team memory](../../docs/TEAM-MEMORY.md)); the shipped `docker-compose.yml`
-  passes it from `.env`. The dashboard has one
-  sign-in and does not know which person is looking. In team mode it therefore shows and
-  counts project memories only, and refuses every edit, delete, confirm and release.
-  Private memories and memories without an owner are left out; `BPM_UNOWNED_OWNER` changes
-  nothing here. The database tables and past sessions are not shown, because their rows
-  have no owner. A shared link still names the ids of the memories it links, also of one
+  passes it from `.env`. Each person signs in with a key of their own, sees their own memories,
+  the shared ones and their own past sessions, and changes what the memory server lets them
+  change. Whoever signs in with the password is no person: they see and count project memories
+  only and are refused every edit, delete, confirm and release. Private memories and memories
+  without an owner are left out for them; `BPM_UNOWNED_OWNER` changes nothing there. The
+  database tables are shown to nobody, because their rows may not say whose they are. The
+  password's view has no past sessions. A shared link still names the ids of the memories it links, also of one
   that is not shown. `BPM_PERSON` or an unknown value of `BPM_TEAM` also turns team mode on,
   and never makes the viewer that person. The rule is in `app/team.py`; a route without an
   entry there is refused. Private means hidden from teammates: memories are not encrypted

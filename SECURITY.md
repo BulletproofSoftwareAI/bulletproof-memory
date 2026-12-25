@@ -34,8 +34,9 @@ Accepted for now, each with the file it lives in and why.
 - **Private memories of a team are separated by the memory server, not by the store**
   (`packages/mcp-server/src/visibility.ts`). Whoever runs the server, holds the Qdrant key or
   the Postgres credentials, or runs the operator commands can read every person's memories,
-  private ones included. In team mode the dashboard shows only memories shared with a project,
-  and 25 of the 33 scheduled workflows refuse to run. A `self-declared` person is a setting of the launch
+  private ones included. In team mode the dashboard shows a person what the memory
+  server lets them see, and holds the keys of those signed in in its memory; the password shows
+  only memories shared with a project. 25 of the 33 scheduled workflows refuse to run. A `self-declared` person is a setting of the launch
   configuration, not a proof; only a person with their own bridge key is `verified`. Accepted:
   the store has no notion of a person. Private memories are not encrypted per person, so a
   backup of the store holds them readable as well. `docs/TEAM-MEMORY.md` lists what is not guaranteed.
