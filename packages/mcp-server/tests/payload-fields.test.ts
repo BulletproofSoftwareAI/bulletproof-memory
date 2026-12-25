@@ -13,7 +13,7 @@ const STRIPPED = [...NOTE_FIELDS, "verification_history", "previously", "error_p
 /** The memory's own words and those built from its sources. They go with the memory, or with the source they came from (tests/derived-texts.test.ts). What another memory says in its own words stays, also a quote: docs/MCP-TOOLS.md. */
 const OWN = words("content key task task_description name notes steps triggers domain error_type tags source verification_test execution_trace key_decisions outcome task_type agent type");
 /** Fixed words, numbers, ids, dates, a name of a project, a collection or a caller: never the text of a memory. */
-const NEVER = words(`[SOURCE_LINEAGE] [SECTION_DIGESTS] [COPIED_BY] [UNFINISHED] project provenance provenance_status sensitivity can_use_as_evidence can_use_as_instruction decay_halflife_days polarity
+const NEVER = words(`[SOURCE_LINEAGE] [SECTION_DIGESTS] [COPIED_BY] [UNFINISHED] [WORKFLOW_SOURCES] project provenance provenance_status sensitivity can_use_as_evidence can_use_as_instruction decay_halflife_days polarity
   polarity_source polarity_backfill_run requires_user_confirmation sector temporal_class unverified last_used times_used last_recalled times_recalled original_collection pinned restored_by retired_by
   retired_by_rollback federation_scope jurisdiction jurisdiction_retention_policy superseded_by sync_target tier release_screen released_by released_via promoted_from transferred_from report conflict_status conflict_confidence`);
 /** Records of the tools themselves, outside the collections a delete covers (docs/MCP-TOOLS.md, "What a delete does not erase"). */
@@ -120,6 +120,7 @@ stored-text.ts to.collection: payload
 stored-text.ts to.collection: previewsOf(copy, now)
 time-travel-debug.ts COLLECTION: this.activeRecordings.get(recordingId)
 workflow-groups.ts w.to: Identifier
+workflow-groups.ts w.to: earlier.payload
 workflow-routes.ts kind.to: kind.fields
 workflow-routes.ts move.to: move.fields(new Date(), reason)
 workflow-routes.ts move.to: own

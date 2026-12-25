@@ -43,10 +43,14 @@ for its owner, also a summary that is being stored at that moment:
 |---|---|
 | Copies in other tiers, under other ids, in Postgres, or with an earlier text | private |
 | The owner's summaries and other texts made from it | private as a whole, also what they took from other memories |
+| What the n8n workflows made from it (trails, session recordings, patterns, proposed skills) | deleted. Their next run makes them again from what is left |
 | A preview in the owner's shared memory that replaced it | removed |
 | Teammates' own copies and texts made from it | stay. The answer names those the owner sees and counts the others |
 | What teammates read, or wrote down in their own words | stays, and is not found |
 | A shared memory that it had replaced | stays retired, until `memory_supersede` with `undo` |
+
+The workflows' statistics from the audit log (error patterns, activity per project, found agent names) stay: they hold names of actions
+and callers and the start of error messages, not the memory. A full delete removes the workflows' results in the same way.
 
 If a tier does not answer, the call reports it in `incomplete` and is no success; repeat it.
 
@@ -149,7 +153,7 @@ The workflows need `BPM_WORKFLOW_KEY`, the same value for the memory server and 
 opens a fixed list of calls: list the groups, read the records of one group, and store, move or report for that group.
 The server stamps the owner itself and notes what was read and changed in that person's audit entries.
 
-**An administrator of n8n can misuse this key to act in a person's name**: read what every person in the policy stored
+**Anyone who can edit an n8n workflow can use this key**, also without being an administrator there, and act in a person's name: read what every person in the policy stored
 in private, group by group, and write, move or retire memories for them. n8n also has a key to the store itself. Give n8n
 access only to people you would let run the memory server.
 
@@ -158,7 +162,7 @@ access only to people you would let run the memory server.
 n8n normally keeps the data of every run, and here that would be memory text. In team mode
 nothing is kept, also of failed runs: the import writes this into every shipped workflow, and the settings
 `EXECUTIONS_DATA_SAVE_…` say the same for workflows you add. So a failed run cannot be opened in n8n afterwards.
-The workflows that work group by group leave an audit entry `run_failed` without text; for the
+The workflows that work group by group leave an audit entry `WORKFLOW_RUN_FAILED` without text; for the
 others look at n8n's log. A workflow of your own that has its own setting to save runs still saves them.
 
 **"Not kept" is not "never written".** n8n writes each call to a web address into its database when it starts: for the

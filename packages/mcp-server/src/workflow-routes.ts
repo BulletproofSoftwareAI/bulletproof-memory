@@ -13,7 +13,7 @@ import { COPIED_BY, isUnfinished, asRead, removeAsRead, settleCopy, storeDerived
 import { contentDigest, normalizePointId, sourceLineage } from "./erasure.js";
 import { isBeingDeleted } from "./deletion-note.js";
 import { commonProject, derivedFields } from "./memory-enhancements.js";
-import { oneAudience } from "./visibility.js";
+import { asSystem, oneAudience } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
 const DAY = 86_400_000;
@@ -97,7 +97,7 @@ export type DeriveResult = { result: "stored" | "held"; id: string; removed: str
 
 /**
  * Stores the text only when every source is still what the caller read. A refusal does not say which one it was, or why.
- * `fixedId`: the id this text has for these sources. A run that repeats an earlier one then finds its text, and stores no second one.
+ * `fixedId`: the id this text has for exactly these texts of these sources. A run that repeats an earlier one then finds its text, and stores no second one.
  */
 export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof deriveSchema>>, fixedId?: string): Promise<DeriveResult> {
   const kind = KINDS[req.kind], ids = req.sources.map((s) => normalizePointId(s.id));
@@ -113,6 +113,8 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
   if (fixedId && await read(deps, "memory_quarantine", id)) return done({ result: "held", id, removed: [], kept: kind.replaces ? ids : [] });
   const there = fixedId ? await read(deps, kind.to, id) : null;
   if (there && await isAvailable(deps, id, there)) return done({ result: "stored", id, ...await removeSources() });
+  // It is there, but out of use, or its owner took it back from this group: it is left alone. One that was not finished is made again.
+  if (fixedId && (there ? !isUnfinished(there) : await asSystem(() => read(deps, kind.to, id)) !== null)) return done({ result: "refused" });
   const vector = await deps.generateEmbedding(startOf(req.text));
   if (!vector) throw new Error("no embedding");
   const payloads = sources.map((s) => s.read), project = commonProject(payloads), types = new Set(payloads.map((p) => p.type));

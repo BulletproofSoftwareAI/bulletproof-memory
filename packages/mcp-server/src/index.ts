@@ -7572,6 +7572,7 @@ server.tool(
               ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),
               ...(quotes.to_check.length > 0 ? { self_assessments_to_check: quotes.to_check, self_assessments_note: "These records of self_assess hold a short text this memory had too. It may be the same by chance, so it was left; look at them." } : {}),
               ...(quotes.recall_traces.configured ? { recall_traces_stripped: quotes.recall_traces.stripped } : {}),
+              ...(quotes.workflow_results_deleted > 0 ? { workflow_results_deleted: quotes.workflow_results_deleted } : {}),
               deleted,
               deleted_from: deletedFrom,
               ...(Object.keys(copiesDeleted).length > 0 ? { copies_deleted: copiesDeleted } : {}),
@@ -9540,12 +9541,12 @@ server.tool(
 async function shareMemory(id: string, visibility: Visibility): Promise<ShareResult & { audit?: string }> {
   const viewer = currentViewer(), caller = currentPrincipal();
   const result = await asSystem(() => switchVisibility({
-    scrollPoints, changePayload,
+    scrollPoints, changePayload, deletePoints,
     cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
     mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
   }, viewer, id, visibility));
-  if (!result.changed?.length) return result;
-  const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, complete: result.success }, "internal", result.project);
+  if (!result.changed?.length && !result.workflow_results_deleted) return result;
+  const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, ...(result.workflow_results_deleted ? { workflow_results_deleted: result.workflow_results_deleted } : {}), complete: result.success }, "internal", result.project);
   return entry === null ? { ...result, audit: "The switch could not be written to the audit log." } : result;
 }
 
@@ -12886,7 +12887,7 @@ async function bridgeRefusal(principal: Principal, req: Omit<AccessRequest, "act
 }
 
 /** POST /memory/move and /memory/derive (workflow-routes.ts). `note` goes into the audit entries; `fixedId` names a derived text by its sources. */
-async function moveOrDerive(principal: Principal, path: "/memory/move" | "/memory/derive", readRequest: () => unknown, note: Record<string, unknown> = {}, fixedId?: (kind: string, sources: ReadonlyArray<{ id: string }>) => string): Promise<Reply> {
+async function moveOrDerive(principal: Principal, path: "/memory/move" | "/memory/derive", readRequest: () => unknown, note: Record<string, unknown> = {}, fixedId?: (kind: string, sources: ReadonlyArray<{ id: string; content_sha256: string }>) => string): Promise<Reply> {
   const mayWrite = await bridgeRefusal(principal, { operation: "write", target: path, scope: "none" });
   if (mayWrite) return mayWrite;
   let raw: unknown;

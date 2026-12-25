@@ -15,6 +15,7 @@ import { everyPoint } from "./deletion-note.js";
 import { BackendError, safeBackendError } from "./backend-error.js";
 import { isQuarantined } from "./memory-guard.js";
 import { asRead, isUnfinished } from "./stored-text.js";
+import { dropWorkflowResults } from "./workflow-results.js";
 import { PRIVATE_MEANS, canSee, isOwner, type Viewer } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
@@ -26,6 +27,7 @@ export interface ShareDeps {
   scrollPoints: (collection: string, filter?: Payload, limit?: number, offset?: string | number, withPayload?: boolean | string[]) => Promise<unknown[]>;
   /** Changes fields of one point while it matches `only`. */
   changePayload: (collection: string, id: string | number, fields: Payload, only: Payload) => Promise<void>;
+  deletePoints: (collection: string, ids: Array<string | number>, only?: Payload) => Promise<void>;
   /** The rows of the cold tier in Postgres; null without one. Both throw when it does not answer. */
   cold: { linked: (ids: string[], fields: readonly string[]) => Promise<Array<{ id: string; payload: Payload }>>; change: (id: string, owner: string | null, fields: Payload, read?: Payload) => Promise<void> } | null;
   /** Whether the caller's grants allow a write in this project. */
@@ -47,7 +49,8 @@ export interface ShareResult {
   also_visible?: string[];
   /** Teammates' shared records that hold the memory's text, or part of it. */
   still_shared?: Ref[];
-  /** How many records with it teammates have that the caller does not see. */
+  /** How many results that the scheduled workflows made from it were deleted. */
+  workflow_results_deleted?: number;
   incomplete?: Array<{ collection: string; id?: string; error: string }>;
   note?: string;
 }
@@ -162,6 +165,9 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
     for (const { rec } of todo) changed.delete(keyOf(rec)); // written in an earlier pass, and not there now
     if (todo.length === 0 || pass === MAX_PASSES) {
       const incomplete = [...errors, ...todo.map(({ rec }) => failures.get(keyOf(rec)) ?? { ...refOf(rec), error: "it was changed at the same time" })];
+      // Last, when the sources are private: a workflow that stores a result now sees that itself, and takes it back.
+      const results = to === "private" ? await dropWorkflowResults(deps, new Set([id, ...[...copies, ...derived].filter(mine).map((r) => r.id), ...(root ? ownEarlierIds(root.payload) : [])])) : { deleted: 0, errors: [] };
+      incomplete.push(...results.errors);
       const theirs = to === "private" ? [...copies, ...derived, ...quoting].filter((r) => !mine(r)) : [];
       const still = theirs.filter((r) => canSee(viewer, r.payload));
       const left = to === "project" ? copies.filter((r) => mine(r) && visibilityOf(r.payload) === "private") : [];
@@ -171,6 +177,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
         ...(left.length > 0 ? { stays_private: left.map(refOf) } : {}),
         ...(shown.length > 0 ? { also_visible: shown } : {}),
         ...(still.length > 0 ? { still_shared: still.map(refOf) } : {}),
+        ...(results.deleted > 0 ? { workflow_results_deleted: results.deleted } : {}),
         ...(incomplete.length > 0 ? { incomplete } : {}),
         note: [
           ...(incomplete.length > 0 ? ["Not finished: repeat the call to finish it."] : []),

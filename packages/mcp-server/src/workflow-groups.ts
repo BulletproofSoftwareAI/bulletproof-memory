@@ -6,9 +6,9 @@
 // visibility.ts), and for that call the server sees and writes this group's records only. Who
 // owns a result and who sees it is decided here, never by the caller.
 //
-// The key can work with every group, one after the other. So whoever holds it (an n8n
-// administrator can read it) could read or change any person's memories: guard it like the
-// operator's key. Every call that reads or changes a group is in the audit log.
+// The key can work with every group, one after the other. So whoever holds it (anyone
+// who can edit an n8n workflow can use it) could read or change any person's memories: guard it
+// like the operator's key. Every call that reads or changes a group is in the audit log.
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -17,6 +17,7 @@ import { asSystem, groupKey, groupOf, withoutOwner, WORKFLOWS_OWNER, type Group,
 import { asRead, entryDigest, isUnfinished, UNFINISHED } from "./stored-text.js";
 import { contentDigest, isMissingCollection, normalizePointId } from "./erasure.js";
 import { beingDeleted } from "./deletion-note.js";
+import { WORKFLOW_SOURCES } from "./workflow-results.js";
 import type { Reply } from "./person-routes.js";
 
 type Payload = Record<string, unknown>;
@@ -191,6 +192,8 @@ const WRITES: Readonly<Record<string, Write>> = Object.freeze({
 /** The one change to a memory in place: a mark that it may conflict with another one. */
 const TagSchema = z.strictObject({ action: z.enum(["tag_outdated", "tag_duplicate", "tag_conflict"]), confidence: z.enum(["medium", "high"]) });
 const FOR_READERS: readonly string[] = ["tag_conflict", "report"];
+/** Where the kinds above are stored. */
+export const WRITE_TARGETS: readonly string[] = [...new Set(Object.values(WRITES).map((w) => w.to))];
 export const WRITE_KINDS: readonly string[] = [...Object.keys(WRITES), "tag_conflict"];
 const WriteSchema = z.strictObject({
   ...run, group: GroupSchema, kind: z.string().refine((k) => WRITE_KINDS.includes(k)), fields: z.unknown(),
@@ -239,7 +242,7 @@ export interface WorkflowDeps {
   log: (err: unknown) => void;
   /** The bodies of /memory/move, /memory/derive and /tools/call, shared with the other keys. */
   move: (principal: Principal, body: unknown, note: Payload) => Promise<Reply>;
-  derive: (principal: Principal, body: unknown, note: Payload, fixedId: (kind: string, sources: ReadonlyArray<{ id: string }>) => string) => Promise<Reply>;
+  derive: (principal: Principal, body: unknown, note: Payload, fixedId: (kind: string, sources: ReadonlyArray<{ id: string; content_sha256: string }>) => string) => Promise<Reply>;
   tool: (name: string, args: unknown) => Promise<Reply>;
   system: Readonly<Record<"red_team" | "compliance" | "formal_verify", () => Promise<{ action: string; details: Payload }>>>;
 }
@@ -281,7 +284,8 @@ export async function answerWorkflow(deps: WorkflowDeps, path: string, body: unk
       // They move and replace: that is work for one owner.
       default: if (group.data.kind !== "owner") return Promise.resolve(refused("AccessDenied: this call needs an owner group"));
         return path === "/memory/move" ? deps.move(principal, rest, note)
-          : deps.derive(principal, rest, note, (kind, sources) => recordId(kind, group.data, sources.map((s) => normalizePointId(s.id)).sort()));
+          // The id says which texts it was made from: a source that was corrected since needs a new text, and never goes for the old one.
+          : deps.derive(principal, rest, note, (kind, sources) => recordId(kind, group.data, sources.map((s) => `${normalizePointId(s.id)} ${s.content_sha256}`).sort()));
     }
   });
 }
@@ -316,11 +320,15 @@ async function listGroups(deps: WorkflowDeps, body: unknown): Promise<Reply> {
   return { status: 200, json: { groups, inactive: all.length - groups.length, without_group: without } };
 }
 
+const NOT_ON_RECORD = "Nothing is shown: the audit log did not take the entry about this call";
+
 async function readGroup(deps: WorkflowDeps, body: unknown): Promise<Reply> {
   const parsed = ReadSchema.safeParse(body);
   if (!parsed.success) return invalid(parsed.error);
   const { group, collection, limit, offset, workflow, version } = parsed.data;
-  if (offset === undefined) await deps.audit("workflow_read", { ...noteOf(group), collection, workflow, version }, group.project ?? undefined);
+  // Every page, wherever it starts. What cannot be put on record is not read.
+  const entry = await deps.audit("workflow_read", { ...noteOf(group), collection, ...(offset === undefined ? {} : { offset }), workflow, version }, group.project ?? undefined);
+  if (!entry) return refused(NOT_ON_RECORD, 502);
   const answer = await deps.store("POST", `/collections/${collection}/points/scroll`, { limit, with_payload: true, with_vector: false, ...(offset === undefined ? {} : { offset }) })
     .catch((err: unknown) => { if (isMissingCollection(err)) return { result: { points: [] } }; throw err; }) as { result?: { points?: Point[]; next_page_offset?: unknown } };
   const page = (answer.result?.points ?? []).filter((p) => !isLeftOut(p.payload ?? {}) && !isOwnNote(collection, p.payload ?? {}));
@@ -353,6 +361,19 @@ async function readSources(deps: WorkflowDeps, collection: string, asked: Readon
   return sources.map((p) => ({ id: normalizePointId(p.id), payload: p.payload! }));
 }
 
+async function withVector(deps: WorkflowDeps, collection: string, key: string): Promise<{ payload: Payload; vector: number[] } | null> {
+  const answer = await deps.store("POST", `/collections/${collection}/points`, { ids: [key], with_payload: true, with_vector: true })
+    .catch((err: unknown) => { if (isMissingCollection(err)) return {}; throw err; }) as { result?: Array<Point & { vector?: unknown }> };
+  const p = answer.result?.[0];
+  return p?.payload && Array.isArray(p.vector) ? { payload: p.payload, vector: p.vector as number[] } : null;
+}
+
+/** Whether every source of this record is still in the group and in use, whatever its text is now. */
+async function stillThere(deps: WorkflowDeps, collection: string, record: Payload): Promise<boolean> {
+  const ids = list(record[WORKFLOW_SOURCES]), found = await getPoints(deps, collection, ids);
+  return ids.length > 0 && found.length === ids.length && !found.some((p) => isLeftOut(p.payload ?? {})) && (await beingDeleted((c, all) => getPoints(deps, c, all), found)).size === 0;
+}
+
 async function writeRecord(deps: WorkflowDeps, principal: Principal, body: unknown): Promise<Reply> {
   const parsed = WriteSchema.safeParse(body);
   if (!parsed.success) return invalid(parsed.error);
@@ -377,14 +398,25 @@ async function writeRecord(deps: WorkflowDeps, principal: Principal, body: unkno
   if (await exists("memory_quarantine")) return done("held", { id: key });
   const vector = await deps.generateEmbedding(w.text(fields.data, before, group).slice(0, 6000));
   if (!vector) return refused("Nothing was stored: the embedding model gave no answer", 502);
+  const earlier = w.repeat === "replace" ? await withVector(deps, w.to, key) : null;
   // The embedding took time: a source that was changed or deleted meanwhile must not come back in a result.
   const sources = await readSources(deps, w.from, asked);
   if (!sources) return done("refused");
-  await deps.storePoint(w.to, key, vector, { ...w.record(fields.data, sources, group, now.toISOString()), ...(group.project ? { project: group.project } : {}) });
-  const landed = await exists(w.to) ? w.to : "memory_quarantine";
+  await deps.storePoint(w.to, key, vector, {
+    ...w.record(fields.data, sources, group, now.toISOString()), ...(group.project ? { project: group.project } : {}),
+    // The audit log has numbers and ids only. Everywhere else the source's words may be in it (workflow-results.ts).
+    ...(sources.length > 0 && w.to !== "audit_log" ? { [WORKFLOW_SOURCES]: sources.map((s) => s.id) } : {}),
+  });
+  // The write screen may have held it; an earlier record is then still in its place.
+  const landed = await exists("memory_quarantine") ? "memory_quarantine" : w.to;
   // A delete that began after the last look does not know this record: it is taken back.
   if (!await readSources(deps, w.from, asked)) {
-    await deps.store("POST", `/collections/${landed}/points/delete?wait=true`, { points: [key] });
+    const remove = () => deps.store("POST", `/collections/${landed}/points/delete?wait=true`, { points: [key] });
+    // The earlier one comes back when a source was only edited, not when one of its own is gone.
+    if (landed === w.to && earlier && await stillThere(deps, w.from, earlier.payload)) {
+      await deps.storePoint(w.to, key, earlier.vector, earlier.payload);
+      if (!await stillThere(deps, w.from, earlier.payload)) await remove();
+    } else await remove();
     return done("refused");
   }
   return done(landed === w.to ? "stored" : "held", { id: key });
@@ -412,8 +444,8 @@ async function callTool(deps: WorkflowDeps, body: unknown): Promise<Reply> {
   if (!args.success) return invalid(args.error);
   const reply = await deps.tool(tool, args.data);
   const failed = reply.status !== 200 || (reply.json as { isError?: unknown } | null)?.isError === true;
-  await deps.audit("workflow_tool", { ...noteOf(group), tool, result: failed ? "failed" : "done", workflow, version }, group.project ?? undefined);
-  return reply;
+  const entry = await deps.audit("workflow_tool", { ...noteOf(group), tool, result: failed ? "failed" : "done", workflow, version }, group.project ?? undefined);
+  return entry ? reply : refused(NOT_ON_RECORD, 502);
 }
 
 async function systemJob(deps: WorkflowDeps, body: unknown): Promise<Reply> {

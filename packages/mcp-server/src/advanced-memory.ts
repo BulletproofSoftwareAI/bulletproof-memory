@@ -1088,6 +1088,8 @@ export interface CascadingDeleteResult {
   errors: Array<{ collection: string; id: string; error: string; memory_id: string }>;
   /** Earlier audit entries about an erased point whose text was stripped (erasure.ts stripAuditText). */
   audit_entries_stripped: number;
+  /** Results of the scheduled workflows made from an erased memory that were deleted with it (workflow-results.ts). */
+  workflow_results_deleted?: number;
   /** Set, with audit_note, when the audit entry of this delete could not be confirmed as written. */
   audit_entries_missing?: number;
   audit_note?: string;
@@ -1374,6 +1376,7 @@ export class DataSovereignty {
       still_present: stillPresent,
       errors,
       audit_entries_stripped: quotes.audit_entries_stripped,
+      ...(quotes.workflow_results_deleted > 0 ? { workflow_results_deleted: quotes.workflow_results_deleted } : {}),
       ...(quotes.conflict_reasons_stripped > 0 ? { conflict_reasons_stripped: quotes.conflict_reasons_stripped } : {}),
       ...(quotes.previews_stripped > 0 ? { previews_stripped: quotes.previews_stripped } : {}),
       ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),

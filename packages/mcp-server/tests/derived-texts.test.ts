@@ -165,7 +165,7 @@ describe("every place that stores a point", () => {
     "index.ts COLLECTIONS.PROCEDURES": [1, OWN], "index.ts COLLECTIONS.TRAJECTORIES": [1, OWN],
     "index.ts COLLECTIONS.LINKS": [4, "a link: ids and a type"], "memgraph-link-import.ts raw PUT links": [1, "links"],
     "index.ts COLLECTIONS.AUDIT_LOG": [2, "an audit entry"],
-    "workflow-groups.ts w.to": [1, "a record made from sources of one group, which are read again before and after it is stored: workflow-groups.test.ts"],
+    "workflow-groups.ts w.to": [2, "a record made from sources of one group, and the earlier one put back when a source was only edited; both read the sources again before and after: workflow-groups.test.ts"],
     "erasure.ts c.name": [1, "the delete rewrites a summary"], "erasure.ts c": [1, "the same, for a caller that gives no rewriteStored"], "erasure.ts collection": [1, "the delete takes text out of an audit entry"],
     "advanced-memory.ts c": [2, "handed to the delete"],
     "open-delete.ts OPEN_DELETES": [1, "what an unfinished delete still has to look for: only the delete code reads it, and removes it"],

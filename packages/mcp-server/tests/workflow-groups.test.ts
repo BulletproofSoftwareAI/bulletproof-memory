@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/two-people.js";
-import { WORKFLOW_PATHS, workflowKey, WRITE_KINDS } from "../src/workflow-groups.js";
+import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WRITE_KINDS, type WorkflowDeps } from "../src/workflow-groups.js";
 
 type Json = Record<string, any>;
 const key = () => randomBytes(24).toString("hex");
@@ -367,5 +367,210 @@ describe("numbers about the whole store", () => {
     expect(written.map((e) => [e.action, e.owner])).toHaveLength(4);
     expect(written.every((e) => e.owner === undefined && e.details.workflow === RUN.workflow)).toBe(true);
     expect((await team.post("/workflow/system", { ...RUN, job: "run_failed", step: "{\"x\":1}", failed_groups: 1, groups: 4 })).status).toBe(400);
+  });
+});
+
+// ── Findings of the review of 24 December 2026 ──────────────────────────────
+
+const slowed = async <T>(when: (url: string, init: any) => boolean, then: (() => void) | "fails", run: () => Promise<T>, after = false): Promise<T> => {
+  const inner = globalThis.fetch;
+  let once = false;
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (then === "fails") return when(String(url), init) ? new Response("down", { status: 500 }) : inner(url, init);
+    if (once || !when(String(url), init)) return inner(url, init);
+    once = true;
+    if (!after) { then(); return inner(url, init); }
+    const answer = await inner(url, init); then(); return answer;
+  }) as typeof fetch;
+  try { return await run(); } finally { globalThis.fetch = inner; if (then !== "fails") expect(once).toBe(true); }
+};
+const auditWrite = (url: string, init: any) => init?.method === "PUT" && url.includes("/collections/audit_log/points");
+
+describe("a text that replaces its sources", () => {
+  const g = group("ann", "alpha"), IDS = [61, 62, 63].map(uuid);
+  const sources = async () => (await read(g)).json.records.filter((r: Json) => IDS.includes(r.id)).map((r: Json) => ({ id: r.id, content_sha256: r.content_sha256 }));
+  const compact = async (text: string, from?: Json[]) => (await team.post("/memory/derive", { ...RUN, group: g, kind: "compaction", text, sources: from ?? await sources() })).json;
+  const removes = (url: string, init: any) => url.includes("/collections/claude_memories/points/delete") && IDS.some((x) => String(init?.body).includes(x));
+  beforeEach(() => { for (const n of [61, 62, 63]) put(store, "claude_memories", uuid(n), of("ann", "alpha", { content: `old ${n}`, type: "fact" })); });
+  const edit = (id: string, content: string) => { store.col("claude_memories").get(id)!.content = content; delete store.col("claude_memories").get(id)!.content_sha256; };
+  const texts = () => Object.values(store.dump().claude_memories).map((p) => p.content);
+
+  it("does not remove a source that was corrected after an earlier text was made from it", async () => {
+    const first = await slowed(removes, "fails", () => compact("Summary of old 61, old 62, old 63"));
+    expect([first.result, first.removed]).toEqual(["stored", []]);
+    edit(uuid(62), "corrected 62");
+    const second = await compact("Summary of old 61, corrected 62, old 63");
+    expect([second.result, second.removed.length]).toEqual(["stored", 3]);
+    expect(texts()).toContain("Summary of old 61, corrected 62, old 63");
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it("a repeat with the same texts stores no second one, and removes what was left", async () => {
+    const first = await slowed(removes, "fails", () => compact("Summary A"));
+    const second = await compact("Summary B");
+    expect([second.id, second.removed.length]).toEqual([first.id, 3]);
+    expect(texts()).toContain("Summary A"); expect(texts()).not.toContain("Summary B");
+  });
+
+  it("looks at a source again right before its delete, also when the text was there already", async () => {
+    await slowed(removes, "fails", () => compact("Summary A"));
+    const second = await slowed(removes, () => edit(uuid(61), "corrected 61"), () => compact("Summary A"));
+    expect(second.kept).toEqual([uuid(61)]);
+    expect(texts()).toContain("corrected 61");
+  });
+});
+
+describe("a text at an id that this group does not see any more", () => {
+  const learned = async (g: Json) => {
+    for (const n of [51, 52, 53]) put(store, "learnings", uuid(n), of("ann", "alpha", { content: `learning ${n}`, type: "learning", visibility: g.visibility }));
+    const sources = (await read(g, "learnings")).json.records.map((r: Json) => ({ id: r.id, content_sha256: r.content_sha256 }));
+    return () => team.post("/memory/derive", { ...RUN, group: g, kind: "principle", text: "Principle", sources });
+  };
+
+  it("is refused in the ordinary way, and stays as its owner left it", async () => {
+    const derive = await learned(group("ann", "alpha", shared)), first = await derive();
+    expect(first.json.result).toBe("stored");
+    store.col("procedures").get(first.json.id)!.visibility = "private";
+    const again = await derive();
+    expect([again.status, again.json]).toEqual([200, { result: "refused" }]);
+    expect(store.dump().procedures[first.json.id]).toMatchObject({ visibility: "private", content: "Principle" });
+  });
+
+  it("is not written again when it was taken out of use", async () => {
+    const derive = await learned(group("ann", "alpha")), first = await derive();
+    store.col("procedures").get(first.json.id)!.retired_by_rollback = "x";
+    expect((await derive()).json).toEqual({ result: "refused" });
+    expect(store.dump().procedures[first.json.id].retired_by_rollback).toBe("x");
+  });
+
+  it("is not written again while it is held", async () => {
+    const derive = await learned(group("ann", "alpha")), first = await derive();
+    const p = store.col("procedures").get(first.json.id)!;
+    store.col("procedures").delete(first.json.id);
+    put(store, "memory_quarantine", first.json.id, { ...p, quarantine_status: "quarantined" });
+    expect((await derive()).json).toMatchObject({ result: "held", id: first.json.id });
+    expect(Object.keys(store.dump().procedures ?? {})).toEqual([]);
+  });
+});
+
+describe("a record that is written anew in every run", () => {
+  const g = group("ann", "alpha");
+  const fields = (more: Json = {}) => ({ trigger_context: "deploy", occurrence_count: 3, success_rate: 1, top_tools: [], top_decisions: [], ...more });
+  const write = (sources: Json[], more?: Json) => team.post("/workflow/write", { ...RUN, group: g, kind: "predictive_pattern", fields: fields(more), sources });
+  const patterns = () => Object.values(store.dump().predictive_patterns ?? {});
+  const stored = (url: string, init: any) => init?.method === "PUT" && url.includes("/collections/predictive_patterns/points");
+  beforeEach(() => { for (const n of [21, 22, 23]) put(store, "trajectories", uuid(n), of("ann", "alpha", { task: `task ${n}` })); });
+
+  it("keeps the earlier one when a source changes during the run", async () => {
+    const sources = await sourcesOf(g, "trajectories");
+    expect((await write(sources)).json.result).toBe("stored");
+    const [good] = patterns();
+    const r = await slowed(stored, () => { store.col("trajectories").get(uuid(23))!.task = "edited"; }, () => write(sources, { occurrence_count: 9 }), true);
+    expect(r.json).toEqual({ result: "refused" });
+    expect(patterns()).toEqual([good]);
+  });
+
+  it("does not bring the earlier one back when the source is deleted or taken back", async () => {
+    for (const change of [() => { store.col("trajectories").delete(uuid(23)); }, () => { store.col("trajectories").get(uuid(22))!.visibility = "project"; }]) {
+      const sources = await sourcesOf(g, "trajectories");
+      expect((await write(sources)).json.result).toBe("stored");
+      expect((await slowed(stored, change, () => write(sources), true)).json).toEqual({ result: "refused" });
+      expect(patterns()).toEqual([]);
+    }
+  });
+
+  it("goes when a source is deleted just as the earlier one comes back", async () => {
+    const sources = await sourcesOf(g, "trajectories");
+    await write(sources);
+    let puts = 0;
+    const second = (url: string, init: any) => stored(url, init) && ++puts === 2;
+    const r = await slowed(stored, () => { store.col("trajectories").get(uuid(23))!.task = "edited"; },
+      () => slowed(second, () => { store.col("trajectories").delete(uuid(22)); }, () => write(sources, { occurrence_count: 9 })), true);
+    expect([r.json, puts, patterns()]).toEqual([{ result: "refused" }, 2, []]);
+  });
+
+  it("is not written again while one with its id is held for review", async () => {
+    const sources = await sourcesOf(g, "trajectories"), { id } = (await write(sources)).json;
+    const [good] = patterns();
+    put(store, "memory_quarantine", id, { ...good, quarantine_status: "quarantined" });
+    const held = store.dump().memory_quarantine;
+    expect((await write(sources, { occurrence_count: 5 })).json).toEqual({ result: "held", id });
+    expect([store.dump().memory_quarantine, patterns()]).toEqual([held, [good]]);
+  });
+});
+
+describe("what the audit log gets", () => {
+  const g = group("ann", "alpha"), page = (more: Json = {}) => team.post("/workflow/read", { ...RUN, group: g, collection: "claude_memories", limit: 1, ...more });
+
+  it("an entry for every page, wherever it starts", async () => {
+    for (const offset of [undefined, 0, uuid(0), uuid(2)]) expect((await page(offset === undefined ? {} : { offset })).status).toBe(200);
+    expect(audits().filter((e) => e.action === "workflow_read")).toHaveLength(4);
+  });
+
+  it("and without that entry nothing is read, nor by a tool", async () => {
+    const [r, t] = await slowed(auditWrite, "fails", async () => [await page(), await team.post("/tools/call", { ...RUN, group: g, tool: "memory_organize", args: { operation: "prune", criteria: { older_than_days: 180 } } })]);
+    expect([r.status, t.status]).toEqual([502, 502]);
+    expect(r.text + t.text).not.toContain("ANN-");
+  });
+
+  it("an entry for a write and for a tool", async () => {
+    await team.post("/workflow/write", { ...RUN, group: g, kind: "report", fields: { action: "MEMORY_ORGANIZE", details: { tagged: 1 } }, sources: [] });
+    await team.post("/tools/call", { ...RUN, group: g, tool: "memory_verify", args: { memory_id: uuid(1) } });
+    for (const [action, details] of [["workflow_write", { kind: "report", result: "stored" }], ["workflow_tool", { tool: "memory_verify", result: "done" }]] as const) {
+      expect(audits().filter((e) => e.action === action)).toEqual([expect.objectContaining({ owner: "ann", visibility: "private", details: expect.objectContaining({ principal: "_workflows", group: g, workflow: RUN.workflow, ...details }) })]);
+    }
+  });
+});
+
+describe("a source that is out of use", () => {
+  it("is refused although its text is what was read", async () => {
+    const { noteId } = await import("../src/deletion-note.js"), g = group("ann", "alpha");
+    const { entryDigest } = await import("../src/stored-text.js");
+    const write = (id: string) => team.post("/workflow/write", { ...RUN, group: g, kind: "trail", fields: {}, sources: [{ id, digest: entryDigest(store.col("trajectories").get(id)!) }] });
+    const states: Json[] = [{ retired_by_rollback: "x" }, { quarantine_status: "quarantined" }, { unfinished_until: "2099-01-01T00:00:00Z" }, {}];
+    states.forEach((more, n) => put(store, "trajectories", uuid(71 + n), of("ann", "alpha", { task: "ANN task", ...more })));
+    put(store, "audit_log", noteId(uuid(74)), { action: "delete_started", started_at: "2026-06-01T00:00:00Z", details: { memory_id: uuid(74) }, owner: "ann", visibility: "private" });
+    for (const n of [71, 72, 73, 74]) expect([n, (await write(uuid(n))).json]).toEqual([n, { result: "refused" }]);
+    expect(store.dump().pheromone_trails ?? {}).toEqual({});
+    put(store, "trajectories", uuid(75), of("ann", "alpha", { task: "ANN task" }));
+    expect((await write(uuid(75))).json.result).toBe("stored");
+  });
+
+  it("is not counted in the group list", async () => {
+    put(store, "episodes", uuid(41), of("ann", "alpha", { task: "a" }));
+    [{ retired_by_rollback: "x" }, { quarantine_status: "quarantined" }, { unfinished_until: "2099-01-01T00:00:00Z" }].forEach((more, n) => put(store, "episodes", uuid(42 + n), of("ann", "alpha", { task: "a", ...more })));
+    const r = await team.post("/workflow/groups", { kind: "owner", collections: ["episodes"] });
+    expect(r.json.groups).toEqual([{ group: group("ann", "alpha"), counts: { episodes: 1 } }]);
+  });
+});
+
+describe("before anything is done", () => {
+  const nothing = async () => { throw new Error("the store was asked"); };
+  const deps = (more: Partial<WorkflowDeps>): WorkflowDeps => ({
+    team: { team: true } as WorkflowDeps["team"], people: new Set(["ann"]), as: (_p, fn) => fn(), refusal: async () => null, log: () => {}, audit: nothing, store: nothing, getPoint: nothing,
+    storePoint: nothing, changePayload: nothing, generateEmbedding: nothing, move: nothing, derive: nothing, tool: nothing, system: { red_team: nothing, compliance: nothing, formal_verify: nothing }, ...more,
+  } as WorkflowDeps);
+
+  it("a problem with the team settings stops every call", async () => {
+    for (const path of WORKFLOW_PATHS) {
+      const r = await answerWorkflow(deps({ team: { team: true, problem: "BPM_PERSON is not valid" } as WorkflowDeps["team"] }), path, {});
+      expect([path, r.status, JSON.stringify(r.json)]).toEqual([path, 409, expect.stringContaining("BPM_PERSON is not valid")]);
+    }
+  });
+
+  it("a write asks the access policy and the broker", async () => {
+    const asked: string[] = [];
+    const r = await answerWorkflow(deps({ refusal: async (principal, operation, target) => { asked.push(`${principal.id} ${operation} ${target}`); return "the broker says no"; } }), "/workflow/write",
+      { ...RUN, group: group("ann", "alpha"), kind: "report", fields: { action: "MEMORY_ORGANIZE", details: {} }, sources: [] });
+    expect([r.status, JSON.stringify(r.json)]).toEqual([403, expect.stringContaining("the broker says no")]);
+    expect(asked).toEqual([expect.stringContaining("write /workflow/write report")]);
+  });
+});
+
+describe("what n8n gets", () => {
+  it("has no owner fields in a record: the group says it", async () => {
+    const { records } = (await read(group("ann", "alpha"))).json;
+    expect(records).toHaveLength(2);
+    for (const r of records) for (const k of ["owner", "owner_assurance", "visibility"]) expect([k, k in r.payload]).toEqual([k, false]);
   });
 });

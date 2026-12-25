@@ -312,7 +312,7 @@ describe("a word of a deleted memory", () => {
     "index.ts COLLECTIONS.AUDIT_LOG": "the same audit entry again, with the neutral vector", "stored-text.ts collection": "storeOver without a mark: nothing in src calls it so",
   };
   /** How many places of one name may be missed: a second one under the same name is new. */
-  const MISSED: Record<string, number> = { "advanced-memory.ts c": 2, "index.ts COLLECTIONS.LINKS": 4 };
+  const MISSED: Record<string, number> = { "advanced-memory.ts c": 2, "index.ts COLLECTIONS.LINKS": 4, "workflow-groups.ts w.to": 2 };
   it("is nowhere when the memory is deleted right before any write that carries it", async () => {
     const limit = Error.stackTraceLimit, bad: string[] = [];
     Error.stackTraceLimit = 60;
