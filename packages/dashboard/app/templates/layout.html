@@ -369,7 +369,8 @@
             <a href="{{ base }}/explorer" class="nav-item {% if active == 'explorer' %}active{% endif %}" onclick="closeSidebar()">Explorer</a>
             <a href="{{ base }}/system" class="nav-item {% if active == 'system' %}active{% endif %}" onclick="closeSidebar()">System</a>
         </nav>
-        <main class="main">
+        <main class="main">{% if team_mode %}
+            <p class="page-note" id="team-note">Team mode: these pages show and count project memories only, and change nothing. Private memories, and memories without an owner, are left out here so that teammates do not see them. They are not encrypted per person: whoever runs the server, or holds the keys of the store or a backup, can read them.</p>{% endif %}
             {% block content %}{% endblock %}
         </main>
     </div>

@@ -26,10 +26,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
+from starlette.routing import Match
 
 import discovery
 import credential_hosts
 import secret_files
+import team
 import trusted_header
 from backend_errors import (
     body_text_echoes_credential, echoes_credential, hold_credential, qdrant_answer_ok, qdrant_credential_answer,
@@ -353,7 +355,12 @@ _QDRANT_TARGET_RE = re.compile(r"(?:/[A-Za-z0-9._~%-]*)+(?:\?wait=true)?")
 async def qdrant_request(
     method: str, path: str, body: dict | None = None, timeout: float = 10
 ) -> dict:
-    """Make a request to the Qdrant REST API using persistent client."""
+    """Every Qdrant request of the app: under the team memory rule (team.py)."""
+    return await team.guarded(method, path, body, lambda m, p, b: _qdrant_send(m, p, b, timeout))
+
+
+async def _qdrant_send(method: str, path: str, body: dict | None, timeout: float) -> dict:
+    """Make a request to the Qdrant REST API using persistent client. Only qdrant_request calls it."""
     # The target is built by concatenating qdrant_url and path, so path decides
     # what the final URL means. The dangerous shape is a path beginning "@":
     # "http://qdrant:6333" + "@evil.example/x" parses with qdrant:6333 demoted
@@ -552,7 +559,7 @@ async def ensure_pg_pool() -> asyncpg.Pool | None:
         try:
             async with pg_pool.acquire() as conn:
                 await conn.fetchval("SELECT 1")
-            return pg_pool
+            return team.guard_pool(pg_pool)
         except Exception:
             log.warning("Decisions DB pool health check failed, reconnecting")
             try:
@@ -567,7 +574,7 @@ async def ensure_pg_pool() -> asyncpg.Pool | None:
     try:
         pg_pool = await asyncpg.create_pool(**_pg_params)
         log.info("Decisions DB pool reconnected")
-        return pg_pool
+        return team.guard_pool(pg_pool)
     except Exception as e:
         log.warning("Decisions DB reconnect failed: %s", safe_backend_error(e, "postgres", "connect"))
         pg_pool = None
@@ -581,7 +588,7 @@ async def ensure_mempg_pool() -> asyncpg.Pool | None:
         try:
             async with mempg_pool.acquire() as conn:
                 await conn.fetchval("SELECT 1")
-            return mempg_pool
+            return team.guard_pool(mempg_pool)
         except Exception:
             log.warning("memory Postgres pool health check failed, reconnecting")
             try:
@@ -596,7 +603,7 @@ async def ensure_mempg_pool() -> asyncpg.Pool | None:
     try:
         mempg_pool = await asyncpg.create_pool(**_mempg_params)
         log.info("memory Postgres pool reconnected")
-        return mempg_pool
+        return team.guard_pool(mempg_pool)
     except Exception as e:
         log.warning("memory Postgres reconnect failed: %s", safe_backend_error(e, "postgres", "connect"))
         mempg_pool = None
@@ -682,7 +689,8 @@ app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan, redirect_slashes
 templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
 # Every template writes its URLs as {{ base }}/..., and its scripts as BASE + '/...'.
 templates.env.globals["base"] = BASE_PATH
-templates.env.globals["read_only"] = READ_ONLY
+templates.env.globals["read_only"] = READ_ONLY or team.TEAM
+templates.env.globals["team_mode"] = team.TEAM
 # The pages' two third-party scripts (Chart.js, d3) are served from here, copied from
 # their npm releases (static/vendor/README.md), never from another origin: on a front
 # door's origin a script from a CDN would run with that origin's signed-in session.
@@ -695,6 +703,19 @@ _PUBLIC_PATHS = {"/health", "/login", "/logout"}
 def _at_base(path: str) -> str:
     """A URL path of this app as the browser must ask for it: under the prefix."""
     return BASE_PATH + path
+
+
+@app.middleware("http")
+async def team_middleware(request: Request, call_next):
+    """In team mode only routes with an entry in team.ROUTES run. Defined before auth_middleware, so it runs after it."""
+    if team.TEAM:
+        for route in app.router.routes:
+            if route.matches(request.scope)[0] is Match.FULL:
+                reason = team.refusal(request.method, getattr(route, "path", ""))
+                if reason:
+                    return JSONResponse({"error": reason}, status_code=403)
+                break
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -874,11 +895,12 @@ async def health():
             pass
 
     # memory Postgres + DRM canary
-    mempg_ok = (await ensure_mempg_pool()) is not None
+    mempg = await ensure_mempg_pool()
+    mempg_ok = mempg is not None
     canary_ok = False
-    if mempg_ok and mempg_pool is not None:
+    if mempg is not None:
         try:
-            async with mempg_pool.acquire() as conn:
+            async with mempg.acquire() as conn:
                 await conn.fetchval("SELECT count(*) FROM audit.memory_health")
             canary_ok = True
         except Exception:
@@ -1151,7 +1173,7 @@ async def api_stats():
     unprocessed = None
     processed = None
     try:
-        mempg = await ensure_mempg_pool()
+        mempg = None if team.TEAM else await ensure_mempg_pool()
         if mempg:
             async with mempg.acquire() as conn:
                 unprocessed = await conn.fetchval(
@@ -1164,7 +1186,7 @@ async def api_stats():
         unprocessed = processed = None
     if unprocessed is None or processed is None:
         unprocessed = processed = None
-        unread.append("the transcript pipeline")
+        unread.append("the transcript pipeline" + (" (not shown in team mode)" if team.TEAM else ""))
 
     # Tier counts (live, across the hot/warm/cold pipeline)
     tier_counts = {}
@@ -1580,6 +1602,10 @@ async def _build_memory_view(
             })
 
     returned = {n["id"] for n in nodes}
+    if team.TEAM:  # a link to a memory that is not shown would tell that it exists
+        edges = [e for e in edges if e["source"] in returned and e["target"] in returned]
+        memory_ids = {end for e in edges for end in (e["source"], e["target"])}
+        nodes = [n for n in nodes if n["id"] in memory_ids]
     for mid in memory_ids:
         if mid not in returned:
             nodes.append({"id": mid, "type": "unknown", "project": "", "content": ""})

@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 import discovery
+import team
 from backend_errors import safe_backend_error
 
 log = logging.getLogger("memory-dashboard")
@@ -253,8 +254,8 @@ async def api_sessions():
     data = await _summary(names)
     # session_transcripts live in memory Postgres (memory schema)
     transcripts = {"count": 0, "recent": [], "available": False,
-                   "error": "memory Postgres not connected"}
-    pool = await _deps["ensure_mempg_pool"]()
+                   "error": team.NO_TRANSCRIPTS if team.TEAM else "memory Postgres not connected"}
+    pool = None if team.TEAM else await _deps["ensure_mempg_pool"]()
     if pool is not None:
         try:
             async with pool.acquire() as conn:
