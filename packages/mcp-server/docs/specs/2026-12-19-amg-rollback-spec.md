@@ -160,7 +160,7 @@ The Claude Code hooks recall through `memory_recall`, so they drop it too.
 | R3 | The gateway's recall search excludes retired memories, including one whose status was overwritten | `npx vitest run tests/pin-moves-and-overwrites.test.ts` |
 | R3b | The tier jobs' write-backs carry a retirement made, or undone, after their snapshot (published and draft versions) | `npx vitest run tests/pin-tier-transfer.test.ts` |
 | R3c | Recall's cold-to-warm copy carries a retirement made during its embed | `npx vitest run tests/polarity-tier-moves.test.ts` |
-| R3d | No scheduled workflow, tool or job deletes, compares or copies a retired memory; an erasure still removes it | `npx vitest run tests/n8n-retired-memories.test.ts tests/tools-skip-retired.test.ts tests/retired-reads.test.ts` |
+| R3d | No scheduled workflow, tool or job, and no expiry during recall, deletes, compares or copies a retired memory; a deliberate forget or an erasure still removes it | `npx vitest run tests/n8n-retired-memories.test.ts tests/tools-skip-retired.test.ts tests/retired-reads.test.ts tests/recall-expiry-retired.test.ts` |
 | R4 | Full suite green | `npm run test:ci` |
 | R5 | Live: the same retire/undo/recall round trip against a throwaway Qdrant | `scripts/amg-rollback-smoke.sh` |
 

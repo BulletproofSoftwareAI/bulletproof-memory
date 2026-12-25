@@ -7,12 +7,13 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.1.2 — 2026-12-25 Rolled-back memories stay until the undo
 
 ### Fixed
 
-- **Import three workflows again with this update:** `memory-ttl-sweep-daily-0300-utc.json`, `memory-tier-transfer-daily-330am.json` and `memory-contradiction-check-daily-100am.json`. The update of the server does not change workflows that are already imported.
+- **Import three workflows again with this update:** `memory-ttl-sweep-daily-0300-utc.json`, `memory-tier-transfer-daily-330am.json` and `memory-contradiction-check-daily-100am.json`. The update of the server does not change workflows that are already imported. The other workflow files only carry the new version number.
 - **A memory retired by a rollback is no longer deleted by a scheduled job or a prune.** The TTL sweep, the cold-tier expiry in the tier transfer, the prune step of the consolidation cycle and `memory_organize` with `operation: "prune"` removed it when it was old enough, and the undo then had nothing to restore. They now leave it alone until the undo, also when it is retired between the read and the delete. `memory_prune` and `tier_transfer` refuse it.
+- **Recall leaves an expired memory alone when a rollback retired it.** `memory_recall` removes expired memories that it finds. It now checks right before the removal, in every tier, that the memory is not retired; in the Postgres cold tier it also checks there that the memory is still expired and not pinned. That check needs PostgreSQL 16 or later, the version that the compose stack ships.
 - **A federation sync leaves retired memories alone.** It could copy one, or write the text of a similar memory over it.
 - **The text of a retired memory stays out of more places:** the contradiction check (the workflow and `contradiction_check`), clusters in `memory_organize`, the preload of a session, and the search by jurisdiction.
 - **An explicit delete still removes a retired memory:** `memory_forget` and Delete in the dashboard work as before.
