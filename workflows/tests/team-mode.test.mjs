@@ -314,7 +314,7 @@ test("formatter: one person needs no key; in team mode a person's own key, and n
 /** Runs a script of this repo in a copy, with a fake docker and n8n. Gives its exit code, its output and the state each workflow was set to.
  *  `broken`: "import", or the id of a workflow whose state cannot be set. */
 /** What n8n has once team mode is set up: the workflows' key, and no history. */
-const READY = { BPM_WORKFLOW_KEY: "k".repeat(32), WEBHOOK_API_KEY: "hook", EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none", EXECUTIONS_DATA_SAVE_ON_ERROR: "none", EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false" };
+const READY = { BPM_WORKFLOW_KEY: "k".repeat(32), WEBHOOK_API_KEY: "hook", EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none", EXECUTIONS_DATA_SAVE_ON_ERROR: "none", EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false", EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL: "1" };
 function install(script, { host = {}, container = {}, dotenv = "", broken = "", ready = READY }) {
   const tmp = mkdtempSync(join(tmpdir(), "bpm-team-install-"));
   try {
@@ -423,7 +423,9 @@ test("in team mode every imported workflow keeps no run, also no failed one; for
 });
 test("team mode without the workflows' key, or with a history, stops the script before it changes anything", () => {
   const wrong = [["BPM_WORKFLOW_KEY", ""], ["BPM_WORKFLOW_KEY", "short"], ["BPM_WORKFLOW_KEY", "w".repeat(40), { WEBHOOK_API_KEY: "w".repeat(40) }],
-    ["EXECUTIONS_DATA_SAVE_ON_SUCCESS", "all"], ["EXECUTIONS_DATA_SAVE_ON_ERROR", ""], ["EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS", "true"]];
+    ["EXECUTIONS_DATA_SAVE_ON_SUCCESS", "all"], ["EXECUTIONS_DATA_SAVE_ON_ERROR", ""], ["EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS", "true"],
+    // A run by a web address stays in n8n's database, with the caller's key and text, until n8n's next clean-up.
+    ["EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL", ""], ["EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL", "15"]];
   for (const [name, value, more] of wrong) {
     const r = install(IMPORT, { container: { BPM_TEAM: "on" }, ready: { ...READY, ...more, [name]: value } });
     assert.notEqual(r.status, 0, name);
@@ -444,14 +446,14 @@ test("ensure-secrets.sh sets up the key and the history in team mode only, and k
       return { out: r.stdout + r.stderr, get: (n) => after.split("\n").filter((l) => l.startsWith(n + "=")).map((l) => l.slice(n.length + 1)) };
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   };
-  const history = ["EXECUTIONS_DATA_SAVE_ON_SUCCESS", "EXECUTIONS_DATA_SAVE_ON_ERROR", "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS"];
+  const history = ["EXECUTIONS_DATA_SAVE_ON_SUCCESS", "EXECUTIONS_DATA_SAVE_ON_ERROR", "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS", "EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL"];
   for (const [text, host] of [["BPM_TEAM=on\nBPM_WORKFLOW_KEY=\n"], ["BPM_TEAM=\nBPM_PERSON='ana' # me\n"], ["", { BPM_TEAM: "on" }]]) {
     const r = ensure(text, host), [made, ...more] = r.get("BPM_WORKFLOW_KEY");
     assert.match(made, /^[0-9a-f]{64}$/); assert.deepEqual(more, []);
     assert.ok(!r.out.includes(made));
-    assert.deepEqual(history.map(r.get), [["none"], ["none"], ["false"]]);
+    assert.deepEqual(history.map(r.get), [["none"], ["none"], ["false"], ["1"]]);
   }
-  for (const text of ["", "BPM_TEAM=off\nBPM_PERSON=\n", "# BPM_TEAM=on\n"]) assert.deepEqual(["BPM_WORKFLOW_KEY", ...history].map(ensure(text).get), [[], [], [], []]);
+  for (const text of ["", "BPM_TEAM=off\nBPM_PERSON=\n", "# BPM_TEAM=on\n"]) assert.deepEqual(["BPM_WORKFLOW_KEY", ...history].map(ensure(text).get), [[], [], [], [], []]);
   const kept = ensure("BPM_TEAM=on\nBPM_WORKFLOW_KEY=" + "a".repeat(40) + "\nEXECUTIONS_DATA_SAVE_ON_ERROR=all\n");
   assert.deepEqual([kept.get("BPM_WORKFLOW_KEY"), kept.get(history[1])], [["a".repeat(40)], ["all"]]);
 });

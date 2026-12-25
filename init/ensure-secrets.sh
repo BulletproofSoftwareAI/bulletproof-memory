@@ -66,7 +66,7 @@ for name in $NAMES; do
 done
 
 if [ -n "$team$person" ]; then
-  for pair in EXECUTIONS_DATA_SAVE_ON_SUCCESS=none EXECUTIONS_DATA_SAVE_ON_ERROR=none EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false; do
+  for pair in EXECUTIONS_DATA_SAVE_ON_SUCCESS=none EXECUTIONS_DATA_SAVE_ON_ERROR=none EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL=1; do
     [ -z "$(from_env_file "${pair%%=*}")" ] || continue
     put "${pair%%=*}" "${pair#*=}"
     echo "   Team mode: $pair in $ENV_FILE (n8n keeps no runs)"

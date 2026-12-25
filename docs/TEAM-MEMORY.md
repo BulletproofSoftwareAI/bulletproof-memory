@@ -106,7 +106,7 @@ workflow one group at a time, so no summary, prompt or report mixes what differe
 - **Expiry, exact dedup and trail decay** go by date, use, or an identical text of the same owner and visibility.
 - **The memory gateway** answers with the rights of the caller, who sends their own bridge key in `x-api-key`
   instead of `WEBHOOK_API_KEY`. Someone limited to certain projects cannot use its document search
-  (`rag_search`, 403). The formatter needs `WEBHOOK_API_KEY`.
+  (`rag_search`, 403). The formatter needs the caller's own key too.
 - **`memory-semantic-diff` stays off.** It would compare the texts of several people.
 
 Where the access policy names the people, someone who is no longer in it gets no summaries, reports or moves; only expiry, exact dedup and trail
@@ -129,15 +129,20 @@ n8n normally keeps the data of every run, and here that would be memory text. In
 nothing is kept, also of failed runs: the import writes this into every shipped workflow, and the settings
 `EXECUTIONS_DATA_SAVE_…` say the same for workflows you add. So a failed run cannot be opened in n8n afterwards.
 The workflows that work group by group leave an audit entry `run_failed` without text; for the
-others look at n8n's log. "Not kept" is not "never written": n8n can hold a run in its database
-while it is under way. A workflow of your own that has its own setting to save runs still saves them.
+others look at n8n's log. A workflow of your own that has its own setting to save runs still saves them.
+
+**"Not kept" is not "never written".** n8n writes each call to a web address into its database when it starts: for the
+gateway and the formatter that is the text sent and **the caller's own key**, readable. n8n hides the run when it ends,
+and removes it at its next clean-up. The setting `EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL` makes that every minute instead of
+every 15. Until then, and in a database backup made in that time, an administrator of n8n or of the database can read both.
+For a run started by hand in the editor an empty entry without text stays for about an hour.
 
 ### Setting it up, or changing to a team later
 
 Set `BPM_TEAM=on` in `.env`. Then run, in this order:
 
 ```bash
-bash init/ensure-secrets.sh            # writes BPM_WORKFLOW_KEY and the three history settings where they are empty
+bash init/ensure-secrets.sh            # writes BPM_WORKFLOW_KEY and the four history settings where they are empty
 docker compose up -d                   # a restart alone does not give a container new settings
 bash workflows/import-workflows.sh
 docker compose restart n8n
@@ -153,6 +158,7 @@ after each import.
 - **On a large store** a run can end with `The time ran out`. Raise `N8N_RUNNERS_TASK_TIMEOUT` in `.env` (for example 3600
   seconds) and run `docker compose up -d`.
 - Seven workflows can also be started by a web address. In team mode that needs `WEBHOOK_API_KEY` in `x-api-key`.
+  n8n answers `Workflow was started` in any case; with a wrong key the run then stops before it reads anything.
 
 ## Where the rule is applied
 

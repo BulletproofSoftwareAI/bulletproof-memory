@@ -48,6 +48,7 @@ if [ -n "$TEAM" ]; then
     [ "${EXECUTIONS_DATA_SAVE_ON_SUCCESS:-}" = none ] || echo "EXECUTIONS_DATA_SAVE_ON_SUCCESS=none"
     [ "${EXECUTIONS_DATA_SAVE_ON_ERROR:-}" = none ] || echo "EXECUTIONS_DATA_SAVE_ON_ERROR=none"
     [ "${EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS:-}" = false ] || echo "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false"
+    [ "${EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL:-}" = 1 ] || echo "EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL=1"
   ')"
   if [ -n "$MISSING" ]; then
     echo "ERROR: team mode is on, but the running n8n container lacks these settings. Nothing was changed." >&2
