@@ -717,7 +717,7 @@ async def team_middleware(request: Request, call_next):
             if route.matches(request.scope)[0] is Match.FULL:
                 reason = team.refusal(request.method, getattr(route, "path", ""))
                 if reason and not team.known():
-                    return JSONResponse({"error": team.NOT_READ}, status_code=503)
+                    return JSONResponse({"error": team.not_read()}, status_code=503)
                 if reason:
                     return JSONResponse({"error": reason}, status_code=403)
                 break

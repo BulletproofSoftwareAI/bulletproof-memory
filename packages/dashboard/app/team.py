@@ -20,6 +20,7 @@ import asyncio
 import contextvars
 import os
 import re
+import time
 
 from backend_errors import QDRANT_MISSING_POINT, qdrant_error_answer
 
@@ -35,6 +36,9 @@ TEAM = team_mode(os.environ)
 OWNERS, UNREADABLE = "owners", "unreadable"
 # What `look` found for the request being answered.
 _found: contextvars.ContextVar[str | None] = contextvars.ContextVar("team_found", default=None)
+LIST = "the list of collections"
+_unread: contextvars.ContextVar[str] = contextvars.ContextVar("team_unread", default=LIST)  # what did not answer
+RETRY_AFTER, SHORT = 0.2, 2.0  # seconds; what took longer to fail is not asked again
 
 
 def on() -> bool:
@@ -58,21 +62,47 @@ async def look(send) -> None:
         return
     try:
         _found.set(OWNERS if await has_owners(send) else None)
-    except Exception:  # noqa: BLE001 - whatever went wrong, nobody has said that one person uses the store
+    except Exception as err:  # noqa: BLE001 - whatever went wrong, nobody has said that one person uses the store
         _found.set(UNREADABLE)
+        _unread.set(err.what if isinstance(err, Unread) else LIST)
+
+
+class Unread(Exception):
+    """This part of the store did not answer the question about owners."""
+
+    def __init__(self, what: str):
+        super().__init__(what)
+        self.what = what
 
 
 async def has_owners(send) -> bool:
-    listed = (await send("GET", "/collections", None))["result"]["collections"]
+    async def ask(what: str, method: str, path: str, body, read):
+        """The answer, after one more try when the first fails at once: a collection that is being made, or a short error."""
+        started = time.monotonic()
+        for last in (False, True):
+            try:
+                return read(await send(method, path, body))
+            except Exception as err:  # noqa: BLE001
+                if last or time.monotonic() - started > SHORT:
+                    raise Unread(what) from err
+                await asyncio.sleep(RETRY_AFTER)
 
     async def one(name: str) -> bool:
-        answer = await send("POST", f"/collections/{name}/points/scroll", {
-            "limit": 1, "with_payload": ["owner"], "with_vector": False, "filter": {"must_not": [{"is_empty": {"key": "owner"}}]}})
-        if answer.get("http_status") == 404:  # deleted since the list was made
-            return False
-        return len(answer["result"]["points"]) > 0
+        def read(answer) -> bool:
+            if answer.get("http_status") == 404:  # deleted since the list was made: it holds nothing
+                return False
+            return len(answer["result"]["points"]) > 0
+        return await ask(f"collection {name}", "POST", f"/collections/{name}/points/scroll", {
+            "limit": 1, "with_payload": ["owner"], "with_vector": False, "filter": {"must_not": [{"is_empty": {"key": "owner"}}]}}, read)
 
-    return any(await asyncio.gather(*(one(c["name"]) for c in listed)))
+    names = await ask(LIST, "GET", "/collections", None, lambda answer: [c["name"] for c in answer["result"]["collections"]])
+    answers = await asyncio.gather(*(one(n) for n in names), return_exceptions=True)
+    if any(a is True for a in answers):
+        return True
+    for a in answers:
+        if isinstance(a, BaseException):
+            raise a
+    return False
 
 
 class Refused(Exception):
@@ -83,7 +113,12 @@ _NO_PERSON = ("Forbidden: in team mode the dashboard changes no memory, because 
               "Use the memory tools of a person.")
 _NO_OWNER = "Forbidden: database tables are not shown in team mode, because their rows do not say whose they are."
 NO_TRANSCRIPTS = "Past sessions are not shown in team mode, because their rows do not say whose they are."
-NOT_READ = "Refused: the store could not be read to see whether several people use it."
+
+
+def not_read() -> str:
+    """The refusal while the store did not say who uses it. It names what did not answer."""
+    return f"Refused: {_unread.get()} in the store could not be read, so it is not known whether several people use it. Nothing was changed. Try again."
+
 
 # None: allowed; what it reads goes through guarded() and guard_pool(). A text: refused, and why.
 ROUTES: dict[tuple[str, str], str | None] = {

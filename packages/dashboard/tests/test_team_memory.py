@@ -362,7 +362,9 @@ def test_a_store_that_cannot_be_asked_changes_nothing(load, broken):
     store.broken = broken
     client = TestClient(load(store).app)
     for r in (*_changes(client, f"/api/memories/{_uuid(1)}"), client.get("/api/pg2/tables")):
-        assert r.status_code == 503 and "could not be read" in r.json()["error"]
+        said = r.json()["error"]
+        assert r.status_code == 503 and "could not be read" in said and "Nothing was changed" in said
+        assert ("the list of collections" if broken[0] == "^" else "collection episodes") in said
     assert SECRET not in client.get("/api/memories").text
     assert FakeConn.asked == [] or set(FakeConn.asked) == {"SELECT 1"}
     assert "team-note" not in client.get("/memories").text  # it is not known
@@ -403,7 +405,7 @@ def test_an_answer_given_while_the_store_could_not_be_asked_is_not_kept(load, pa
     real, failed = store.request, []
 
     async def request(method, url, json=None, **k):
-        if "episodes/points/scroll" in str(url) and not failed:  # the question about owners comes first
+        if "episodes/points/scroll" in str(url) and len(failed) < 2:  # the question about owners comes first, and is repeated once
             failed.append(url)
             return httpx.Response(500, json={"status": {"error": "Service internal error"}})
         return await real(method, url, json=json, **k)

@@ -142,8 +142,9 @@ the private records in the store, and fails when an answer holds their text or d
   counts project memories only, and changes nothing. Nobody sees their own private memories
   there. It does the same when no setting reaches it but a record in the store has an owner; it
   asks the store at every request, and changes nothing when it cannot read it. It asks every
-  collection, so one collection that cannot be read is enough: until it answers again, edits and
-  deletes are refused with 503, also when one person uses the store. If the very first record with
+  collection. One that is missing holds nothing. One that fails is asked a second time; if it
+  fails again, edits and deletes are refused with 503 until it answers, also when one person uses
+  the store, and the message names the collection. If the very first record with
   an owner is stored while a page is being answered, that one answer may still count it; its text
   is left out.
 - **Most scheduled workflows do not run on a team's store** (`workflows/`). 25 of the 33 read
