@@ -48,16 +48,15 @@ async function qdrant(method: string, path: string, body?: unknown): Promise<any
   return ((await res.json()) as { result?: unknown }).result ?? {};
 }
 
-/** What the operator should know about the two names before confirming. */
-function remarks({ from, to }: Handover): string[] {
+/** Why nothing may be given to `to`, or null; and whether `from` still has an entry. */
+function look({ from, to }: Handover): { refusal: string | null; stillHere: boolean } {
   const policy = loadAccessPolicy(process.env), people = [...policy.principals.values()].map((p) => p.person);
-  return [
-    ...(policy.error ? ["The access policy could not be read, so the names were not checked."] : []),
-    ...(!policy.error && !people.includes(to) ? [`${to} is not in the access policy: check the spelling. Nobody sees what is given to a name that nobody has.`] : []),
-    ...(people.includes(from) ? [`${from} still has a key. Remove it first, or new memories may be added meanwhile.`] : []),
-  ];
+  const refusal = policy.error ? `the access policy could not be read, so it is not known whether ${to} is a person here`
+    : !people.includes(to) ? `${to} is not in the access policy: check the spelling. Nobody sees what is given to a name that nobody has` : null;
+  return { refusal, stillHere: people.includes(from) };
 }
 
+const records = (n: number): string => `${n} record${n === 1 ? "" : "s"}`;
 const table = (counts: ReadonlyMap<string, Counts>): string =>
   [...counts].map(([place, c]) => `  ${place.padEnd(28)} ${String(c.shared).padStart(7)} shared ${String(c.private).padStart(7)} private`).join("\n");
 
@@ -67,20 +66,24 @@ export async function run(argv: string[], deps: HandoverDeps, out: (line: string
   const { what, confirm } = args, { from, to, includePrivate } = what;
   try {
     checkHandover(what);
+    const { refusal, stillHere } = look(what);
     if (confirm !== null) {
-      const left = await handOver(deps, what, confirm), missed = toMove(left, includePrivate);
+      if (refusal) throw new HandoverRefused(refusal);
+      const { left, moved } = await handOver(deps, what, confirm), missed = toMove(left, includePrivate);
       if (left.size > 0) out(`${from} still owns:\n${table(left)}`);
-      out(missed > 0 ? `Not finished: ${missed} records were added or changed meanwhile. Start again with the count.` : `Done: ${confirm} records of ${from} now belong to ${to}. It is in the audit log.`);
+      out(missed > 0 ? `Handed over: ${records(moved)}. Not finished: ${records(missed)} ${missed === 1 ? "was" : "were"} added or changed meanwhile. Start again with the count.`
+        : `Done: ${records(moved)} of ${from} now belong${moved === 1 ? "s" : ""} to ${to}${moved === confirm ? "" : `, ${confirm} were counted before`}. It is in the audit log.`);
       return missed > 0 ? 1 : 0;
     }
     const counts = await countOwned(deps, from), n = toMove(counts, includePrivate);
     if (!deps.sql) out("Postgres is not set up here: past sessions and rows of the cold tier were not looked at.");
     if (counts.size === 0) { out(`${from} owns nothing here.`); return 0; }
     out(`${from} owns:\n${table(counts)}`);
-    for (const r of remarks(what)) out(r);
+    if (stillHere) out(`${from} still has a key. Remove it first, or new memories may be added meanwhile.`);
     const hidden = toMove(counts, true) - n;
-    if (hidden > 0) out(`${hidden} private records stay hidden with ${from}. Only --include-private hands them over; ${to} can then read them.`);
-    if (n > 0) out(`Nothing was changed. To hand ${n} records to ${to}, repeat the command with --confirm ${n}. No command undoes it.`);
+    if (hidden > 0) out(`${hidden === 1 ? "1 private record stays" : `${hidden} private records stay`} hidden with ${from}. Only --include-private hands ${hidden === 1 ? "it" : "them"} over; ${to} can then read ${hidden === 1 ? "it" : "them"}.`);
+    if (refusal) out(`Nothing was changed, and nothing can be handed over: ${refusal}.`);
+    else if (n > 0) out(`Nothing was changed. No command undoes a hand-over: make a backup first. Then, to hand ${records(n)} to ${to}, repeat the command with --confirm ${n}.`);
     return 0;
   } catch (err) {
     if (err instanceof HandoverRefused) { out(`Refused: ${err.message}.`); return 2; }

@@ -53,17 +53,18 @@ export function checkHandover({ from, to }: Handover): void {
   if (from === to) throw new HandoverRefused("--from and --to name the same person");
 }
 
+async function count(deps: HandoverDeps, collection: string, filter: Json): Promise<number> {
+  const result = await deps.qdrant("POST", `/collections/${collection}/points/count`, { filter, exact: true });
+  if (result === null) return 0;
+  if (!Number.isInteger(result?.count)) throw new Error(`${collection} did not answer with a count`);
+  return result.count;
+}
+
 /** How many records of `from` there are, by place. Throws when a place could not be read: a count that misses one is none. */
 export async function countOwned(deps: HandoverDeps, from: string): Promise<Map<string, Counts>> {
   const out = new Map<string, Counts>();
   const add = (place: string, all: number, shared: number): void => { if (all > 0) out.set(place, { shared, private: all - shared }); };
-  const count = async (collection: string, filter: Json): Promise<number> => {
-    const result = await deps.qdrant("POST", `/collections/${collection}/points/count`, { filter, exact: true });
-    if (result === null) return 0;
-    if (!Number.isInteger(result?.count)) throw new Error(`${collection} did not answer with a count`);
-    return result.count;
-  };
-  for (const c of HANDED_OVER) add(c, await count(c, owned(from)), await count(c, ownedShared(from)));
+  for (const c of HANDED_OVER) add(c, await count(deps, c, owned(from)), await count(deps, c, ownedShared(from)));
   if (deps.sql) for (const t of TABLES) {
     try {
       const { rows } = await deps.sql(`SELECT count(*)::int AS "all", (count(*) FILTER (WHERE ${t.shared}))::int AS shared FROM ${t.table} WHERE ${t.owner} = $1::text`, [from]);
@@ -90,9 +91,10 @@ async function audit(deps: HandoverDeps, details: Json): Promise<void> {
 
 /**
  * Hand the records over when `confirmed` is still how many there are. Written to the audit log before the first
- * change, which does not happen without that entry, and again at the end. Returns what `from` still owns.
+ * change, which does not happen without that entry, and again at the end. Returns what `from` still owns, and how
+ * many records were really handed over: not always `confirmed`, because the store goes on being used.
  */
-export async function handOver(deps: HandoverDeps, what: Handover, confirmed: number): Promise<Map<string, Counts>> {
+export async function handOver(deps: HandoverDeps, what: Handover, confirmed: number): Promise<{ left: Map<string, Counts>; moved: number }> {
   checkHandover(what);
   const { from, to, includePrivate } = what;
   const before = await countOwned(deps, from), n = toMove(before, includePrivate);
@@ -101,16 +103,31 @@ export async function handOver(deps: HandoverDeps, what: Handover, confirmed: nu
   const about = { from, to, include_private: includePrivate };
   await audit(deps, { ...about, phase: "started", records: Object.fromEntries(before) });
 
+  const moved = new Map<string, number>();
+  const done = (place: string, some: number | null): void => { if (some) moved.set(place, (moved.get(place) ?? 0) + some); };
   // Each write says whose the record must be, so one that was changed meanwhile is judged as it is then.
   if (deps.sql) for (const t of TABLES) {
     try {
-      await deps.sql(`UPDATE ${t.table} SET ${t.set} WHERE ${t.owner} = $1::text${includePrivate ? "" : ` AND ${t.shared}`}`, [from, to]);
+      const { rowCount } = await deps.sql(`UPDATE ${t.table} SET ${t.set} WHERE ${t.owner} = $1::text${includePrivate ? "" : ` AND ${t.shared}`}`, [from, to]);
+      done(t.table, rowCount);
     } catch (err) { if (!hasNone(err)) throw err; }
   }
   for (const c of HANDED_OVER) if (before.has(c)) {
-    await deps.qdrant("POST", `/collections/${c}/points/payload?wait=true`, { payload: { owner: to }, filter: includePrivate ? owned(from) : ownedShared(from) });
+    // Qdrant does not say how many records a write by filter changed. So the ids are listed first, and those counted that are `to`'s then.
+    const filter = includePrivate ? owned(from) : ownedShared(from), ids: unknown[] = [];
+    for (let offset: unknown = undefined; offset !== null;) {
+      const page = await deps.qdrant("POST", `/collections/${c}/points/scroll`, { filter, limit: 1000, with_payload: false, ...(offset === undefined ? {} : { offset }) });
+      if (!Array.isArray(page?.points)) throw new Error(`${c} did not answer with its records`);
+      ids.push(...page.points.map((p: Json) => p.id));
+      offset = page.next_page_offset ?? null;
+    }
+    for (let i = 0; i < ids.length; i += 1000) {
+      const these = { has_id: ids.slice(i, i + 1000) };
+      await deps.qdrant("POST", `/collections/${c}/points/payload?wait=true`, { payload: { owner: to }, filter: { ...filter, must: [these, ...filter.must] } });
+      done(c, await count(deps, c, { must: [these, equals("owner", to)] }));
+    }
   }
   const left = await countOwned(deps, from);
-  await audit(deps, { ...about, phase: "finished", complete: toMove(left, includePrivate) === 0, left: Object.fromEntries(left) });
-  return left;
+  await audit(deps, { ...about, phase: "finished", complete: toMove(left, includePrivate) === 0, moved: Object.fromEntries(moved), left: Object.fromEntries(left) });
+  return { left, moved: [...moved.values()].reduce((a, b) => a + b, 0) };
 }
