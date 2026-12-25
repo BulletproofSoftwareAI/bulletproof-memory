@@ -33,6 +33,9 @@ import { heldSecretValues } from "./secret-env.js";
 const MALFORMED = Symbol.for("bulletproof-memory.backend-error.malformed");
 const ECHOED = Symbol.for("bulletproof-memory.backend-error.echoed");
 
+/** The errors of pg and pg-pool for a limit of their own; they have no code. */
+const PG_TIMEOUTS: ReadonlySet<unknown> = new Set(["Query read timeout", "timeout exceeded when trying to connect", "Connection terminated due to connection timeout"]);
+
 /** The failure class of anything thrown or returned by a remote: fixed vocabulary only. */
 export function failureClass(err: unknown): string {
   if (err instanceof BackendError) return err.failure;
@@ -47,6 +50,7 @@ export function failureClass(err: unknown): string {
   const code = codeOf(e.code) ?? codeOf((e.cause as { code?: unknown } | null | undefined)?.code);
   if (code !== null) return code;
   if (e.name === "AbortError" || e.name === "TimeoutError") return "timeout";
+  if (PG_TIMEOUTS.has((e as { message?: unknown }).message)) return "timeout";
   const causeName = (e.cause as { name?: unknown } | null | undefined)?.name;
   if (causeName === "AbortError" || causeName === "TimeoutError" || causeName === "ConnectTimeoutError") return "timeout";
   return "error";
@@ -510,4 +514,18 @@ export function guardPgPool<P>(pool: P, transport = "postgres"): P {
   }
   p[GUARDED] = true;
   return pool;
+}
+
+/** The part of a pg client that a caller uses. */
+interface PgClient { query: (...args: any[]) => Promise<any>; release: (broken?: Error | boolean) => void }
+/** A client of the pool. Once it got no answer in time nothing more is sent on it, a ROLLBACK included, and the pool drops it. */
+export async function pgClient<C extends PgClient>(pool: { connect(): Promise<C> }): Promise<Pick<C, "query" | "release">> {
+  const client = await pool.connect();
+  let silent: Error | undefined;
+  const query = async (...args: any[]): Promise<any> => {
+    if (silent) throw silent;
+    try { return await client.query(...args); }
+    catch (err) { if (failureClass(err) === "timeout") silent = err as Error; throw err; }
+  };
+  return { query: query as C["query"], release: ((broken?: Error | boolean) => client.release(broken ?? silent)) as C["release"] };
 }

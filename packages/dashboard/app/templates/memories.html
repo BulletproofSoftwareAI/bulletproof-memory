@@ -609,7 +609,7 @@ function showEditForm(m) {
 }
 
 function confirmDelete(m) {
-    if (!confirm('Delete this memory and every copy of it, pinned or not? This action is logged but cannot be undone. Not covered: session transcripts and recordings, discovered skills, copies in Postgres and Memgraph, and backups.\n\n' + (m.content || '').slice(0, 100))) return;
+    if (!confirm('Delete this memory and every copy of it, pinned or not? This action is logged but cannot be undone. Not covered: session transcripts and recordings, discovered skills, other copies in Postgres, Memgraph, and backups.\n\n' + (m.content || '').slice(0, 100))) return;
     sendDelete(m.id);
 }
 

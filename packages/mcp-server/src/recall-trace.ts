@@ -15,7 +15,7 @@
 
 import { Pool, type PoolConfig } from "pg";
 import { configValue } from "./secret-env.js";
-import { guardPgPool, safeBackendError } from "./backend-error.js";
+import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
 
 // process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
@@ -51,6 +51,8 @@ function buildPoolConfig(): PoolConfig {
     // Set to the loosest per-operation budget in this module (feedback, 500ms);
     // tighter per-transaction budgets are narrowed with SET LOCAL after BEGIN.
     statement_timeout: 500,
+    // That limit is the server's own. A server that hangs does not keep it, and callers wait for these statements.
+    query_timeout: 1_000,
     application_name: "claude-memory-mcp.recall-trace",
   };
 }
@@ -112,7 +114,7 @@ export interface WriteTraceInput {
 export async function writeRecallTrace(input: WriteTraceInput): Promise<void> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       // BEGIN FIRST, THEN SET LOCAL. `SET LOCAL` outside a transaction block is a
       // no-op: Postgres emits `WARNING: SET LOCAL can only be used in transaction
@@ -172,7 +174,7 @@ export interface FeedbackResult { updated: number; ok: boolean; error?: string; 
 export async function recordTraceFeedback(input: FeedbackInput): Promise<FeedbackResult> {
   try {
     const p = getPool();
-    const client = await p.connect();
+    const client = await pgClient(p);
     try {
       // The UPDATE loop runs inside ONE transaction. Two reasons:
       //   1. `SET LOCAL` only takes effect inside a transaction block — issued
@@ -246,7 +248,7 @@ export async function stripRecallTraceQueries(
   if (!configured) return { configured: false, stripped: 0 };
   let stripped = 0;
   try {
-    const client = await getPool().connect();
+    const client = await pgClient(getPool());
     try {
       let after: string | null = null;
       for (;;) {

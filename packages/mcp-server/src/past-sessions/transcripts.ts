@@ -19,6 +19,7 @@
 
 import { inColdReadOnlyTransaction } from "../postgres-cold.js";
 import { maskText } from "./mask.js";
+import type { Hide } from "./retired.js";
 import {
   queryTerms, termRegex, snippetAround, toIsoDate, hasScope, failureStatus, NO_SCOPE_STATUS,
 } from "./summaries.js";
@@ -143,7 +144,8 @@ function bestTurn(turns: Turn[], termRes: RegExp[]): Turn | undefined {
 export async function searchTranscripts(
   query: string,
   scope: ScopeOpts,
-  limit: number
+  limit: number,
+  hide: Hide = (t) => t
 ): Promise<{ hits: SessionHit[]; status: SourceStatus }> {
   if (!hasScope(scope)) return { hits: [], status: { ...NO_SCOPE_STATUS } };
   if (query.trim() === "") return { hits: [], status: { status: "searched" } };
@@ -178,7 +180,7 @@ export async function searchTranscripts(
         date: toIsoDate(row.started_at),
         source: "transcript",
         turn: hit ? hit.index : null,
-        snippet: snippetAround(maskText(source).text, terms),
+        snippet: snippetAround(hide(maskText(source).text), terms),
         score: Number(row.score) || 0,
       };
     });

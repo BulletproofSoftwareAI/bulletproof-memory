@@ -74,7 +74,7 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 - With no matches, `rollback_id` is null.
 - Ids are answered in one spelling: lower-case UUIDs, decimal integers without leading zeros.
 
-**A retire that fails part-way** (a store error after some copies were written) answers **500** `Partial` with `rollback_id`, `retired_so_far` and `copies`. An audit record, `rollback_retire_started`, was written with the rollback id before the first write, and `rollback_retire_failed` after. Retry with the same `request_id` to finish it, or undo that `rollback_id` to restore what was retired. A store error while reading the result back, after the writes, also answers `Partial` with the `rollback_id`.
+**A retire that fails part-way** (a store error after some copies were written) answers **500** `Partial` with `rollback_id`, `retired_so_far` and `copies`. A store that cannot be read at that point is named in `not_read`: what is retired there is not known. A change that was already sent to a store that stopped answering may still be made later. When a store fails before the first write, the answer is **500** `StoreFailed` and nothing was retired. An audit record, `rollback_retire_started`, was written with the rollback id before the first write, and `rollback_retire_failed` after. Retry with the same `request_id` to finish it, or undo that `rollback_id` to restore what was retired. A store error while reading the result back, after the writes, also answers `Partial` with the `rollback_id`.
 
 ### undo
 
@@ -99,7 +99,7 @@ The predicate fields are ANDed. At least one of `ids`, `source`, `provenance_sta
 | 401 | Missing or wrong key |
 | 404 | Not found |
 | 409 | `TooMany`, `ScanIncomplete` or `RequestConflict`; nothing was retired |
-| 500 | `Partial` (see above), or a store failure; the message is sanitised |
+| 500 | `Partial` (see above), `StoreFailed` (nothing was changed), or another failure; the message is sanitised |
 
 Retire and undo run one at a time in the serving process, so two overlapping retires never split one memory's copies between two rollbacks.
 
@@ -116,14 +116,15 @@ On every copy of each id (each Qdrant memory tier holding it, plus the Postgres 
 
 Nothing is deleted.
 
-Undo selects exactly the copies carrying that `retired_by_rollback`. It removes the keys above, and removes `status` only while it is still `"retired"`, so a status another writer set since is kept. It stamps `restored_at`, `restored_by` and `restored_from_rollback`, then re-checks that no Qdrant copy still carries the rollback id and repeats the undo if one does, up to three times. `incomplete` lists any id still hidden after that; undo again to finish.
+Undo selects exactly the copies carrying that `retired_by_rollback`. It removes the keys above, and removes `status` only while it is still `"retired"`, so a status another writer set since is kept. It stamps `restored_at`, `restored_by` and `restored_from_rollback`, then re-checks that no Qdrant copy still carries the rollback id and repeats the undo if one does, up to three times. `incomplete` lists any id still hidden after that; undo again to finish. A store error before the first write answers **500** `StoreFailed`, and nothing was restored. One after it answers **500** `Partial` with `memory_ids`: repeat the undo to finish it; `NotFound` then means that it is finished.
 
 The record is on the payload, so no second store can drift from it. The audit log gets these events, each with the actor and the ids:
 
 - `rollback_retire_started`, before the first write;
 - `rollback_retire`, which also carries the reason and the predicate;
-- `rollback_retire_failed`;
-- `rollback_undo`.
+- `rollback_retire_failed`, with `not_read` when a store could not be read;
+- `rollback_undo`;
+- `rollback_undo_failed`, when an undo stopped part-way.
 
 The memory journal is told which ids changed.
 

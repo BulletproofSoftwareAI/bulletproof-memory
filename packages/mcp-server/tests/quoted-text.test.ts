@@ -303,7 +303,7 @@ describe("a word of a deleted memory", () => {
   // Places the runs above do not reach with a text of the memory, each with the reason. A new place is reached, or is named here, or this fails.
   const CALLER = "a new entry with what the caller gives it", LINK = "a link: ids and a type", ERASER = "the delete itself: open-delete.test.ts";
   const NOT_REACHED: Record<string, string> = {
-    "advanced-memory.ts c": ERASER, "erasure.ts c.name": "only without rewriteStored, which the server always gives", "erasure.ts collection": ERASER, "open-delete.ts OPEN_DELETES": ERASER,
+    "advanced-memory.ts c": ERASER, "erasure.ts c.name": "only without rewriteStored, which the server always gives", "erasure.ts c": "only without rewriteStored, which the server always gives", "erasure.ts collection": ERASER, "open-delete.ts OPEN_DELETES": ERASER,
     "index.ts COLLECTIONS.LONG_TERM": CALLER, "index.ts COLLECTIONS.WORKING": CALLER, "index.ts COLLECTIONS.EPISODES": CALLER, "index.ts COLLECTIONS.LEARNINGS": CALLER,
     "index.ts COLLECTIONS.BENCHMARKS": CALLER, "index.ts COLLECTIONS.PROCEDURES": CALLER, "index.ts COLLECTIONS.TRAJECTORIES": CALLER,
     "index.ts c": "guard.hold: the held runs above go through it (checked below), but it answers with .then, so its line is not in the stack",
