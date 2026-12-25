@@ -15,6 +15,7 @@ import sys
 import httpx
 import pytest
 import yaml
+from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 @pytest.fixture
@@ -260,8 +261,13 @@ def test_every_route_has_an_entry_and_one_without_is_refused(load):
     async def brand_new():
         return {"text": SECRET}
 
-    r = TestClient(main.app).get("/api/brand-new")
-    assert r.status_code == 403 and SECRET not in r.text
+    more = APIRouter()
+    more.add_api_route("/api/brand-new-too", brand_new)
+    main.app.include_router(more)  # one route without a path in newer FastAPI versions
+
+    for path in ("/api/brand-new", "/api/brand-new-too"):
+        r = TestClient(main.app).get(path)
+        assert r.status_code == 403 and SECRET not in r.text, path
 
 
 @pytest.mark.anyio

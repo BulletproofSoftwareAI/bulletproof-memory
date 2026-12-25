@@ -4813,4 +4813,6 @@ routes_extended.bind({
     "ensure_mempg_pool": ensure_mempg_pool,
     "get_config": lambda: config,
 })
-app.include_router(routes_extended.router)
+# Straight into the app, not with include_router: newer FastAPI versions keep an included router as one route
+# without a path, and team_middleware refuses a route it cannot name.
+app.router.routes.extend(routes_extended.router.routes)
