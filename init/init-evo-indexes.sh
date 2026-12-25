@@ -46,4 +46,14 @@ curl -s -o /dev/null -w '    HTTP %{http_code}\n' -X PUT "${QDRANT_URL}/collecti
   -H "Content-Type: application/json" \
   -d '{"field_name": "deadline_date", "field_schema": "keyword"}'
 
+# Team memory: whose a record is. The dashboard asks every collection whether a record has an owner.
+for collection in claude_memories short_term_memory working_memory memories_hot memories_warm memories_cold \
+    episodes learnings benchmarks procedures trajectories memory_links memory_quarantine session_transcripts; do
+  echo "  ${collection}.owner (keyword)..."
+  curl -s -o /dev/null -w '    HTTP %{http_code}\n' -X PUT "${QDRANT_URL}/collections/${collection}/index" \
+    -H "api-key: ${QDRANT_API_KEY}" \
+    -H "Content-Type: application/json" \
+    -d '{"field_name": "owner", "field_schema": "keyword"}'
+done
+
 echo "Done. All REQ-EVO indexes created."

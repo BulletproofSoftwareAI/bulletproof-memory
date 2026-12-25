@@ -38,8 +38,8 @@ async def _collections_read() -> tuple[list[dict], bool]:
     """The live collections, and whether Qdrant answered with a listing. A failed or
     malformed answer gives ([], False) and is not cached, so a page never reports
     collections as missing because the store could not be read."""
-    now = time.time()
-    if _col_cache["data"] is not None and now - _col_cache["ts"] < _COL_TTL:
+    now, audience = time.time(), team.audience()
+    if _col_cache["data"] is not None and audience and _col_cache.get("audience") == audience and now - _col_cache["ts"] < _COL_TTL:
         return _col_cache["data"], True
     cfg = _deps["get_config"]()
     try:
@@ -50,8 +50,8 @@ async def _collections_read() -> tuple[list[dict], bool]:
     if not discovery.is_collection_listing(res):
         return [], False
     data = await discovery.list_collections(_deps["qdrant_request"], cfg.get("categories", {}), listing=res)
-    _col_cache["data"] = data
-    _col_cache["ts"] = now
+    if audience:
+        _col_cache.update(data=data, audience=audience, ts=now)
     return data, True
 
 

@@ -58,6 +58,7 @@ def hidden_records():
         _point(11, SECRET, **_owned("PROJECT")),                       # an unknown value counts as private
         _point(12, SECRET, **{**_owned("project"), "project": ""}),    # shared with no project
         _point(13, SECRET, owner="ana"),
+        {"id": _uuid(17), "payload": {k: v for k, v in _point(17, SECRET, **_owned("project"))["payload"].items() if k != "project"}},
         _point(14, UNOWNED),
         _point(15, UNOWNED, visibility="project"),                     # nobody is its owner
         _point(16, SECRET, **{**_owned("private"), "project": SECRET}),
@@ -375,6 +376,40 @@ def test_the_store_is_asked_again_for_every_request(load):
     assert client.delete(f"/api/memories/{_uuid(10)}").status_code == 403
     store.records["claude_memories"].pop()
     assert client.get("/api/stats").json() == before
+
+
+CACHED = ["/api/stats", "/api/graph-data?view=project", "/api/collections", "/api/tiers", "/api/knowledge", "/api/governance"]
+
+
+@pytest.mark.parametrize("path", CACHED)
+def test_what_one_person_saw_is_not_kept_for_a_team(load, path):
+    """The first record with an owner arrives after a page was shown: the next answer is a team's, not the kept one."""
+    store = FakeStore(_plain_records())
+    client = TestClient(load(store).app)
+    before = client.get(path).json()
+    for c, rows in hidden_records().items():
+        store.records[c] = [*store.records[c], *rows]
+    now = client.get(path)
+    assert now.json() == TestClient(load(store, BPM_TEAM="on").app).get(path).json() != before
+    assert UNOWNED not in now.text and SECRET not in now.text
+
+
+@pytest.mark.parametrize("path", CACHED)
+def test_an_answer_given_while_the_store_could_not_be_asked_is_not_kept(load, path):
+    """One person: a single failed question about owners must not leave zeros on the pages."""
+    right = TestClient(load(FakeStore(_plain_records())).app).get(path).json()
+    store = FakeStore(_plain_records())
+    client = TestClient(load(store).app)
+    real, failed = store.request, []
+
+    async def request(method, url, json=None, **k):
+        if "episodes/points/scroll" in str(url) and not failed:  # the question about owners comes first
+            failed.append(url)
+            return httpx.Response(500, json={"status": {"error": "Service internal error"}})
+        return await real(method, url, json=json, **k)
+    store.request = request
+    assert client.get(path).json() != right and failed
+    assert client.get(path).json() == right
 
 
 def test_health_and_sign_in_do_not_ask(load):

@@ -141,7 +141,11 @@ the private records in the store, and fails when an answer holds their text or d
 - **The dashboard has one sign-in** and does not know who is looking. In team mode it shows and
   counts project memories only, and changes nothing. Nobody sees their own private memories
   there. It does the same when no setting reaches it but a record in the store has an owner; it
-  asks the store at every request, and changes nothing when it cannot read it.
+  asks the store at every request, and changes nothing when it cannot read it. It asks every
+  collection, so one collection that cannot be read is enough: until it answers again, edits and
+  deletes are refused with 503, also when one person uses the store. If the very first record with
+  an owner is stored while a page is being answered, that one answer may still count it; its text
+  is left out.
 - **Most scheduled workflows do not run on a team's store** (`workflows/`). 25 of the 33 read
   what several people stored and cannot say whose the result is, so in team mode they stop with
   a message before they read any text. This includes the summaries, the reports and the memory

@@ -47,6 +47,11 @@ def known() -> bool:
     return TEAM or _found.get() == OWNERS
 
 
+def audience() -> str | None:
+    """Whom an answer of this request may be kept for; None: for nobody, the store could not say who uses it."""
+    return "team" if known() else None if on() else "one person"
+
+
 async def look(send) -> None:
     """Ask the store, for this request, whether a record has an owner. Nothing is kept: the next request asks again."""
     if TEAM:

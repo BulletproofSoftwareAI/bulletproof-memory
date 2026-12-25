@@ -1036,8 +1036,8 @@ _STATS_UNREAD_TTL = 10  # seconds: an answer that could not read something is as
 
 @app.get("/api/stats")
 async def api_stats():
-    now = time.time()
-    if _stats_cache["data"] is not None and now - _stats_cache["ts"] < _stats_cache.get("ttl", _STATS_TTL):
+    now, audience = time.time(), team.audience()
+    if _stats_cache["data"] is not None and audience and _stats_cache.get("audience") == audience and now - _stats_cache["ts"] < _stats_cache.get("ttl", _STATS_TTL):
         return _stats_cache["data"]
     collections = config.get("collections", {})
     # A number that could not be read is null here, never 0, and its label is listed in
@@ -1243,9 +1243,8 @@ async def api_stats():
     # An answer with every number read is kept for a minute; one that could not read
     # something for 10 s only, so it is asked again soon but a degraded store is not
     # scrolled in full on every load.
-    _stats_cache["data"] = result
-    _stats_cache["ts"] = time.time()
-    _stats_cache["ttl"] = _STATS_TTL if not unread else _STATS_UNREAD_TTL
+    if audience:
+        _stats_cache.update(data=result, audience=audience, ts=time.time(), ttl=_STATS_TTL if not unread else _STATS_UNREAD_TTL)
     return result
 
 
@@ -1678,9 +1677,11 @@ async def _build_project_view(
     (weighted by link count). Same-project links are counted as internal_links
     on each node, not rendered as edges.
     """
-    cache_key = (links_collection, long_term, round(min_strength, 3))
+    audience = team.audience()
+    cache_key = (audience, links_collection, long_term, round(min_strength, 3))
     if (
-        _project_graph_cache["data"] is not None
+        audience
+        and _project_graph_cache["data"] is not None
         and _project_graph_cache["key"] == cache_key
         and time.time() - _project_graph_cache["ts"] < _PROJECT_CACHE_TTL
     ):
@@ -1761,9 +1762,8 @@ async def _build_project_view(
     ]
 
     result = {"nodes": nodes, "edges": edges, "count": len(edges), "view": "project"}
-    _project_graph_cache["data"] = result
-    _project_graph_cache["key"] = cache_key
-    _project_graph_cache["ts"] = time.time()
+    if audience:
+        _project_graph_cache.update(data=result, key=cache_key, ts=time.time())
     return result
 
 
@@ -2587,7 +2587,7 @@ def _time_of(v) -> float | None:
 
 
 # erasure.ts DELETE_COVERS
-_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. Not covered: session transcripts and recordings, discovered skills, predictive patterns, trajectories and episodes that tell the same in their own words, the world model, sandbox runs, copies in Postgres, Memgraph, and backups."
+_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. Not covered: session transcripts and recordings, discovered skills, predictive patterns, trajectories and episodes that tell the same in their own words, the world model, sandbox runs, copies in Postgres other than the memory's own rows in the cold tier, Memgraph, and backups."
 _NOTE_MISSING = "the record of this delete could not be written: what was found is removed, but a move at the same time may have left a copy; repeat the delete"
 
 
@@ -3649,6 +3649,52 @@ async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None =
     return texts, None
 
 
+COLD_TABLE = "memory.memories_cold"
+_COLD_LEFT = "The delete is incomplete: the memory's row in the Postgres cold tier, which holds its text, may still be there. Repeat the delete to finish it; that also works when the memory is gone."
+
+
+async def _erase_cold_rows(res: dict) -> None:
+    """The rows of the erased ids in the Postgres cold tier, and the rows that name one as the memory they are a copy of.
+    Each goes while it has the text that was read, which is kept for the search in other records first. A table that does
+    not exist has no rows; any other error makes the delete incomplete, and a repeat finds the row by its id."""
+    if not _mempg_params:
+        return
+
+    def fail(pid: str, msg: str) -> None:
+        res["errors"].append({"collection": COLD_TABLE, "id": pid, "error": msg})
+    pool = await ensure_mempg_pool()
+    if pool is None:
+        return fail(res["root"], "memory Postgres unreachable")
+    ids = {res["root"], *res["ids"], *(p["id"] for p in res["erased"]), *(d["id"] for d in res["derived"] if d["action"] == "deleted")}
+    try:
+        async with pool.acquire() as conn:
+            for _ in range(_MAX_TRIES):
+                rows = await conn.fetch(
+                    f"SELECT qdrant_id AS id, content, payload::text AS payload FROM {COLD_TABLE} WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]",
+                    sorted(ids), list(COPY_LINK_FIELDS))
+                found = []
+                for r in rows:
+                    payload = json.loads(r["payload"])
+                    pid = _normalize_id(r["id"])
+                    if pid in ids or ids & set(_named_ids(payload, COPY_LINK_FIELDS)):
+                        ids.add(pid)
+                        found.append((r["id"], pid, payload if r["content"] is None else {**payload, "content": r["content"]}))
+                if not found:
+                    return
+                for stored_id, pid, payload in found:
+                    await res["open"].keep([pid], _erased_texts(res["root"], [{"id": pid, "payload": payload}]))
+                    text = payload.get("content")
+                    done = await conn.execute(
+                        f"DELETE FROM {COLD_TABLE} WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text",
+                        stored_id, text if isinstance(text, str) else None)
+                    if done != "DELETE 0":
+                        res["erased"].append({"collection": COLD_TABLE, "id": pid, "payload": payload})
+            fail(res["root"], "a row kept changing while it was deleted")
+    except Exception as e:  # noqa: BLE001 - reported, the delete is then incomplete
+        if getattr(e, "sqlstate", None) != "42P01":
+            fail(res["root"], safe_backend_error(e, "postgres", "delete"))
+
+
 async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
     """recall-trace.ts stripRecallTraceQueries: every audit.recall_trace query in
     the memory Postgres that quotes an erased id or holds an erased text becomes
@@ -4290,6 +4336,8 @@ async def api_delete_memory(memory_id: str):
     except Exception as e:  # as on the server: what cannot be compared now is compared the next time
         log.warning("The notes of copies of a memory could not be compared: %s", safe_backend_error(e, "Qdrant", "notes"))
     res = await _erase_everywhere(root, collections)
+    if not res.get("not_started"):
+        await _erase_cold_rows(res)
 
     # Audit trail: one entry per erased point and per summary rewritten or
     # deleted; each holds the id, collection, time and a sha256 of the content,
@@ -4335,7 +4383,7 @@ async def api_delete_memory(memory_id: str):
     if res["errors"] and not res["still_present"]:
         closed = all(e["error"] == _TEXT_GONE for e in res["errors"])  # a repeat finds nothing more
         return JSONResponse({"status": "incomplete", **body, "removed": True, "search_unfinished": True, **({"closed": True} if closed else {}), "errors": res["errors"], "still_present": [],
-                             "error": f"{_TEXT_GONE}." if closed else _SEARCH_UNFINISHED}, status_code=500)
+                             "error": f"{_TEXT_GONE}." if closed else _COLD_LEFT if any(e["collection"] == COLD_TABLE for e in res["errors"]) else _SEARCH_UNFINISHED}, status_code=500)
     if res["errors"] or res["still_present"]:
         return JSONResponse(
             {"status": "incomplete", **body,

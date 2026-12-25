@@ -54,16 +54,21 @@ describe("the Qdrant plan is the one init/run-init.sh creates", () => {
 
   it("every payload index a script creates is in the plan, with its type", () => {
     const want = new Set<string>();
-    // init-collections-v3.sh's loop over the five memory collections
-    const loop = /for collection in ([a-z_ ]+); do([\s\S]*?)done/.exec(scripts)!;
-    const loopFields = [...loop[2].matchAll(/"field_name": "([a-z_]+)", "field_schema": "([a-z]+)"/g)];
-    for (const c of loop[1].trim().split(/\s+/)) for (const f of loopFields) want.add(`${c}.${f[1]}:${f[2]}`);
+    // the loops: init-collections-v3.sh's over the five memory collections, init-evo-indexes.sh's over all
+    for (const loop of scripts.matchAll(/for collection in ([a-z_ \\\n]+); do([\s\S]*?)done/g)) {
+      const loopFields = [...loop[2].matchAll(/"field_name": "([a-z_]+)", "field_schema": "([a-z]+)"/g)];
+      for (const c of loop[1].split(/[\s\\]+/).filter(Boolean)) for (const f of loopFields) want.add(`${c}.${f[1]}:${f[2]}`);
+    }
     // every literal /collections/<name>/index call
     for (const m of scripts.matchAll(/collections\/([a-z_]+)\/index"[\s\S]*?"field_name": "([a-z_]+)", "field_schema": "([a-z]+)"/g)) {
       want.add(`${m[1]}.${m[2]}:${m[3]}`);
     }
     const got = new Set(QDRANT_INDEXES.map((i) => `${i.collection}.${i.field}:${i.schema}`));
     expect(got).toEqual(want);
+  });
+
+  it("every collection has an index on owner: the dashboard asks each one whether a record has an owner", () => {
+    expect(QDRANT_INDEXES.filter((i) => i.field === "owner" && i.schema === "keyword").map((i) => i.collection).sort()).toEqual([...QDRANT_COLLECTIONS].sort());
   });
 });
 
