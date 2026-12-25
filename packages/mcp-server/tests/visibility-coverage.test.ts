@@ -244,8 +244,8 @@ describe("a teammate's rows in Postgres, through every tool", () => {
   };
 
   it("bob's answers never hold her text, and only these tables are read", async () => {
-    // memories_cold carries the rule in its SQL and on every row. A new table here needs one too.
-    expect(await sweep(bob)).toEqual({ shows: [], tables: ["memory.memories_cold"] });
+    // Each carries the rule in its SQL and on every row (visibilitySql, ownRowsSql). A new table here needs one too.
+    expect(await sweep(bob)).toEqual({ shows: [], tables: ["memory.memories_cold", "memory.session_concepts", "memory.session_transcripts"] });
   }, 600_000);
 
   it("control: without a team the same calls show the rows", async () => {
@@ -268,8 +268,10 @@ describe("every way to the store goes through the guard", () => {
 
   it("asSystem, which sees every record, is used in these places only", () => {
     // Deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies;
-    // in index.ts also the copies that a supersession takes along, whether a source is retired, and the retired texts to hide.
-    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 2, "erasure.ts": 3, "index.ts": 9, "memory-journal.ts": 2, "open-delete.ts": 1, "workflow-groups.ts": 1 });
+    // in index.ts also the copies that a supersession takes along, whether a source is retired, the retired texts to hide,
+    // and the two writes of an edit's audit entry, which belongs to the memory's owner; in erasure.ts also those entries of an erased memory;
+    // in stored-text.ts the sources of a text, read once more, and the switch of that text to private.
+    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 2, "erasure.ts": 4, "index.ts": 11, "memory-journal.ts": 2, "open-delete.ts": 1, "stored-text.ts": 2, "workflow-groups.ts": 1 });
   });
 
   it("the statements on the cold tier's table that serve a caller carry the rule", () => {

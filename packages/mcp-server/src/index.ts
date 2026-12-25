@@ -292,13 +292,14 @@ import {
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
 import { changeColdRow, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
-import { switchVisibility } from "./memory-share.js";
-import { NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
+import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
+import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
+import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
@@ -347,7 +348,7 @@ import {
 import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } from "./authz-broker.js";
 // Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
 import {
-  NOT_THERE, asSystem, audienceOf, currentViewer, guardedQdrant, loadTeamSettings, newAudience,
+  NOT_THERE, asSystem, audienceOf, canSee, currentViewer, guardedQdrant, loadTeamSettings, newAudience,
   PRIVATE_MEANS, oneAudience, ownerOf, seesPayload, setViewerSource, viewerOf, visibilitySql,
 } from "./visibility.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
@@ -1223,10 +1224,19 @@ function qdrantUrlPath(path: string): string {
   }
 }
 
+/** The dashboard asks every collection at each request whether a record has an owner: with this index that takes no scan. */
+async function indexOwner(name: string): Promise<void> {
+  await sendQdrantRequest("PUT", `/collections/${name}/index?wait=false`, { field_name: "owner", field_schema: "keyword" })
+    .catch((err: unknown) => console.error(`No index on owner in ${name} (non-fatal):`, err instanceof Error ? err.message : err));
+}
+
 /** Every Qdrant request of the server: as the caller sees the store (src/visibility.ts). */
 async function qdrantRequest(method: string, path: string, body?: unknown): Promise<unknown> {
   try {
-    return await guardedQdrant(method, path, body, sendQdrantRequest);
+    const answer = await guardedQdrant(method, path, body, sendQdrantRequest);
+    const made = method === "PUT" ? /^\/collections\/([^/?]+)$/.exec(path) : null;
+    if (made) await indexOwner(made[1]);
+    return answer;
   } catch (err) {
     if (err !== NOT_THERE) throw err;
     const op = `${method} ${pathTemplate(path)}`;
@@ -1446,6 +1456,11 @@ const storeDeps: StoreDeps & Required<Pick<StoreDeps, "guard">> = {
     return true;
   },
   changePayload: (c, id, fields, only) => changePayload(c, id, fields, only),
+  readAll: async (ids) => {
+    const cold = coldTierConfigured() ? (await coldRowsLinked(ids, [])).map((r) => ({ id: normalizePointId(r.id), payload: r.payload })) : [];
+    const points = await Promise.all(ALL_ERASURE_COLLECTIONS.map(({ name }) => everyPoint({ scrollPoints }, name, { must: [{ has_id: ids.filter(isPointId).map(qdrantPointId) }] })));
+    return [...points.flat().map((p) => ({ id: normalizePointId(p.id), payload: p.payload ?? {} })), ...cold];
+  },
   changeVector: (c, id, vector, only) => qdrantRequest("PUT", `/collections/${c}/points/vectors?wait=true`, { points: [{ id, vector }], update_filter: only }).then(() => {}),
   guard: {
     hold: (c, id, vector, payload, read) => storePointLanded(c, id, vector, payload, { read }).then(() => true, (err: unknown) => {
@@ -1662,6 +1677,7 @@ export const _storeAuditEntryForTests = (...a: Parameters<typeof storeAuditEntry
 export const _storeDepsForTests = storeDeps;
 /** For tests: the one Qdrant request helper, to prove its path checks directly. */
 export const _qdrantRequestForTests = qdrantRequest;
+export const _ensureCollectionForTests = (...a: Parameters<typeof ensureCollection>) => ensureCollection(...a);
 
 // The quarantine collection is created by store-init; a deployment initialised
 // before it existed gets it on the first quarantined write.
@@ -1861,12 +1877,13 @@ const SUPERSEDED_WITH = "superseded_with";
 const WITH_COPIES = [...MEMORY_COLLECTIONS, ...COPY_COLLECTIONS];
 /**
  * SupersessionDeps.updateCopies. The copies are looked up as the system: one of a shared memory may belong to a
- * teammate, and it follows. A private memory takes only copies with the same owner along. The number tells the
+ * teammate, and it follows; one that is private follows only with the same text. A private memory takes only copies
+ * with the same owner along. The number tells the
  * caller nothing about copies that they do not see.
  */
 async function updateCopies(id: string, successor: string, fields: Record<string, unknown> | null): Promise<number> {
   const caller = currentViewer(), memory = normalizePointId(id), marks = ["status", "superseded_by", "superseded_at", SUPERSEDED_WITH];
-  const target = caller.team ? audienceOf((await memoryStoreReader().readCurrent([memory])).get(memory)) : "";
+  const replaced = caller.team ? (await memoryStoreReader().readCurrent([memory])).get(memory) : null, target = caller.team ? audienceOf(replaced) : "";
   const pool = journalEnabled() ? getJournalPool() : null;
   const changed = await asSystem(async () => {
     const seen: Record<string, unknown>[] = [], synced: string[] = [];
@@ -1885,7 +1902,7 @@ async function updateCopies(id: string, successor: string, fields: Record<string
       const reader = { collections: WITH_COPIES, every: everyMatch, cold: pool ? (ids: string[]) => coldRowsLinked(ids, COPY_LINK_FIELDS) : null };
       const kept = new Set((await copiesOf(reader, [successor])).map((r) => r.id)).add(normalizePointId(successor));
       const copies = (await copiesOf(reader, [memory])).filter((r) => !kept.has(r.id) && r.payload.status !== "superseded" && !isRetired(r.payload)
-        && (!caller.team || target.startsWith("project:") || audienceOf(r.payload) === target));
+        && (!caller.team || audienceOf(r.payload) === target || (target.startsWith("project:") && (r.payload.visibility === "project" || r.payload.content === replaced?.content))));
       const write = { ...fields, [SUPERSEDED_WITH]: memory };
       for (const c of WITH_COPIES) {
         const here = copies.filter((r) => r.where === c);
@@ -1912,13 +1929,18 @@ async function sourceIsRetired(payload: Record<string, unknown> | undefined): Pr
   return sources.length > 0 && [...(await asSystem(() => memoryStoreReader().readCurrent(sources))).values()].some(isRetired);
 }
 
-// What past sessions must not show: the text of every retired memory, whoever it belongs to.
-setRetiredTexts(() => asSystem(async () => {
-  const filter = { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] };
-  const texts = coldTierConfigured() ? await retiredColdTexts() : [];
-  for (const c of WITH_COPIES) for (const p of await everyMatch(c, filter)) if (typeof p.payload.content === "string") texts.push(p.payload.content);
-  return texts;
-}));
+// What past sessions must not show: the text of every retired memory that the caller sees. One they do not see
+// is left out: a guess in a session of their own would be replaced only if it is right, which tells them the text.
+// A list that is kept for later must hold the payloads and be filtered for each caller, never the texts of one.
+setRetiredTexts(() => {
+  const caller = currentViewer(), sees = (payload: unknown): boolean => canSee(caller, payload);
+  return asSystem(async () => {
+    const filter = { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] };
+    const texts = coldTierConfigured() ? await retiredColdTexts(sees) : [];
+    for (const c of WITH_COPIES) for (const p of await everyMatch(c, filter)) if (typeof p.payload.content === "string" && sees(p.payload)) texts.push(p.payload.content);
+    return texts;
+  });
+});
 
 function supersessionDeps(): SupersessionDeps {
   return {
@@ -2203,13 +2225,17 @@ const createCollection = async (name: string, size: number, distance: string): P
   await qdrantRequest("PUT", `/collections/${name}`, { vectors: { size, distance } });
 };
 async function ensureCollection(name: string, size: number = 768): Promise<void> {
+  let info: { result?: { payload_schema?: Record<string, unknown> } } | null;
   try {
-    await qdrantRequest("GET", `/collections/${name}`);
+    info = await qdrantRequest("GET", `/collections/${name}`) as typeof info;
   } catch {
     await qdrantRequest("PUT", `/collections/${name}`, {
       vectors: { size, distance: "Cosine" },
     });
+    return;
   }
+  const schema = info?.result?.payload_schema;
+  if (schema && schema.owner === undefined) await indexOwner(name);
 }
 
 /** Stands for "no meaning", in the size the collection has, or is made with (ensureCollection) when that cannot be read. */
@@ -2261,13 +2287,17 @@ async function replaceAuditEntry(id: string, embedding: number[] | null, read: R
 }
 const settleDeps = { getPoint, deletePoints, createCollection, scrollPoints: (c: string, f?: any, l?: number, o?: any) => scrollPoints(c, f, l, o), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changePayload };
 
-/** `read`: the memories whose text the caller had when it made `details`, as far as `details` does not name them. */
+/**
+ * `read`: the memories whose text the caller had when it made `details`, as far as `details` does not name them.
+ * `more`: further fields of the entry itself.
+ */
 export async function logAudit(
   action: string,
   details: Record<string, unknown>,
   sensitivity: string = "internal",
   project: string = ACTIVE_PROJECT,
   read: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }> = [],
+  more: Record<string, unknown> = {},
 ): Promise<string | null> {
   try {
     const contentPreview = typeof details.content_preview === "string"
@@ -2278,7 +2308,7 @@ export async function logAudit(
     const id = generateUUID();
     const ts = new Date().toISOString();
     const about = textOf(action, details, read);
-    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
+    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, ...more, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
     await storeAuditEntry(id, embedding, entry);
     if (about.length > 0) await settleEntry(settleDeps, id, entry, read)
       .catch((err: unknown) => console.error("An audit entry could not be compared with the deletes at work; it is looked at again within the hour:", err instanceof Error ? err.message : err));
@@ -2672,6 +2702,8 @@ const HTTP_TOOL_ALLOWLIST = new Set([
   "memory_store",
   // The gateway asks with its caller's own key in team mode, so that the guard answers what that person sees.
   "rag_search",
+  // A person with a key of their own has their memories stored as "verified". Only this key can switch them.
+  "memory_share",
   "semantic_diff",
   "memory_verify",
   "red_team",
@@ -2737,10 +2769,14 @@ const requireToolAccess = (name: string, handler: (...a: any[]) => any) =>
     return decision.allowed ? handler(args, ...more) : accessDeniedResult(decision.reason);
   };
 
+/** The handler of memory_forget without the access check of a tool call, for POST /memory/change, which has checked each project. */
+let forgetHandler: ((args: unknown) => Promise<{ content: Array<{ text: string }> }>) | undefined;
+
 {
   const originalTool = server.tool.bind(server);
   (server as any).tool = (name: string, ...rest: any[]) => {
     if (rest.length >= 1 && typeof rest[rest.length - 1] === "function") {
+      if (name === "memory_forget") forgetHandler = rest[rest.length - 1];
       rest[rest.length - 1] = requireToolAccess(name, refuseQuarantineArgs(rest[rest.length - 1]));
     }
     if (HTTP_TOOL_ALLOWLIST.has(name) && rest.length >= 2) {
@@ -5976,7 +6012,7 @@ server.tool(
       // is left (each pass drops at least one source, so this ends).
       const newId = generateUUID();
       let kept = sources;
-      const heldBack: string[] = []; // being deleted: left out
+      const heldBack: string[] = []; // retired or being deleted: left out
       for (;;) {
         const summary = buildSectioned(SUMMARY_FORMAT, kept.map((s) => s.content));
         const embedding = await generateEmbedding(summary);
@@ -5992,7 +6028,7 @@ server.tool(
             heldBack.push(...held);
             if (kept !== sources) await deletePoints(collection, [newId]);
             kept = kept.filter((s) => !held.includes(normalizePointId(s.id)));
-            if (kept.length === 0) throw new Error("every source is being deleted; no summary was kept");
+            if (kept.length === 0) throw new Error("every source is retired or being deleted; no summary was kept");
             continue;
           }
         } catch (err) {
@@ -6133,7 +6169,7 @@ server.tool(
           // For now we accept that the Postgres row reflects state-at-start; final
           // state lands on completion. A future "ON CONFLICT DO UPDATE" path can
           // be added when stricter parity is required.
-          await mirrorEpisode(args.episode_id, payload).catch(() => {});
+          await mirrorEpisode(args.episode_id, payload, point.payload || {}).catch(() => {});
 
           return {
             content: [{
@@ -6165,7 +6201,7 @@ server.tool(
           const held = await saveUpdate(COLLECTIONS.EPISODES, args.episode_id, point.payload || {}, payload, embedding);
           // Stage #13 dual-write (flag-gated, non-fatal). On completion the row
           // may already exist (from `start`) — ON CONFLICT DO NOTHING preserves it.
-          await mirrorEpisode(args.episode_id, payload).catch(() => {});
+          await mirrorEpisode(args.episode_id, payload, point.payload || {}).catch(() => {});
 
           return {
             content: [{
@@ -7117,9 +7153,9 @@ server.tool(
             // Create summary (simple concatenation - in production, use LLM)
             const summaryId = generateUUID();
             let members = candidates as any[];
-            const heldBack: string[] = []; // being deleted: left out
+            const heldBack: string[] = []; // retired or being deleted: left out
             for (;;) {
-              if (members.length === 0) throw new Error("every memory of the cluster is being deleted; no summary was kept");
+              if (members.length === 0) throw new Error("every memory of the cluster is retired or being deleted; no summary was kept");
               const contents = members.map((c: any) => c.payload?.content).filter(Boolean);
               const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
               const summaryEmbedding = await generateEmbedding(summary);
@@ -7195,9 +7231,9 @@ server.tool(
               ...sectionDigests(mergedSources(sources), sources.map((c) => c.payload?.content).filter(Boolean)),
               ...(mergeProject ? { project: mergeProject } : {}),
             } as Record<string, unknown>);
-            const mergedId = generateUUID(), heldBack: string[] = []; // being deleted: left out
+            const mergedId = generateUUID(), heldBack: string[] = []; // retired or being deleted: left out
             for (;;) {
-              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} being deleted. Nothing was merged; run it again`);
+              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} retired or being deleted. Nothing was merged; run it again`);
               const merge = mergeOf(mergeable);
               const mergedEmbedding = await generateEmbedding(String(merge.content));
               if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
@@ -9500,6 +9536,19 @@ server.tool(
   }
 );
 
+/** Switch a memory of the caller and write the switch to the audit log. */
+async function shareMemory(id: string, visibility: Visibility): Promise<ShareResult & { audit?: string }> {
+  const viewer = currentViewer(), caller = currentPrincipal();
+  const result = await asSystem(() => switchVisibility({
+    scrollPoints, changePayload,
+    cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
+    mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
+  }, viewer, id, visibility));
+  if (!result.changed?.length) return result;
+  const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, complete: result.success }, "internal", result.project);
+  return entry === null ? { ...result, audit: "The switch could not be written to the audit log." } : result;
+}
+
 server.tool(
   "memory_share",
   `Switch a stored memory between private and shared with its project, when the server is set up for a team. Only its owner can; for anybody else the memory is not found. ${PRIVATE_MEANS} Sharing covers the copies with the same text, not the texts made from it. Taking back also covers the owner's summaries of it, and the answer names what teammates still have; what they read before stays read.`,
@@ -9508,18 +9557,9 @@ server.tool(
     visibility: z.enum(["private", "project"]).describe(`private takes it back from teammates, project shows it to everybody who may read its project. ${PRIVATE_MEANS}`),
   }).shape,
   async (args) => {
-    const viewer = currentViewer(), caller = currentPrincipal();
-    if (!viewer.team) return jsonResult({ success: false, error: `${TEAM_OFF} Nothing was changed.` }, true);
+    if (!currentViewer().team) return jsonResult({ success: false, error: `${TEAM_OFF} Nothing was changed.` }, true);
     try {
-      const result = await asSystem(() => switchVisibility({
-        scrollPoints, changePayload,
-        cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (id, owner, fields) => changeColdRow(id, fields, owner) } : null,
-        mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
-      }, viewer, args.memory_id, args.visibility));
-      if (result.changed?.length) {
-        const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, complete: result.success }, "internal", result.project);
-        if (entry === null) return jsonResult({ ...result, audit: "The switch could not be written to the audit log." }, !result.success);
-      }
+      const result = await shareMemory(args.memory_id, args.visibility);
       return jsonResult(result, !result.success);
     } catch (err) {
       return jsonResult({ success: false, error: safeToolError(err) }, true);
@@ -9938,7 +9978,7 @@ server.tool(
                 heuristics_created: result.heuristics.length,
                 heuristics: result.heuristics.map(h => ({ id: h.id, content: h.content, sources: h.source_ids.length })),
                 edges_created: result.edges_created,
-                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
                 ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),
             }],
@@ -12809,6 +12849,24 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
     return principalStore.run(caller, () => routeGovernanceRequest(req, res, caller, isMetrics));
 }
 
+/** What POST /memory/change works with; the store is the guarded one, as the caller sees it. */
+const changeDeps = (principal: Principal, log: (err: unknown) => void): ChangeDeps => ({
+  getPoint, scrollPoints, changePayload, changeVector: storeDeps.changeVector!, generateEmbedding, log, maxChars: MAX_MEMORY_CHARS,
+  cold: coldTierConfigured() ? coldRowsLinked : null,
+  allowed: async (request) => (await checkAccess(principal, request)).allowed,
+  audit: (action, details, project) => logAudit(action, details, "internal", project),
+  // The entry quotes the earlier wording: it belongs to the owner of the memory, whoever edits, and is private to them.
+  openEdit: (details, { id, payload }) => {
+    const person = currentViewer().person;
+    const owner = typeof payload.owner === "string" ? { owner: payload.owner, owner_assurance: payload.owner_assurance } : { owner: person?.id, owner_assurance: person?.assurance };
+    return asSystem(() => logAudit("dashboard_edit", details, String(payload.sensitivity ?? "internal"), String(payload.project ?? ""), [{ id, payload }], { ...owner, visibility: "private", outcome: "unknown" }));
+  },
+  closeEdit: (entry, stored) => asSystem(() => (stored ? changePayload(COLLECTIONS.AUDIT_LOG, entry, { outcome: "stored" }, { has_id: [entry] }) : deletePoints(COLLECTIONS.AUDIT_LOG, [entry]))).catch(log),
+  share: shareMemory,
+  known: async (id) => (await getPoint(NOTE_COLLECTION, noteId(id))) !== null,
+  forget: async (id) => JSON.parse((await forgetHandler!({ mode: "delete", memory_ids: [id], confirm: true })).content[0].text) as Record<string, unknown>,
+});
+
 /** Answer 403 unless the request's principal may do `req`. True when it may. */
 async function requireBridgeAccess(res: ServerResponse, principal: Principal, req: Omit<AccessRequest, "activeProject">): Promise<boolean> {
   const refusal = await bridgeRefusal(principal, req);
@@ -12930,14 +12988,15 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
       return;
     }
 
-    // A program that acts for one signed-in person: who they are, what they see, what they may do (person-routes.ts).
+    // A program that acts for one signed-in person: who they are, what they see, what they may do (person-routes.ts), and their changes (person-change.ts).
     if (req.url !== undefined && Object.hasOwn(PERSON_ROUTES, req.url) && req.method === PERSON_ROUTES[req.url]) {
       const path = req.url;
       const respond = async (body: unknown): Promise<void> => {
         // "global" is readable by everyone: a person limited to some projects is not refused, the guard shows them theirs.
         if (!(await requireBridgeAccess(res, principal, { operation: "read", target: path, scope: "explicit", project: "global" }))) return;
         const deps = { store: qdrantRequest, log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
-        const reply = await answerPerson(deps, { principal, viewer: viewerOf(principal, teamSettings), activeProject: ACTIVE_PROJECT }, path, body)
+        const caller = { principal, viewer: viewerOf(principal, teamSettings), activeProject: ACTIVE_PROJECT };
+        const reply = await (path === "/memory/change" ? changeMemory(changeDeps(principal, deps.log), caller, body) : answerPerson(deps, caller, path, body))
           .catch((err: unknown) => { deps.log(err); return { status: 500, json: { error: "The request failed; the server's log has the reason" } }; });
         res.writeHead(reply.status);
         res.end(JSON.stringify(reply.json));

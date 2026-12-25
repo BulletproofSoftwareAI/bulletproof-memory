@@ -111,6 +111,9 @@ cat <<EOF
          claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
        Other MCP clients: see the README, "Using it with an MCP client".
 
+  Several people on this store: bash init/team-person.sh add NAME --projects PROJECT
+  (docs/TEAM-MEMORY.md). Not needed when you use it alone.
+
   Claude Code recall hooks: ${CLAUDE_HOOKS_NOTE}
 
   No cloud API key is needed: embeddings and the LLM-backed workflows run on

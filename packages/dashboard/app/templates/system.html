@@ -13,7 +13,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script{{ nonce() }}>
 function statusCard(label, val) {
     var card = document.createElement('div');
     card.className = 'card';
@@ -71,7 +71,7 @@ async function loadPg() {
                 return textRow([{ text: String(r.schema) }, { text: String(r.table) },
                                 { text: (r.rows != null ? r.rows.toLocaleString() : '?') }]);
             })
-            : [textRow([{ text: 'memory Postgres unavailable', colspan: 3 }])]);
+            : [textRow([{ text: (typeof PAGE !== 'undefined' && d.error) || 'memory Postgres unavailable', colspan: 3 }])]);
     } catch (e) {
         var pgBody = document.querySelector('#pg tbody');
         pgBody.replaceChildren(textRow([{ text: 'Error', colspan: 3 }]));

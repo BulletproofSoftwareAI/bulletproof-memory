@@ -37,6 +37,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import uuid
 
 HOOK_DIR = os.path.dirname(os.path.realpath(__file__))
 CHECKOUT = os.path.realpath(os.path.join(HOOK_DIR, "..", "..", ".."))
@@ -314,21 +315,6 @@ def bridge_call(tool, args, timeout=10):
     return inner, "ok"
 
 
-def one_person_use():
-    """True only when the memory server says that it is not in team mode."""
-    key = env_value("GOVERNANCE_API_KEY")
-    if not key:
-        return False
-    port = env_value("GOVERNANCE_HTTP_PORT") or "5681"
-    url = setting("BPM_GOVERNANCE_URL", f"http://127.0.0.1:{port}").rstrip("/") + "/governance/health"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(urllib.request.Request(url, headers={"x-api-key": key}), timeout=5) as resp:
-            return json.loads(resp.read(MAX_HTTP_BYTES)).get("team") is False
-    except Exception:
-        return False
-
-
 # ── claude -p ─────────────────────────────────────────────────────────────────
 def claude_bin():
     if not enabled("BPM_SESSION_LLM", "1"):
@@ -425,8 +411,23 @@ def mcp_server_entry(name):
     return entry if isinstance(entry, dict) and entry.get("command") else None
 
 
-def list_server_tools(entry, env, timeout):
-    """Ask the server for its tool names over stdio (tools/list). None on any failure."""
+# What a memory server outside team mode answers to memory_share (packages/mcp-server/src/index.ts TEAM_OFF).
+TEAM_MODE_OFF = "Team mode is off on this server"
+
+
+def says_one_person(reply):
+    """Whether this answer to memory_share says that the server is not in team mode."""
+    try:
+        return json.loads(reply["result"]["content"][0]["text"])["error"].startswith(TEAM_MODE_OFF)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def ask_server(entry, env, timeout, ask_mode=False):
+    """The server's tool names over stdio (tools/list), None on any failure, and whether it serves
+    one person only. With `ask_mode` it is asked that: a server without memory_share is older than
+    team mode, another one says so when asked to take back a memory that does not exist."""
+    tools = None
     try:
         proc = subprocess.Popen(
             [entry["command"], *[str(a) for a in entry.get("args") or []]],
@@ -434,7 +435,7 @@ def list_server_tools(entry, env, timeout):
             env={**env, **{str(k): str(v) for k, v in (entry.get("env") or {}).items()}},
             start_new_session=True)
     except (OSError, TypeError, KeyError):
-        return None
+        return None, False
     try:
         for msg in ({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
                         "protocolVersion": "2024-11-05", "capabilities": {},
@@ -448,24 +449,34 @@ def list_server_tools(entry, env, timeout):
         while time.time() < deadline:
             ready, _, _ = select.select([proc.stdout], [], [], max(0.0, deadline - time.time()))
             if not ready:
-                return None
+                return tools, False
             chunk = os.read(proc.stdout.fileno(), 65536)
             if not chunk:
-                return None
+                return tools, False
             buf += chunk
             if len(buf) > 4 * MAX_HTTP_BYTES:
-                return None
+                return tools, False
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 try:
                     reply = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(reply, dict) and reply.get("id") == 2 and "result" in reply:
-                    return [t["name"] for t in reply["result"].get("tools", []) if isinstance(t, dict) and t.get("name")]
-        return None
+                if not isinstance(reply, dict):
+                    continue
+                if reply.get("id") == 2 and "result" in reply:
+                    tools = [t["name"] for t in reply["result"].get("tools", []) if isinstance(t, dict) and t.get("name")]
+                    if not ask_mode or "memory_share" not in tools:
+                        return tools, ask_mode and bool(tools)
+                    call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                        "name": "memory_share", "arguments": {"memory_id": str(uuid.uuid4()), "visibility": "private"}}}
+                    proc.stdin.write((json.dumps(call) + "\n").encode())
+                    proc.stdin.flush()
+                elif reply.get("id") == 3 and tools is not None:
+                    return tools, says_one_person(reply)
+        return tools, False
     except (OSError, ValueError, AttributeError):
-        return None
+        return tools, False
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -487,14 +498,14 @@ def remember(binary, digest, project, run_dir, log):
     named = (entry.get("env") or {}).get("BPM_PERSON") or os.environ.get("BPM_PERSON")
     if named:
         entry = {**entry, "env": {**(entry.get("env") or {}), "BPM_PERSON": str(named)}}
-    elif not one_person_use():
-        return log("remember", "person-unknown")
     child_env = {"CLAUDE_PROJECT": project}
-    tools = list_server_tools(entry, {**os.environ, **child_env}, int_setting("BPM_SESSION_MCP_TIMEOUT", 20))
+    tools, one_person = ask_server(entry, {**os.environ, **child_env}, int_setting("BPM_SESSION_MCP_TIMEOUT", 20), ask_mode=not named)
     # Fail closed: --allowedTools does not hide the server's other tools, so each one the
     # child does not need is denied by name. Without the list nothing is dispatched.
     if not tools or not set(REMEMBER_TOOLS) <= set(tools):
         return log("remember", "tools-unknown")
+    if not named and not one_person:
+        return log("remember", "person-unknown")
     allowed = [f"mcp__{name}__{t}" for t in REMEMBER_TOOLS]
     denied = sorted(f"mcp__{name}__{t}" for t in set(tools) - set(REMEMBER_TOOLS))
     config = os.path.join(run_dir, "mcp-config.json")

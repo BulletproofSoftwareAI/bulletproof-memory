@@ -7,21 +7,21 @@
     <span class="page-info" id="sub">Browse any live collection or table</span>
 </div>
 <div class="filter-bar">
-    <select id="kind" class="input" onchange="loadList()">
+    <select id="kind" class="input">
         <option value="qdrant">Qdrant collections</option>
         <option value="pg">memory Postgres tables</option>
     </select>
-    <select id="target" class="input" onchange="loadRows()"></select>
+    <select id="target" class="input"></select>
 </div>
 <div class="table-wrap"><table id="tbl"><thead></thead><tbody></tbody></table></div>
 <div class="pagination">
-    <button class="btn btn-ghost" onclick="prev()">Prev</button>
+    <button class="btn btn-ghost" id="prev-btn">Prev</button>
     <span class="page-info" id="pginfo"></span>
-    <button class="btn btn-ghost" onclick="next()">Next</button>
+    <button class="btn btn-ghost" id="next-btn">Next</button>
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script{{ nonce() }}>
 var page = 1, kind = 'qdrant', total = 0, lastRows = 0;
 
 // Stored rows are untrusted (a memory can hold any text). Tables are built with
@@ -129,5 +129,11 @@ function prev() { if (page > 1) { page--; render(); } }
 function next() { if (total == null ? lastRows === 50 : page * 50 < total) { page++; render(); } }
 
 loadList();
+</script>
+<script{{ nonce() }}>
+document.getElementById('kind').addEventListener('change', loadList);
+document.getElementById('target').addEventListener('change', function() { loadRows(); });
+document.getElementById('prev-btn').addEventListener('click', prev);
+document.getElementById('next-btn').addEventListener('click', next);
 </script>
 {% endblock %}

@@ -115,6 +115,12 @@ def hold_credential(value: object) -> None:
         _registered.add(value)
 
 
+def release_credential(value: object) -> None:
+    """Take back what hold_credential added: a credential this process does not hold any more."""
+    _registered.discard(value)
+    _needle_cache.pop(value, None)
+
+
 def _needles_of(credential: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     cached = _needle_cache.get(credential)
     if cached is not None:

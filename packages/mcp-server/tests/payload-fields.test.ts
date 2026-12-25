@@ -90,6 +90,7 @@ index.ts COLLECTIONS.WARM: Identifier
 index.ts Q: CallExpression
 index.ts audit:action: details
 index.ts audit:action: note
+index.ts audit:dashboard_edit: details
 index.ts c.collection: fields
 index.ts c: fields
 index.ts c: p
@@ -104,6 +105,7 @@ index.ts destCollection: Identifier
 memory-enhancements.ts ENHANCEMENT_COLLECTIONS.COLD: original.payload
 memory-share.ts rec.collection: fields
 multi-agent-coordination.ts MULTI_AGENT_COLLECTIONS.TASK_SPECIALIZATION: this.matrix.get(key)
+person-change.ts LONG_TERM: Object.fromEntries(Object.entries(change.fields).filter(([k, v]) => JS
 polarity-backfill-cli.ts audit:action: details
 polarity-propagate.ts c: value
 quarantine.ts target: screened.payload
@@ -120,7 +122,8 @@ time-travel-debug.ts COLLECTION: this.activeRecordings.get(recordingId)
 workflow-groups.ts w.to: Identifier
 workflow-routes.ts kind.to: kind.fields
 workflow-routes.ts move.to: move.fields(new Date(), reason)
-workflow-routes.ts move.to: own`.trim().split("\n");
+workflow-routes.ts move.to: own
+`.trim().split("\n");
 
 describe("the fields that hold text", () => {
   it("each has an entry that says what a delete does about it, and no entry is left over", () => {

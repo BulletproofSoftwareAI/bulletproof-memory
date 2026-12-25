@@ -32,7 +32,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script{{ nonce() }}>
 function createText(tag, text, className) {
     var el = document.createElement(tag);
     el.textContent = text || '';

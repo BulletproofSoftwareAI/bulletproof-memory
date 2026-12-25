@@ -253,6 +253,26 @@ export async function sessionsRead(
   return { found: false, reason: mask(reasons.join("; ")), turns: [], truncated: false };
 }
 
+// ---------- for a program that acts for one signed-in person (person-routes.ts) ----------
+
+/** The rows in Postgres only: the session files on this server's disk belong to whoever runs it. */
+function storedOnly(): PastSessionsDeps {
+  const status: SourceStatus = { status: "unavailable", reason: "session files on the server's disk are not read here" };
+  return {
+    ...defaultDeps(),
+    jsonl: {
+      searchJsonl: async () => ({ hits: [], status }),
+      listJsonlSessions: async () => ({ rows: [], status }),
+      readJsonlTurns: async () => ({ turns: null, reason: status.reason }),
+    },
+  };
+}
+export const personSessions = {
+  list: (limit?: number) => sessionsList({ include_all_projects: true, limit }, storedOnly()),
+  search: (query: string, limit?: number) => sessionsSearch({ query, include_all_projects: true, limit }, storedOnly()),
+  read: (session_id: string, from_turn?: number) => sessionsRead({ session_id, source: "transcript", from_turn }, storedOnly()),
+};
+
 // ---------- tool schemas ----------
 
 const scopeShape = {

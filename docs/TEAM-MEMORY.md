@@ -34,9 +34,10 @@ answer is that there is no such memory. Every switch is recorded in the audit lo
 **Sharing** covers the owner's copies that have the same text. A summary or another text made from the memory
 stays as it is, because it may hold other private memories. The answer names the notes on the memory
 (why it was retired or released, its verifications) that teammates now see too. The owner needs the right to
-write in the memory's project.
+write in the memory's own project, whatever project the server was started in.
 
-**Taking back** makes private what the server made of the memory for its owner:
+**Taking back** needs no grant: the owner can always do it. It makes private what the server made of the memory
+for its owner, also a summary that is being stored at that moment:
 
 | What | After `visibility: "private"` |
 |---|---|
@@ -79,10 +80,39 @@ do not become project memories by themselves: they were written when only one pe
 
 ## Setting it up
 
+With the shipped `docker-compose.yml`, on the server, in the folder of bulletproof-memory:
+
+1. For each person, with the projects they work on (`"*"` for all):
+
+   ```bash
+   bash init/team-person.sh add alex --projects website,docs
+   ```
+
+   You see `Added alex. The keys are in team/people/alex.txt`. The file holds two keys: one to sign in to the
+   dashboard, one for the assistant. Hand it over on a safe channel, then delete it.
+2. Name who the memories without an owner belong to, for example those from before team mode:
+   `BPM_UNOWNED_OWNER=alex` in `.env`. Until then nobody sees them.
+3. Apply it:
+
+   ```bash
+   docker compose up -d --force-recreate mcp-server dashboard n8n
+   ```
+
+Alex opens the dashboard, pastes the dashboard key and is signed in as `alex`. For new keys run
+`bash init/team-person.sh new-key alex`, to take the access away `bash init/team-person.sh remove alex`,
+each followed by step 3. After `remove`, shared memories stay; private ones stay in the store, and no
+teammate sees them. Do not give somebody else the name of a person who left: the memories carry it.
+
+The script writes `team/access-policy.json` and `team/keys.env` and names them in `.env`, with `BPM_TEAM=on`.
+It gives the assistant's stdio session on the server the rights it had, because a policy file replaces
+`BPM_ACCESS_DEFAULT`. That session is nobody in particular: it reads shared memories and writes none,
+unless `BPM_PERSON` names its person. The rest of this section is for a set-up by hand.
+
 One server that all use, each person with their own bridge key (`verified`): give every principal
 in the [access policy](ADMINISTRATOR.md#per-principal-access) a `person`, a `key_env` and its
 `projects`, and set `BPM_TEAM=on` as well, so that an unreadable policy file cannot turn team
 mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then that person's own key.
+What a person stored with their own key is switched with that key: `memory_share` is one of the tools of `POST /tools/call`.
 
 `"sign_in": true` in an entry says that its key is for a person signing in to a program such as the
 dashboard. It needs `person` and `key_env`. Only such a key may confirm a memory as guidance or release
@@ -177,29 +207,70 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 
 | Path that returns or uses memory text | Where | How it is covered |
 |---|---|---|
-| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5295`, `5453`, `5348`, `5523`, `7766`, `5861`, `5615` | guard; scratch keys are per person |
-| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:6049`, `6232`, `6488`, `6728`, `13496`, `13554` | guard |
-| Provenance, impact, trace, contradiction check | `src/index.ts:9751`, `7702`, `7616`, `9657` | guard |
-| Graph neighbours, traversal and paths | `src/index.ts:13216`, `13197`, `13234` | guard, for the links and for the memories at both ends |
+| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5326`, `5484`, `5379`, `5554`, `7797`, `5892`, `5646` | guard; scratch keys are per person |
+| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:6080`, `6263`, `6519`, `6759`, `13550`, `13608` | guard |
+| Provenance, impact, trace, contradiction check | `src/index.ts:9786`, `7733`, `7647`, `9692` | guard |
+| Graph neighbours, traversal and paths | `src/index.ts:13270`, `13251`, `13288` | guard, for the links and for the memories at both ends |
 | Trails (`stigmergy_*`) | `src/stigmergy-tools.ts:17` | guard |
-| Merge, summary, consolidation, pruning | `src/index.ts:6925`, `5940`, `9857`, `9981`; `src/stored-text.ts:265` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
+| Merge, summary, consolidation, pruning | `src/index.ts:6956`, `5971`, `9892`, `10016`; `src/stored-text.ts:267` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
 | Counts of a collection | `src/visibility.ts` | what the person sees; with project prefixes in the policy (`alp*`) the records are read to count them |
-| Supersede | `src/index.ts:9531`, `src/supersession.ts`, `src/memory-enhancements.ts:392` | guard; private and project memories cannot replace each other |
-| Share and take back (`memory_share`) | `src/memory-share.ts` | reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it |
-| Forget, cascading delete | `src/index.ts:7347`, `12151`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
-| Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1821`, `1842` | the same rule as SQL, and checked again on every row that is returned |
-| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5313`–`5328`, `5499` | only over stdio. `sessions_*` read the session files on that server's disk; the summaries and transcripts in Postgres are refused, because the rows do not say whose they are. `session_recalled` answers from the server's own process |
+| Supersede | `src/index.ts:9566`, `src/supersession.ts`, `src/memory-enhancements.ts:392` | guard; private and project memories cannot replace each other |
+| Share and take back (`memory_share`) | `src/memory-share.ts` | over stdio and on the bridge. Reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it. Sharing needs the right to write in the memory's own project; taking back needs no such right |
+| Forget, cascading delete | `src/index.ts:7378`, `12186`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
+| Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1837`, `1858` | the same rule as SQL, and checked again on every row that is returned |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5344`–`5359`, `5530` | only over stdio. `sessions_*` read the session files on that server's disk, and in Postgres the rows whose owner is the person (`ownRowsSql`, checked again on every row); see "Past sessions" below. `session_recalled` answers from the server's own process |
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
-| Journal and rollback | `src/index.ts:9627`, `13005` | refused: they cover everybody's changes |
-| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:13069`, `12955`, `13039` | the person of the key; guard |
-| Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard; the quarantine and the notes of unfinished deletes are answered as missing |
-| Bridge: `/governance/report`, collection counts | `src/index.ts:13084`, `413` | guard: only what the caller sees is counted |
+| Journal and rollback | `src/index.ts:9662`, `13059` | refused: they cover everybody's changes |
+| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:13123`, `13009`, `13093` | the person of the key; guard |
+| Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard, and the person's own past sessions from Postgres; the quarantine and the notes of unfinished deletes are answered as missing |
+| Bridge: `/memory/change` (edit, confirm, release, share, take back, forget) | `src/person-change.ts` | only for a key that belongs to a person; the memory is read through the guard first, and a hidden one is answered as missing. Then the rights in the memory's own project count, and the text must be the one the person had on screen. The audit entry of an edit holds the earlier wording, so it belongs to the memory's owner; whoever may delete the memory deletes that wording too |
+| Bridge: `/governance/report`, collection counts | `src/index.ts:13136`, `414` | guard: only what the caller sees is counted |
 | Bridge: `/workflow/groups`, `/workflow/read`, `/workflow/write`, `/workflow/system` | `src/workflow-routes.ts`, `src/workflow-groups.ts` | only with `BPM_WORKFLOW_KEY`; the guard shows one group at a time and stamps its owner. Moves, summaries and a short list of tools take the same key together with a group |
 | Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; it reads Qdrant itself only when the server answers that team mode is off |
-| Background work | `src/index.ts:14206` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
+| Background work | `src/index.ts:14260` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
 
 `tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
 the private records in the store, and fails when an answer holds their text or differs.
+
+## Past sessions
+
+A past session belongs to one person and is never shared. In team mode a person finds their own
+transcripts and summaries, and a row that names no owner is hidden until `BPM_UNOWNED_OWNER`
+names somebody. That person then sees every row without an owner. The server never guesses one.
+
+| Row | Written by | Where its owner stands |
+|---|---|---|
+| `memory.episodes` | the server, when `STAGE_13_DUAL_WRITE` is on | `owner` and `owner_assurance` in `payload`: those of the stored episode, or of the caller for a new one |
+| `memory.session_transcripts` | your own capture program, through `mirrorSessionTranscript` or directly; the stage-13 migration, which copies the payload as it is | the same two fields in `payload` |
+| `memory.session_concepts` (summaries) | your own summary program; bulletproof-memory ships none | the columns `owner` and `owner_assurance`, which `bulletproof-memory-init` adds |
+| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A key without a person cannot store it |
+
+A program that writes transcripts or summaries itself must fill in both fields: `owner` is the
+person's id in the access policy, and `owner_assurance` is `verified` only if the program knows
+the person by their own key, otherwise `self-declared`. A summary takes both from its transcript.
+When the server writes a row without knowing a person, it says so in its log.
+
+## The dashboard
+
+A person signs in with the key whose entry in the access policy has `"sign_in": true` and `person`.
+They see their own memories and the shared ones they may read, each with a label that says who sees
+it, and their own past sessions. They can edit, confirm, delete, share and take back what their
+grants and the rule above allow. The memory server decides that at every request.
+
+- Give the sign-in key to the person only, not to their assistant: whoever has it can confirm a
+  memory as guidance in that person's name.
+- **From another computer** the key can be typed only where the connection is encrypted. Either put
+  an HTTPS proxy in front and set `DASHBOARD_PUBLIC_URL=https://memory.example.org` in `.env`, or
+  each person opens an SSH tunnel, `ssh -L 8092:127.0.0.1:8092 server`, and then
+  `http://localhost:8092`.
+- Give the dashboard a host name of its own. A browser sends its cookies to every port of a host.
+- A sign-in ends after 12 hours without use, after 7 days in any case, when the dashboard restarts,
+  and when the key is removed from the policy and the server restarted. "Sign out everywhere" ends
+  all sign-ins of that person.
+- The raw database tables are shown to nobody in team mode, because their rows do not say whose
+  they are.
+- With the trusted header on (docs/ADMINISTRATOR.md), the header in team mode only opens the sign-in
+  page: each person still needs their own key.
 
 ## What it does not guarantee
 
@@ -207,10 +278,19 @@ the private records in the store, and fails when an answer holds their text or d
   person. Use a key per person where people must not read each other's memories.
 - **Whoever holds the store's own credentials reads everything**: the Qdrant key, Postgres, a
   backup, the maintenance commands. Memories are not encrypted per person.
-- **The dashboard has one sign-in** and does not know who is looking. In team mode it shows and
-  counts project memories only, and changes nothing. Nobody sees their own private memories
-  there. It does the same when no setting reaches it but a record in the store has an owner; it
-  asks the store at every request, and changes nothing when it cannot read it.
+- **The dashboard password is the operator's and names nobody.** In team mode it shows and
+  counts project memories only, and changes nothing. A person signs in with a key of their own
+  instead ("The dashboard" above). While people are signed in, the dashboard holds their keys in
+  its memory: whoever takes over that process can act as them.
+- **Team mode without the setting.** The dashboard also applies the rule when no setting reaches it but a record in the store has an owner; it
+  asks the store at every request, and changes nothing when it cannot read it. It asks every
+  collection. One that is missing holds nothing. One that fails is asked a second time; if it
+  fails again, edits and deletes are refused with 503 until it answers, also when one person uses
+  the store, and the message names the collection. It asks Postgres too: at every request that shows or
+  counts rows from there (past sessions, statistics, the table browser), and otherwise at most once a
+  minute until it has seen an owner. Without an answer from Postgres no rows are shown. If the very first record with
+  an owner is stored while a page is being answered, that one answer may still count it; its text
+  is left out.
 - **Whoever runs n8n can read private memories and act for a person**, with the key the workflows use
   ([above](#the-workflows-key)). This holds for the workflows as shipped here: import them again if n8n has an older
   version. A workflow of your own that reads the store directly does not know the rule.

@@ -27,7 +27,7 @@ export interface ShareDeps {
   /** Changes fields of one point while it matches `only`. */
   changePayload: (collection: string, id: string | number, fields: Payload, only: Payload) => Promise<void>;
   /** The rows of the cold tier in Postgres; null without one. Both throw when it does not answer. */
-  cold: { linked: (ids: string[], fields: readonly string[]) => Promise<Array<{ id: string; payload: Payload }>>; change: (id: string, owner: string | null, fields: Payload) => Promise<void> } | null;
+  cold: { linked: (ids: string[], fields: readonly string[]) => Promise<Array<{ id: string; payload: Payload }>>; change: (id: string, owner: string | null, fields: Payload, read?: Payload) => Promise<void> } | null;
   /** Whether the caller's grants allow a write in this project. */
   mayWrite: (project: string) => Promise<boolean>;
 }
@@ -48,7 +48,6 @@ export interface ShareResult {
   /** Teammates' shared records that hold the memory's text, or part of it. */
   still_shared?: Ref[];
   /** How many records with it teammates have that the caller does not see. */
-  kept_by_teammates?: number;
   incomplete?: Array<{ collection: string; id?: string; error: string }>;
   note?: string;
 }
@@ -164,7 +163,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
     if (todo.length === 0 || pass === MAX_PASSES) {
       const incomplete = [...errors, ...todo.map(({ rec }) => failures.get(keyOf(rec)) ?? { ...refOf(rec), error: "it was changed at the same time" })];
       const theirs = to === "private" ? [...copies, ...derived, ...quoting].filter((r) => !mine(r)) : [];
-      const still = theirs.filter((r) => canSee(viewer, r.payload)), hidden = theirs.length - still.length;
+      const still = theirs.filter((r) => canSee(viewer, r.payload));
       const left = to === "project" ? copies.filter((r) => mine(r) && visibilityOf(r.payload) === "private") : [];
       if (to === "project" && root) shown = [...NOTE_FIELDS, "verification_history"].filter((k) => { const v = root.payload[k]; return Array.isArray(v) ? v.length > 0 : typeof v === "string" && v !== ""; });
       return {
@@ -172,25 +171,25 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
         ...(left.length > 0 ? { stays_private: left.map(refOf) } : {}),
         ...(shown.length > 0 ? { also_visible: shown } : {}),
         ...(still.length > 0 ? { still_shared: still.map(refOf) } : {}),
-        ...(hidden > 0 ? { kept_by_teammates: hidden } : {}),
         ...(incomplete.length > 0 ? { incomplete } : {}),
         note: [
           ...(incomplete.length > 0 ? ["Not finished: repeat the call to finish it."] : []),
           to === "project"
             ? `Everyone who may read project ${project} sees this memory, and may change or delete it if their grants allow. Summaries and other texts made from it stay as they are.`
-            : `${PRIVATE_MEANS} Teammates may have read it, and what they wrote down of it elsewhere is not found here.`,
-          ...(theirs.length > 0 ? ["Teammates' own records with text from it stay as they are: still_shared names those you can see, kept_by_teammates counts the others."] : []),
+            : `${PRIVATE_MEANS} Teammates may have read it. Copies that teammates made of it stay with them.`,
+          ...(still.length > 0 ? ["still_shared names those that you can see."] : []),
         ].join(" "),
       };
     }
     for (const { rec, fields } of todo) {
       const owner = typeof rec.payload.owner === "string" ? rec.payload.owner : null;
       try {
-        if (rec.collection === COLD) await deps.cold!.change(rec.id, owner, fields);
+        // What becomes readable is what was looked at; to hide it, its owner is enough.
+        const asLooked = to === "project" || fields.previously !== undefined;
+        if (rec.collection === COLD) await deps.cold!.change(rec.id, owner, fields, asLooked ? rec.payload : undefined);
         else {
           const still = owner === null ? { is_empty: { key: "owner" } } : { key: "owner", match: { value: owner } };
-          // What becomes readable is what was looked at; to hide it, its owner is enough.
-          await deps.changePayload(rec.collection, qdrantPointId(rec.id), fields, { must: [still, ...(to === "project" || fields.previously ? [asRead(rec.payload)] : [])] });
+          await deps.changePayload(rec.collection, qdrantPointId(rec.id), fields, { must: [still, ...(asLooked ? [asRead(rec.payload)] : [])] });
         }
         changed.set(keyOf(rec), refOf(rec));
         failures.delete(keyOf(rec));

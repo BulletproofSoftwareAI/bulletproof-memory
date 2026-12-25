@@ -21,7 +21,7 @@
 
 import { normalizePointId, withoutPreview } from "./erasure.js";
 import { isRetired } from "./rollback.js";
-import { audienceOf, currentViewer } from "./visibility.js";
+import { audienceOf, currentViewer, mayBeReplaced } from "./visibility.js";
 
 export const MAX_SUPERSEDES = 10;
 export const PREVIEW_CHARS = 200;
@@ -125,8 +125,8 @@ export async function planSupersession(
   if (missing.length) throw new SupersessionError("SupersedesNotFound", `no memory with id ${missing.join(", ")}`);
   // The caller sees these targets. The new memory names what it replaced and the replaced one names it,
   // so with different readers one of them would point at a memory that some of its readers cannot see.
-  const others = audience === undefined ? [] : targets.filter((t) => audienceOf(current.get(t)) !== audience);
-  if (others.length) throw new SupersessionError("SupersedesInvalid", `private and project memories cannot supersede each other: ${others.join(", ")}`);
+  const others = audience === undefined ? [] : targets.filter((t) => !mayBeReplaced(current.get(t), audience));
+  if (others.length) throw new SupersessionError("SupersedesInvalid", `a memory can replace only one that the same people see: ${others.join(", ")}`);
   const retired = targets.filter((t) => isRetired(current.get(t)));
   if (retired.length) throw new SupersessionError("SupersedesInvalid", `retired by a rollback (undo the rollback first): ${retired.join(", ")}`);
 

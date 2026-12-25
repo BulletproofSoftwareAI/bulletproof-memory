@@ -58,6 +58,7 @@ def hidden_records():
         _point(11, SECRET, **_owned("PROJECT")),                       # an unknown value counts as private
         _point(12, SECRET, **{**_owned("project"), "project": ""}),    # shared with no project
         _point(13, SECRET, owner="ana"),
+        {"id": _uuid(17), "payload": {k: v for k, v in _point(17, SECRET, **_owned("project"))["payload"].items() if k != "project"}},
         _point(14, UNOWNED),
         _point(15, UNOWNED, visibility="project"),                     # nobody is its owner
         _point(16, SECRET, **{**_owned("private"), "project": SECRET}),
@@ -202,7 +203,8 @@ def _answers(main):
     client = TestClient(main.app, follow_redirects=False)
     got = {p: client.get(p) for p in READS}
     got["search"] = client.post("/api/search", json={"query": "text", "limit": 50})
-    return {k: (r.status_code, r.text) for k, r in got.items()}
+    # The nonce of the scripts is another one in every answer (FrameHeaders).
+    return {k: (r.status_code, re.sub(r"nonce=\"[^\"]+\"", "nonce", r.text)) for k, r in got.items()}
 
 
 @pytest.mark.parametrize("deaf", [False, True])
@@ -361,7 +363,9 @@ def test_a_store_that_cannot_be_asked_changes_nothing(load, broken):
     store.broken = broken
     client = TestClient(load(store).app)
     for r in (*_changes(client, f"/api/memories/{_uuid(1)}"), client.get("/api/pg2/tables")):
-        assert r.status_code == 503 and "could not be read" in r.json()["error"]
+        said = r.json()["error"]
+        assert r.status_code == 503 and "could not be read" in said and "Nothing was changed" in said
+        assert ("the list of collections" if broken[0] == "^" else "collection episodes") in said
     assert SECRET not in client.get("/api/memories").text
     assert FakeConn.asked == [] or set(FakeConn.asked) == {"SELECT 1"}
     assert "team-note" not in client.get("/memories").text  # it is not known
@@ -375,6 +379,40 @@ def test_the_store_is_asked_again_for_every_request(load):
     assert client.delete(f"/api/memories/{_uuid(10)}").status_code == 403
     store.records["claude_memories"].pop()
     assert client.get("/api/stats").json() == before
+
+
+CACHED = ["/api/stats", "/api/graph-data?view=project", "/api/collections", "/api/tiers", "/api/knowledge", "/api/governance"]
+
+
+@pytest.mark.parametrize("path", CACHED)
+def test_what_one_person_saw_is_not_kept_for_a_team(load, path):
+    """The first record with an owner arrives after a page was shown: the next answer is a team's, not the kept one."""
+    store = FakeStore(_plain_records())
+    client = TestClient(load(store).app)
+    before = client.get(path).json()
+    for c, rows in hidden_records().items():
+        store.records[c] = [*store.records[c], *rows]
+    now = client.get(path)
+    assert now.json() == TestClient(load(store, BPM_TEAM="on").app).get(path).json() != before
+    assert UNOWNED not in now.text and SECRET not in now.text
+
+
+@pytest.mark.parametrize("path", CACHED)
+def test_an_answer_given_while_the_store_could_not_be_asked_is_not_kept(load, path):
+    """One person: a single failed question about owners must not leave zeros on the pages."""
+    right = TestClient(load(FakeStore(_plain_records())).app).get(path).json()
+    store = FakeStore(_plain_records())
+    client = TestClient(load(store).app)
+    real, failed = store.request, []
+
+    async def request(method, url, json=None, **k):
+        if "episodes/points/scroll" in str(url) and len(failed) < 2:  # the question about owners comes first, and is repeated once
+            failed.append(url)
+            return httpx.Response(500, json={"status": {"error": "Service internal error"}})
+        return await real(method, url, json=json, **k)
+    store.request = request
+    assert client.get(path).json() != right and failed
+    assert client.get(path).json() == right
 
 
 def test_health_and_sign_in_do_not_ask(load):
@@ -405,3 +443,82 @@ def test_every_service_that_reads_the_store_gets_the_servers_team_settings():
             readers.add(name)
             assert (env.get("BPM_TEAM"), env.get("BPM_PERSON")) == ("${BPM_TEAM:-}", "${BPM_PERSON:-}"), (f, name)
     assert readers == {"mcp-server", "n8n", "dashboard"}
+
+
+# ── Owners that only Postgres knows ─────────────────────────────────────────
+
+class RowsConn(FakeConn):
+    """Transcripts in Postgres. "owner": a row names one; "missing": there are no tables; "broken": the question fails."""
+    state = "none"
+
+    async def fetchval(self, sql, *a):
+        FakeConn.asked.append(sql)
+        if "IS NOT NULL)" not in sql:
+            return 7
+        if RowsConn.state == "broken":
+            raise RuntimeError("no answer")
+        if RowsConn.state == "missing":
+            raise type("NoTable", (Exception,), {"sqlstate": "42P01"})()
+        return RowsConn.state == "owner" and "session_transcripts" in sql
+
+
+class RowsPool(FakePool):
+    async def __aenter__(self):
+        return RowsConn()
+
+
+ROW_ROUTES = ["/api/sessions", "/api/pg2/tables", "/api/pg2/table/memory/session_transcripts"]
+
+
+@pytest.fixture
+def rows(load):
+    def _start(state):
+        main = load(FakeStore(_plain_records()))
+        main.mempg_pool = RowsPool()
+        RowsConn.state = state
+        return main, TestClient(main.app)
+    return _start
+
+
+def test_a_row_with_an_owner_in_postgres_turns_the_rule_on(rows):
+    main, client = rows("owner")
+    for path in ROW_ROUTES:
+        assert SECRET not in client.get(path).text, path
+    assert client.get("/api/sessions").json()["transcripts"]["count"] == 0
+    assert UNOWNED not in client.get("/api/memories").text  # and every other page keeps the rule from then on
+    assert main.team.signs_in()
+
+
+def test_a_page_that_reads_no_rows_notices_it_too(rows):
+    _, client = rows("owner")
+    assert UNOWNED not in client.get("/api/memories").text
+
+
+def test_rows_are_hidden_while_postgres_does_not_say_whether_they_have_owners(rows):
+    _, client = rows("broken")
+    for path in ROW_ROUTES:
+        assert SECRET not in client.get(path).text, path
+    said = client.get("/api/sessions").json()["transcripts"]
+    assert (said["count"], said["recent"], said["available"]) == (0, [], False)
+    # The memories are in the other store, which did say that no record has an owner.
+    assert UNOWNED in client.get("/api/memories").text
+
+
+@pytest.mark.parametrize("state", ["none", "missing"])
+def test_one_person_sees_the_rows_as_before(rows, state):
+    _, client = rows(state)
+    shown = client.get("/api/sessions")
+    assert shown.json()["transcripts"]["count"] == 7 and SECRET in shown.text
+    assert client.get("/api/pg2/tables").status_code == 200
+    assert UNOWNED in client.get("/api/memories").text
+
+
+def test_pages_without_rows_ask_postgres_at_most_once_a_minute(rows, monkeypatch):
+    main, client = rows("none")
+    for _ in range(3):
+        client.get("/api/memories")
+    first = len(FakeConn.asked)
+    assert 0 < first <= 4  # one question for each table
+    monkeypatch.setattr(main.team, "ROWS_AGAIN", 0)
+    client.get("/api/memories")
+    assert len(FakeConn.asked) == 2 * first

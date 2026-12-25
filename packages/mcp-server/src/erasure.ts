@@ -84,7 +84,7 @@ export function erasureCollection(labelOrName: string): ErasureCollection | null
 type PointId = string | number;
 
 /** What a delete covers and what it does not: part of its answer. The dashboard says the same (main.py _DELETE_COVERS), and docs/MCP-TOOLS.md has the details. */
-export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. Not covered: session transcripts and recordings, discovered skills, predictive patterns, trajectories and episodes that tell the same in their own words, the world model, sandbox runs, copies in Postgres, Memgraph, and backups.";
+export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. Not covered: session transcripts and recordings, discovered skills, predictive patterns, trajectories and episodes that tell the same in their own words, the world model, sandbox runs, copies in Postgres other than the memory's own rows in the cold tier, Memgraph, and backups.";
 /** Said when a delete could not begin. The dashboard says the same, and the next one too (main.py). */
 export const NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary";
 export const SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone.";
@@ -1564,6 +1564,26 @@ function earlierWordings(payload: Record<string, unknown>, ids: ReadonlySet<stri
 }
 
 /**
+ * In team mode an edit's entry belongs to the owner of the memory, because it holds the earlier wording. Whoever may
+ * delete the memory deletes that wording too: visit the entries of edits of these memories that the caller does not see,
+ * and leave alone those of an id under which somebody has a memory that the caller does not see (mayNote).
+ */
+async function editsOfOthers(collection: string, deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, ids: ReadonlySet<string>, visit: (p: Pt & { id: PointId }) => Promise<void>): Promise<string | null> {
+  const viewer = currentViewer();
+  if (!viewer.team || viewer.system || ids.size === 0) return null;
+  const may = new Map<string, boolean>();
+  try {
+    for (const id of ids) may.set(id, await mayNote(deps, id));
+  } catch (err) {
+    return message(err);
+  }
+  const mine = [...ids].filter((id) => may.get(id));
+  if (mine.length === 0) return null;
+  return asSystem(() => scanAudit(collection, deps, async (p) => { if (!canSee(viewer, p.payload ?? {})) await visit(p); },
+    { must: [{ key: "action", match: { value: EDIT_ACTION } }, { key: "details.memory_id", match: { any: mine } }] }));
+}
+
+/**
  * The erased memories' earlier texts that only the audit log still holds: an
  * edit entry (the dashboard's `dashboard_edit`) that names an erased id keeps
  * `changes.<field>.from`, the text before the edit. Every audit entry is read;
@@ -1573,17 +1593,18 @@ function earlierWordings(payload: Record<string, unknown>, ids: ReadonlySet<stri
  */
 export async function preEditTexts(
   ids: ReadonlySet<string>,
-  deps: Pick<AuditStripDeps, "scrollPoints">,
+  deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">,
   own: ReadonlySet<string> = new Set(),
   collection = "audit_log",
 ): Promise<{ texts: ErasedText[]; error: string | null }> {
   const texts: ErasedText[] = [];
   if (ids.size === 0) return { texts, error: null };
-  const error = await scanAudit(collection, deps, async (p) => {
+  const visit = async (p: Pt): Promise<void> => {
     const payload = p.payload ?? {};
     if (typeof payload.action === "string" && ERASURE_AUDIT_ACTIONS.has(payload.action)) return;
     texts.push(...earlierWordings(payload, ids, own));
-  });
+  };
+  const error = await scanAudit(collection, deps, visit) ?? await editsOfOthers(collection, deps, ids, visit);
   return { texts, error };
 }
 
@@ -1751,7 +1772,9 @@ export async function stripAuditText(
     return JSON.stringify(next) === JSON.stringify(body) ? null : { ...next, ...ownerOf(payload) }; // nothing about an erased memory, or already stripped
   };
 
-  const scan = await scanAudit(collection, deps, async (p) => {
+  const everyEntry = async (visit: (p: Pt & { id: PointId }) => Promise<void>): Promise<string | null> =>
+    await scanAudit(collection, deps, visit) ?? await editsOfOthers(collection, deps as ErasureDeps, ids, visit);
+  const scan = await everyEntry(async (p) => {
     const pid = normalizePointId(p.id);
     try {
       const done = await replaceEntry(deps, collection, pid, p.payload ?? {}, (read) => rewrite(read, pid));
@@ -1773,7 +1796,7 @@ export async function stripAuditText(
 
   // Read back: an entry still holding the text is an error, not a success.
   const failed = new Set(errors.map((e) => e.id));
-  const check = await scanAudit(collection, deps, async (p) => {
+  const check = await everyEntry(async (p) => {
     const pid = normalizePointId(p.id);
     if (failed.has(pid)) return;
     try { if (await rewrite(p.payload ?? {}, pid)) errors.push({ id: pid, error: STILL_HOLDS }); } catch (err) { errors.push({ id: pid, error: message(err) }); }

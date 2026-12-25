@@ -164,15 +164,26 @@ export function isOwner(viewer: Viewer, payload: unknown): boolean {
   return isUnowned(p) ? viewer.unownedOwner === me.id : p.owner === me.id && (me.assurance === "verified" || p.owner_assurance !== "verified");
 }
 
+/** A verified person's own records are hidden from somebody who only declares that name (isOwner): another audience. */
+const personAudience = (id: string, assurance: unknown): string => `person:${id}${assurance === "verified" ? " (verified)" : ""}`;
 /** Who sees a memory, as a value to compare: two memories with the same audience may become one. */
 export function audienceOf(payload: unknown): string {
   const p = (payload ?? {}) as Payload;
   if (isUnowned(p)) return `person:${currentViewer().unownedOwner ?? ""}`;
-  return isShared(p) ? `project:${projectOf(p)}` : `person:${String(p.owner)}`;
+  return isShared(p) ? `project:${projectOf(p)}` : personAudience(String(p.owner), p.owner_assurance);
 }
 /** The audience of a memory the current viewer is about to store. */
 export function newAudience(visibility: unknown, project: string): string {
-  return visibility === "project" ? `project:${project}` : `person:${currentViewer().person?.id ?? ""}`;
+  return visibility === "project" ? `project:${project}` : personAudience(currentViewer().person?.id ?? "", currentViewer().person?.assurance);
+}
+/**
+ * Whether a new memory with the audience `next` may replace this one: the same people see both. A person with a key may
+ * also replace their own memories without an owner and those they stored without the key, by one stored with it. They see
+ * both, nobody sees more than before, and a session without the key no longer gets the old one.
+ */
+export function mayBeReplaced(payload: unknown, next: string): boolean {
+  const viewer = currentViewer(), me = viewer.person, p = (payload ?? {}) as Payload;
+  return audienceOf(p) === next || (me?.assurance === "verified" && next === personAudience(me.id, me.assurance) && !isShared(p) && isOwner(viewer, p));
 }
 /** Whether the same people see all of these. Memories that are replaced by one must be. */
 export const oneAudience = (payloads: ReadonlyArray<unknown>): boolean => !currentViewer().team || new Set(payloads.map(audienceOf)).size <= 1;
@@ -278,6 +289,39 @@ export function visibilitySql(column: string, first: number): { sql: string; par
     if (v.unownedOwner === v.person.id) any.push(`${column}->>'owner' IS NULL`);
   }
   return { sql: ` AND (${any.length > 0 ? any.join(" OR ") : "false"})`, params };
+}
+/**
+ * "The row is the caller's own" as an SQL condition over the two expressions that hold a row's
+ * owner and its assurance: isOwner, for rows that are never shared (past sessions). Its first
+ * parameter is $`first`. Empty outside team mode.
+ */
+export function ownRowsSql(owner: string, assurance: string, first: number): { sql: string; params: unknown[] } {
+  const v = currentViewer(), me = v.person;
+  if (!v.team || v.system) return { sql: "", params: [] };
+  if (me === null) return { sql: "(false)", params: [] };
+  const mine = `(${owner} = $${first}::text${me.assurance === "verified" ? "" : ` AND ${assurance} IS DISTINCT FROM 'verified'`})`;
+  return { sql: v.unownedOwner === me.id ? `(${mine} OR ${owner} IS NULL)` : mine, params: [me.id] };
+}
+/** ownRowsSql, checked again on the rows that came back (with `owner` and `owner_assurance`). */
+export function ownRows<T>(rows: T[]): T[] {
+  const v = currentViewer();
+  return !v.team || v.system ? rows : rows.filter((r) => isOwner(v, r));
+}
+
+/**
+ * The payload of a Postgres row, with its owner: the one of the record it copies (`copied`), else
+ * the caller. Never a guess: a row that neither names stays without an owner, which hides it.
+ */
+export function withRowOwner<T extends object>(payload: T, table: string, copied?: object): T {
+  const v = currentViewer();
+  if (!v.team) return payload;
+  const from = (copied ?? (v.person ? { owner: v.person.id, owner_assurance: v.person.assurance } : {})) as Payload;
+  const row = withoutOwner(payload as Payload) as T;
+  if (isUnowned(from)) {
+    process.stderr.write(`[team] a row of memory.${table} was written without an owner, because no person is known for it: it stays hidden until BPM_UNOWNED_OWNER names one\n`);
+    return row;
+  }
+  return { ...row, owner: from.owner, ...(from.owner_assurance === undefined ? {} : { owner_assurance: from.owner_assurance }) };
 }
 const both = (a: unknown, b: Payload): Payload => (a ? { must: [a, b] } : b);
 

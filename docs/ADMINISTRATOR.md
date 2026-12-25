@@ -647,6 +647,8 @@ stack's Caddy):
 
 - **Off by default.** Unset or empty, the dashboard has only its cookie login, and a
   request carrying any header is handled exactly as before.
+- **In team mode** (`BPM_TEAM=on`) the header opens only the sign-in page, and names nobody. Each
+  person then signs in with their own key (docs/TEAM-MEMORY.md, "The dashboard").
 - **The trust boundary.** With the mode on, **every process that can open a loopback
   connection to the dashboard is trusted as the operator**, with no password. That
   includes any relay or sidecar in the dashboard's network namespace, **and every client
@@ -875,9 +877,9 @@ forward it), so an admin stdio session overrides it per command:
 `docker compose exec -T -e BPM_ACCESS_DEFAULT=admin -e CLAUDE_PROJECT=<project> mcp-server node dist/index.js`
 (register that as a second MCP server, or use the bridge). Pass `CLAUDE_PROJECT` as the
 launcher does, or the session is scoped to the container's working directory (`app`). The
-shipped `docker-compose.yml` passes `BPM_ACCESS_DEFAULT` only; to use a policy file under
-Compose, add `BPM_ACCESS_POLICY`, `BPM_PRINCIPAL` and the principals' `key_env` variables,
-plus a read-only mount of the file, to the `mcp-server` service. With a policy file,
+shipped `docker-compose.yml` takes a policy file from `BPM_ACCESS_POLICY_FILE` in `.env` (mode 644: the
+container's user has to read it, and it holds no key) and the principals' `key_env` variables from the file
+named by `BPM_PEOPLE_KEYS_FILE` (mode 600). `init/team-person.sh` writes both. With a policy file,
 `BPM_ACCESS_DEFAULT` no longer applies: `BPM_PRINCIPAL` (or the policy's `stdio_principal`)
 decides the stdio grants, and the file must not be group- or world-writable. The default stays `admin` so that no existing install
 breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
