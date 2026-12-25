@@ -4793,10 +4793,10 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
   deleteExpired: async (tier, id) => {
     // Stage #11: cold rows live in Postgres now.
     if (tier === "cold") return deleteColdRow(id);
-    // Read again: it may have been edited or pinned since.
+    // Read again: it may have been edited, pinned or retired by a rollback since.
     const collection = RECALL_TIER_TO_COLLECTION[tier] ?? COLLECTIONS.LONG_TERM;
     const now = await getPoint(collection, id) as { payload?: Record<string, unknown> } | null;
-    if (now?.payload && now.payload.pinned !== true && isExpired(now)) return removeAsRead(storeDeps, collection, id, now.payload);
+    if (now?.payload && now.payload.pinned !== true && !isRetired(now.payload) && isExpired(now)) return removeAsRead(storeDeps, collection, id, now.payload);
     return false;
   },
 };
