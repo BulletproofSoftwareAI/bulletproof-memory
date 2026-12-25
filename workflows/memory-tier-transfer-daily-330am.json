@@ -290,7 +290,7 @@
               }
             ]
           },
-          "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+          "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false,\"filter\":{\"must_not\":[{\"key\":\"status\",\"match\":{\"value\":\"retired\"}},{\"must_not\":[{\"is_empty\":{\"key\":\"retired_by_rollback\"}}]}]}}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -310,7 +310,7 @@
         "id": "find_expired",
         "name": "Find Expired",
         "parameters": {
-          "jsCode": "const response = $input.first().json;\nconst coldMemories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) {\n    candidates.push(m.id);\n  }\n}\n\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on\n// this cold copy. A failed lookup throws, so nothing is deleted on error.\nconst pinnedElsewhere = new Set();\nif (candidates.length > 0) {\n  for (const collection of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    const d = await helpers.httpRequest({\n      method: 'POST',\n      headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: candidates, with_payload: ['pinned'], with_vector: false }),\n      url: `http://qdrant:6333/collections/${collection}/points`,\n      json: true,\n    });\n    for (const p of d.result || []) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n}\nconst expiredIds = candidates.filter((id) => !pinnedElsewhere.has(String(id)));\n\nlet promoted;\ntry { promoted = $('Count Promoted').first().json.promoted; } catch {}\nif (promoted === undefined) try { promoted = $('Skip to Cold Check').first().json.promoted; } catch {}\nif (promoted === undefined) promoted = 0;\n\nif (expiredIds.length === 0) {\n  return [{ json: { promoted, expired: 0, expired_ids: [] } }];\n}\nreturn [{ json: { promoted, expired: expiredIds.length, expired_ids: expiredIds } }];",
+          "jsCode": "const response = $input.first().json;\nconst coldMemories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  // Retired by a rollback: stays stored until its undo (rollback.ts isRetired).\n  if (m.payload?.status === 'retired' || typeof m.payload?.retired_by_rollback === 'string') continue;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) {\n    candidates.push(m.id);\n  }\n}\n\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on\n// this cold copy. A failed lookup throws, so nothing is deleted on error.\nconst pinnedElsewhere = new Set();\nif (candidates.length > 0) {\n  for (const collection of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    const d = await helpers.httpRequest({\n      method: 'POST',\n      headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: candidates, with_payload: ['pinned'], with_vector: false }),\n      url: `http://qdrant:6333/collections/${collection}/points`,\n      json: true,\n    });\n    for (const p of d.result || []) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n}\nconst expiredIds = candidates.filter((id) => !pinnedElsewhere.has(String(id)));\n\nlet promoted;\ntry { promoted = $('Count Promoted').first().json.promoted; } catch {}\nif (promoted === undefined) try { promoted = $('Skip to Cold Check').first().json.promoted; } catch {}\nif (promoted === undefined) promoted = 0;\n\nif (expiredIds.length === 0) {\n  return [{ json: { promoted, expired: 0, expired_ids: [] } }];\n}\nreturn [{ json: { promoted, expired: expiredIds.length, expired_ids: expiredIds } }];",
           "mode": "runOnceForAllItems"
         },
         "position": [
@@ -334,7 +334,7 @@
               }
             ]
           },
-          "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $json.expired_ids }], must_not: [{ key: 'pinned', match: { value: true } }] } }) }}",
+          "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $json.expired_ids }], must_not: [{ key: 'pinned', match: { value: true } }, { key: 'status', match: { value: 'retired' } }, { must_not: [{ is_empty: { key: 'retired_by_rollback' } }] }] } }) }}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -697,7 +697,7 @@
             }
           ]
         },
-        "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false}",
+        "jsonBody": "{\"limit\":100,\"with_payload\":true,\"with_vector\":false,\"filter\":{\"must_not\":[{\"key\":\"status\",\"match\":{\"value\":\"retired\"}},{\"must_not\":[{\"is_empty\":{\"key\":\"retired_by_rollback\"}}]}]}}",
         "method": "POST",
         "options": {},
         "sendBody": true,
@@ -717,7 +717,7 @@
       "id": "find_expired",
       "name": "Find Expired",
       "parameters": {
-        "jsCode": "const response = $input.first().json;\nconst coldMemories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) {\n    candidates.push(m.id);\n  }\n}\n\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on\n// this cold copy. A failed lookup throws, so nothing is deleted on error.\nconst pinnedElsewhere = new Set();\nif (candidates.length > 0) {\n  for (const collection of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    const d = await helpers.httpRequest({\n      method: 'POST',\n      headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: candidates, with_payload: ['pinned'], with_vector: false }),\n      url: `http://qdrant:6333/collections/${collection}/points`,\n      json: true,\n    });\n    for (const p of d.result || []) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n}\nconst expiredIds = candidates.filter((id) => !pinnedElsewhere.has(String(id)));\n\nlet promoted;\ntry { promoted = $('Count Promoted').first().json.promoted; } catch {}\nif (promoted === undefined) try { promoted = $('Skip to Cold Check').first().json.promoted; } catch {}\nif (promoted === undefined) promoted = 0;\n\nif (expiredIds.length === 0) {\n  return [{ json: { promoted, expired: 0, expired_ids: [] } }];\n}\nreturn [{ json: { promoted, expired: expiredIds.length, expired_ids: expiredIds } }];",
+        "jsCode": "const response = $input.first().json;\nconst coldMemories = response.result?.points || [];\nconst now = Date.now();\nconst candidates = [];\n\nfor (const m of coldMemories) {\n  const retention = m.payload?.retention_expires;\n  // Retired by a rollback: stays stored until its undo (rollback.ts isRetired).\n  if (m.payload?.status === 'retired' || typeof m.payload?.retired_by_rollback === 'string') continue;\n  if (m.payload?.pinned === true) continue; // pin_memory: never expire a pinned memory\n  if (retention && new Date(retention).getTime() < now) {\n    candidates.push(m.id);\n  }\n}\n\n// pin_memory: skip an id that is pinned in ANY tier collection, not only on\n// this cold copy. A failed lookup throws, so nothing is deleted on error.\nconst pinnedElsewhere = new Set();\nif (candidates.length > 0) {\n  for (const collection of ['claude_memories', 'memories_hot', 'memories_warm', 'short_term_memory']) {\n    const d = await helpers.httpRequest({\n      method: 'POST',\n      headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n      body: JSON.stringify({ ids: candidates, with_payload: ['pinned'], with_vector: false }),\n      url: `http://qdrant:6333/collections/${collection}/points`,\n      json: true,\n    });\n    for (const p of d.result || []) if (p.payload?.pinned === true) pinnedElsewhere.add(String(p.id));\n  }\n}\nconst expiredIds = candidates.filter((id) => !pinnedElsewhere.has(String(id)));\n\nlet promoted;\ntry { promoted = $('Count Promoted').first().json.promoted; } catch {}\nif (promoted === undefined) try { promoted = $('Skip to Cold Check').first().json.promoted; } catch {}\nif (promoted === undefined) promoted = 0;\n\nif (expiredIds.length === 0) {\n  return [{ json: { promoted, expired: 0, expired_ids: [] } }];\n}\nreturn [{ json: { promoted, expired: expiredIds.length, expired_ids: expiredIds } }];",
         "mode": "runOnceForAllItems"
       },
       "position": [
@@ -741,7 +741,7 @@
             }
           ]
         },
-        "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $json.expired_ids }], must_not: [{ key: 'pinned', match: { value: true } }] } }) }}",
+        "jsonBody": "={{ JSON.stringify({ filter: { must: [{ has_id: $json.expired_ids }], must_not: [{ key: 'pinned', match: { value: true } }, { key: 'status', match: { value: 'retired' } }, { must_not: [{ is_empty: { key: 'retired_by_rollback' } }] }] } }) }}",
         "method": "POST",
         "options": {},
         "sendBody": true,

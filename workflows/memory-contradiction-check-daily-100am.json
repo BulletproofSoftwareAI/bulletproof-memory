@@ -195,7 +195,7 @@
               }
             ]
           },
-          "jsonBody": "{\"limit\":200,\"with_payload\":true,\"with_vector\":false}",
+          "jsonBody": "{\"limit\":200,\"with_payload\":true,\"with_vector\":false,\"filter\":{\"must_not\":[{\"key\":\"status\",\"match\":{\"value\":\"retired\"}},{\"must_not\":[{\"is_empty\":{\"key\":\"retired_by_rollback\"}}]}]}}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -215,7 +215,7 @@
         "id": "batch",
         "name": "Build Batches",
         "parameters": {
-          "jsCode": "const points = $input.first().json.result?.points || [];\nconst active = points.filter(p => p.payload?.status !== 'pruned' && p.payload?.status !== 'archived');\n\n// Check each memory against the tools API\nconst batches = [];\nfor (let i = 0; i < active.length; i += 20) {\n  const batch = active.slice(i, i + 20);\n  const contents = batch.map(p => ({\n    id: p.id,\n    content: (p.payload?.content || '').slice(0, 300),\n    type: p.payload?.type,\n    created: p.payload?.created_at\n  }));\n  batches.push({ json: { batch: contents, batch_index: i / 20 } });\n}\n\nif (!batches.length) return [{ json: { _empty: true } }];\nreturn batches;",
+          "jsCode": "const points = $input.first().json.result?.points || [];\n// A memory retired by a rollback stays stored until its undo (rollback.ts isRetired).\nconst isRetired = (p) => p?.status === 'retired' || typeof p?.retired_by_rollback === 'string';\nconst active = points.filter(p => !isRetired(p.payload) && p.payload?.status !== 'pruned' && p.payload?.status !== 'archived');\n\n// Check each memory against the tools API\nconst batches = [];\nfor (let i = 0; i < active.length; i += 20) {\n  const batch = active.slice(i, i + 20);\n  const contents = batch.map(p => ({\n    id: p.id,\n    content: (p.payload?.content || '').slice(0, 300),\n    type: p.payload?.type,\n    created: p.payload?.created_at\n  }));\n  batches.push({ json: { batch: contents, batch_index: i / 20 } });\n}\n\nif (!batches.length) return [{ json: { _empty: true } }];\nreturn batches;",
           "mode": "runOnceForAllItems"
         },
         "position": [
@@ -621,7 +621,7 @@
             }
           ]
         },
-        "jsonBody": "{\"limit\":200,\"with_payload\":true,\"with_vector\":false}",
+        "jsonBody": "{\"limit\":200,\"with_payload\":true,\"with_vector\":false,\"filter\":{\"must_not\":[{\"key\":\"status\",\"match\":{\"value\":\"retired\"}},{\"must_not\":[{\"is_empty\":{\"key\":\"retired_by_rollback\"}}]}]}}",
         "method": "POST",
         "options": {},
         "sendBody": true,
@@ -641,7 +641,7 @@
       "id": "batch",
       "name": "Build Batches",
       "parameters": {
-        "jsCode": "const points = $input.first().json.result?.points || [];\nconst active = points.filter(p => p.payload?.status !== 'pruned' && p.payload?.status !== 'archived');\n\n// Check each memory against the tools API\nconst batches = [];\nfor (let i = 0; i < active.length; i += 20) {\n  const batch = active.slice(i, i + 20);\n  const contents = batch.map(p => ({\n    id: p.id,\n    content: (p.payload?.content || '').slice(0, 300),\n    type: p.payload?.type,\n    created: p.payload?.created_at\n  }));\n  batches.push({ json: { batch: contents, batch_index: i / 20 } });\n}\n\nif (!batches.length) return [{ json: { _empty: true } }];\nreturn batches;",
+        "jsCode": "const points = $input.first().json.result?.points || [];\n// A memory retired by a rollback stays stored until its undo (rollback.ts isRetired).\nconst isRetired = (p) => p?.status === 'retired' || typeof p?.retired_by_rollback === 'string';\nconst active = points.filter(p => !isRetired(p.payload) && p.payload?.status !== 'pruned' && p.payload?.status !== 'archived');\n\n// Check each memory against the tools API\nconst batches = [];\nfor (let i = 0; i < active.length; i += 20) {\n  const batch = active.slice(i, i + 20);\n  const contents = batch.map(p => ({\n    id: p.id,\n    content: (p.payload?.content || '').slice(0, 300),\n    type: p.payload?.type,\n    created: p.payload?.created_at\n  }));\n  batches.push({ json: { batch: contents, batch_index: i / 20 } });\n}\n\nif (!batches.length) return [{ json: { _empty: true } }];\nreturn batches;",
         "mode": "runOnceForAllItems"
       },
       "position": [

@@ -15,6 +15,7 @@ import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "cryp
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
 import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { COPIED_BY, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
+import { isRetired, notRetiredFilter } from "./rollback.js";
 import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
@@ -277,7 +278,7 @@ export class PredictivePreloader {
       for (const memId of memoryIds.slice(0, 5)) {
         try {
           const memPoint = await this.deps.getPoint("claude_memories", String(memId)) as any;
-          if (memPoint?.payload) {
+          if (memPoint?.payload && !isRetired(memPoint.payload)) {
             const wmId = this.deps.generateUUID();
             const wmEmbedding = await this.deps.generateEmbedding(
               String(memPoint.payload.content || memPoint.payload.text || "")
@@ -311,6 +312,7 @@ export class PredictivePreloader {
           if (preloadedIds.length >= 10) break;
           const wmId = this.deps.generateUUID();
           const rPayload = r.payload || {};
+          if (isRetired(rPayload)) continue;
           const wmEmbedding = await this.deps.generateEmbedding(
             String(rPayload.content || rPayload.text || "query result")
           );
@@ -592,6 +594,7 @@ export class FederationManager {
 
     for (const mem of localMemories) {
       const memPayload = mem.payload || {};
+      if (isRetired(memPayload)) continue;
       const memJurisdiction = memPayload.jurisdiction || this.localInstance.jurisdiction;
 
       // Check if this memory can cross jurisdiction boundaries
@@ -627,12 +630,14 @@ export class FederationManager {
       const existingEmb = await this.deps.generateEmbedding(existingContent);
       if (!existingEmb) continue;
 
-      const existing = await this.deps.searchPoints(
+      // A retired memory is no target: its text is what an undo brings back.
+      const existing = (await this.deps.searchPoints(
         collection,
         existingEmb,
         1,
-        0.95
-      ) as any[];
+        0.95,
+        notRetiredFilter()
+      ) as any[]).filter((e) => !isRetired(e.payload));
 
       if (existing.length > 0 && existing[0].score > 0.95) {
         // Conflict: use latest timestamp wins
@@ -1401,7 +1406,7 @@ export class DataSovereignty {
     }
 
     // Search with jurisdiction filter
-    const filtered = await this.deps.searchPoints(
+    const filtered = (await this.deps.searchPoints(
       collection,
       embedding,
       limit,
@@ -1412,15 +1417,15 @@ export class DataSovereignty {
           { key: "jurisdiction", match: { value: "global" } },
         ],
       }
-    ) as any[];
+    ) as any[]).filter((m) => !isRetired(m.payload));
 
     // Also get unfiltered count
-    const unfiltered = await this.deps.searchPoints(
+    const unfiltered = (await this.deps.searchPoints(
       collection,
       embedding,
       limit * 2,
       0.4
-    ) as any[];
+    ) as any[]).filter((m) => !isRetired(m.payload));
 
     return {
       memories: filtered.map((m) => ({
