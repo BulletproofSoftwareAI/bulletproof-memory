@@ -103,6 +103,18 @@ Alex opens the dashboard, pastes the dashboard key and is signed in as `alex`. F
 each followed by step 3. After `remove`, shared memories stay; private ones stay in the store, and no
 teammate sees them. Do not give somebody else the name of a person who left: the memories carry it.
 
+The operator can hand the memories of somebody who left to a teammate, on the server:
+
+```bash
+docker compose exec mcp-server node dist/memory-handover-cli.js --from alex --to sam
+```
+
+This counts and changes nothing. To hand over the shared memories, repeat it with `--confirm` and the
+number it names; it is refused if the number has changed. With `--include-private` it also hands over the private
+memories and the past sessions, and sam can then read them. The command works with the store's own
+keys: no tool, route or page leads to it. It writes who handed over what, as counts, to the audit log,
+before the first change and at the end. No command undoes it. Older audit entries keep the old name.
+
 The script writes `team/access-policy.json` and `team/keys.env` and names them in `.env`, with `BPM_TEAM=on`.
 It gives the assistant's stdio session on the server the rights it had, because a policy file replaces
 `BPM_ACCESS_DEFAULT`. That session is nobody in particular: it reads shared memories and writes none,
@@ -174,7 +186,7 @@ names somebody. That person then sees every row without an owner. The server nev
 | `memory.episodes` | the server, when `STAGE_13_DUAL_WRITE` is on | `owner` and `owner_assurance` in `payload`: those of the stored episode, or of the caller for a new one |
 | `memory.session_transcripts` | your own capture program, through `mirrorSessionTranscript` or directly; the stage-13 migration, which copies the payload as it is | the same two fields in `payload` |
 | `memory.session_concepts` (summaries) | your own summary program; bulletproof-memory ships none | the columns `owner` and `owner_assurance`, which `bulletproof-memory-init` adds |
-| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A key without a person cannot store it |
+| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A key without a person cannot store it: the hook's log then has `summary=bridge-failed`, and the server's audit log the reason |
 
 A program that writes transcripts or summaries itself must fill in both fields: `owner` is the
 person's id in the access policy, and `owner_assurance` is `verified` only if the program knows
@@ -236,6 +248,8 @@ grants and the rule above allow. The memory server decides that at every request
   read the policy. Without the setting they notice team mode only once a record has an owner.
   The shipped `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` from `.env` to the server,
   the dashboard and n8n alike.
+- **A promotion can tell that its source is retired.** Whoever promotes a shared text made from a private memory of a
+  teammate can learn from the answer that this memory was retired, but not what it says.
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
   If a delete could not finish, the person who started it has to repeat it.
