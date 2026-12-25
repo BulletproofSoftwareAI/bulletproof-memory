@@ -35,6 +35,7 @@
     "eval:recall:probe": "tsx tests/recall-eval/run.ts probe",
     "eval:recall:gate": "tsx tests/recall-eval/run.ts gate",
     "eval:recall:compare": "tsx tests/recall-eval/run.ts compare",
+    "audit:clean": "node dist/audit-clean-cli.js",
     "polarity:dry-run": "node dist/polarity-backfill-cli.js --dry-run",
     "polarity:write": "node dist/polarity-backfill-cli.js",
     "polarity:sweep": "node dist/polarity-backfill-cli.js --sweep",

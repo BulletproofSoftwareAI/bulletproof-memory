@@ -15,6 +15,7 @@
 
 import { Pool, type PoolConfig } from "pg";
 import { fingerprint } from "./audit-text.js";
+import { IS_DIGEST } from "./erasure.js";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
 
@@ -240,9 +241,7 @@ export async function stripRecallTraceQueries(
   matches: (text: string) => boolean,
   digest: (text: string) => string,
 ): Promise<TraceStripResult> {
-  const configured = pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"]
-    .every((k) => !!configValue(k));
-  if (!configured) return { configured: false, stripped: 0 };
+  if (!traceStoreConfigured()) return { configured: false, stripped: 0 };
   let stripped = 0;
   try {
     const client = await pgClient(getPool());
@@ -271,6 +270,46 @@ export async function stripRecallTraceQueries(
   } catch (err) {
     if ((err as { code?: string }).code === "42P01") return { configured: true, stripped }; // no audit.recall_trace table
     return { configured: true, stripped, error: `audit.recall_trace: ${safeBackendError(err)}` };
+  }
+}
+
+export interface ReadableTrace { trace_id: string; query: string }
+const traceStoreConfigured = (): boolean => pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"].every((k) => !!configValue(k));
+
+/** The recall records of earlier versions, whose query is readable (audit-clean.ts); null when Postgres is not configured. */
+export function readableTraces(): AsyncIterable<ReadableTrace> | null {
+  if (!traceStoreConfigured()) return null;
+  return (async function* () {
+    let after: string | null = null;
+    for (;;) {
+      let rows: ReadableTrace[];
+      const client = await pgClient(getPool());
+      try {
+        rows = (await client.query(
+          `SELECT trace_id::text AS trace_id, query FROM audit.recall_trace
+            WHERE ($1::uuid IS NULL OR trace_id > $1::uuid)
+            ORDER BY trace_id LIMIT ${TRACE_PAGE}`,
+          [after],
+        )).rows;
+      } catch (err) {
+        if ((err as { code?: string }).code === "42P01") return; // no audit.recall_trace table
+        throw new Error(`audit.recall_trace: ${safeBackendError(err)}`);
+      } finally {
+        client.release();
+      }
+      for (const row of rows) if (typeof row.query === "string" && row.query !== "" && !IS_DIGEST.test(row.query)) yield row;
+      if (rows.length < TRACE_PAGE) return;
+      after = rows[rows.length - 1].trace_id;
+    }
+  })();
+}
+/** Replaces the query of one record while it is as it was read. */
+export async function replaceTraceQuery(trace: ReadableTrace, query: string): Promise<boolean> {
+  const client = await pgClient(getPool());
+  try {
+    return ((await client.query("UPDATE audit.recall_trace SET query = $3 WHERE trace_id = $1::uuid AND query = $2", [trace.trace_id, trace.query, query])).rowCount ?? 0) > 0;
+  } finally {
+    client.release();
   }
 }
 

@@ -52,7 +52,8 @@ export function contentFree(value: unknown, key: string | null = null, depth = 0
   if (Array.isArray(value)) return value.map((v) => contentFree(v, key, depth + 1));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = contentFree(v, k, depth + 1);
+    // In a change ({ type: { from, to } }) the name of the changed field says what from and to are.
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = contentFree(v, k === "from" || k === "to" ? key : k, depth + 1);
     return out;
   }
   return value;

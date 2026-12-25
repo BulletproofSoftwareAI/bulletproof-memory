@@ -2234,7 +2234,7 @@ async function replaceAuditEntry(id: string, embedding: number[] | null, read: R
   await (embedding ? put(embedding).catch(async (err: unknown) => { if (!(err instanceof Error && err.message.startsWith("Qdrant error: 400 "))) throw err; await put(await neutral()); }) : put(await neutral()));
   return true;
 }
-const settleDeps = { getPoint, deletePoints, createCollection, scrollPoints: (c: string, f?: any, l?: number, o?: any) => scrollPoints(c, f, l, o), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changePayload };
+export const settleDeps = { getPoint, deletePoints, createCollection, scrollPoints: (c: string, f?: any, l?: number, o?: any) => scrollPoints(c, f, l, o), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changePayload };
 
 /** `read`: the memories whose text the caller had when it made `details`, as far as `details` does not name them. */
 export async function logAudit(
