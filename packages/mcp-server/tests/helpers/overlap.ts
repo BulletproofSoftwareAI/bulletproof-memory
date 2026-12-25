@@ -306,7 +306,14 @@ export const where = (text: string) => entries().filter((e) => e.said.includes(J
 /** Where a text is left without the answer of the delete saying so: the record of another delete that is not finished is named. */
 export const notSaid = (text: string, answer: any): string[] => {
   const all = where(text), notes = all.filter(noteOnly), named = Number(answer?.may_quote_count ?? 0) >= notes.reduce((n, w) => n + w.split(",").length, 0);
-  return all.filter((w) => !(w.startsWith("open_deletes/") && (answer?.kept_for_unfinished?.length || kept)) && !(notes.includes(w) && (named || says(answer))));
+  return all.filter((w) => !(w.startsWith("open_deletes/") && (answer?.kept_for_unfinished?.length || kept)) && !(notes.includes(w) && (named || says(answer))) && !(text === TA && notLookedFor(answer) && ofAnother(w)));
+};
+/** After an edit the log has a fingerprint of the earlier wording: a delete cannot find who quotes that, and its answer says so. */
+const notLookedFor = (answer: any): boolean => [answer?.earlier_wording_not_checked ?? []].flat().includes(A);
+/** A place that has nothing to do with A but the quote: an audit entry that names another memory only, or a note of one. */
+const ofAnother = (w: string): boolean => {
+  const [, c, x, list] = /^(.*)\/(.*)\((.*)\)$/.exec(w)!, p = q.col(c!).get(x!);
+  return x !== A && !!p && !JSON.stringify(p).includes(A) && (c === "audit_log" || list!.split(",").every((f) => NOTES.includes(f)));
 };
 /**
  * After a delete took the last text of A (see above), a full one of A cannot find what quotes it in the notes of other

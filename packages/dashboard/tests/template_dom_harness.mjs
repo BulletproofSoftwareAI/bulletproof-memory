@@ -41,6 +41,7 @@ function el(tag) {
     tagName: tag, children: [], style: {}, className: "", value: "", _text: "", _title: undefined,
     appendChild(c) { this.children.push(c); return c; },
     replaceChildren(...cs) { this.children = cs; },
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; },
     get firstChild() { return this.children[0] ?? null; },
     insertAdjacentHTML(_pos, v) { htmlSinks.push(String(v)); },
     setAttribute(k, v) { this["attr_" + k] = String(v); },
