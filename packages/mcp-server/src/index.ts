@@ -2662,6 +2662,8 @@ const HTTP_TOOL_ALLOWLIST = new Set([
   // ASI06 P1: the n8n gateway webhook stores through here, so its writes get the
   // provenance cap, the write screen, the size cap and the rate limit.
   "memory_store",
+  // The gateway asks with its caller's own key in team mode, so that the guard answers what that person sees.
+  "rag_search",
   "semantic_diff",
   "memory_verify",
   "red_team",

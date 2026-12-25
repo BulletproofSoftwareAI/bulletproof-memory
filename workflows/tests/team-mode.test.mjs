@@ -14,8 +14,8 @@ const read = (f) => JSON.parse(readFileSync(new URL(f, dir), "utf8"));
 // refuses: does not run in team mode. Otherwise: why it may.
 const REFUSES = "refuses";
 const RULE = {
-  "agent-output-visual-formatter": "touches no memory: formats the text its caller sends",
-  "claude-memory-gateway": REFUSES,
+  "agent-output-visual-formatter": "touches no memory: formats the text its caller sends; in team mode for a person's own key, and without a file",
+  "claude-memory-gateway": "asks the server with the key of its caller, and answers what the server lets that person see",
   "memory-active-pruning-weekly-sun-5am": "moves by age and status through the server, which applies the rule; its report has numbers only",
   "memory-benchmark-auto-record-weekly-sun-6am": REFUSES,
   "memory-benchmark-regression": REFUSES,
@@ -68,7 +68,7 @@ for (const f of files) {
       const checks = v.nodes.filter(isCheck);
       if (!refuses) { assert.equal(checks.length, 0); continue; }
       assert.ok(BLOCK.length > 0 && checks.every((n) => n.parameters.jsCode.includes(BLOCK)), "the shared block, word for word");
-      // From each start, without going through a check: only the start itself, and what tells the gateway's callers apart.
+      // From each start, without going through a check: only the start itself.
       const free = new Set(), next = v.nodes.filter(isStart).map((n) => n.name);
       while (next.length > 0) {
         const name = next.pop();
@@ -76,10 +76,9 @@ for (const f of files) {
         free.add(name);
         for (const out of v.connections[name]?.main ?? []) for (const c of out ?? []) next.push(c.node);
       }
-      const allowed = f === "claude-memory-gateway.json" ? ["Validate API Key", "Unauthorized Response"] : [];
       for (const name of free) {
         const node = v.nodes.find((n) => n.name === name);
-        assert.ok(isStart(node) || allowed.includes(name), `${name} runs without the check`);
+        assert.ok(isStart(node), `${name} runs without the check`);
       }
       const all = new Set(), queue = v.nodes.filter(isStart).map((n) => n.name);
       while (queue.length > 0) { const n = queue.pop(); if (all.has(n)) continue; all.add(n); for (const o of v.connections[n]?.main ?? []) for (const c of o ?? []) queue.push(c.node); }
@@ -146,8 +145,8 @@ test("one person: the check passes on exactly what it got", async () => {
 // ── The memory gateway, from the request to the answer ───────────────────────
 
 /** Follows one request through the gateway's nodes. Gives the answer and every call but those of the check itself. */
-async function gateway(v, { action, $env, httpRequest, key = "k" }) {
-  const calls = [], seen = { "Memory Webhook": { headers: { "x-api-key": key }, body: { action, query: "q", content: "c" } } };
+async function gateway(v, { action, $env, httpRequest, key = "k", body = {} }) {
+  const calls = [], seen = { "Memory Webhook": { headers: { "x-api-key": key }, body: { action, query: "q", content: "c", ...body } } };
   const env = { WEBHOOK_API_KEY: "k", ...$env };
   const $ = (name) => ({ item: { json: seen[name] }, first: () => ({ json: seen[name] }) });
   const value = (x, $json) => typeof x === "string" && x.startsWith("={{") && x.endsWith("}}") && !x.slice(3, -2).includes("{{")
@@ -167,7 +166,7 @@ async function gateway(v, { action, $env, httpRequest, key = "k" }) {
     else if (node.type.endsWith(".switch")) out = p.rules.values.findIndex((r) => holds(r.conditions, json));
     else if (node.type.endsWith(".respondToWebhook")) return { calls, status: value(p.options.responseCode, json), body: JSON.parse(value(p.responseBody, json)) };
     else if (node.type.endsWith(".httpRequest")) { calls.push(name); json = name.startsWith("Generate") ? { embedding: [1] } : name.startsWith("Search") ? { result: [] } : { content: [{ text: "stored" }] }; }
-    else if (isCheck(node)) [{ json }] = await run(p.jsCode, { $env: env, httpRequest, input: [{ json }] });
+    else if (["Team Mode Check", "Call With Own Key"].includes(name)) [{ json }] = await run(p.jsCode, { $env: env, httpRequest, input: [{ json }] });
     else if (name === "Prepare Store Request") json = { tool: "memory_store", args: {} };
     else assert.ok(name === "Memory Webhook" || name === "Read Store Result", name);
     seen[name] = json;
@@ -179,17 +178,18 @@ const ACTIONS = { store: ["Store via MCP Server"], recall: ["Generate Recall Emb
 const nobody = ownersIn({ claude_memories: [{}] });
 const broken = async () => { throw new Error("secret detail"); };
 
-test("gateway: every action refuses before any search or model call, and says why", async () => {
+test("gateway: n8n's own keys open nothing in team mode, and the answer says which key does", async () => {
   const vs = versions(read("claude-memory-gateway.json"));
   assert.equal(vs.length, 2);
   for (const v of vs) {
     assert.deepEqual(v.nodes.find((n) => n.name === "Route Action").parameters.rules.values.map((r) => r.outputKey).sort(), Object.keys(ACTIONS).sort());
     for (const action of [...Object.keys(ACTIONS), "other", undefined]) {
       for (const [what, status, message] of [
-        [{ $env: { BPM_TEAM: "on" }, httpRequest: nobody }, 403, /does not run in team mode/],
-        [{ $env: { BPM_PERSON: "ana" }, httpRequest: nobody }, 403, /does not run in team mode/],
-        [{ httpRequest: ownersIn({ claude_memories: [{}, { owner: "ana" }] }) }, 403, /does not run in team mode/],
+        [{ $env: { BPM_TEAM: "on" }, httpRequest: broken }, 403, /your own key/],
+        [{ $env: { BPM_PERSON: "ana" }, httpRequest: broken }, 403, /your own key/],
+        [{ httpRequest: ownersIn({ claude_memories: [{}, { owner: "ana" }] }) }, 403, /your own key/],
         [{ httpRequest: broken }, 503, /store could not be read/],
+        ...(action in ACTIONS ? ["GOVERNANCE_API_KEY", "BPM_WORKFLOW_KEY", "QDRANT_API_KEY"] : []).map((name) => [{ $env: { BPM_TEAM: "on", [name]: "other" }, key: "other", httpRequest: broken }, 403, /your own key/]),
       ]) {
         const r = await gateway(v, { action, ...what });
         assert.deepEqual([r.calls, r.status, r.body.error], [[], status, "Refused"]);
@@ -197,6 +197,60 @@ test("gateway: every action refuses before any search or model call, and says wh
         assert.doesNotMatch(r.body.message, /secret/);
       }
     }
+  }
+});
+
+/** The memory server, for the calls a caller makes with a key. Gives what `answers` has for the tool, or throws its status. */
+const serverFor = (answers, asked) => async ({ method, url, headers, body }) => {
+  const { tool, args } = JSON.parse(body);
+  asked.push({ to: `${method} ${url}`, key: headers["x-api-key"], tool, args });
+  if (typeof answers[tool] === "number") throw Object.assign(new Error("secret detail"), { response: { status: answers[tool], data: "secret detail" } });
+  return { content: [{ type: "text", text: typeof answers[tool] === "string" ? answers[tool] : JSON.stringify(answers[tool]) }], ...(typeof answers[tool] === "string" ? { isError: true } : {}) };
+};
+const TEAM = { BPM_TEAM: "on", GOVERNANCE_API_KEY: "gov", BPM_WORKFLOW_KEY: "flow", QDRANT_API_KEY: "store" };
+const ANSWERS = {
+  memory_store: { success: true, id: "new", message: "stored", provenance_status: "generated" },
+  memory_recall: { success: true, memories: [{ id: 1, score: 0.9, tier: "hot", payload: { content: "zebra", type: "fact", created_at: "d", tags: ["t"], owner: "ana" } }] },
+  rag_search: { success: true, documents: [{ id: 2, score: 0.8, payload: { file_path: "f", title: "t", content: "c", chunk_index: 0, total_chunks: 1 } }] },
+};
+const TOOL = { store: "memory_store", recall: "memory_recall", rag_search: "rag_search" };
+
+test("gateway: in team mode every action asks the server once, with the caller's own key and nothing of n8n", async () => {
+  for (const v of versions(read("claude-memory-gateway.json"))) {
+    const call = async (action, body = {}) => { const asked = []; const r = await gateway(v, { action, body, $env: TEAM, key: "anas", httpRequest: serverFor(ANSWERS, asked) }); return { ...r, asked }; };
+    const args = {
+      store: [{ type: "decision", tags: ["a", 1], project: "blue", visibility: "project", owner: "ben" }, { content: "c", type: "decision", tags: ["a"], project: "blue", visibility: "project", source: "n8n-gateway" }],
+      recall: [{ limit: 3, threshold: 0.2, project: "blue", include_all_projects: true, viewer: "ben" }, { query: "q", limit: 3, threshold: 0.2, project: "blue", include_all_projects: true }],
+      rag_search: [{ limit: 3 }, { query: "q", limit: 3, threshold: 0.5 }],
+    };
+    for (const [action, [body, sent]] of Object.entries(args)) {
+      const r = await call(action, body);
+      assert.deepEqual(r.asked, [{ to: "POST http://mcp-server:5681/tools/call", key: "anas", tool: TOOL[action], args: sent }]);
+      assert.deepEqual([r.calls, r.status], [[], 200], "no other node calls anything");
+    }
+    // The defaults are those of one-person use.
+    assert.deepEqual((await call("recall")).asked[0].args, { query: "q", limit: 5, threshold: 0.7 });
+    assert.deepEqual((await call("rag_search")).asked[0].args, { query: "q", limit: 10, threshold: 0.5 });
+    // The answers have the shape of one-person use.
+    assert.deepEqual((await call("store")).body, { success: true, message: "stored", id: "new", quarantined: false, provenance_status: "generated", can_use_as_instruction: false });
+    assert.deepEqual((await call("recall")).body, { success: true, memories: [{ id: 1, score: 0.9, content: "zebra", type: "fact", created_at: "d", tags: ["t"] }] });
+    assert.deepEqual((await call("rag_search")).body, { success: true, documents: [{ id: 2, score: 0.8, file_path: "f", title: "t", content: "c", chunk_index: 0, total_chunks: 1 }] });
+  }
+});
+test("gateway: in team mode a refusal is passed on without detail, and a bad request reaches no server", async () => {
+  for (const v of versions(read("claude-memory-gateway.json"))) {
+    for (const action of Object.keys(ACTIONS)) {
+      for (const [answer, status] of [[401, 401], [403, 403], [500, 502], ["secret detail", 502], [{ success: false }, 502]]) {
+        const r = await gateway(v, { action, $env: TEAM, key: "anas", httpRequest: serverFor({ [TOOL[action]]: answer }, []) });
+        assert.equal(r.status, status);
+        assert.doesNotMatch(JSON.stringify(r.body), /secret|anas/);
+      }
+    }
+    const none = async () => assert.fail("asked the server");
+    for (const [action, body] of [["store", { id: "x" }], ["store", { content: " " }], ["recall", { query: "" }], ["rag_search", { query: 1 }], ["other", {}], [undefined, {}]]) {
+      assert.equal((await gateway(v, { action, body, $env: TEAM, key: "anas", httpRequest: none })).status, 400, `${action}`);
+    }
+    for (const key of [undefined, "", "  ", ["anas"], "k\nx"]) assert.equal((await gateway(v, { action: "recall", $env: TEAM, key: key ?? null, httpRequest: none })).status, 401);
   }
 });
 test("gateway: one person gets what they asked for, and a wrong key gets nothing", async () => {
@@ -207,6 +261,35 @@ test("gateway: one person gets what they asked for, and a wrong key gets nothing
       const wrong = await gateway(v, { action, httpRequest: nobody, key: "x" });
       assert.deepEqual([wrong.calls, wrong.status], [[], 401]);
     }
+  }
+});
+
+// ── The formatter ───────────────────────────────────────────────────────────
+
+test("formatter: one person needs no key; in team mode a person's own key, and no file is written", async () => {
+  for (const v of versions(read("agent-output-visual-formatter.json"))) {
+    const code = (name) => v.nodes.find((n) => n.name === name).parameters.jsCode;
+    const [start] = v.nodes.filter(isStart).map((n) => n.name);
+    assert.deepEqual(v.connections[start].main[0].map((c) => c.node), ["Caller Check"]);
+    assert.deepEqual(v.connections["Caller Check"].main[0].map((c) => c.node), ["May Format"]);
+    assert.deepEqual(v.connections["May Format"].main.map((o) => o[0].node), ["Classify Content", "Not Formatted"]);
+    const check = async (key, $env, httpRequest = async () => assert.fail("asked")) => (await run(code("Caller Check"), { $env, httpRequest, input: [{ json: { headers: { "x-api-key": key }, body: { markdown: "m" } } }] }))[0].json;
+    for (const $env of [{}, { BPM_TEAM: "off" }]) assert.deepEqual(await check(undefined, $env), { headers: { "x-api-key": undefined }, body: { markdown: "m" } });
+    const asked = [], person = (status) => async ({ method, url, headers }) => { asked.push([`${method} ${url}`, headers["x-api-key"]]); if (status) throw { status }; return { person: "ana" }; };
+    const ok = await check("anas", TEAM, person());
+    assert.deepEqual(asked, [["GET http://mcp-server:5681/person", "anas"]]);
+    assert.deepEqual([ok.refused, ok.team, ok.body], [undefined, true, { markdown: "m" }]);
+    assert.equal((await check("x", TEAM, person(401))).refused.status, 401);
+    assert.equal((await check("x", TEAM, person(500))).refused.status, 502);
+    assert.equal((await check(undefined, TEAM)).refused.status, 401);
+    for (const own of ["gov", "flow", "store"]) assert.equal((await check(own, TEAM)).refused.status, 403);
+    // Nothing is left on the disk of n8n for others to read.
+    const save = (json) => new (Object.getPrototypeOf(async () => {}).constructor)("$", "$input", "require", code("Save HTML File"))(() => ({ first: () => ({ json }) }), { first: () => ({ json: { title: "t", html: "h" } }) }, (m) => {
+      if (json.team) assert.fail("used " + m);
+      return m === "path" ? { join: (...x) => x.join("/") } : { mkdirSync() {}, writeFileSync() {} };
+    });
+    assert.deepEqual(await save({ team: true }), [{ json: { saved: false } }]);
+    assert.equal((await save({}))[0].json.saved, true);
   }
 });
 
@@ -243,7 +326,7 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "" }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 const refusing = files.filter((f) => RULE[f.slice(0, -5)] === REFUSES);
-const IMPORT = "workflows/import-workflows.sh", LINE = /^==> Team mode: 25 workflows .* stay inactive/gm;
+const IMPORT = "workflows/import-workflows.sh", LINE = new RegExp(`^==> Team mode: ${refusing.length} workflows .* stay inactive`, "gm");
 
 for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n", container: { BPM_TEAM: "on" } }], ["install.sh", { dotenv: "BPM_PERSON=ana\n", container: { BPM_PERSON: "ana" } }], [IMPORT, { host: { BPM_TEAM: " ON " }, container: { BPM_TEAM: "on" } }],
   [IMPORT, { container: { BPM_TEAM: "on" } }], [IMPORT, { container: { BPM_TEAM: "off", BPM_PERSON: "ana" } }]]) {

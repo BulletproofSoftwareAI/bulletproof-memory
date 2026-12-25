@@ -121,17 +121,19 @@ const deriveOnServer = (workflow, kind, text, points) => askServer('/memory/deri
 // How a workflow that cannot tell people apart refuses to run in team mode (docs/TEAM-MEMORY.md): a Code node after each
 // trigger. The same: word for word. tests/team-mode.test.mjs in this folder says which workflows refuse and why the others may run.
 // >>> team mode
-// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.
 // Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).
 // The collections are those of init/n8n-qdrant-collections.txt.
-async function refuseInTeamMode() {
+function teamSetting() {
   let mode, person;
   try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }
   catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to "false" for n8n, as docker-compose.yml does.'); }
+  return !['', 'off'].includes(mode.toLowerCase()) || person !== '';
+}
+async function teamMode() {
+  if (teamSetting()) return true;
   const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);
   const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');
-  let team = !['', 'off'].includes(mode.toLowerCase()) || person !== '';
-  for (const name of team ? [] : collections) {
+  for (const name of collections) {
     let points;
     try {
       points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },
@@ -141,8 +143,36 @@ async function refuseInTeamMode() {
       if (missing(e)) continue; // no such collection: nothing in it
       throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');
     }
-    if (points.length > 0) { team = true; break; }
+    if (points.length > 0) return true;
   }
-  if (team) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');
+  return false;
+}
+// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.
+async function refuseInTeamMode() {
+  if (await teamMode()) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');
 }
 // <<< team mode
+
+// How a workflow that answers a person asks the memory server in that person's name: with the key they sent, never with one
+// of n8n's. The same: word for word.
+// >>> own key
+// Gives { status, json }. 401: no key, or none the server knows. 403: a key of n8n itself, or one that may not do this. 502: no answer.
+async function askWithOwnKey(key, method, path, body) {
+  if (typeof key !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(key)) return { status: 401 };
+  if (['WEBHOOK_API_KEY', 'GOVERNANCE_API_KEY', 'BPM_WORKFLOW_KEY', 'QDRANT_API_KEY'].some((name) => $env[name] === key)) return { status: 403 };
+  try {
+    const json = await helpers.httpRequest({ method, url: `${($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\/+$/, '')}${path}`, json: true,
+      headers: { 'x-api-key': key, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return json !== null && typeof json === 'object' ? { status: 200, json } : { status: 502 };
+  } catch (e) {
+    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);
+    return { status: [400, 401, 403].includes(status) ? status : 502 };
+  }
+}
+const REFUSALS = {
+  400: ['Invalid request', 'The memory server does not accept this request.'],
+  401: ['Unauthorized', 'Invalid or missing API key'],
+  403: ['Refused', 'In team mode this needs your own key, the one that your entry in the access policy names, and that entry has to allow it (docs/TEAM-MEMORY.md).'],
+  502: ['Unavailable', 'The memory server gave no usable answer.'],
+};
+// <<< own key
