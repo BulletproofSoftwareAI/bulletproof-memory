@@ -10,6 +10,7 @@ import { canonicalizeIdFields, isMissingCollection, leaveTexts, normalizePointId
 import { isBeingDeleted } from "./deletion-note.js";
 import { DeleteRunning, deleteIsRunning } from "./open-delete.js";
 import { applyWriteGuard, isQuarantined, type GuardedPayload } from "./memory-guard.js";
+import { isRetired } from "./rollback.js";
 
 type Payload = Record<string, unknown>;
 type PointId = string | number;
@@ -257,7 +258,7 @@ export async function storeNew(deps: StoreDeps, from: { id: PointId; read: Paylo
 export async function storeDerived(deps: StoreDeps, to: { collection: string; id: PointId }, vector: number[], payload: Payload, sources: ReadonlyArray<{ id: PointId; read: Payload | undefined }>): Promise<string[]> {
   const deleted = async () => {
     const out: string[] = [];
-    for (const s of sources) if (await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
+    for (const s of sources) if (isRetired(s.read) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
     return out;
   };
   const before = await deleted();

@@ -21,6 +21,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Pool, type PoolClient, type PoolConfig } from "pg";
+import { guardPgPool, safeBackendError } from "./backend-error.js";
+import { COLD_QUERY_TIMEOUT_MS } from "./postgres-cold.js";
 
 // ---------------------------------------------------------------------------
 // Canonical record and hashes (pure)
@@ -713,6 +715,7 @@ export async function verifyJournal(deps: JournalDeps, opts: { anchorFile?: stri
 // ---------------------------------------------------------------------------
 
 let sharedPool: Pool | null = null;
+let rowsPool: Pool | null = null;
 
 /** The journal is on when Postgres is configured and MEMORY_JOURNAL is not "off". */
 export function journalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -738,6 +741,20 @@ export function getJournalPool(): Pool {
   return sharedPool;
 }
 
+/**
+ * For memory.memories_cold in the same database: a caller waits for these statements, so each one has a limit. Apart from
+ * the journal's own pool, whose statements run in the background and may take long.
+ */
+export function getColdRowsPool(): Pool {
+  if (!rowsPool) {
+    rowsPool = guardPgPool(new Pool({ ...journalPoolConfig(), query_timeout: COLD_QUERY_TIMEOUT_MS, application_name: "claude-memory-mcp.cold-rows" }));
+    rowsPool.on("error", (err) => process.stderr.write(`[memory-journal][rows-pool-error] ${safeBackendError(err)}\n`));
+  }
+  return rowsPool;
+}
+
 export async function closeJournalPool(): Promise<void> {
-  if (sharedPool) { const p = sharedPool; sharedPool = null; await p.end(); }
+  const open = [sharedPool, rowsPool];
+  sharedPool = rowsPool = null;
+  await Promise.all(open.map((p) => p?.end()));
 }

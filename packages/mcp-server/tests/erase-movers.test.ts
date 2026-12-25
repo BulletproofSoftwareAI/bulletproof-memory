@@ -100,6 +100,7 @@ function rollbackDeps(): RollbackDeps {
     cold: {
       select: async (p: P) => ({ points: coldRow && !coldRow.retired_by_rollback && p.ids?.includes(A) ? [{ id: A, payload: coldRow }] : [], truncated: false }),
       retire: async (ids: string[], fields: P) => { if (coldRow && ids.includes(A)) { coldRow = { ...coldRow, ...fields }; return [A]; } return []; },
+      linked: async (ids: string[]) => (coldRow && ids.includes(A) ? [{ id: A, payload: coldRow }] : []),
       retiredBy: async (id: string) => (coldRow?.retired_by_rollback === id ? [{ id: A, payload: coldRow }] : []),
       restore: async () => [],
     } as unknown as RollbackDeps["cold"],
@@ -218,7 +219,7 @@ afterEach(() => {
 const ALL = [...TIERS, "memory_quarantine", "working_memory", "episodes", "learnings"];
 const erase = async () => {
   const { eraseMemory } = await import("../src/erasure.js");
-  coldRow = null; // as if the row were gone too: memory_forget does NOT reach Postgres today (docs/MCP-TOOLS.md, "What a delete does not erase")
+  coldRow = null; // the delete removes the row too (delete-cold-row.test.ts); this one is given only the Qdrant collections
   const pts = (c: string) => `/collections/${c}/points`;
   return eraseMemory(A, {
     getPoint: async (c: string, id: any) => qdrant("POST", pts(c), { ids: [id] }).result[0] ?? null,

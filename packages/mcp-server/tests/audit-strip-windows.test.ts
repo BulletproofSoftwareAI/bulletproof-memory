@@ -58,6 +58,7 @@ afterEach(async () => {
   }
   const rt = await import("../src/recall-trace.js");
   rt.setPoolForTests(null);
+  (await import("../src/postgres-cold.js")).setPoolForTests(null);
   const er = await import("../src/erasure.js");
   (er as { _setMaxScanPagesForTests?: () => void })._setMaxScanPagesForTests?.();
 });

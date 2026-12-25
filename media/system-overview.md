@@ -1,6 +1,6 @@
-# bulletproof-memory 3.1.0: system overview
+# bulletproof-memory 3.1.1: system overview
 
-This page describes bulletproof-memory 3.1.0, released 2026-12-23. The [README](../README.md) and
+This page describes bulletproof-memory 3.1.1, released 2026-12-24. The [README](../README.md) and
 [`docs/`](../docs/) are the reference; where they differ from this page, they are right.
 
 ## What it solves
@@ -26,7 +26,7 @@ graph into the system.
 ## The five tiers
 
 - **Hot, warm, short-term and long-term** are in Qdrant and are searched by meaning.
-- **Cold** is in Postgres and is searched by text. Nothing in this release writes to it.
+- **Cold** is in Postgres and is searched by text. Nothing in this release adds memories to it.
 
 Everyday use is two tools: `memory_store` and `memory_recall`. `memory_store` writes a memory to the
 long-term tier. `memory_recall` searches the vector tiers and the cold tier in parallel. A cold hit is
@@ -54,8 +54,9 @@ collection, and a daily job deletes a pruned memory after 90 days unless it is p
 - **Access per principal.** Each principal holds grants, such as `read`, `write` and `forget`. By
   default the assistant's session holds every grant. Set `BPM_ACCESS_DEFAULT=agent` in `.env` and run
   `docker compose up -d` to give it `read` and `write` only. This is the recommended setting.
-- **Deletion.** `memory_forget` first searches, then deletes when you confirm. It erases every copy in
-  the Qdrant memory collections. It does not cover rows in the Postgres cold tier, Memgraph, links or
+- **Deletion.** `memory_forget` first searches, then deletes when you confirm. A delete that
+  names no `collection` erases every copy in the Qdrant memory collections and the memory's row in the
+  Postgres cold tier; the answer says so if Postgres did not answer. It does not cover Memgraph, links or
   text that says the same in other words. Short or unclear quotes in the notes of other memories can stay;
   the answer names those of 20 characters or more. While a delete is running, the server starts no move and no
   copy of a memory.
@@ -63,9 +64,9 @@ collection, and a daily job deletes a pruned memory after 90 days unless it is p
 ## Start it
 
 ```bash
-git clone --branch v3.1.0 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
+git clone --branch v3.1.1 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
-base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.1.0
+base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.1.1
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
 # If this check fails, stop: install.sh would run the previous release. macOS: shasum -a 256 -c …
@@ -82,11 +83,11 @@ claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code
 claude mcp list
 ```
 
-## Known limits of 3.1.0
+## Known limits of 3.1.1
 
 - Do not merge and delete the same memories at the same time. The deleted text can stay in the merged
   memory although the delete says it is done. Delete the same ids again after the merge.
   If the deleted memory was itself a merge, delete the ids in `source_ids` of the new merged memory
   instead.
-- Import the workflow files of 3.1.0 with the update. Older ones write to the store directly and can
+- Import the workflow files of this version with the update. Those from before 3.1.0 write to the store directly and can
   bring deleted text back.

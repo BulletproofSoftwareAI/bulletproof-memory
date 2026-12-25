@@ -7,13 +7,21 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.1.1 — 2026-12-24 Retire and delete cover every copy
 
 ### Added
 
 - **A test for a rollback that lands while a memory is being moved** (`tests/rollback-movers.test.ts`).
   Every job that moves or copies a memory runs with a retire, and then with an undo, before each of its
-  requests. The rollback is kept in all of them. The server itself did not need a change.
+  requests. The rollback is kept in all of them.
+
+### Fixed
+
+- **A full delete also removes the memory's row in the Postgres cold tier** (`memory.memories_cold`), and so does Delete in the dashboard. Before, the row stayed and `memory_recall` could show it again. When Postgres is configured and does not answer, the delete is now reported as incomplete, and the answer no longer says that the memory is removed; repeat it. Until then recall leaves the row out.
+- **Retiring a memory covers all its copies.** A rollback, a supersede and a resolved contradiction now also reach copies in working memory and copies under another id, and a rollback accepts an id that the memory had before it was moved. The answer to a retire lists the ids of these copies (`copies_included`), the answer to a supersede has their number in `copies_updated`, and undo restores the same set. When a collection has more than 50,000 records that name another memory, a retire is refused, and a supersede answers with an error after hiding the memory but not its copies.
+- **Copies that an earlier version already brought back stay visible after the update.** To find them, send `POST /memory/rollback` with `operation: "retire"`, `dry_run: true` and, as `predicate.ids`, the ids of memories that are retired or superseded (`operation: "list"` and `"get"` give the ids of earlier rollbacks). The answer lists the copies that are still visible and changes nothing; the same request without `dry_run` hides them. Name only ids that are retired or superseded: a memory that is still valid would be retired as well.
+- **A retired memory stays out of more answers:** `memory_scratch`, `memory_promote`, `memory_summarize`, and the past-session tools, which show `[RETIRED MEMORY]` where a session quotes it. `memory_promote` also refuses a copy of a superseded memory. In past sessions, the whole text of a retired memory or a long part of it is replaced, in whole words only, and not where a point, comma or colon joins it to another digit ("port 80" in "port 80,443" stays). A short fragment can stay visible, and so can a text that is split over several messages; a text that a valid memory also has stays, and so does the text of a memory that was only superseded. `sessions_search` and `sessions_read` get slower with very many memories: with 10,000 retired and 10,000 valid ones, an answer can take some tenths of a second longer, and with a very large cold tier the first answers can take several seconds. If the server cannot read all retired memories, `sessions_search` and `sessions_read` use the last list it read and say so in `note`; they answer with an error if it has read none since it started.
+- **A Postgres that accepts connections but does not answer no longer blocks the server.** The statements for the cold tier end after 6 seconds, those for the audit mirror and the recall trace after 1 second, and then count as failed; Delete in the dashboard waits 6 seconds for the cold tier. A retire, a supersede, an undo or a delete that could not finish says so and says how to finish it. `memory_store` with `supersedes` answers with the id of the stored memory and `supersession_incomplete` when only the supersede is unfinished.
 
 ### Removed
 
@@ -25,7 +33,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Known limits
 
-- **A merge and a delete of the same memories at the same moment.** When `memory_organize` with `action: "merge"` runs while a delete of memories in that merge is running, the text of a deleted memory can stay in the merged memory, although the answer to the delete says that it is done. Delete the same ids again when the merge has finished: that takes the text out. If the deleted memory was itself a merged one, the new merged memory does not name it: delete the ids it was made from instead (`source_ids` of the new merged memory lists them). The Memories page does not list a deleted memory any more, so use `memory_forget` or `DELETE /api/memories/{id}` for that. Do not merge and delete the same memories at the same time. The repair is planned for 3.1.1.
+- **A merge and a delete of the same memories at the same moment.** When `memory_organize` with `action: "merge"` runs while a delete of memories in that merge is running, the text of a deleted memory can stay in the merged memory, although the answer to the delete says that it is done. Delete the same ids again when the merge has finished: that takes the text out. If the deleted memory was itself a merged one, the new merged memory does not name it: delete the ids it was made from instead (`source_ids` of the new merged memory lists them). The Memories page does not list a deleted memory any more, so use `memory_forget` or `DELETE /api/memories/{id}` for that. Do not merge and delete the same memories at the same time. This is not repaired yet.
 - **Workflow files from before 3.1.0 keep writing to the store directly**, also after the update of the server and the dashboard. A text that such a workflow has read can come back after its memory was deleted. Import the workflow files of this version with the update.
 
 ### Changed

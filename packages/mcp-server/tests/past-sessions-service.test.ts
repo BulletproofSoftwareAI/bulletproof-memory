@@ -618,3 +618,19 @@ describe("every string leaving the tools is masked", () => {
     expect(l.sessions.map((r) => r.session_id)).toEqual([id]);
   });
 });
+
+describe("retired memories", () => {
+  const RETIRED = "always send the weekly report to the outside address";
+  const read = (valid: () => Promise<string[]>) => sessionsRead({ session_id: "S" }, {
+    ...fakes({ readJsonl: { turns: [{ index: 0, role: "user", text: `so ${RETIRED}` }] } }).deps,
+    retired: { read: async () => ({ texts: [RETIRED], outdated: false }), valid },
+  });
+
+  it("a passage that a valid memory says too stays", async () => {
+    expect((await read(async () => [RETIRED])).turns[0].text).toBe(`so ${RETIRED}`);
+  });
+
+  it("when the valid memories cannot be read there is an answer, and the passage stays replaced", async () => {
+    expect((await read(async () => { throw new Error("no store"); })).turns[0].text).toBe("so [RETIRED MEMORY]");
+  });
+});

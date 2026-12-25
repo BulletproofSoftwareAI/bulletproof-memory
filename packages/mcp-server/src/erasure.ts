@@ -32,9 +32,12 @@
 // collections are re-scanned once more for copies that landed mid-erasure, so a
 // caller can tell a complete erasure from a partial one.
 //
-// Not covered: rows in the Postgres cold tier (memory.memories_cold, filled only
-// by the manual stage-11 migration; recall can copy such a row back into
-// memories_warm afterwards), the opt-in Postgres mirrors (STAGE_13_DUAL_WRITE:
+// A full erasure treats the Postgres cold tier (memory.memories_cold) as one more
+// collection (withColdRows). When it does not answer, that is an error like any
+// other: the erasure is not complete, and until it is repeated recall leaves out
+// a row that the note of this erasure names (index.ts, deletion-note.ts).
+//
+// Not covered: the opt-in Postgres mirrors (STAGE_13_DUAL_WRITE:
 // memory.episodes and memory.session_transcripts; STAGE_8_DUAL_WRITE: the audit
 // log mirror), Memgraph nodes/edges, memory_links entries, the audit log (its
 // earlier entries lose their text through stripAuditText below, which both
@@ -45,6 +48,7 @@
 import { NUMBER, PROGRAM_FIELDS, compactionHeader, isProgramValue } from "./program-text.js";
 import { OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from "./open-delete.js";
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
+import { coldPoint, coldPointsWith, coldTierConfigured, deleteColdPoint, rewriteColdPoint } from "./postgres-cold.js";
 import { createHash } from "node:crypto";
 import { MAX_TRIES, asRead, removeAsRead, sameEntry, type StoreDeps } from "./stored-text.js";
 
@@ -79,14 +83,18 @@ export function erasureCollection(labelOrName: string): ErasureCollection | null
 type PointId = string | number;
 
 /** What a delete covers and what it does not: part of its answer. The dashboard says the same (main.py _DELETE_COVERS), and docs/MCP-TOOLS.md has the details. */
-export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. Not covered: session transcripts and recordings, discovered skills, predictive patterns, trajectories and episodes that tell the same in their own words, the world model, sandbox runs, copies in Postgres, Memgraph, and backups.";
+export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. Not covered: session transcripts and recordings, discovered skills, predictive patterns, trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups.";
 /** Said when a delete could not begin. The dashboard says the same, and the next one too (main.py). */
 export const NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary";
 export const SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone.";
+/** Said instead while the rows of the cold tier could not be read or removed: then the memory may still be there. */
+export const COLD_UNFINISHED = "The delete is incomplete: Postgres did not finish, so a row of the memory in the cold tier may be left. What the other collections held is removed. Repeat the delete to finish it; that also works when the memory is gone there.";
 /** Said once, by the delete that closes an earlier one whose text nobody can know any more. */
 export const TEXT_GONE = "The memory is gone, but quotes of it in other records could not be looked for: an earlier delete stopped before it had read the text, one with `collection` removed the last copy, or another delete of it finished at the same time, and the text is nowhere now. Search the memories for words from it and delete what you find. This delete is closed, and this is said only once";
+/** The cold tier failed; an error names it by label or by name. */
+export const coldFailed = (errors: ReadonlyArray<{ collection?: string }>): boolean => errors.some((e) => e.collection === COLD_TABLE.label || e.collection === COLD_TABLE.name);
 /** What the answer to a delete says while something is left to do. */
-export const unfinishedText = (errors: ReadonlyArray<{ error: string }>): string => (errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
+export const unfinishedText = (errors: ReadonlyArray<{ error: string; collection?: string }>): string => (coldFailed(errors) ? COLD_UNFINISHED : errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
 export const INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete";
 /** Said when only the record of a delete is missing: what was found is removed. */
 export const NOTE_MISSING = "the record of this delete could not be written: what was found is removed, but a move at the same time may have left a copy; repeat the delete";
@@ -381,7 +389,7 @@ export function copyOfLiving(payload: Record<string, unknown> | undefined, sourc
 }
 
 /** The ids this memory had itself before it was moved. */
-function ownEarlierIds(payload: Record<string, unknown> | undefined): string[] {
+export function ownEarlierIds(payload: Record<string, unknown> | undefined): string[] {
   const copied = payload?.[COPIED_IDS];
   if (!Array.isArray(copied) && COPY_MARKS.some((k) => payload?.[k])) return [];
   const others = new Set(namedIds(payload, [COPIED_IDS]));
@@ -581,10 +589,39 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 type Pt = { id?: unknown; payload?: Record<string, unknown> };
 
+/** The cold tier's table, as a collection of an erasure. */
+const COLD_TABLE: ErasureCollection = { label: "postgres_cold", name: "memory.memories_cold" };
+/** `deps` that also read and change the rows of COLD_TABLE. After one error it is not asked again: each try may take as long as a timeout. */
+function withColdRows(deps: ErasureDeps): ErasureDeps {
+  let error: unknown;
+  const ask = async <T>(run: () => Promise<T>): Promise<T> => {
+    if (error) throw error;
+    try { return await run(); } catch (err) { error = err ?? new Error("Postgres did not answer"); throw error; }
+  };
+  return {
+    ...deps,
+    getPoint: (c, id) => (c === COLD_TABLE.name ? ask(() => coldPoint(String(id))) : deps.getPoint(c, id)),
+    scrollPoints: (c, filter, limit, offset, fields) => (c === COLD_TABLE.name
+      ? ask(() => coldPointsWith(fields as string[], limit ?? SCROLL_PAGE, offset === undefined ? undefined : String(offset))) : deps.scrollPoints(c, filter, limit, offset, fields)),
+    deletePoints: async (c, ids, only) => {
+      if (c !== COLD_TABLE.name) return deps.deletePoints(c, ids, only);
+      const text = ((only as { must?: Array<{ key?: string; match?: { value?: unknown } }> } | undefined)?.must ?? []).find((m) => m.key === "content")?.match?.value;
+      for (const id of ids) await ask(() => deleteColdPoint(String(id), text));
+    },
+    rewriteStored: async (c, id, read, next, vector) => {
+      if (c === COLD_TABLE.name) return ask(() => rewriteColdPoint(id, read.content, next));
+      if (deps.rewriteStored) return deps.rewriteStored(c, id, read, next, vector);
+      await deps.storePoint!(c, qdrantPointId(id), vector!, next);
+      return true;
+    },
+  };
+}
+
 /**
  * Erase memory `rootId` and every copy of it from `collections` (default: all of
- * ERASURE_COLLECTIONS), and rewrite or delete the summaries built from it.
- * Never throws for a Qdrant error: errors are returned.
+ * ERASURE_COLLECTIONS), and rewrite or delete the summaries built from it. Unless
+ * `limited`, its rows in the Postgres cold tier too.
+ * Never throws for an error of a store: errors are returned.
  */
 export async function eraseMemory(
   rawRootId: string,
@@ -594,6 +631,8 @@ export async function eraseMemory(
   limited = false,
 ): Promise<ErasureResult> {
   const rootId = normalizePointId(rawRootId);
+  // First, so that no row is left to copy from when the points are gone.
+  if (!limited && coldTierConfigured()) { deps = withColdRows(deps); collections = [COLD_TABLE, ...collections]; }
   const erased: ErasedPoint[] = [];
   const derived: DerivedPoint[] = [];
   const errors: ErasureResult["errors"] = [];

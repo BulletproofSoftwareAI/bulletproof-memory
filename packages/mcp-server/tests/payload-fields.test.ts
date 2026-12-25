@@ -71,6 +71,7 @@ dx-tooling.ts DX_COLLECTIONS.COMPILED_WORKFLOWS: (results[0] as { payload: Compi
 erasure.ts Q: Identifier
 erasure.ts c.name: Identifier
 erasure.ts c.name: plan.payload
+erasure.ts c: next
 erasure.ts collection: CallExpression
 erasure.ts collection: Identifier
 erasure.ts collection: TemplateLiteral

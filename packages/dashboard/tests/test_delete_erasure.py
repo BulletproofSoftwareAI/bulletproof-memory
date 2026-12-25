@@ -1027,9 +1027,11 @@ class _FakeConn:
     def __init__(self, rows, fail=False):
         self.rows, self.fail = rows, fail
 
-    async def fetch(self, sql, after):
+    async def fetch(self, sql, after, *_):
         if self.fail:
             raise RuntimeError("connection reset")
+        if "audit.recall_trace" not in sql:  # the cold tier (test_delete_cold_rows.py)
+            return []
         keys = sorted(k for k in self.rows if after is None or k > after)[:500]
         return [{"trace_id": k, "query": self.rows[k]} for k in keys]
 
