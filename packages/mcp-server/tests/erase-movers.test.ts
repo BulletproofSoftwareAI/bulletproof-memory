@@ -100,6 +100,7 @@ function rollbackDeps(): RollbackDeps {
     cold: {
       select: async (p: P) => ({ points: coldRow && !coldRow.retired_by_rollback && p.ids?.includes(A) ? [{ id: A, payload: coldRow }] : [], truncated: false }),
       retire: async (ids: string[], fields: P) => { if (coldRow && ids.includes(A)) { coldRow = { ...coldRow, ...fields }; return [A]; } return []; },
+      linked: async (ids: string[]) => (coldRow && ids.includes(A) ? [{ id: A, payload: coldRow }] : []),
       retiredBy: async (id: string) => (coldRow?.retired_by_rollback === id ? [{ id: A, payload: coldRow }] : []),
       restore: async () => [],
     } as unknown as RollbackDeps["cold"],

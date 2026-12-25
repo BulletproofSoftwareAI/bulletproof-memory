@@ -15,6 +15,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Every job that moves or copies a memory runs with a retire, and then with an undo, before each of its
   requests. The rollback is kept in all of them. The server itself did not need a change.
 
+### Fixed
+
+- **Retiring a memory covers all its copies.** A rollback, a supersede and a resolved contradiction now also reach copies in working memory and copies under another id, and a rollback accepts an id that the memory had before it was moved. The answer counts them (`copies_included`, `copies_updated`), and undo restores the same set.
+- **A retired memory stays out of more answers:** `memory_scratch`, `memory_promote`, `memory_summarize`, and the past-session tools, which show `[RETIRED MEMORY]` where a session quotes it. `memory_promote` also refuses a copy of a superseded memory. If the server cannot read which memories are retired, `sessions_search` and `sessions_read` answer with an error.
+
 ### Removed
 
 - **The npm publishing workflow.** The server is published on GitHub only, as signed images and as

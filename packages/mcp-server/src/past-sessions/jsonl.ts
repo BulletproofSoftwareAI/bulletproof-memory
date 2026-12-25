@@ -42,6 +42,7 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 import { maskText } from "./mask.js";
+import type { Hide } from "./retired.js";
 import {
   queryTerms, termRegex, snippetAround, hasScope, NO_SCOPE_STATUS, STOPWORDS,
 } from "./summaries.js";
@@ -406,7 +407,8 @@ export async function searchJsonl(
   query: string,
   scope: ScopeOpts,
   limit: number,
-  deps: JsonlDeps
+  deps: JsonlDeps,
+  hide: Hide = (t) => t
 ): Promise<{ hits: SessionHit[]; status: SourceStatus }> {
   if (!hasScope(scope)) return { hits: [], status: { ...NO_SCOPE_STATUS } };
   const problem = await dirProblem(deps.dir);
@@ -454,7 +456,7 @@ export async function searchJsonl(
         // A subagent file's turns are not the parent session's turns, so its hits carry no
         // turn pointer (readJsonlTurns reads the parent's main file).
         turn: c.subagent ? null : m.turn,
-        snippet: snippetAround(maskText(m.text).text, terms),
+        snippet: snippetAround(hide(maskText(m.text).text), terms),
         score: m.occurrences,
       };
       if (c.subagent) hit.subagent = true;

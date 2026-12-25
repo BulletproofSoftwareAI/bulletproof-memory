@@ -381,7 +381,7 @@ export function copyOfLiving(payload: Record<string, unknown> | undefined, sourc
 }
 
 /** The ids this memory had itself before it was moved. */
-function ownEarlierIds(payload: Record<string, unknown> | undefined): string[] {
+export function ownEarlierIds(payload: Record<string, unknown> | undefined): string[] {
   const copied = payload?.[COPIED_IDS];
   if (!Array.isArray(copied) && COPY_MARKS.some((k) => payload?.[k])) return [];
   const others = new Set(namedIds(payload, [COPIED_IDS]));

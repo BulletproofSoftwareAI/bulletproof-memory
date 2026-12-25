@@ -14,6 +14,7 @@
 import { inColdReadOnlyTransaction } from "../postgres-cold.js";
 import { classifyFailure, rawErrorMessage } from "../degradation-detail.js";
 import { maskText } from "./mask.js";
+import type { Hide } from "./retired.js";
 import {
   PG_TIMEOUT_MS, SNIPPET_CHARS,
   SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX,
@@ -134,7 +135,8 @@ function summaryFilters(scope: ScopeOpts, params: unknown[]): string[] {
 export async function searchSummaries(
   query: string,
   scope: ScopeOpts,
-  limit: number
+  limit: number,
+  hide: Hide = (t) => t
 ): Promise<{ hits: SessionHit[]; status: SourceStatus }> {
   if (!hasScope(scope)) return { hits: [], status: { ...NO_SCOPE_STATUS } };
   if (query.trim() === "") return { hits: [], status: { status: "searched" } };
@@ -159,7 +161,7 @@ export async function searchSummaries(
       date: toIsoDate(row.created_at),
       source: "summary",
       turn: null,
-      snippet: snippetAround(maskText(flattenStrings(row.scr).join("\n")).text, terms),
+      snippet: snippetAround(hide(maskText(flattenStrings(row.scr).join("\n")).text), terms),
       score: Number(row.score) || 0,
     }));
     return { hits, status: { status: "searched" } };

@@ -8,6 +8,8 @@
  * the new memory carries supersedes and a short "previously" preview. Recall drops
  * superseded memories by default.
  *
+ * The copies of the old memory under another id (copies.ts) are superseded with it and come back with it.
+ *
  * Trust rule (G4): a memory that is not user_confirmed or imported cannot retire a memory
  * that is instruction-grade (can_use_as_instruction: true). It is stored, and the link is
  * recorded as supersession_pending until a trusted write confirms it.
@@ -35,6 +37,11 @@ export interface SupersessionDeps {
   updateEverywhere(id: string, fields: Record<string, unknown>): Promise<number>;
   /** Remove these payload keys from every copy. */
   deleteKeysEverywhere(id: string, keys: string[]): Promise<number>;
+  /**
+   * Supersede the copies of `id` that have another id, with `fields`; or restore those that were superseded with it by
+   * `successor` (null). Returns how many changed.
+   */
+  updateCopies?(id: string, successor: string, fields: Record<string, unknown> | null): Promise<number>;
   /** Write a memory_links edge. Must not throw for a link failure that leaves the retirement valid. */
   writeLink(sourceId: string, targetId: string, edgeType: "supersedes"): Promise<void>;
   /** Which of these memories are being deleted or were (deletion-note.ts). */
@@ -149,6 +156,10 @@ export async function applySupersession(deps: SupersessionDeps, newId: string, p
     });
     try { await deps.writeLink(newId, prev.id, "supersedes"); } catch { linkFailures += 1; }
   }
+  // After all of the targets: one of them that is a copy of another is superseded in its own right.
+  for (const prev of plan.previously) {
+    copies += await deps.updateCopies?.(prev.id, newId, { status: "superseded", superseded_by: newId, superseded_at: prev.superseded_at }) ?? 0;
+  }
   return { retired: plan.retire, copies_updated: copies, link_failures: linkFailures };
 }
 
@@ -192,7 +203,9 @@ export async function undoSupersession(deps: SupersessionDeps, oldId: string): P
   if (isRetired(cur)) throw new SupersessionError("SupersedesInvalid", `${oldId} is retired by a rollback: undo that rollback instead`);
   if (cur.status !== "superseded") throw new SupersessionError("SupersedesInvalid", `${oldId} is not superseded`);
   const successor = typeof cur.superseded_by === "string" ? cur.superseded_by : null;
-  let copies = await deps.deleteKeysEverywhere(oldId, ["status", "superseded_by", "superseded_at"]);
+  // First the copies: a repeat after a failure still finds the memory superseded.
+  let copies = successor ? await deps.updateCopies?.(oldId, successor, null) ?? 0 : 0;
+  copies += await deps.deleteKeysEverywhere(oldId, ["status", "superseded_by", "superseded_at"]);
   copies += await deps.updateEverywhere(oldId, { restored_at: deps.now() });
   if (successor) {
     const succ = (await deps.readCurrent([successor])).get(successor);

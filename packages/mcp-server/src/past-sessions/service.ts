@@ -27,6 +27,7 @@ import * as jsonlSource from "./jsonl.js";
 import { resolveJsonlDir, type JsonlDeps } from "./jsonl.js";
 import { failureStatus } from "./summaries.js";
 import { maskText } from "./mask.js";
+import { hideRetired, type Hide } from "./retired.js";
 import {
   SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX,
   READ_MAX_TURNS, READ_TURN_CHARS, READ_MAX_CHARS,
@@ -47,6 +48,23 @@ export interface PastSessionsDeps {
   transcripts: Pick<typeof transcriptsSource, "searchTranscripts" | "readTranscriptTurns" | "listTranscriptSessions">;
   jsonl: Pick<typeof jsonlSource, "searchJsonl" | "readJsonlTurns" | "listJsonlSessions">;
   jsonlDeps: JsonlDeps;
+  /** The texts of the retired memories. Throws when they cannot be read. */
+  retiredTexts?: () => Promise<string[]>;
+}
+
+let readRetired: PastSessionsDeps["retiredTexts"];
+/** Where the server reads the retired memories from (index.ts). */
+export function setRetiredTexts(read: NonNullable<PastSessionsDeps["retiredTexts"]>): void { readRetired = read; }
+
+const RETIRED_UNREADABLE = "the retired memories could not be read, so nothing is shown: a past session may quote one. Try again when the memory store answers";
+class RetiredUnreadable extends Error {}
+/** Passages of retired memories are replaced, and nothing is shown while it is not known which are retired. */
+async function hider(deps: PastSessionsDeps): Promise<Hide> {
+  if (!deps.retiredTexts) return (t) => t;
+  try { return hideRetired(await deps.retiredTexts()); } catch (err) {
+    failureStatus(err, "service:retired"); // logged there
+    throw new RetiredUnreadable(RETIRED_UNREADABLE);
+  }
 }
 
 function defaultDeps(): PastSessionsDeps {
@@ -55,6 +73,7 @@ function defaultDeps(): PastSessionsDeps {
     transcripts: transcriptsSource,
     jsonl: jsonlSource,
     jsonlDeps: { dir: resolveJsonlDir(process.env, homedir()), now: Date.now, processStart: PROCESS_START },
+    ...(readRetired ? { retiredTexts: readRetired } : {}),
   };
 }
 
@@ -100,10 +119,11 @@ export async function sessionsSearch(
   const limit = clamp(args.limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX);
   const requested = new Set<SourceName>(args.sources && args.sources.length > 0 ? args.sources : SOURCE_ORDER);
   const sources: SourcesBlock = { summary: { ...NOT_REQUESTED }, transcript: { ...NOT_REQUESTED }, jsonl: { ...NOT_REQUESTED } };
+  const hide = await hider(deps);
   const runs: Record<SourceName, () => Promise<{ hits: SessionHit[]; status: SourceStatus }>> = {
-    summary: () => deps.summaries.searchSummaries(args.query, scope, limit),
-    transcript: () => deps.transcripts.searchTranscripts(args.query, scope, limit),
-    jsonl: () => deps.jsonl.searchJsonl(args.query, scope, limit, deps.jsonlDeps),
+    summary: () => deps.summaries.searchSummaries(args.query, scope, limit, hide),
+    transcript: () => deps.transcripts.searchTranscripts(args.query, scope, limit, hide),
+    jsonl: () => deps.jsonl.searchJsonl(args.query, scope, limit, deps.jsonlDeps, hide),
   };
 
   // Each hit remembers its source's position, so equal normalised scores stay in source order.
@@ -196,6 +216,7 @@ export async function sessionsRead(
 ): Promise<{ found: boolean; reason?: string; source?: "jsonl" | "transcript"; turns: Turn[]; truncated: boolean }> {
   const order: Array<"jsonl" | "transcript"> = args.source ? [args.source] : ["jsonl", "transcript"];
   const reasons: string[] = [];
+  const hide = await hider(deps);
   for (const name of order) {
     let read: { turns: Turn[] | null; reason?: string };
     try {
@@ -217,8 +238,8 @@ export async function sessionsRead(
     for (const t of read.turns) {
       if (t.index < from || t.index > to) continue;
       if (budget <= 0) { truncated = true; break; }
-      // Mask the whole turn first, then cut: an edge can never split an unmasked secret.
-      const masked = mask(t.text);
+      // Mask the whole turn first, then cut: an edge can never split an unmasked secret, or a retired text.
+      const masked = hide(mask(t.text));
       const cap = Math.min(READ_TURN_CHARS, budget);
       if (masked.length > cap) truncated = true;
       const text = masked.slice(0, cap);
@@ -297,7 +318,7 @@ const WHEN_TO_USE =
   "or when the exact wording or the order of events matters.";
 const GUARANTEES =
   "Read-only. Most lookups need include_all_projects: true (most sessions run from the home folder). " +
-  "The encrypted archive is never searched. All output is masked (emails, keys, tokens, phone numbers become [EMAIL], [APIKEY] and so on). " +
+  "The encrypted archive is never searched. Passages of memories that a rollback retired read [RETIRED MEMORY]. All output is masked (emails, keys, tokens, phone numbers become [EMAIL], [APIKEY] and so on). " +
   "Every response has a `sources` block: searched, unavailable (with reason) or truncated (with scanned).";
 
 export const SESSIONS_SEARCH_DESCRIPTION =
@@ -315,6 +336,7 @@ export const SESSIONS_READ_DESCRIPTION =
   `${READ_MAX_CHARS} in total) of one past session, from its JSONL file or else its stored transcript. ` +
   "Use after sessions_search to see the exact words around a hit. Returns {found: false, reason} when the " +
   "session file was pruned and the transcript is archived. Read-only. The encrypted archive is never read. " +
+  "Passages of memories that a rollback retired read [RETIRED MEMORY]. " +
   "All output is masked.";
 
 // ---------- handlers (registered in src/index.ts with exactly one argument, QA-19) ----------
@@ -329,6 +351,7 @@ function invalid(error: z.ZodError): ToolResult {
 }
 
 function failed(err: unknown): ToolResult {
+  if (err instanceof RetiredUnreadable) return { content: [{ type: "text" as const, text: `Error: ${err.message}` }], isError: true };
   return { content: [{ type: "text" as const, text: `Error: ${mask(failureStatus(err, "service").reason ?? "")}` }], isError: true };
 }
 

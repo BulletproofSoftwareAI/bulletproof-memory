@@ -97,6 +97,7 @@ function rollbackDeps(): RollbackDeps {
     setPayload: async (c, filter, payload) => { qdrant("POST", `/collections/${c}/points/payload`, { filter, payload }); },
     deleteKeys: async (c, filter, keys) => { qdrant("POST", `/collections/${c}/points/payload/delete`, { filter, keys }); },
     cold: {
+      linked: async (ids: string[]) => (coldRow && ids.includes(A) ? [{ id: A, payload: coldRow }] : []),
       select: async (p: P) => ({ points: coldRow && !coldRow.retired_by_rollback && p.ids?.includes(A) ? [{ id: A, payload: coldRow }] : [], truncated: false }),
       retire: async (ids: string[], fields: P) => { if (coldRow && ids.includes(A)) { coldRow = { ...coldRow, ...fields }; return [A]; } return []; },
       retiredBy: async (id: string) => (coldRow?.retired_by_rollback === id ? [{ id: A, payload: coldRow }] : []),

@@ -53,6 +53,12 @@ function getPool(): Pool {
   return pool;
 }
 
+/** Whether this server has a cold tier in Postgres at all: without one, a read of it would only log an error. */
+export function coldTierConfigured(): boolean {
+  if (pool !== null) return true;
+  try { buildPoolConfig(); return true; } catch { return false; }
+}
+
 /** Test-only: swap in a poisoned pool for failure-mode testing. */
 export function setPoolForTests(p: Pool | null): void {
   pool = p === null ? null : guardPgPool(p);
@@ -324,6 +330,23 @@ export async function getColdRow(qdrantId: string): Promise<{ id: string; conten
     process.stderr.write(`[postgres-cold][get][${qdrantId}] ${safeBackendError(e)}\n`);
     return null;
   }
+}
+
+/** The texts of the rows that a rollback retired. Throws; a table that does not exist has none. */
+export async function retiredColdTexts(): Promise<string[]> {
+  try {
+    const r = await getPool().query("SELECT content, payload->>'content' AS stored FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
+    return (r.rows as Array<{ content?: unknown; stored?: unknown }>).flatMap((row) => [row.content, row.stored]).filter((t): t is string => typeof t === "string");
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === "42P01") return [];
+    throw err;
+  }
+}
+
+/** The rows with these ids, and those whose payload has one of `fields`. Throws. */
+export async function coldRowsLinked(ids: string[], fields: readonly string[]): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
+  const r = await getPool().query("SELECT qdrant_id AS id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]", [ids, [...fields]]);
+  return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null }>).map((row) => ({ id: String(row.id), payload: row.payload ?? {} }));
 }
 
 // ---------- mirrorMemoryCold ----------
