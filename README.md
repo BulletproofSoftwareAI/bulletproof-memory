@@ -17,7 +17,7 @@ One clone, one command, and it runs.
 
 | Path | What it is |
 |------|------------|
-| [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (package `@bulletproofsoftware/memory-mcp`, not on npm) — `memory_store` / `memory_recall` among 80 tools over Qdrant + Postgres |
+| [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (package `@bulletproofsoftware/memory-mcp`, not on npm) — `memory_store` / `memory_recall` among 81 tools over Qdrant + Postgres |
 | [`packages/mcp-server/db/`](packages/mcp-server/db/) | Postgres schema (audit / memory / operational), applied on first start |
 | [`packages/dashboard/`](packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
 | [`workflows/`](workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
@@ -100,7 +100,7 @@ Each package has its own README with standalone setup:
 
 - **[MCP server](packages/mcp-server/README.md)** — wire it into any MCP client
   (Claude Desktop, Claude Code). Getting started focuses on `memory_store` /
-  `memory_recall`; see its `docs/MCP-TOOLS.md` for the core tools (the server lists all 80 at runtime via `tools/list`).
+  `memory_recall`; see its `docs/MCP-TOOLS.md` for the core tools (the server lists all 81 at runtime via `tools/list`).
 - **[Dashboard](packages/dashboard/README.md)** — the web UI over the same backends.
 
 ## Using it with an MCP client
@@ -144,7 +144,8 @@ write; start it in a project directory or set `CLAUDE_PROJECT`. The default stay
 
 **Several people on one store (optional).** With a person set for each caller (`BPM_PERSON`, or
 `person` in the access policy), a memory is private to the person who stored it, and
-`memory_store` with `visibility: "project"` shares it with the people of its project. Private means
+`memory_store` with `visibility: "project"` shares it with the people of its project. Its owner can
+switch it later with `memory_share`. Private means
 hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's
 keys or a backup, can read it. Without these settings nothing changes. [Team memory](docs/TEAM-MEMORY.md) says how to set it up, what
 happens to the memories you already have, and what it does not guarantee.

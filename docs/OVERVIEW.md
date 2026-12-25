@@ -33,7 +33,7 @@ dashboard and the maintenance automation that keeps it healthy.
 
 | Path | What it is |
 |------|------------|
-| [`packages/mcp-server/`](../packages/mcp-server/) | The MCP server (TypeScript): `memory_store` / `memory_recall` among 80 tools over Qdrant + Postgres |
+| [`packages/mcp-server/`](../packages/mcp-server/) | The MCP server (TypeScript): `memory_store` / `memory_recall` among 81 tools over Qdrant + Postgres |
 | [`packages/dashboard/`](../packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
 | [`workflows/`](../workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
 | [`init/`](../init/) | Qdrant/Postgres initialization scripts (collections, indexes, governance schema, transcripts) |
@@ -78,7 +78,7 @@ originals stay recallable.
 
 ## The MCP server
 
-The server exposes **80 tools**, but everyday use is two of them:
+The server exposes **81 tools**, but everyday use is two of them:
 
 - **`memory_store`** — write a memory (content + type + optional tags/project).
 - **`memory_recall`** — semantic search across the vector tiers and the Postgres cold

@@ -22,7 +22,7 @@ beforeAll(async () => {
 afterAll(async () => { await alice?.close(); store?.restore(); restoreEnvironment(); });
 
 describe("what private means", () => {
-  it.each(["memory_store"])("is in the description of `visibility` of %s", (name) => {
+  it.each(["memory_store", "memory_share"])("is in the description of `visibility` of %s", (name) => {
     const described = tools.find((t) => t.name === name)?.inputSchema.properties?.visibility?.description ?? "";
     expect(described).toContain(MEANS);
     expect(described).not.toMatch(PROMISES);

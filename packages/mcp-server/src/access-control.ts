@@ -380,7 +380,8 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // clear deletes every scratch of a task, or of all tasks: a bulk edit. Unknown operations too.
   memory_scratch: rule((a) => (a.operation === "read" || a.operation === "list" ? "read"
     : a.operation === "create" || a.operation === "update" || a.operation === "delete" ? "write" : "bulk")),
-  pin_memory: W, memory_promote: W, memory_summarize: W,
+  // memory_share also asks for the right to write in the memory's own project (src/memory-share.ts).
+  memory_share: rule("write", "active"), pin_memory: W, memory_promote: W, memory_summarize: W,
   // Both stamp last_verified_date (memory_boost also stretches the half-life).
   memory_verify: rule("verify"), memory_boost: rule("verify"),
   episode: WA, learning: WACTIVE, procedure: WACTIVE, trajectory: WACTIVE, memory_trace_feedback: W, benchmark: W,
@@ -442,7 +443,7 @@ export const TEAM_RULES: Readonly<Record<string, TeamUse>> = Object.fromEntries(
   ...teamUse("guarded", `
     memory_recall rag_search memory_trace memory_impact governance_report governance_gap_analysis compliance_dashboard
     graph_traverse graph_neighbors graph_path graph_query graph_time_travel stigmergy_sense process_query process_lookup process_validate
-    memory_store graph_store memory_scratch pin_memory memory_promote memory_summarize memory_verify memory_boost
+    memory_store memory_share graph_store memory_scratch pin_memory memory_promote memory_summarize memory_verify memory_boost
     episode learning procedure trajectory memory_trace_feedback benchmark stigmergy stigmergy_deposit self_assess
     memory_forget data_sovereignty memory_quarantine memory_supersede memory_provenance contradiction_check memory_prune memory_consolidate
     memory_organize stigmergy_decay red_team`),

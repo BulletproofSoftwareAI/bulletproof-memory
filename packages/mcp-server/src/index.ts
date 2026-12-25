@@ -291,7 +291,8 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { changeColdRow, coldRowsLinked, coldTierConfigured, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { switchVisibility } from "./memory-share.js";
 import { NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
@@ -9391,6 +9392,33 @@ server.tool(
       return jsonResult(await handleQuarantine(quarantineDeps(), parsed.data, { operator: false, via: "mcp" }));
     } catch (err) {
       if (err instanceof QuarantineError) return jsonResult({ success: false, error: err.message }, true);
+      return jsonResult({ success: false, error: safeToolError(err) }, true);
+    }
+  }
+);
+
+server.tool(
+  "memory_share",
+  `Switch a stored memory between private and shared with its project, when the server is set up for a team. Only its owner can; for anybody else the memory is not found. ${PRIVATE_MEANS} Sharing covers the copies with the same text, not the texts made from it. Taking back also covers the owner's summaries of it, and the answer names what teammates still have; what they read before stays read.`,
+  z.object({
+    memory_id: z.string().describe("The memory to switch"),
+    visibility: z.enum(["private", "project"]).describe(`private takes it back from teammates, project shows it to everybody who may read its project. ${PRIVATE_MEANS}`),
+  }).shape,
+  async (args) => {
+    const viewer = currentViewer(), caller = currentPrincipal();
+    if (!viewer.team) return jsonResult({ success: false, error: "Team mode is off, so nothing is shared or private and nothing was changed. docs/TEAM-MEMORY.md says how to set it up." }, true);
+    try {
+      const result = await asSystem(() => switchVisibility({
+        scrollPoints, changePayload,
+        cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (id, owner, fields) => changeColdRow(id, fields, owner) } : null,
+        mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
+      }, viewer, args.memory_id, args.visibility));
+      if (result.changed?.length) {
+        const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, complete: result.success }, "internal", result.project);
+        if (entry === null) return jsonResult({ ...result, audit: "The switch could not be written to the audit log." }, !result.success);
+      }
+      return jsonResult(result, !result.success);
+    } catch (err) {
       return jsonResult({ success: false, error: safeToolError(err) }, true);
     }
   }

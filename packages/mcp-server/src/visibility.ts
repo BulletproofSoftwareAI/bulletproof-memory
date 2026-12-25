@@ -94,7 +94,7 @@ export function asSystem<T>(fn: () => T): T {
 
 const isUnowned = (p: Payload): boolean => p.owner === undefined || p.owner === null;
 const projectOf = (p: Payload): string | null => (typeof p.project === "string" && p.project !== "" ? p.project : null);
-const isShared = (p: Payload): boolean => p.visibility === "project" && projectOf(p) !== null;
+const isShared = (p: Payload): boolean => p.visibility === "project" && projectOf(p) !== null && !isUnowned(p);
 /** The caller's project patterns. "global" is the shared project: whoever may read any project reads it. */
 const patternsOf = (v: Viewer): readonly string[] => (v.projects.length === 0 ? [] : [...new Set([...v.projects, "global"])]);
 
@@ -103,10 +103,16 @@ export function canSee(viewer: Viewer, payload: unknown): boolean {
   if (viewer.system) return true;
   if (!payload || typeof payload !== "object") return !viewer.team;
   const p = payload as Payload;
-  const me = viewer.person;
-  if (isUnowned(p)) return !viewer.team || (me !== null && viewer.unownedOwner === me.id);
+  if (isUnowned(p) && !viewer.team) return true;
   if (isShared(p) && patternsOf(viewer).some((pattern) => projectMatches(pattern, projectOf(p)!))) return true;
-  return me !== null && p.owner === me.id && (me.assurance === "verified" || p.owner_assurance !== "verified");
+  return isOwner(viewer, p);
+}
+
+/** Whether the record with this payload is the viewer's own: as in canSee, without what is shared with them. */
+export function isOwner(viewer: Viewer, payload: unknown): boolean {
+  const p = (payload ?? {}) as Payload, me = viewer.person;
+  if (me === null) return false;
+  return isUnowned(p) ? viewer.unownedOwner === me.id : p.owner === me.id && (me.assurance === "verified" || p.owner_assurance !== "verified");
 }
 
 /** Who sees a memory, as a value to compare: two memories with the same audience may become one. */

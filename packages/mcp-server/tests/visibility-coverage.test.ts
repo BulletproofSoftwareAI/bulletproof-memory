@@ -268,7 +268,7 @@ describe("every way to the store goes through the guard", () => {
 
   it("asSystem, which sees every record, is used in these places only", () => {
     // Deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies.
-    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 3, "index.ts": 4, "open-delete.ts": 1 });
+    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 3, "index.ts": 5, "open-delete.ts": 1 });
   });
 
   it("the statements on the cold tier's table that serve a caller carry the rule", () => {
@@ -276,7 +276,7 @@ describe("every way to the store goes through the guard", () => {
     expect(matching(/\bvisibilitySql\("payload"/g)).toEqual({ "postgres-cold.ts": 4, "memory-journal.ts": 1, "index.ts": 2 });
     // Every statement on the table: a new one that serves a caller needs the rule. Without it are rollback
     // (index.ts, refused in team mode), the journal's own scan, and mirror and polarity in postgres-cold.ts.
-    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 13, "memory-journal.ts": 2, "index.ts": 6 });
+    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 15, "memory-journal.ts": 2, "index.ts": 6 });
   });
 
   it("the files that make a request themselves are these; the Qdrant ones use the guard", () => {

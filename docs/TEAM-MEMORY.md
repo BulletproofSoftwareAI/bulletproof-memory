@@ -15,8 +15,8 @@ A memory has two fields that decide who sees it, next to the `project` it alread
 | `visibility` | `private` (the default): the server shows it to its owner and hides it from teammates. `project`: everyone who may read that project sees it. |
 
 - A missing or unknown `visibility` counts as `private`.
-- `memory_store` takes `visibility: "project"` to share a memory. It cannot be changed afterwards:
-  store the memory again to share it, delete it to take it back.
+- `memory_store` takes `visibility: "project"` to share a memory. Only its owner can
+  switch it later with `memory_share` ([below](#sharing-later-and-taking-back)).
 - `global` is the shared project, as before: a project memory in `global` is seen by everyone who
   may read any project.
 - A person whose projects are not limited in the access policy sees the project memories of every project.
@@ -25,6 +25,29 @@ A memory has two fields that decide who sees it, next to the `project` it alread
   allow it. Its owner stays the same.
 - What the server writes along the way (audit entries, links, lessons, trails, scratch notes)
   is private to the person whose call wrote it.
+
+## Sharing later, and taking back
+
+`memory_share` takes a `memory_id` and `visibility`: `project` or `private`. For anybody but the owner the
+answer is that there is no such memory. Every switch is recorded in the audit log, without the text.
+
+**Sharing** covers the owner's copies that have the same text. A summary or another text made from the memory
+stays as it is, because it may hold other private memories. The answer names the notes on the memory
+(why it was retired or released, its verifications) that teammates now see too. The owner needs the right to
+write in the memory's project.
+
+**Taking back** makes private what the server made of the memory for its owner:
+
+| What | After `visibility: "private"` |
+|---|---|
+| Copies in other tiers, under other ids, in Postgres, or with an earlier text | private |
+| The owner's summaries and other texts made from it | private as a whole, also what they took from other memories |
+| A preview in the owner's shared memory that replaced it | removed |
+| Teammates' own copies and texts made from it | stay. The answer names those the owner sees and counts the others |
+| What teammates read, or wrote down in their own words | stays, and is not found |
+| A shared memory that it had replaced | stays retired, until `memory_supersede` with `undo` |
+
+If a tier does not answer, the call reports it in `incomplete` and is no success; repeat it.
 
 ## Who the person is
 
@@ -81,23 +104,24 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 
 | Path that returns or uses memory text | Where | How it is covered |
 |---|---|---|
-| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5194`, `5352`, `5247`, `5422`, `7661`, `5756`, `5511` | guard; scratch keys are per person |
-| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:5944`, `6127`, `6383`, `6623`, `13278`, `13336` | guard |
-| Provenance, impact, trace, contradiction check | `src/index.ts:9619`, `7597`, `7511`, `9525` | guard |
-| Graph neighbours, traversal and paths | `src/index.ts:12998`, `12979`, `13016` | guard, for the links and for the memories at both ends |
+| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5196`, `5354`, `5249`, `5424`, `7663`, `5758`, `5513` | guard; scratch keys are per person |
+| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:5946`, `6129`, `6385`, `6625`, `13307`, `13365` | guard |
+| Provenance, impact, trace, contradiction check | `src/index.ts:9648`, `7599`, `7513`, `9554` | guard |
+| Graph neighbours, traversal and paths | `src/index.ts:13027`, `13008`, `13045` | guard, for the links and for the memories at both ends |
 | Trails (`stigmergy_*`) | `src/stigmergy-tools.ts:17` | guard |
-| Merge, summary, consolidation, pruning | `src/index.ts:6820`, `5835`, `9725`, `9849`; `src/stored-text.ts:264` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
+| Merge, summary, consolidation, pruning | `src/index.ts:6822`, `5837`, `9754`, `9878`; `src/stored-text.ts:264` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
 | Counts of a collection | `src/visibility.ts` | what the person sees; with project prefixes in the policy (`alp*`) the records are read to count them |
-| Supersede | `src/index.ts:9399`, `src/supersession.ts`, `src/memory-enhancements.ts:389` | guard; private and project memories cannot replace each other |
-| Forget, cascading delete | `src/index.ts:7242`, `12019`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
-| Cold tier in Postgres | `src/postgres-cold.ts:194`, `266`, `292`, `318`; `src/index.ts:1808`, `1829` | the same rule as SQL, and checked again on every row that is returned |
-| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5212`–`5227`, `5398` | only over stdio. `sessions_*` read the session files on that server's disk; the summaries and transcripts in Postgres are refused, because the rows do not say whose they are. `session_recalled` answers from the server's own process |
+| Supersede | `src/index.ts:9428`, `src/supersession.ts`, `src/memory-enhancements.ts:389` | guard; private and project memories cannot replace each other |
+| Share and take back (`memory_share`) | `src/memory-share.ts` | reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it |
+| Forget, cascading delete | `src/index.ts:7244`, `12048`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
+| Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1809`, `1830` | the same rule as SQL, and checked again on every row that is returned |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5214`–`5229`, `5400` | only over stdio. `sessions_*` read the session files on that server's disk; the summaries and transcripts in Postgres are refused, because the rows do not say whose they are. `session_recalled` answers from the server's own process |
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
-| Journal and rollback | `src/index.ts:9495`, `12777` | refused: they cover everybody's changes |
-| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:12841`, `12714`, `12811` | the person of the key; guard |
-| Bridge: `/governance/report`, collection counts | `src/index.ts:12868`, `408` | guard: only what the caller sees is counted |
+| Journal and rollback | `src/index.ts:9524`, `12806` | refused: they cover everybody's changes |
+| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:12870`, `12743`, `12840` | the person of the key; guard |
+| Bridge: `/governance/report`, collection counts | `src/index.ts:12897`, `409` | guard: only what the caller sees is counted |
 | Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; its own reads of Qdrant are off in team mode |
-| Background work | `src/index.ts:14006` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
+| Background work | `src/index.ts:14016` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
 
 `tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
 the private records in the store, and fails when an answer holds their text or differs.

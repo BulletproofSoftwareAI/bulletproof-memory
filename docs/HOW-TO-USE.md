@@ -18,7 +18,7 @@ Memory is **tiered** and **semantic**:
   **cold** tier for full-text fallback. Scheduled workflows handle consolidation, decay,
   and promotion so you don't manage tiers by hand.
 
-The MCP server exposes **80 tools**, but 90% of use is two of them: `memory_store` and
+The MCP server exposes **81 tools**, but 90% of use is two of them: `memory_store` and
 `memory_recall`.
 
 ---

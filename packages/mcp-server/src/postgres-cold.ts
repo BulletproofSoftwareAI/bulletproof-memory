@@ -340,6 +340,16 @@ export async function getColdRow(qdrantId: string): Promise<{ id: string; conten
   }
 }
 
+/** For memory_share, which reads as the system and checks the owner itself: the rows with these ids, and those whose payload has one of `fields`. Throws. */
+export async function coldRowsLinked(ids: string[], fields: readonly string[]): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
+  const r = await getPool().query("SELECT qdrant_id AS id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]", [ids, [...fields]]);
+  return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null }>).map((row) => ({ id: String(row.id), payload: row.payload ?? {} }));
+}
+/** Set payload fields of a row while it is this owner's (null: nobody's). Throws. */
+export async function changeColdRow(id: string, fields: Record<string, unknown>, owner: string | null): Promise<void> {
+  await getPool().query("UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1 AND payload->>'owner' IS NOT DISTINCT FROM $3::text", [id, JSON.stringify(fields), owner]);
+}
+
 // ---------- mirrorMemoryCold ----------
 
 export interface MemoriesColdPayload {

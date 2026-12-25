@@ -362,6 +362,26 @@ memory_quarantine(args: {
   - `release` re-runs the write screen with the current rules and records the result as `release_screen`. It records `released_by` (the actor), `released_at` and `released_via`, and moves the memory to its target collection. A release never grants trust: the memory is evidence until the operator also confirms it.
   - `reject` removes every copy of the id, including a live copy in a memory collection. The audit record (`quarantine_reject`) keeps the actor, the reason, the rules, where it removed from and the content's sha256, never the text.
 
+### memory_share
+Switch a stored memory between private and shared with its project, when the server is set up for a team ([Team memory](../../../docs/TEAM-MEMORY.md)). Private means hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's keys or a backup, can read it. Without team mode the call changes nothing and says so.
+
+**Arguments** (generated from the server's advertised input schema):
+```typescript
+memory_share(args: {
+  memory_id: string;  // The memory to switch
+  visibility: "private" | "project";  // private takes it back from teammates, project shows it to everybody who may read its project
+})
+```
+
+**Behavior:**
+- Only the owner can switch a memory. Anybody else, also a teammate who sees it, gets `no memory with id …`, as for an id that does not exist.
+- `project` needs the right to write in the memory's own project (`global` needs `global_write`). A memory without a project, or one held for review, is not shared. It covers the owner's copies with the same text and drops the stored preview of what the memory replaced; `stays_private` names the other copies, `also_visible` the note fields teammates now see. Summaries and other texts made from the memory stay as they are.
+- `private` covers every copy of the owner's in every tier and in Postgres, whatever version of the text it has, the texts the owner's calls made from it, and its preview in the owner's shared memories. Teammates' own records are not changed: `still_shared` names those the caller sees, `kept_by_teammates` counts the others.
+- A tier that could not be read or changed is in `incomplete`, with `success: false`. Repeating the call finishes it.
+- Each switch leaves a `visibility_change` entry in the audit log, with ids and no text.
+
+**Returns:** `{ success, memory_id, visibility, project, from, changed: [{ collection, id }], stays_private?, also_visible?, still_shared?, kept_by_teammates?, incomplete?, note }`.
+
 ### memory_supersede (NEW in v1.2)
 Retire memories that a newer memory replaces, without deleting them. A retired memory gets `status: "superseded"`, `superseded_by` and `superseded_at` on every copy (each Qdrant tier and the Postgres cold row). `memory_recall` stops returning it unless `include_superseded: true`, and the successor carries `supersedes` and a `previously` preview. `memory_store` does the same through its `supersedes` argument.
 

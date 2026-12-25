@@ -2,7 +2,7 @@
 // verification_test / unverified fields added to memory_store by a later ruling that day.
 //
 // Under zod 3 the SDK advertised additionalProperties:false for every tool with a
-// non-empty input shape (79 of 80 since memory_supersede, memory_journal, sessions_search/list/read and memory_quarantine; session_recalled has no inputs) while the
+// non-empty input shape (80 of 81 since memory_share, memory_supersede, memory_journal, sessions_search/list/read and memory_quarantine; session_recalled has no inputs) while the
 // runtime silently stripped unknown keys. With zod 4 the server registers each
 // such tool with a strict object, so:
 //   1. an unknown key is REJECTED with an MCP tool error and nothing is written;
@@ -122,9 +122,9 @@ describe("advertised schema", () => {
 
   it("keeps zod-3 parity: every tool with inputs advertises additionalProperties:false, session_recalled does not", async () => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(80);
+    expect(tools).toHaveLength(81);
     const withInputs = tools.filter((t) => Object.keys((t.inputSchema as any).properties ?? {}).length > 0);
-    expect(withInputs).toHaveLength(79);
+    expect(withInputs).toHaveLength(80);
     const notStrict = withInputs.filter((t) => (t.inputSchema as any).additionalProperties !== false).map((t) => t.name);
     expect(notStrict).toEqual([]);
     const sr = tools.find((t) => t.name === "session_recalled")!.inputSchema as Record<string, any>;

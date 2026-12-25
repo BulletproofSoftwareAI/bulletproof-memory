@@ -178,6 +178,10 @@
       "input_schema_sha256": "e39d327aa8ce017af74be4c2a377e8c65a47304de1756058bedf002134eb4af7"
     },
     {
+      "name": "memory_share",
+      "input_schema_sha256": "e21aef08f59099b7d77c0b7c6ee28f18c870084fd23cad40a70ab016891edf95"
+    },
+    {
       "name": "memory_store",
       "input_schema_sha256": "8b82887f2721fd63232ba7b992ce99f617f67c1e294159875e8f1c6b8800a5eb"
     },
