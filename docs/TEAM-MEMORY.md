@@ -138,5 +138,12 @@ the private records in the store, and fails when an answer holds their text or d
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
   If a delete could not finish, the person who started it has to repeat it.
+- **Hashes of a deleted text stay.** The journal and the audit entries in Postgres keep SHA-256
+  hashes of memory texts, without a salt, also after a full delete. The text cannot be read from
+  them, but whoever can read these tables can check whether a guessed text was the deleted one.
+- **The session-end hook sends text to the model provider.** If you install it, it sends a digest
+  of the session (your messages and the assistant's text) through `claude -p` when a session ends.
+  Keys, tokens, passwords, e-mail addresses and similar patterns are masked first; everything else
+  is sent as it is, also what private memories said if the session quotes them.
 - **Reports and self-assessments** cover what the caller sees, not the whole store.
 - With projects given as a prefix (`team-*`), a write by filter is refused; one that names ids works.
