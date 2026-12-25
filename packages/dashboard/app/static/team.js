@@ -3,10 +3,10 @@
 (function() {
     var send = window.fetch.bind(window), told = '';
 
-    function tell(text, address) {
-        var kind = address ? 'signed out' : 'other person';
-        if (told === kind || told === 'other person') return;
-        told = kind;
+    // `empty`: nothing of the page stays readable. `address`: where its button leads, else it reloads.
+    function tell(text, empty, address) {
+        if (told === 'emptied' || (told && !empty)) return;
+        told = empty ? 'emptied' : 'signed out';
         var bar = document.createElement('div');
         bar.setAttribute('role', 'alert');
         bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:200;background:#b91c1c;color:#fff;padding:12px 16px;font-size:14px;display:flex;gap:12px;justify-content:center;align-items:center';
@@ -16,14 +16,16 @@
         go.textContent = address ? 'Sign in' : 'Reload';
         go.addEventListener('click', function() { if (address) location.href = address; else location.reload(); });
         bar.appendChild(go);
-        // The page is somebody else's: nothing of it stays readable. Signed out alone keeps it, with a text being typed.
-        if (!address) document.body.replaceChildren();
+        if (empty) document.body.replaceChildren();
         document.body.appendChild(bar);
     }
 
     // A page that opens tells the other tabs of this browser for which sign-in it was made: an idle one asks nothing.
-    var tabs = new BroadcastChannel('bpm-page');
-    tabs.addEventListener('message', function(e) { if (e.data !== PAGE) tell('There is a new sign-in in this browser. Reload.'); });
+    var tabs = new BroadcastChannel('bpm-page'), OUT = 'signed out';
+    tabs.addEventListener('message', function(e) {
+        if (e.data === OUT) tell('You signed out in another tab.', true, BASE + '/login');
+        else if (e.data !== PAGE) tell('There is a new sign-in in this browser. Reload.', true);
+    });
     document.addEventListener('DOMContentLoaded', function() { tabs.postMessage(PAGE); });
 
     window.fetch = function(address, options) {
@@ -31,21 +33,23 @@
         var headers = new Headers(options.headers || {});
         headers.set('x-bpm-page', PAGE);
         return send(address, Object.assign({}, options, { headers: headers })).then(function(answer) {
-            if (answer.status === 401) tell('You are signed out.', BASE + '/login');
+            // The sign-in ended by itself: the page stays, with a text being typed.
+            if (answer.status === 401) tell('You are signed out.', false, BASE + '/login');
             if (answer.status === 409) {
-                answer.clone().json().then(function(b) { if (b.other_person) tell(b.error); }).catch(function() { });
+                answer.clone().json().then(function(b) { if (b.other_person) tell(b.error, true); }).catch(function() { });
             }
             return answer;
         });
     };
 
     document.addEventListener('DOMContentLoaded', function() {
-        var all = document.getElementById('logout-everywhere');
-        if (!all) return;
+        var out = document.getElementById('logout'), all = document.getElementById('logout-everywhere');
+        if (!out || !all) return;
+        out.addEventListener('click', function() { tabs.postMessage(OUT); });
         all.addEventListener('click', function() {
             if (!confirm('Sign out in every browser where you are signed in with a key?')) return;
             fetch(BASE + '/logout/everywhere', { method: 'POST' })
-                .then(function(r) { if (r.ok) location.href = BASE + '/login'; else if (r.status !== 401 && r.status !== 409) alert('You are still signed in. Try again.'); })
+                .then(function(r) { if (r.ok) { tabs.postMessage(OUT); location.href = BASE + '/login'; } else if (r.status !== 401 && r.status !== 409) alert('You are still signed in. Try again.'); })
                 .catch(function() { alert('Network error. You are still signed in.'); });
         });
     });

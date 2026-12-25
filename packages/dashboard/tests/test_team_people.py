@@ -4,12 +4,14 @@ Each person signs in with their own key and sees and changes what the memory ser
 server here is a fake: it knows keys, shows a person their own records and the shared ones, and
 writes down every request, so the tests see who asked for what. Nothing is dialled.
 """
+import asyncio
 import importlib
 import json
 import pathlib
 import re
 import subprocess
 import sys
+import time
 
 import httpx
 import pytest
@@ -219,6 +221,10 @@ def test_over_the_network_only_with_https(load):
     assert 'name="key"' not in page and "https" in page and "SSH" in page
     assert lan.sign_in(ANA).status_code == 403
     main = load(FakeTeam(*records()), DASHBOARD_PUBLIC_URL="https://memory.example.org")
+    for address in ("http://192.168.7.7:8085", HOST, "https://memory.example.org"):  # only the browser knows how it got here
+        text = Browser(main, address).get("/login").text
+        assert re.search(r'<input[^>]* name="key"[^>]* disabled', text) and re.search(r"<button[^>]* disabled", text), "off until the script has asked the browser"
+        assert "isSecureContext" in text and "not encrypted" in text and "SSH" in text and "without scripts" in text
     https = Browser(main, "https://memory.example.org")
     r = https.sign_in(ANA)
     assert r.headers["location"] == "/" and "; secure" in [c for c in r.headers.get_list("set-cookie") if "bpm_person=" in c][0].lower()
@@ -233,7 +239,7 @@ def test_an_address_that_is_not_https_refuses_to_start(load, url):
     assert "DASHBOARD_PUBLIC_URL" in str(e.value)
 
 
-def test_a_failed_sign_in_takes_time_and_too_many_are_refused(load, monkeypatch):
+def test_a_failed_sign_in_takes_time_and_a_good_one_none(load, monkeypatch):
     main = load(FakeTeam(*records()))
     slept = []
 
@@ -245,9 +251,90 @@ def test_a_failed_sign_in_takes_time_and_too_many_are_refused(load, monkeypatch)
     assert slept and slept[0] > 0.9
     slept.clear()
     assert Browser(main).sign_in(ANA).headers["location"] == "/" and slept == []
-    monkeypatch.setattr(main.people, "_waiting", main.people.MAX_WAITING)
-    r = Browser(main).sign_in(ANA)
-    assert "error=busy" in r.headers["location"]
+    monkeypatch.setattr(main.people, "_slowed", main.people.MAX_SLOWED)
+    assert "error=key" in Browser(main).sign_in("wrong" * 9).headers["location"] and slept == [], "too many wait already: this one is answered at once"
+    assert Browser(main).sign_in(ANA).headers["location"] == "/"
+    monkeypatch.setattr(main.people, "_asking", main.people.MAX_ASKING)
+    assert "error=busy" in Browser(main).sign_in(ANA).headers["location"], "only against filling the memory"
+
+
+def test_a_flood_of_wrong_keys_keeps_nobody_out(load, monkeypatch):
+    main = load(FakeTeam(*records()))
+    people, ask = main.people, main._ask_server
+    monkeypatch.setattr(people, "FAILED_TAKES", 0.5)
+    now, most = {"asked": 0}, {"asked": 0, "slowed": 0}
+
+    async def slow_server(*a, **kw):
+        now["asked"] += 1
+        most["asked"], most["slowed"] = max(most["asked"], now["asked"]), max(most["slowed"], people._slowed)
+        try:
+            await asyncio.sleep(0.002)
+            return await ask(*a, **kw)
+        finally:
+            now["asked"] -= 1
+    monkeypatch.setattr(main, "_ask_server", slow_server)
+
+    async def play():
+        over, wrong = False, 0
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url=HOST) as web:
+            async def flood(n):
+                nonlocal wrong
+                while not over:
+                    r = await web.post("/login/key", data={"key": f"wrong-{n}-" + "x" * 40}, headers=LOCAL)
+                    assert r.headers["location"] == "/login?error=key"
+                    wrong += 1
+            busy = [asyncio.create_task(flood(n)) for n in range(120)]
+            await asyncio.sleep(0.2)
+            took = []
+            for _ in range(7):
+                began = time.monotonic()
+                r = await web.post("/login/key", data={"key": ANA}, headers=LOCAL)
+                took.append(time.monotonic() - began)
+                assert r.headers["location"] == "/"
+            over = True
+            await asyncio.gather(*busy)
+        return took, wrong
+    took, wrong = asyncio.run(play())
+    assert wrong > 120 and max(took) < 1.0, took
+    assert 1 < most["asked"] <= people.AT_ONCE and 0 < most["slowed"] <= people.MAX_SLOWED
+    assert (people._asking, people._slowed) == (0, 0)
+
+
+def test_the_password_check_does_not_hold_up_the_others(load, monkeypatch):
+    main = load(FakeTeam(*records()))
+    now, most = [], []
+
+    def slow(password):
+        now.append(1)
+        most.append(len(now))
+        time.sleep(0.15)
+        now.pop()
+        return password == "right"
+    monkeypatch.setattr(main, "verify_password", slow)
+
+    async def play():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url=HOST) as web:
+            tries = [asyncio.create_task(web.post("/login", data={"username": "admin", "password": p})) for p in ("a", "b", "right")]
+            await asyncio.sleep(0.05)
+            await web.get("/login")
+            return sum(not t.done() for t in tries), [r.headers["location"] for r in await asyncio.gather(*tries)]
+    waiting, answers = asyncio.run(play())
+    assert waiting == 3 and max(most) == 1, "another page answers meanwhile, and one password is checked at a time"
+    assert answers == ["/login?error=invalid", "/login?error=invalid", "/"]
+
+
+@pytest.mark.parametrize("team,headers,status", [
+    ("on", {"sec-fetch-site": "cross-site"}, 403), ("on", {"sec-fetch-site": "same-site"}, 403), ("on", {"sec-fetch-site": "same-origin"}, 303),
+    ("on", {"origin": "https://evil.example"}, 403), ("on", {"origin": HOST}, 303), ("on", {}, 303),
+    ("", {"sec-fetch-site": "cross-site"}, 403), ("", {"sec-fetch-site": "same-origin", "origin": "https://proxy.example"}, 303),
+    ("", {"origin": "http://proxy.example"}, 303), ("", {}, 303)])
+def test_a_page_of_another_origin_cannot_send_the_password(load, monkeypatch, team, headers, status):
+    """One-person use may have a proxy that changes the Host header, so there only the browser's own word counts."""
+    main = load(FakeTeam(*records()), BPM_TEAM=team)
+    checked = []
+    monkeypatch.setattr(main, "verify_password", lambda p: checked.append(p) or True)
+    r = Browser(main).http.post("/login", data={"username": "admin", "password": "x"}, headers=headers)
+    assert r.status_code == status and checked == (["x"] if status == 303 else [])
 
 
 def test_one_person_use_has_no_key_form_and_no_new_route(load):
@@ -495,6 +582,42 @@ def test_signing_out_ends_it_on_the_server(two):
     assert ana.get("/api/memories").status_code == 401 and store.asked == []
 
 
+@pytest.mark.parametrize("next_one", ["key", "password"])
+def test_the_next_sign_in_of_a_browser_ends_the_one_before(two, next_one):
+    """On the server, not only in this browser: a copy of the old cookie opens nothing."""
+    _, main, ana, ben = two
+    cookie = ana.http.cookies["bpm_person"]
+    main.verify_password = lambda p: True
+    r = ana.sign_in(ANA) if next_one == "key" else ana.http.post("/login", data={"username": "admin", "password": "x"})
+    assert r.headers["location"] == "/"
+    copy = Browser(main)
+    copy.http.cookies.set("bpm_person", cookie)
+    assert copy.get("/api/memories").status_code == 401 and ben.get("/api/memories").status_code == 200
+
+
+def test_only_a_person_that_the_server_has_checked_is_one(two):
+    store, main, ana, _ = two
+    who = {"person": "ana", "principal": "ana-dashboard", "sign_in": True, "grants": ["read", "write", "verify", "forget"], "projects": ["*"]}
+    for assurance in ("self-declared", None):
+        store.answer = {"/person": (200, {**who, "assurance": assurance})}
+        assert Browser(main).sign_in(ANA).headers["location"] == "/login?error=server"
+        r = ana.get("/api/memories")
+        assert r.status_code == 503 and SECRET not in r.text
+
+
+def test_who_signed_out_while_the_server_was_asked_gets_no_answer(two, monkeypatch):
+    _, main, ana, _ = two
+    ask = main._ask_server
+
+    async def and_signs_out(method, path, *rest, **kw):
+        answer = await ask(method, path, *rest, **kw)
+        main.people.end_all("ana")
+        return answer
+    monkeypatch.setattr(main, "_ask_server", and_signs_out)
+    r = ana.get("/api/memories")
+    assert r.status_code == 401 and SECRET not in r.text
+
+
 def test_sign_out_everywhere_ends_this_persons_sessions_only(two):
     _, main, ana, ben = two
     phone = Browser(main)
@@ -645,16 +768,20 @@ TAB = r"""
 const { readFileSync } = require('node:fs'), vm = require('node:vm');
 const [file, what] = process.argv.slice(1), sent = [], heard = [], ready = [];
 const el = () => ({ style: {}, kids: ['private text'], setAttribute() {}, addEventListener() {}, appendChild(k) { this.kids.push(k); }, replaceChildren(...k) { this.kids = k; } });
+const links = Object.fromEntries(['logout', 'logout-everywhere'].map(id => [id, { addEventListener(_, f) { this.click = f; } }]));
 const body = el(), answer = { status: what.startsWith('signed-out') ? 401 : 409, clone: () => ({ json: async () => ({ error: 'Another person', other_person: true }) }) };
 class BroadcastChannel { postMessage(m) { sent.push(m); } addEventListener(_, f) { heard.push(f); } }
 const box = { Headers, Object, BroadcastChannel, PAGE: 'page-of-ana', BASE: '', location: {}, confirm: () => true, alert() {},
-  document: { body, createElement: el, createTextNode: t => t, addEventListener(_, f) { ready.push(f); }, getElementById: () => null } };
+  document: { body, createElement: el, createTextNode: t => t, addEventListener(_, f) { ready.push(f); }, getElementById: id => links[id] } };
 box.window = box; box.fetch = async () => answer;
 vm.runInNewContext(readFileSync(file, 'utf8'), box);
 (async () => {
   ready.forEach(f => f());
   if (what === 'same') heard.forEach(f => f({ data: 'page-of-ana' }));
   else if (what === 'other-tab') heard.forEach(f => f({ data: 'page-of-ben' }));
+  else if (what === 'signs-out-there') heard.forEach(f => f({ data: 'signed out' }));
+  else if (what === 'signs-out-here') links.logout.click();
+  else if (what === 'signs-out-everywhere') { answer.status = 200; answer.ok = true; links['logout-everywhere'].click(); }
   else await box.fetch('/api/memories');
   await new Promise(r => setTimeout(r, 20));
   if (what === 'signed-out-then-other') heard.forEach(f => f({ data: 'page-of-ben' }));
@@ -663,10 +790,11 @@ vm.runInNewContext(readFileSync(file, 'utf8'), box);
 """
 
 
-@pytest.mark.parametrize("what,kept,bar", [("answer", False, True), ("other-tab", False, True), ("same", True, False), ("signed-out", True, True), ("signed-out-then-other", False, True)])
+@pytest.mark.parametrize("what,kept,bar", [("answer", False, True), ("other-tab", False, True), ("same", True, False), ("signed-out", True, True), ("signed-out-then-other", False, True), ("signs-out-there", False, True),
+                                           ("signs-out-here", True, False), ("signs-out-everywhere", True, False)])
 def test_a_tab_made_for_somebody_else_is_emptied(what, kept, bar):
-    """With an answer of 409, and without any request when a page of another sign-in opens in the same browser.
-    Signed out alone keeps the page, so that a text being typed is not lost."""
+    """With an answer of 409, and without any request when a page of another sign-in opens in the same browser, or somebody
+    signs out in another tab. An answer of 401 alone keeps the page, so that a text being typed is not lost."""
     script = pathlib.Path(__file__).parent.parent / "app/static/team.js"
     out = json.loads(subprocess.run(["node", "-e", TAB, str(script), what], capture_output=True, text=True, check=True, timeout=30).stdout)
-    assert out == {"kept": kept, "bar": bar, "sent": ["page-of-ana"]}
+    assert out == {"kept": kept, "bar": bar, "sent": ["page-of-ana"] + (["signed out"] if what in ("signs-out-here", "signs-out-everywhere") else [])}

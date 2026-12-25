@@ -1003,9 +1003,18 @@ async def logout_everywhere():
     return response
 
 
+_password_turn = asyncio.Lock()
+
+
 @app.post("/login")
 async def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
-    if username == DASH_USER and verify_password(password):
+    if people.from_elsewhere(request, PUBLIC_ORIGIN, strict=team.signs_in()):
+        return JSONResponse({"error": "Forbidden: this request does not come from this dashboard's own sign-in page."}, status_code=403)
+    right = False
+    if username == DASH_USER:
+        async with _password_turn:  # slow on purpose: beside the other requests, and one at a time
+            right = await asyncio.to_thread(verify_password, password)
+    if right:
         token = create_session_token(username)
         response = RedirectResponse(_at_base("/"), status_code=303)
         response.set_cookie(

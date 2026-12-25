@@ -376,7 +376,7 @@
         </nav>
         <main class="main">{% if team_mode() %}
             {% if person() %}<div class="signed-in"><span>Signed in as {{ person().person }}</span>
-                <a href="{{ base }}/logout">Sign out</a> <button class="btn btn-ghost" id="logout-everywhere">Sign out everywhere</button></div>
+                <a href="{{ base }}/logout" id="logout">Sign out</a> <button class="btn btn-ghost" id="logout-everywhere">Sign out everywhere</button></div>
             <p class="page-note" id="team-note">These pages show your own memories and the shared ones you may read. Private means hidden from your teammates, not encrypted: whoever runs the server, or holds the keys of the store or a backup, can read private memories too.</p>
             {%- else %}<p class="page-note" id="team-note">You are signed in with the operator password. <a href="{{ base }}/login">Sign in with your own key</a> to see your private memories and make changes. Here you see project memories only. Private ones are not encrypted per person: whoever runs the server, or holds the keys of the store or a backup, can read them.</p>
             {%- endif %}{% endif %}
