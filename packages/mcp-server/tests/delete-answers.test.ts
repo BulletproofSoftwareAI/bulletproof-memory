@@ -112,7 +112,7 @@ describe("a delete from one collection", () => {
       else if (everything().includes(TA)) { quiet++; expect([r.success, r.message], `request ${n}`).toEqual([true, expect.stringContaining(MAY_STILL_QUOTE)]); }
     }
     expect([said > 0, quiet > 0]).toEqual([true, true]);
-  });
+  }, 30_000); // one full delete per request of a full delete: near 10 s on a busy machine
   it("says what it searched, what it did not, and how to delete completely", async () => {
     q.col(LT).set(A, { ...base, content: TA });
     q.col(HOT).set(A, { ...base, content: TA });
