@@ -257,7 +257,7 @@ export async function storeNew(deps: StoreDeps, from: { id: PointId; read: Paylo
  * that began before has its note there, and one that begins later finds this point. The sources themselves are read
  * again too: one that was retired meanwhile counts as deleted, and when one is no longer shared the text is not either.
  *
- * Returns the ids of the sources that are being deleted: then nothing is kept, and the caller builds it from the
+ * Returns the ids of the sources that are retired or being deleted: then nothing is kept, and the caller builds it from the
  * others or says that it was held back. [] when it is stored. Throws when a note or the point cannot be read
  * back; then nothing is kept either.
  */

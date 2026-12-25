@@ -169,14 +169,27 @@ describe("taking it back leaves nothing that the server made of it for teammates
     expect(await bobReads()).not.toContain("zebrafish");
   });
 
-  it("and says what teammates still have: with its id when the caller sees it, else as a number", async () => {
+  const STAYS = "Copies that teammates made of it stay with them.";
+  it("and says what teammates still have: with its id when the caller sees it", async () => {
     put(store, MAIN, ID, mem("alice", "project"));
     put(store, MAIN, HIS, mem("bob", "project", { summarized_from: [ID], is_summary: true }));
     put(store, WORK, HIS2, mem("bob", "private", { source_memory_id: ID }));
     const answer = await share(alice, ID, "private");
-    expect(answer.json).toMatchObject({ success: true, still_shared: [{ collection: MAIN, id: HIS }], kept_by_teammates: 1 });
+    expect(answer.json).toMatchObject({ success: true, still_shared: [{ collection: MAIN, id: HIS }] });
     expect(answer.text).not.toContain(HIS2);
     expect(at(MAIN, HIS)).toMatchObject({ owner: "bob", visibility: "project" }); // not alice's to change
+  });
+
+  it("and answers the same whether or not teammates have copies that the caller does not see", async () => {
+    const answers: string[] = [];
+    for (const copy of [false, true]) {
+      put(store, MAIN, ID, mem("alice", "project"));
+      if (copy) put(store, WORK, HIS2, mem("bob", "private", { source_memory_id: ID }));
+      const answer = await share(alice, ID, "private");
+      expect(answer.json.note).toContain(STAYS);
+      answers.push(answer.text);
+    }
+    expect(answers[1]).toBe(answers[0]);
   });
 
   it("and says so when a tier could not be read or changed", async () => {

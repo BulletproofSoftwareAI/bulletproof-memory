@@ -127,6 +127,15 @@ export function audienceOf(payload: unknown): string {
 export function newAudience(visibility: unknown, project: string): string {
   return visibility === "project" ? `project:${project}` : personAudience(currentViewer().person?.id ?? "", currentViewer().person?.assurance);
 }
+/**
+ * Whether a new memory with the audience `next` may replace this one: the same people see both. A person with a key may
+ * also replace their own memories without an owner and those they stored without the key, by one stored with it. They see
+ * both, nobody sees more than before, and a session without the key no longer gets the old one.
+ */
+export function mayBeReplaced(payload: unknown, next: string): boolean {
+  const viewer = currentViewer(), me = viewer.person, p = (payload ?? {}) as Payload;
+  return audienceOf(p) === next || (me?.assurance === "verified" && next === personAudience(me.id, me.assurance) && !isShared(p) && isOwner(viewer, p));
+}
 /** Whether the same people see all of these. Memories that are replaced by one must be. */
 export const oneAudience = (payloads: ReadonlyArray<unknown>): boolean => !currentViewer().team || new Set(payloads.map(audienceOf)).size <= 1;
 /** The project a text made from `sources` may be shared with: only if all of them are shared with it. */

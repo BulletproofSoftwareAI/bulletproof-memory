@@ -364,8 +364,15 @@ export async function coldPoint(id: string): Promise<{ id: string; payload: Reco
 export async function coldPointsWith(fields: readonly string[], limit: number, from = ""): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
   const seen = visibilitySql("payload", 4);
   try {
-    const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE payload ?| $1::text[] AND qdrant_id >= $2${seen.sql} ORDER BY qdrant_id LIMIT $3`, [[...fields], from, limit, ...seen.params]);
-    return (r.rows as StoredRow[]).map(asPoint);
+    const page: StoredRow[] = [];
+    for (;;) {
+      const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE payload ?| $1::text[] AND qdrant_id >= $2${seen.sql} ORDER BY qdrant_id LIMIT $3`, [[...fields], from, limit, ...seen.params]);
+      const rows = r.rows as StoredRow[], last = String(rows[rows.length - 1]?.id);
+      page.push(...rows.filter((row) => seesPayload(row.payload ?? {}) && !page.some((p) => p.id === row.id)));
+      // A short page is the last one for the caller, so one that lost rows here is filled up.
+      if (rows.length < limit || page.length >= limit || last === from) return page.map(asPoint);
+      from = last;
+    }
   } catch (err) {
     if (noTable(err)) return [];
     throw err;

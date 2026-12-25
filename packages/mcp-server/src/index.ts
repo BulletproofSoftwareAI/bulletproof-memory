@@ -6002,7 +6002,7 @@ server.tool(
       // is left (each pass drops at least one source, so this ends).
       const newId = generateUUID();
       let kept = sources;
-      const heldBack: string[] = []; // being deleted: left out
+      const heldBack: string[] = []; // retired or being deleted: left out
       for (;;) {
         const summary = buildSectioned(SUMMARY_FORMAT, kept.map((s) => s.content));
         const embedding = await generateEmbedding(summary);
@@ -6018,7 +6018,7 @@ server.tool(
             heldBack.push(...held);
             if (kept !== sources) await deletePoints(collection, [newId]);
             kept = kept.filter((s) => !held.includes(normalizePointId(s.id)));
-            if (kept.length === 0) throw new Error("every source is being deleted; no summary was kept");
+            if (kept.length === 0) throw new Error("every source is retired or being deleted; no summary was kept");
             continue;
           }
         } catch (err) {
@@ -7143,9 +7143,9 @@ server.tool(
             // Create summary (simple concatenation - in production, use LLM)
             const summaryId = generateUUID();
             let members = candidates as any[];
-            const heldBack: string[] = []; // being deleted: left out
+            const heldBack: string[] = []; // retired or being deleted: left out
             for (;;) {
-              if (members.length === 0) throw new Error("every memory of the cluster is being deleted; no summary was kept");
+              if (members.length === 0) throw new Error("every memory of the cluster is retired or being deleted; no summary was kept");
               const contents = members.map((c: any) => c.payload?.content).filter(Boolean);
               const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
               const summaryEmbedding = await generateEmbedding(summary);
@@ -7221,9 +7221,9 @@ server.tool(
               ...sectionDigests(mergedSources(sources), sources.map((c) => c.payload?.content).filter(Boolean)),
               ...(mergeProject ? { project: mergeProject } : {}),
             } as Record<string, unknown>);
-            const mergedId = generateUUID(), heldBack: string[] = []; // being deleted: left out
+            const mergedId = generateUUID(), heldBack: string[] = []; // retired or being deleted: left out
             for (;;) {
-              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} being deleted. Nothing was merged; run it again`);
+              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} retired or being deleted. Nothing was merged; run it again`);
               const merge = mergeOf(mergeable);
               const mergedEmbedding = await generateEmbedding(String(merge.content));
               if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
@@ -9968,7 +9968,7 @@ server.tool(
                 heuristics_created: result.heuristics.length,
                 heuristics: result.heuristics.map(h => ({ id: h.id, content: h.content, sources: h.source_ids.length })),
                 edges_created: result.edges_created,
-                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
                 ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),
             }],

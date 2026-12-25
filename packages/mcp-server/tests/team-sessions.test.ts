@@ -51,7 +51,7 @@ describe("past sessions in Postgres", () => {
     const read = await s.call("sessions_read", { session_id: SESSION }), readRow = await s.call("sessions_read", { session_id: SESSION, source: "transcript" });
     for (const a of [found, listed, read, readRow]) { expect(a.text).not.toContain("page seven"); expect(a.text).not.toContain(SESSION); }
     expect(statements.length).toBeGreaterThan(0);
-    for (const sql of statements) expect(sql).toMatch(/owner'? = \$\d::text/);
+    for (const sql of statements) { expect(sql).toMatch(/owner'? = \$\d::text/); expect(sql).toMatch(/owner_assurance'? IS DISTINCT FROM 'verified'/); }
     expect(readRow.json).toMatchObject({ found: false, reason: "transcript: archived or absent" });
     // The files on this server's disk are the person's own.
     expect(found.json.hits.map((h: Json) => [h.source, h.session_id])).toEqual([["jsonl", LOCAL]]);

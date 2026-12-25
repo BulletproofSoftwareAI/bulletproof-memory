@@ -389,7 +389,7 @@ Respond with ONLY a JSON object like {"score": 0.8, "explanation": "brief reason
         if (!point) throw new Error(`Memory ${id} not found in ${collection}`);
         read.push(point.payload);
       }
-      if (!oneAudience(read)) throw new Error("private and project memories cannot supersede each other");
+      if (!oneAudience(read)) throw new Error("a memory can replace only one that the same people see");
     }
     // Mark loser as superseded
     const superseded = { status: "superseded", superseded_by: winnerId, superseded_at: new Date().toISOString() };
