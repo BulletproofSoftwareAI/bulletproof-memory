@@ -1038,5 +1038,5 @@ All new fields in v1.1 are **optional** on `memory_store` inputs. Existing code 
 
 ---
 
-**Last Updated:** 2026-12-22  
-**Version:** 3.1.0
+**Last Updated:** 2026-12-24  
+**Version:** 3.1.1

@@ -7,13 +7,13 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.1.1 — 2026-12-24 Retire and delete cover every copy
 
 ### Added
 
 - **A test for a rollback that lands while a memory is being moved** (`tests/rollback-movers.test.ts`).
   Every job that moves or copies a memory runs with a retire, and then with an undo, before each of its
-  requests. The rollback is kept in all of them. The server itself did not need a change.
+  requests. The rollback is kept in all of them.
 
 ### Fixed
 
