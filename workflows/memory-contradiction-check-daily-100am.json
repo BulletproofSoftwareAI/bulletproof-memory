@@ -354,7 +354,7 @@
         "id": "summarize",
         "name": "Summarize",
         "parameters": {
-          "jsCode": "const results = $('Collect Results').all();\nconst total = results.reduce((s, r) => s + (r.json.count || 0), 0);\nconst details = results.filter(r => r.json.has_contradiction).map(r => r.json.contradictions).flat().slice(0, 10);\nreturn [{ json: { status: 'completed', total_contradictions: total, details } }];",
+          "jsCode": "const results = $('Collect Results').all();\nconst total = results.reduce((s, r) => s + (r.json.count || 0), 0);\nconst details = results.filter(r => r.json.has_contradiction).map(r => r.json.contradictions).flat().slice(0, 10).map(d => ({ existing_memory_id: d.existing_memory_id })); // ids, not the texts\nreturn [{ json: { status: 'completed', total_contradictions: total, details } }];",
           "mode": "runOnceForAllItems"
         },
         "position": [
@@ -370,7 +370,7 @@
         "parameters": {
           "authentication": "none",
           "contentType": "json",
-          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'contradiction check cycle: ' + $json.total_contradictions + ' found'}) }}",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'CONTRADICTION_CHECK_CYCLE'}) }}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -388,7 +388,7 @@
         "id": "build_audit",
         "name": "Build Audit",
         "parameters": {
-          "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); });\nlet summary;\ntry { summary = $('Summarize').first().json; } catch {}\nif (!summary) try { summary = $('Log Empty').first().json; } catch {}\nreturn { json: { point: { id: uuid, vector: embedding, payload: { action: 'CONTRADICTION_CHECK_CYCLE', timestamp: new Date().toISOString(), details: summary, sensitivity: 'internal', project: 'global' } } } };",
+          "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); });\nlet summary;\ntry { summary = $('Summarize').first().json; } catch {}\nif (!summary) try { summary = $('Log Empty').first().json; } catch {}\nreturn { json: { point: { id: uuid, vector: embedding, payload: { action: 'CONTRADICTION_CHECK_CYCLE', timestamp: new Date().toISOString(), details: summary, sensitivity: 'internal', project: 'global', content_free: true } } } };",
           "mode": "runOnceForEachItem"
         },
         "position": [
@@ -780,7 +780,7 @@
       "id": "summarize",
       "name": "Summarize",
       "parameters": {
-        "jsCode": "const results = $('Collect Results').all();\nconst total = results.reduce((s, r) => s + (r.json.count || 0), 0);\nconst details = results.filter(r => r.json.has_contradiction).map(r => r.json.contradictions).flat().slice(0, 10);\nreturn [{ json: { status: 'completed', total_contradictions: total, details } }];",
+        "jsCode": "const results = $('Collect Results').all();\nconst total = results.reduce((s, r) => s + (r.json.count || 0), 0);\nconst details = results.filter(r => r.json.has_contradiction).map(r => r.json.contradictions).flat().slice(0, 10).map(d => ({ existing_memory_id: d.existing_memory_id })); // ids, not the texts\nreturn [{ json: { status: 'completed', total_contradictions: total, details } }];",
         "mode": "runOnceForAllItems"
       },
       "position": [
@@ -796,7 +796,7 @@
       "parameters": {
         "authentication": "none",
         "contentType": "json",
-        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'contradiction check cycle: ' + $json.total_contradictions + ' found'}) }}",
+        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text',prompt:'CONTRADICTION_CHECK_CYCLE'}) }}",
         "method": "POST",
         "options": {},
         "sendBody": true,
@@ -814,7 +814,7 @@
       "id": "build_audit",
       "name": "Build Audit",
       "parameters": {
-        "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); });\nlet summary;\ntry { summary = $('Summarize').first().json; } catch {}\nif (!summary) try { summary = $('Log Empty').first().json; } catch {}\nreturn { json: { point: { id: uuid, vector: embedding, payload: { action: 'CONTRADICTION_CHECK_CYCLE', timestamp: new Date().toISOString(), details: summary, sensitivity: 'internal', project: 'global' } } } };",
+        "jsCode": "const embedding = $json.embedding;\nif (!embedding) return { json: { error: 'no embedding' } };\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); });\nlet summary;\ntry { summary = $('Summarize').first().json; } catch {}\nif (!summary) try { summary = $('Log Empty').first().json; } catch {}\nreturn { json: { point: { id: uuid, vector: embedding, payload: { action: 'CONTRADICTION_CHECK_CYCLE', timestamp: new Date().toISOString(), details: summary, sensitivity: 'internal', project: 'global', content_free: true } } } };",
         "mode": "runOnceForEachItem"
       },
       "position": [

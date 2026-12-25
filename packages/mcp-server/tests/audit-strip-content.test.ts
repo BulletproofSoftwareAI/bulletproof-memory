@@ -106,6 +106,9 @@ describe("R13-F1: audit entries that hold an erased memory's text lose it, named
     const collected = (await runNode("memory-contradiction-check-daily-100am", "Collect Results", { result: { content: [{ text: toolText }] } }, {})).json;
     const summary = (await runNode("memory-contradiction-check-daily-100am", "Summarize", {}, { "Collect Results": [collected] }))[0].json;
     const point = (await runNode("memory-contradiction-check-daily-100am", "Build Audit", { embedding: [0.1] }, { Summarize: [summary] })).json.point;
+    // As the workflow files of earlier versions stored it, with the texts (workflow-audit-without-text.test.ts has the new form).
+    delete point.payload.content_free;
+    point.payload.details.details = collected.contradictions.slice(0, 10);
     q.col("audit_log").set(point.id, point.payload);
     const check = [...q.col("audit_log")].find(([, p]) => p.action === "contradiction_check")!;
     // The server's own entry never had the words; the workflow's entry below did in earlier versions.
@@ -142,6 +145,11 @@ describe("R13-F1: audit entries that hold an erased memory's text lose it, named
     const combined = (await runNode("memory-memory-organize-clusters-weekly-sun-230am", "Combine Results", prune,
       { "Call Organize Cluster": [{ content: [{ type: "text", text: cluster.text }] }] }))[0].json;
     const point = (await runNode("memory-memory-organize-clusters-weekly-sun-230am", "Build Audit Point", { embedding: [0.1] }, { "Combine Results": [combined] })).json.point;
+    // As the workflow files of earlier versions stored it, with the start of the answer.
+    delete point.payload.content_free;
+    combined.cluster_summary = JSON.stringify([{ type: "text", text: cluster.text }]).substring(0, 300);
+    combined.prune_summary = JSON.stringify(prune.content);
+    Object.assign(point.payload, { cluster_summary: combined.cluster_summary, prune_summary: combined.prune_summary });
     q.col("audit_log").set(point.id, point.payload);
     expect(point.payload.cluster_summary).toContain("EXAMPLE");
 

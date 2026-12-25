@@ -101,6 +101,9 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
     const collected = (await runNode("memory-contradiction-check-daily-100am", "Collect Results", { result: { content: [{ text: toolText }] } }, {})).json;
     const summary = (await runNode("memory-contradiction-check-daily-100am", "Summarize", {}, { "Collect Results": [collected] }))[0].json;
     const point = (await runNode("memory-contradiction-check-daily-100am", "Build Audit", { embedding: [0.1] }, { Summarize: [summary] })).json.point;
+    // As the workflow files of earlier versions stored it, with the texts (workflow-audit-without-text.test.ts has the new form).
+    delete point.payload.content_free;
+    point.payload.details.details = collected.contradictions.slice(0, 10);
     q.col("audit_log").set(point.id, point.payload);
     expect(JSON.stringify(point.payload)).toContain(ERASED);
 
