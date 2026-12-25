@@ -10,6 +10,9 @@ import { CONSOLIDATION, PRUNING, runWorkflow, serve, TRANSFER, type Bridge, type
 
 type Json = Record<string, any>;
 const REHYDRATION = "memory-hot-rehydration-weekly-sun-2am.json", COMPACTION = "memory-compaction-workflow.json", VERIFY = "memory-memory-verify-sweep-daily-630am.json";
+const CAUSAL = "memory-causal-pattern-extraction-daily-530am.json", ABSTRACTION = "memory-hierarchical-abstraction-llm.json", PREDICTIVE = "memory-predictive-pattern-extraction-daily-2am.json";
+const SKILLS = "memory-skill-discovery.json", TRAILS = "memory-stigmergy-auto-reinforce-daily-430am.json", RECORDINGS = "memory-session-recording-sync-daily-6am.json", ASSESSMENT = "memory-self-assessment-report-weekly-tue-6am.json";
+const CONFLICTS = "memory-daily-conflict-resolver-130am.json", CONTRADICTIONS = "memory-contradiction-check-daily-100am.json", CLUSTERS = "memory-memory-organize-clusters-weekly-sun-230am.json";
 const key = () => randomBytes(24).toString("hex");
 const KEYS = { operator: key(), workflows: key(), ann: key(), ben: key() };
 const grants = ["read", "write", "forget", "all_projects"];
@@ -111,6 +114,108 @@ describe("the workflows that move records", () => {
     each("claude_memories", 1, () => ({ created_at: ago(40) }));
     await run(VERIFY);
     expect(audits("MEMORY_VERIFY_SWEEP").map((a) => [whose(a), a.details.verified_count, a.details.failed]).sort()).toEqual(activeMarks.map((m) => [m, 1, 0]));
+    nothingCrossed();
+  });
+});
+
+describe("the workflows that find patterns", () => {
+  it("errors: repeated ones of one group; the same error of two people is not one pattern", async () => {
+    each("audit_log", 2, () => ({ action: "build", error: "disk full", timestamp: ago(1) }));
+    put(store, "audit_log", id(0, 7), { ...PEOPLE[0][1], project: "alpha", action: "test", error: "ANN-PRIVATE once", timestamp: ago(1) });
+    await run(CAUSAL);
+    const found = all("causal_analysis");
+    expect(found.map((p) => [whose(p), p.occurrences]).sort()).toEqual(activeMarks.map((m) => [m, 2]));
+    nothingCrossed();
+  });
+
+  it("principles: from three recent learnings of one group", async () => {
+    each("learnings", 3, () => ({ created_at: ago(1) }));
+    await run(ABSTRACTION);
+    const made = all("procedures");
+    expect(made.map(whose).sort()).toEqual(activeMarks);
+    nothingCrossed();
+  });
+
+  it("predictive patterns, skills and trails: from the trajectories of one group", async () => {
+    each("trajectories", 3, () => ({ created_at: ago(1), task_type: "deploy", tool_sequence: ["a", "b", "c"], tools_used: ["a", "b"], execution_trace: [{ tool: "a" }], outcome: { success: true } }));
+    PEOPLE.forEach(([mark], who) => { for (let n = 0; n < 3; n++) store.col("trajectories").get(id(who, n))!.key_decisions = [`${mark} decided`]; });
+    await run(PREDICTIVE); await run(SKILLS); await run(TRAILS);
+    expect(all("predictive_patterns").map((p) => [whose(p), p.occurrence_count, p.top_decisions[0].decision]).sort()).toEqual(activeMarks.map((m) => [m, 3, `${m} decided`]));
+    expect(all("discovered_skills").map((p) => [whose(p), p.occurrence_count]).sort()).toEqual(activeMarks.map((m) => [m, 3]));
+    expect(all("pheromone_trails").map(whose).sort()).toEqual(activeMarks.flatMap((m) => [m, m, m]));
+    nothingCrossed();
+  });
+
+  it("recordings: each episode once, for its owner; self-assessment: numbers for each", async () => {
+    each("episodes", 2, () => ({ created_at: ago(1) }));
+    each("trajectories", 1, () => ({ created_at: ago(1), task_type: "weekly_review" }));
+    await run(RECORDINGS); await run(RECORDINGS);
+    expect(all("session_recordings").map(whose).sort()).toEqual(activeMarks.flatMap((m) => [m, m]));
+    await run(ASSESSMENT);
+    const reports = audits("SELF_ASSESSMENT_WEEKLY");
+    expect(reports.map(whose).sort()).toEqual(activeMarks);
+    for (const r of reports) expect(Object.keys(r.details).length).toBeGreaterThan(0);
+    nothingCrossed();
+  });
+});
+
+describe("the workflows that compare memories", () => {
+  /** What the model is shown and what it answers. */
+  const withModel = async (answer: (prompt: string) => string | null, work: () => Promise<unknown>): Promise<string[]> => {
+    const inner = globalThis.fetch, prompts: string[] = [];
+    globalThis.fetch = (async (u: any, o: any) => {
+      if (!String(u).includes("/api/chat")) return inner(u, o);
+      const prompt = JSON.parse(o.body).messages[0].content; prompts.push(prompt);
+      const content = answer(prompt);
+      return content === null ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ message: { content } }));
+    }) as typeof fetch;
+    try { await work(); } finally { globalThis.fetch = inner; }
+    return prompts;
+  };
+  const idsIn = (prompt: string): string[] => [...prompt.matchAll(/^\[([0-9a-f-]{36})\]/gm)].map((m) => m[1]);
+
+  it("conflicts: a prompt has only what the same people can see, and only ids from it are tagged", async () => {
+    each("claude_memories", 2, () => ({ created_at: ago(5), type: "fact" }));
+    const stranger = id(2, 0); // a private memory of ben
+    const prompts = await withModel((prompt) => { const [a, b] = idsIn(prompt); return JSON.stringify([
+      { action: "tag_duplicate", memory_id: a, related_id: b, confidence: "high" }, { action: "tag_conflict", memory_id: b, related_id: a, confidence: "low" },
+      ...(prompt.includes("BEN-PRIVATE") ? [] : [{ action: "tag_outdated", memory_id: stranger, related_id: a, confidence: "high" }])]); }, () => run(CONFLICTS));
+    // Ann's own, Ben's own, and what both share with the project.
+    expect(prompts.map((p) => marks.filter((m) => p.includes(m)).join("+")).sort()).toEqual(["ANN-PRIVATE", "ANN-SHARED+BEN-SHARED", "BEN-PRIVATE"]);
+    const reports = audits("CONFLICT_RESOLUTION_CYCLE").map((a) => [a.details.total_memories, a.details.tagged]).sort();
+    expect(reports).toEqual([[2, 1], [2, 1], [4, 1]]);
+    expect(JSON.stringify(store.col("claude_memories").get(stranger))).not.toContain("tag_outdated");
+    nothingCrossed();
+  });
+
+  it("conflicts: no answer of the model fails that group only, and shows no text", async () => {
+    each("claude_memories", 2, () => ({ created_at: ago(5), type: "fact" }));
+    let e: Error | undefined;
+    await withModel((prompt) => (prompt.includes("BEN-PRIVATE") ? null : "[]"), () => run(CONFLICTS).catch((x) => { e = x; }));
+    expect(e?.message).toMatch(/^1 of 3 groups were not finished.*The language model gave no answer/);
+    for (const m of marks) expect(e!.message).not.toContain(m);
+    expect(audits("CONFLICT_RESOLUTION_CYCLE")).toHaveLength(2);
+  });
+
+  it("contradictions: at most ten checks a night, each with the texts of one group", async () => {
+    each("claude_memories", 130, () => ({ created_at: ago(5), type: "fact" }));
+    const asked: Options["asked"] = [];
+    await run(CONTRADICTIONS, { asked });
+    const checks = asked!.filter((a) => a.path === "/tools/call").map((a) => marks.filter((m) => a.body.args.content.includes(m)));
+    expect(checks).toHaveLength(9); // three groups, three each
+    for (const found of checks) expect(["ANN-PRIVATE", "BEN-PRIVATE", "ANN-SHARED", "BEN-SHARED", "ANN-SHARED+BEN-SHARED"]).toContain(found.join("+"));
+    expect(audits("CONTRADICTION_CHECK_CYCLE")).toHaveLength(3);
+    for (const m of marks) expect(JSON.stringify(all("audit_log"))).not.toContain(m);
+    nothingCrossed();
+  });
+
+  it("clusters: a report of numbers for each group", async () => {
+    each("claude_memories", 3, () => ({ created_at: ago(200), type: "fact" }));
+    await run(CLUSTERS);
+    const reports = audits("MEMORY_ORGANIZE");
+    expect(reports.map(whose).sort()).toEqual(activeMarks);
+    for (const r of reports) expect(Object.values(r.details).filter((v) => typeof v === "number").length).toBeGreaterThan(0);
+    expect(all("claude_memories")).toHaveLength(18);
     nothingCrossed();
   });
 });

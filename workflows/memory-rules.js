@@ -220,7 +220,7 @@ async function inEachGroup(workflow, kind, collections, work, { turns = false } 
     const call = (path, body) => asWorkflow(path, { ...run, group, ...body });
     const problems = [];
     const api = {
-      group, counts,
+      group, counts, total: list.groups.length,
       // The first `max` records of a collection.
       async read(collection, max) {
         const records = [];
