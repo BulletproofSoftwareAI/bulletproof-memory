@@ -13,10 +13,25 @@
 # Env:
 #   MEMORY_GATEWAY_URL  gateway endpoint (default http://localhost:${N8N_PORT:-5679}/webhook/memory)
 #   WEBHOOK_API_KEY     gateway API key (required; same value the n8n stack uses)
+#   MEMORY_PERSON_KEY   team mode instead of WEBHOOK_API_KEY: a person's own key, whose entry in the
+#                       access policy has "write" and "global_write". The fixtures are that person's,
+#                       shared in "global", and the canary is switched on. Repeat after each import.
 set -euo pipefail
 
 GATEWAY_URL="${MEMORY_GATEWAY_URL:-http://localhost:${N8N_PORT:-5679}/webhook/memory}"
-: "${WEBHOOK_API_KEY:?WEBHOOK_API_KEY must be set (the gateway rejects unauthenticated requests)}"
+
+TEAM=""
+case "$(printf %s "${BPM_TEAM:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in ""|off) ;; *) TEAM=1 ;; esac
+[ -z "$(printf %s "${BPM_PERSON:-}" | tr -d '[:space:]')" ] || TEAM=1
+if [ -n "$TEAM" ] && [ -z "${MEMORY_PERSON_KEY:-}" ]; then
+  echo "==> Team mode: the canary fixtures were not seeded, and the recall canary stays off. They need a person's own key: set MEMORY_PERSON_KEY and run this script again (docs/TEAM-MEMORY.md)."
+  exit 0
+fi
+if [ -n "$TEAM" ]; then
+  KEY="$MEMORY_PERSON_KEY"
+else
+  KEY="${WEBHOOK_API_KEY:?WEBHOOK_API_KEY must be set (the gateway rejects unauthenticated requests)}"
+fi
 
 FIXTURES=(
   "The memory system embeds all content with the nomic-embed-text model."
@@ -35,15 +50,16 @@ echo "==> Seeding ${#FIXTURES[@]} canary fixture memories via $GATEWAY_URL"
 i=0
 for content in "${FIXTURES[@]}"; do
   i=$((i+1))
-  BODY=$(python3 - "$content" <<'PY'
+  BODY=$(python3 - "$content" "$TEAM" <<'PY'
 import json, sys
 print(json.dumps({"action": "store", "content": sys.argv[1],
-                  "type": "fact", "tags": ["canary-fixture"]}))
+                  "type": "fact", "tags": ["canary-fixture"],
+                  **({"project": "global", "visibility": "project"} if sys.argv[2] else {})}))
 PY
 )
   if curl -sf -X POST "$GATEWAY_URL" \
       -H "Content-Type: application/json" \
-      -H "x-api-key: $WEBHOOK_API_KEY" \
+      -H @<(printf 'x-api-key: %s\n' "$KEY") \
       -d "$BODY" >/dev/null; then
     echo "   [$i/${#FIXTURES[@]}] seeded"
   else
@@ -52,3 +68,15 @@ PY
   fi
 done
 echo "==> Canary fixtures seeded."
+
+if [ -n "$TEAM" ]; then
+  # import-workflows.sh leaves the canary off in team mode: without shared fixtures every case would miss.
+  DOCKER="${DOCKER:-docker}"
+  ID="$(sed -n 's/^  "id": "\([^"]*\)".*/\1/p' "$(dirname -- "$0")/../workflows/memory-drm-canary-weekly-mon-3am.json")"
+  N8N_CONTAINER="${N8N_CONTAINER:-$($DOCKER compose ps -q n8n 2>/dev/null || true)}"
+  if [ -z "$N8N_CONTAINER" ] || ! $DOCKER exec "$N8N_CONTAINER" n8n update:workflow --id="$ID" --active=true >/dev/null 2>&1; then
+    echo "ERROR: the recall canary (workflow $ID) could not be switched on; switch it on in the n8n UI" >&2
+    exit 1
+  fi
+  echo "==> The recall canary is switched on. It runs after: docker compose restart n8n"
+fi

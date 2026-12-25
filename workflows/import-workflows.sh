@@ -86,12 +86,15 @@ fi
 # removes a teammate's copy: in team mode all of them are then switched off.
 INACTIVE=()
 if [ -n "$TEAM" ]; then
+  id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' "$1"; }
   for f in "$(dirname -- "$0")"/*.json; do
     [ "$IMPORT_STATUS" -ne 0 ] || grep -qF 'await refuseInTeamMode();' "$f" || continue
-    INACTIVE+=("$(sed -n 's/^  "id": "\([^"]*\)".*/\1/p' "$f")")
+    INACTIVE+=("$(id_of "$f")")
   done
   if [ "$IMPORT_STATUS" -eq 0 ]; then
     echo "==> Team mode: ${#INACTIVE[@]} workflows that read everybody's memories stay inactive (docs/TEAM-MEMORY.md)"
+    INACTIVE+=("$(id_of "$(dirname -- "$0")/memory-drm-canary-weekly-mon-3am.json")")
+    echo "==> Team mode: the recall canary stays inactive until its fixtures are shared: MEMORY_PERSON_KEY=<a person's key> bash init/seed-canary-fixtures.sh"
   else
     echo "==> Team mode: all ${#INACTIVE[@]} shipped workflows are switched off until an import succeeds. Restart n8n to stop those that are loaded: docker compose restart n8n"
   fi

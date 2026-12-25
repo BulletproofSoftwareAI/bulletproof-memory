@@ -326,6 +326,8 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "" }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 const refusing = files.filter((f) => RULE[f.slice(0, -5)] === REFUSES);
+/** Waits for its fixtures: init/seed-canary-fixtures.sh switches it on. */
+const CANARY = "memory-drm-canary-weekly-mon-3am.json", off = files.filter((f) => refusing.includes(f) || f === CANARY);
 const IMPORT = "workflows/import-workflows.sh", LINE = new RegExp(`^==> Team mode: ${refusing.length} workflows .* stay inactive`, "gm");
 
 for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n", container: { BPM_TEAM: "on" } }], ["install.sh", { dotenv: "BPM_PERSON=ana\n", container: { BPM_PERSON: "ana" } }], [IMPORT, { host: { BPM_TEAM: " ON " }, container: { BPM_TEAM: "on" } }],
@@ -333,9 +335,10 @@ for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n", container
   test(script + " leaves the refusing workflows inactive in team mode: " + JSON.stringify(how), () => {
     const r = install(script, how);
     assert.equal(r.status, 0, r.out);
-    assert.deepEqual(r.inactive, refusing);
-    assert.deepEqual(r.active, files.filter((f) => !refusing.includes(f)));
+    assert.deepEqual(r.inactive, off);
+    assert.deepEqual(r.active, files.filter((f) => !off.includes(f)));
     assert.equal(r.out.match(LINE)?.length, 1);
+    assert.equal(r.out.match(/^==> Team mode: the recall canary stays inactive .*seed-canary-fixtures\.sh/gm)?.length, 1);
   });
 }
 for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n" }], [IMPORT, {}], [IMPORT, { host: { BPM_TEAM: "off" } }]]) {
@@ -362,10 +365,10 @@ test("a failed import activates nothing, and says so with its exit code", () => 
   assert.doesNotMatch(all.out, /ran seed-canary-fixtures|Install complete/);
 });
 test("a workflow whose state could not be set is named; one that should be inactive makes the script fail", () => {
-  const id = (f) => read(f).id, on = files.find((f) => !refusing.includes(f));
-  const off = install(IMPORT, { container: { BPM_TEAM: "on" }, broken: id(refusing[0]) });
-  assert.notEqual(off.status, 0);
-  assert.ok(off.out.includes(id(refusing[0])));
+  const id = (f) => read(f).id, on = files.find((f) => !off.includes(f));
+  const failed = install(IMPORT, { container: { BPM_TEAM: "on" }, broken: id(refusing[0]) });
+  assert.notEqual(failed.status, 0);
+  assert.ok(failed.out.includes(id(refusing[0])));
   const one = install(IMPORT, { broken: id(on) });
   assert.equal(one.status, 0, one.out);
   assert.ok(one.out.includes(id(on)));
@@ -381,6 +384,42 @@ test("team mode that has not reached the n8n container yet stops the script, wit
   for (const how of [{ dotenv: "BPM_TEAM=on\n", host: { BPM_TEAM: "off" } }, { dotenv: "# BPM_TEAM=on\nBPM_TEAM=off # not yet\n" }, { dotenv: "BPM_TEAM=\n" }]) {
     assert.deepEqual(install(IMPORT, how).active, files, JSON.stringify(how));
   }
+});
+
+/** Runs the seeding with a fake curl and docker. Gives what was sent, and what docker was asked. */
+function seed(env, curl = "exit 0") {
+  const tmp = mkdtempSync(join(tmpdir(), "bpm-seed-"));
+  try {
+    const exe = (name, text) => { writeFileSync(join(tmp, name), "#!/usr/bin/env bash\n" + text + "\n"); chmodSync(join(tmp, name), 0o755); };
+    writeFileSync(join(tmp, "sent"), ""); writeFileSync(join(tmp, "asked"), "");
+    exe("curl", `for a in "$@"; do case "$a" in @/dev/fd/*|@/*) a="$(cat "\${a#@}")" ;; esac; printf '%s\\t' "$a"; done >> "${tmp}/sent"; echo >> "${tmp}/sent"; ${curl}`);
+    exe("docker", `echo "$*" >> "${tmp}/asked"; [ "$1 $2" = "compose ps" ] && echo n8n-id; exit 0`);
+    const r = spawnSync("bash", [fileURLToPath(new URL("../init/seed-canary-fixtures.sh", dir))], { encoding: "utf8", env: { PATH: tmp + ":" + process.env.PATH, HOME: tmp, ...env } });
+    const sent = readFileSync(join(tmp, "sent"), "utf8").trim().split("\n").filter(Boolean).map((l) => l.split("\t"));
+    return { status: r.status, out: r.stdout + r.stderr, keys: [...new Set(sent.map((a) => a.find((x) => x.startsWith("x-api-key: "))?.trim()))], bodies: sent.map((a) => JSON.parse(a.find((x) => x.startsWith("{")))), asked: readFileSync(join(tmp, "asked"), "utf8") };
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+test("canary fixtures: one person as before; a team shares them with a person's key, and then the canary runs", () => {
+  const one = seed({ WEBHOOK_API_KEY: "hook" });
+  assert.equal(one.status, 0, one.out);
+  assert.deepEqual([one.bodies.length, one.keys, one.asked], [10, ["x-api-key: hook"], ""]);
+  for (const b of one.bodies) assert.deepEqual(Object.keys(b), ["action", "content", "type", "tags"]);
+
+  for (const env of [{ BPM_TEAM: "on" }, { BPM_PERSON: "ana" }]) {
+    const waits = seed({ WEBHOOK_API_KEY: "hook", ...env });
+    assert.deepEqual([waits.status, waits.bodies, waits.asked], [0, [], ""]);
+    assert.match(waits.out, /not seeded[^]*MEMORY_PERSON_KEY/i);
+    const team = seed({ WEBHOOK_API_KEY: "hook", MEMORY_PERSON_KEY: "anas", ...env });
+    assert.equal(team.status, 0, team.out);
+    assert.deepEqual([team.bodies.length, team.keys], [10, ["x-api-key: anas"]]);
+    for (const b of team.bodies) assert.deepEqual([b.project, b.visibility, b.tags], ["global", "project", ["canary-fixture"]]);
+    assert.ok(team.asked.includes(`exec n8n-id n8n update:workflow --id=${read(CANARY).id} --active=true`));
+    assert.match(team.out, /docker compose restart n8n/);
+    assert.doesNotMatch(team.out, /anas/);
+  }
+  const failed = seed({ BPM_TEAM: "on", MEMORY_PERSON_KEY: "anas" }, "exit 22");
+  assert.notEqual(failed.status, 0);
+  assert.equal(failed.asked, "");
 });
 
 // ── Exact dedup ─────────────────────────────────────────────────────────────
