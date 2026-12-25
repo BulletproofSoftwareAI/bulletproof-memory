@@ -35,7 +35,8 @@ Accepted for now, each with the file it lives in and why.
   (`packages/mcp-server/src/visibility.ts`). Whoever runs the server, holds the Qdrant key or
   the Postgres credentials, or runs the operator commands can read every person's memories,
   private ones included. In team mode the dashboard shows only memories shared with a project,
-  and 25 of the 33 scheduled workflows refuse to run. A `self-declared` person is a setting of the launch
+  and the n8n workflows get one group of records at a time from the server. Whoever administers
+  n8n can misuse their key (`BPM_WORKFLOW_KEY`) to read private memories and to act in a person's name. A `self-declared` person is a setting of the launch
   configuration, not a proof; only a person with their own bridge key is `verified`. Accepted:
   the store has no notion of a person. Private memories are not encrypted per person, so a
   backup of the store holds them readable as well. `docs/TEAM-MEMORY.md` lists what is not guaranteed.

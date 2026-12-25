@@ -46,6 +46,7 @@ All configuration is environment-driven via `.env` (from
 | `N8N_ENCRYPTION_KEY` | Encrypts n8n's stored credentials | `openssl rand -hex 24` |
 | `GOVERNANCE_API_KEY` | Guards the MCP governance HTTP endpoint (`:5681`) | `openssl rand -hex 32` |
 | `WEBHOOK_API_KEY` | Guards the Claude Memory Gateway webhook (`x-api-key`) | `openssl rand -hex 32` |
+| `BPM_WORKFLOW_KEY` | Team mode only: opens the workflows' calls on the memory server for every person's records. Only `mcp-server` and `n8n` get it ([Team memory](TEAM-MEMORY.md#the-workflows-key)) | `bash init/ensure-secrets.sh` |
 | `DASHBOARD_PASS_HASH` | Dashboard login (salted PBKDF2-HMAC-SHA256, 600k iterations) | see [INSTALL](INSTALL.md) for the generator. Only `pbkdf2_sha256$...` is accepted; a bare SHA-256 digest refuses every login |
 | `SESSION_SECRET` | Dashboard session signing. Required: compose refuses an empty value and the dashboard refuses one shorter than 32 characters | `bash init/ensure-session-secret.sh` (install.sh runs it), or `python3 -c "import secrets;print(secrets.token_hex(32))"` |
 
@@ -99,6 +100,8 @@ docker compose exec n8n node -e 'fetch(process.env.MEMORY_SERVER_URL + "/governa
 ```
 
 `200` and a line of JSON: it works. `401` or `403`: the keys of n8n and the server differ. `not reachable`: check the address, and that the server listens on an address n8n can reach (`mcp-server` in a compose network, not `127.0.0.1`).
+
+**In [team mode](TEAM-MEMORY.md#the-n8n-workflows-in-a-team)** the workflows use `BPM_WORKFLOW_KEY` and the server reads and writes for all of them; the messages then name the setting to correct. What follows is one-person use.
 
 **Six workflows have the memory server write for them:** tier transfer, active pruning, hippocampal consolidation, hot rehydration, compaction and hierarchical abstraction. The workflow chooses the memories, the server copies them or stores the summary. n8n needs `MEMORY_SERVER_URL` and `GOVERNANCE_API_KEY` for that; with an access policy, the principal of that key needs `read`, `write`, `all_projects` and `global_write`, and `forget` for compaction, which removes the originals.
 
@@ -391,14 +394,14 @@ process holds is refused whole, with the class `credential in answer`
 
 | Site | Backend | Could carry text | Now |
 |---|---|---|---|
-| `index.ts:1050` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
-| `index.ts:349` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
+| `index.ts:1227` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
+| `index.ts:413` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
 | `stigmergy-tools.ts:12` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
 | `advanced-memory.ts:2456` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
 | `advanced-memory.ts:3648, 3726, 4084, 3122, 3133` | A2A gateway, cred | `detail`; a bad `job_id` (quoted and recorded); job status; job error text | fixed phrases, lengths only, status `other` (changed) |
 | `guardrail-proofs.ts:522` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
-| `index.ts:998` generateEmbedding, `stigmergy-tools.ts:37` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
-| `index.ts:1266` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
+| `index.ts:1159` generateEmbedding, `stigmergy-tools.ts:37` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
+| `index.ts:2345` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
 | `index.ts:2626, 3190` rerank | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
 | `constitutional-monitor.ts:514`, `dx-tooling.ts:2039`, `polarity.ts:309, 672` | Ollama, no cred | parse error | caught silently or to a fixed outcome; unchanged |
 | `postgres-cold.ts:48`, `postgres-mirror.ts:73`, `recall-trace.ts:60` | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
@@ -887,7 +890,7 @@ do not read the policy, so they need that setting. The shipped `docker-compose.y
 `BPM_TEAM` and `BPM_PERSON` from `.env` to the server, the dashboard and n8n, and
 `BPM_UNOWNED_OWNER` to the server. Before you turn it on for a store that is in use, read
 [Team memory](TEAM-MEMORY.md): the memories already there have no owner, the dashboard shows
-project memories only, and most scheduled workflows do not run.
+project memories only, and the workflows need a key of their own.
 
 **Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
 `AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a
