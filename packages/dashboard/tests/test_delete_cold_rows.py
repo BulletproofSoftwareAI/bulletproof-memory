@@ -1,5 +1,6 @@
 """Delete in the dashboard covers the memory's rows in the Postgres cold tier (memory.memories_cold), as the server does
 (packages/mcp-server/tests/delete-cold-row.test.ts). While Postgres does not answer, the delete is not a success."""
+import asyncio
 import json
 
 import pytest
@@ -31,7 +32,8 @@ class _ColdConn:
     async def execute(self, sql, *p):
         self._start()
         row = self.rows.get(p[0])
-        if row is None or (row[0] if row[0] is not None else row[1].get("content")) != p[1]:
+        same = "AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text" in sql
+        if row is None or same and (row[0] if row[0] is not None else row[1].get("content")) != p[1]:
             return
         if sql.startswith("DELETE FROM memory.memories_cold"):
             del self.rows[p[0]]
@@ -64,6 +66,33 @@ def test_the_row_goes_with_the_memory(env, cold):  # noqa: F811
     assert list(cold.rows) == [KEEP]
     assert "memory.memories_cold" in r.json()["deleted_from"]
     assert r.json()["copies_deleted"] == [{"collection": "memory.memories_cold", "id": C1}]
+
+
+def test_the_row_goes_before_the_points(env, cold, monkeypatch):  # noqa: F811
+    """So that nothing is left to copy from when the points are gone."""
+    points = env["store"]["claude_memories"]
+    points[X] = {"content": SECRET}
+    cold.rows[X] = _row()
+    there, execute = [], cold.execute
+
+    async def watched(sql, *p):
+        there.append(X in points)
+        await execute(sql, *p)
+    monkeypatch.setattr(cold, "execute", watched)
+    assert env["delete"](X).status_code == 200
+    assert there[0] is True
+    assert cold.rows == {} and X not in points
+
+
+def test_a_row_is_deleted_only_while_it_has_the_text_that_was_read(env, cold):  # noqa: F811
+    def delete(text):
+        must = [{"has_id": [X]}, {"key": "content", "match": {"value": text}}]
+        asyncio.run(env["main"]._cold_rows(cold, "/delete", {"filter": {"must": must}}))
+    cold.rows[X] = _row("saved meanwhile")
+    delete("the text that was read")
+    assert X in cold.rows
+    delete("saved meanwhile")
+    assert cold.rows == {}
 
 
 def test_a_memory_that_is_only_there_is_found(env, cold):  # noqa: F811
