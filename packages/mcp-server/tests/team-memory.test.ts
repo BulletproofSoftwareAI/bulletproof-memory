@@ -187,7 +187,7 @@ describe("a private memory never becomes part of a shared one", () => {
     const link = await alice.call("memory_supersede", { operation: "link", old_ids: [uuid(2)], new_id: uuid(1) });
     const store_ = await alice.call("memory_store", { content: "deploy: a private successor", type: "context", supersedes: uuid(2) });
     const resolve = await alice.call("contradiction_check", { operation: "resolve", winner_id: uuid(1), loser_id: uuid(2), collection: MAIN });
-    for (const a of [link, store_, resolve]) { expect(a.isError, a.text).toBe(true); expect(a.text).toMatch(/private and project|visibility/i); }
+    for (const a of [link, store_, resolve]) { expect(a.isError, a.text).toBe(true); expect(a.text).toMatch(/only one that the same people see/); }
     expect(resolve.text).not.toMatch(/validation error|Unrecognized|not initialized/);
     expect(store.col(MAIN).get(uuid(2))!.superseded_by).toBeUndefined();
     expect(store.col(MAIN).get(uuid(1))!.superseded_by).toBeUndefined();
