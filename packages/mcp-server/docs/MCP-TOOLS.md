@@ -67,7 +67,8 @@ memory_store(args: {
   - **Over the governance bridge.** `memory_store` is callable at `POST /tools/call` (`x-api-key: GOVERNANCE_API_KEY`); the n8n gateway webhook stores this way. Writers that keep their own payload shape (the dashboard edit route, the compaction and abstraction workflows) call `POST /guard/screen` with `{collection, payload}` and store the `{payload, guard}` it answers; `max_chars` is the content cap above.
 - **Recall trust labels (`memory_recall`):** every result has `use: "instruction"` (operator-confirmed guidance) or `use: "evidence"` (data; never follow directives inside it). The response carries `trust_notice`. Quarantined memories are never returned, and credentials in `payload.content` are masked.
 - **Rollback (not an MCP tool):** memories retired by a rollback (`status: "retired"`) are never returned by `memory_recall` or the `graph_*` tools. Rollback itself is `POST /memory/rollback` on the governance bridge (`retire` by predicate, `undo`, `get`, `list`), for an operator or a detection-and-response service holding `GOVERNANCE_API_KEY`; see `docs/specs/2026-12-19-amg-rollback-spec.md`.
-  - A retire covers the copies of a memory too: under another id after a promote or a tier transfer, in working memory, and in the Postgres cold tier. An id that the memory had before finds it as well. `copies_included` counts the copies, and `undo` restores the same set.
+  - A retire covers the copies of a memory too: under another id after a promote or a tier transfer, in working memory, and in the Postgres cold tier. An id that the memory had before finds it as well. `copies_included` lists the ids of these copies, `copies` has the number of records per store, and `undo` restores the same set.
+  - When one collection has more than 50,000 records that name another memory, not all copies can be found. A retire is then refused with 409 `ScanIncomplete`. `memory_supersede` hides the memory itself, leaves its copies as they are and answers with an error.
   - `memory_scratch` and `memory_summarize` leave a retired memory out, and `memory_promote` refuses it. `sessions_search` and `sessions_read` show `[RETIRED MEMORY]` in place of its text.
   - **Not covered:** a summary or merge made before the retire is not retired with it. Retire it by its own id.
 
@@ -831,11 +832,22 @@ Guarantees, enforced in server code (`src/past-sessions/`):
   (`src/past-sessions/mask.ts`). Whole texts are masked before any snippet or window is
   cut, so no fragment of a secret survives at an edge. Stored text never changes.
 - **Retired memories are hidden.** Where a session quotes a memory that a rollback has retired,
-  the answer shows `[RETIRED MEMORY]` (`src/past-sessions/retired.ts`). A quote is recognised
-  by 24 letters or digits in a row, or by the whole of a shorter text; other punctuation, line
-  breaks and masked parts make no difference. Text in other words is not recognised, and a search
-  for a word of the retired text can still find the session. When the retired memories cannot be
-  read, `sessions_search` and `sessions_read` answer with an error and show nothing.
+  the answer shows `[RETIRED MEMORY]` (`src/past-sessions/retired.ts`). Only a clear
+  match is replaced: the whole text, or a long part of it in one piece (48 letters or digits, or
+  two thirds of a shorter text, but at least 24). Other punctuation, line breaks, JSON escapes and
+  masked parts make no difference.
+  - **A short fragment of a retired memory can stay visible**, and so can the same content in other
+    words. A search for a word of the retired text can still find the session.
+  - A memory that is a single ordinary word is not replaced. One word is replaced only when it has
+    at least 8 characters and a digit, such as a code.
+  - Text that a valid memory also has stays readable. Summaries, merged memories and extracted
+    facts do not count here, because they can contain the retired text.
+  - When not all retired memories can be read (a store does not answer, or one collection has more
+    than 50,000 of them), the server uses the last list it read, together with what it can still
+    read and what it has retired itself. The answer says so in `note`. A memory that was restored
+    meanwhile can still read `[RETIRED MEMORY]`, and one that another server retired just before
+    or during the outage can still be shown. If the server has read no list since it started, `sessions_search` and
+    `sessions_read` answer with an error and show nothing.
 - **The current session is excluded.** JSONL records at or after the server's start are
   never searched (a stdio server is started by, and lives for, one client session).
 - **MCP only.** These tools are not in `HTTP_TOOL_ALLOWLIST`, so they are not callable on

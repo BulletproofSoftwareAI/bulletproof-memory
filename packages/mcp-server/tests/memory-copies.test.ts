@@ -296,7 +296,7 @@ describe("past sessions and retired texts", () => {
 
   it("the text is replaced, whole, in part and re-wrapped; the rest of the turn stays, and undo shows it again", async () => {
     put(store, MAIN, A, record());
-    await said(`quokka before: ${TEXT} after quokka`, `cut: ${TEXT.slice(12, 52)}`, JSON.stringify({ content: TEXT.replace(" the ", "\n  THE ") }), "the weekly report is due");
+    await said(`quokka before: ${TEXT} after quokka`, `cut: ${TEXT.slice(0, 52)}`, JSON.stringify({ content: TEXT.replace(" the ", "\n  THE ") }), "the weekly report is due");
     expect((await search()).text).toContain("outside address");
     const r = await retire({ ids: [A] });
     const found = await search(), all = await read();
@@ -325,7 +325,30 @@ describe("past sessions and retired texts", () => {
     expect((await read()).json.turns[0].text).toBe("quokka: [RETIRED MEMORY]");
   });
 
-  it("nothing is shown while the store cannot say which memories are retired", async () => {
+  it("a memory that is still valid keeps its words, a summary of the retired one does not protect them", async () => {
+    const start = "The user wants to deploy the application to production", retired = `${start} on Friday`;
+    put(store, MAIN, A, record({ content: retired })); put(store, MAIN, B, record({ content: `${start} on Monday, never before` }));
+    await said(`quokka ${start} on Monday, never before`, `quokka ${retired}`);
+    const r = await retire({ ids: [A] });
+    expect((await read()).json.turns.map((t: Json) => t.text)).toEqual([`quokka ${start} on Monday, never before`, "quokka [RETIRED MEMORY]"]);
+    expect((await search()).text).toContain("on Monday, never before");
+    // the same text once more, as a memory of its own
+    put(store, MAIN, COPY, record({ content: retired }));
+    expect((await read()).json.turns[1].text).toBe(`quokka ${retired}`);
+    for (const more of [{ is_summary: true, summarized_from: [A] }, { status: "superseded" }, { expires_at: AT }]) {
+      store.col(MAIN).set(COPY, record({ content: retired, ...more }));
+      expect((await read()).json.turns[1].text, JSON.stringify(more)).toBe("quokka [RETIRED MEMORY]");
+    }
+    // which memories are valid cannot be read: then everything that matches is replaced
+    store.col(MAIN).set(COPY, record({ content: retired }));
+    store.failScroll = (c, body) => c === MAIN && !body?.filter?.should;
+    expect((await read()).json.turns[1].text).toBe("quokka [RETIRED MEMORY]");
+    store.failScroll = null;
+    await rollback({ operation: "undo", rollback_id: r.rollback_id });
+    expect((await read()).text).toContain("on Friday");
+  });
+
+  it("nothing is shown while the store cannot say which memories are retired, and never could since the start", async () => {
     await said(`quokka ${TEXT}`);
     store.failScroll = (c) => c === MAIN;
     for (const a of [await search(), await read()]) {
@@ -335,5 +358,45 @@ describe("past sessions and retired texts", () => {
     }
     store.failScroll = null;
     expect((await read()).isError).toBe(false);
+  });
+
+  it("while a store does not answer, the last list and what the others say are used, and the answer says so", async () => {
+    const other = "the second secret lies below the old oak behind the northern gate", third = "nobody may read the blue folder that stands on the lowest shelf";
+    put(store, MAIN, A, record()); await retire({ ids: [A] });
+    await said(`quokka ${TEXT}`, `quokka ${other}`, `quokka ${third}`);
+    const before = await read();
+    expect(before.json.note).toBeUndefined();
+    expect(before.text).toContain("old oak");
+
+    store.failScroll = (c) => c === MAIN;
+    put(store, "memories_warm", B, record({ content: other, status: "retired", retired_by_rollback: "x" })); // by another server, during the outage
+    for (const a of [await search(), await read()]) {
+      expect(a.isError, a.text).toBe(false);
+      expect(a.text).not.toMatch(/outside address|old oak/);
+      expect(a.json.note).toMatch(/last list this server read/);
+    }
+    expect((await read()).text).toContain("blue folder");
+    store.col("memories_warm").delete(B); // undone during the outage: still hidden, which is the safe side
+    expect((await read()).text).not.toContain("old oak");
+    store.failScroll = null;
+    const after = await read();
+    expect(after.json.note).toBeUndefined();
+    expect(after.text).toContain("old oak");
+    expect(after.text).not.toContain("outside address");
+  });
+
+  it("what this server retired right before the outage is hidden", async () => {
+    put(store, MAIN, A, record());
+    await said(`quokka ${TEXT}`);
+    expect((await read()).text).toContain("outside address");
+    await retire({ ids: [A] }, { dry_run: true });
+    store.failScroll = (c) => c === "memories_warm";
+    expect((await read()).text).toContain("outside address");
+    store.failScroll = null;
+    await retire({ ids: [A] });
+    store.failScroll = (c) => c === MAIN;
+    const a = await read();
+    expect(a.isError).toBe(false);
+    expect(a.text).not.toContain("outside address");
   });
 });

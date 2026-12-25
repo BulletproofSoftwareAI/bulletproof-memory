@@ -291,12 +291,12 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { coldMemories, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { deleteTimes, isBeingDeleted, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -329,8 +329,10 @@ import {
 import {
   SessionsSearchShape, SessionsListShape, SessionsReadShape,
   SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, SESSIONS_READ_DESCRIPTION,
-  handleSessionsSearch, handleSessionsList, handleSessionsRead, setRetiredTexts,
+  handleSessionsSearch, handleSessionsList, handleSessionsRead, setRetiredReader,
 } from "./past-sessions/service.js";
+import { RetiredList } from "./past-sessions/retired.js";
+import { failureStatus } from "./past-sessions/summaries.js";
 // *_FILE credentials: values read from files, never copied into process.env.
 import { SecretConfigError, configValue, loadServerFileSettings, registerHeldSecret, resolveFileSettings } from "./secret-env.js";
 // AMG P2 item 16: per-principal grants, and the authz broker as an optional grant source.
@@ -1868,11 +1870,27 @@ async function hiddenSource(id: string, payload: Record<string, unknown> | undef
 }
 
 // What past sessions must not show: the text of every retired memory.
-setRetiredTexts(async () => {
-  const filter = { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] };
-  const texts = coldTierConfigured() ? await retiredColdTexts() : [];
-  for (const c of WITH_COPIES) for (const p of await everyMatch(c, filter)) if (typeof p.payload.content === "string") texts.push(p.payload.content);
-  return texts;
+const contentOf = (p: PointRef): string[] => (typeof p.payload.content === "string" ? [p.payload.content] : []);
+const retiredList = new RetiredList(() => [
+  ...(coldTierConfigured() ? [retiredColdTexts] : []),
+  ...WITH_COPIES.map((c) => async () => (await everyMatch(c, { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] })).flatMap(contentOf)),
+], (err) => { failureStatus(err, "retired memories"); });
+
+/** Whether a memory speaks for itself: not hidden, not expired, and no summary or merge, whose words can be a retired memory's. */
+const isValidMemory = (p: Record<string, unknown>): boolean =>
+  !isHidden(p) && !madeFromSeveral(p) && !(typeof p.expires_at === "string" && Date.parse(p.expires_at) <= Date.now());
+setRetiredReader({
+  read: () => retiredList.read(),
+  async valid() {
+    const parts = [
+      ...(coldTierConfigured() ? [coldMemories] : []),
+      ...MEMORY_COLLECTIONS.map((c) => async () => (await scrollAll(c, { must_not: [CARRIES_ROLLBACK, { key: "status", match: { any: ["superseded", RETIRED_STATUS] } }] }, SCAN_LIMIT)).points),
+    ];
+    const texts: string[] = [];
+    // One that does not answer protects nothing: its words stay replaced.
+    for (const part of parts) try { texts.push(...(await part()).filter((p) => isValidMemory(p.payload)).flatMap(contentOf)); } catch (err) { failureStatus(err, "valid memories"); }
+    return texts;
+  },
 });
 
 function supersessionDeps(): SupersessionDeps {
@@ -2043,6 +2061,7 @@ function rollbackDeps(): RollbackDeps {
     journal: (ids) => scheduleJournalSync(ids),
     now: () => new Date().toISOString(),
     newId: () => generateUUID(),
+    hiding: (texts) => retiredList.note(texts),
   };
 }
 

@@ -385,6 +385,17 @@ export async function retiredColdTexts(): Promise<string[]> {
   }
 }
 
+/** Up to 50,000 rows that are neither retired nor superseded. Throws; a table that does not exist has none. */
+export async function coldMemories(): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
+  try {
+    const r = await getPool().query("SELECT qdrant_id AS id, payload, content FROM memory.memories_cold WHERE coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback') LIMIT 50000");
+    return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null; content?: unknown }>).map((row) => ({ id: String(row.id), payload: { ...row.payload, content: row.content ?? row.payload?.content } }));
+  } catch (err) {
+    if (noTable(err)) return [];
+    throw err;
+  }
+}
+
 /** The rows with these ids, and those whose payload has one of `fields`. Throws. */
 export async function coldRowsLinked(ids: string[], fields: readonly string[]): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
   const r = await getPool().query("SELECT qdrant_id AS id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]", [ids, [...fields]]);

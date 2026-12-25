@@ -124,6 +124,8 @@ export interface RollbackDeps {
   journal(ids: string[]): void;
   now(): string;
   newId(): string;
+  /** Told the texts of the memories that are about to be retired, before the first write. */
+  hiding?(texts: string[]): void;
 }
 
 export interface ColdRollbackStore {
@@ -245,9 +247,10 @@ function family(deps: RollbackDeps, ids: Iterable<string>) {
 const journaled = (deps: RollbackDeps, state: Map<string, string[]>): string[] =>
   sorted([...state].filter(([, where]) => where.length === 0 || where.some((s) => !deps.copyCollections?.includes(s))).map(([id]) => id));
 
-interface Match { preview: string; supersedes: string[] }
+interface Match { text: string; preview: string; supersedes: string[] }
 
 const matchOf = (payload: Record<string, unknown>): Match => ({
+  text: String(payload.content ?? ""),
   preview: maskCredentials(String(payload.content ?? "")).text.slice(0, 120),
   supersedes: Array.isArray(payload.supersedes) ? payload.supersedes.map(String) : [],
 });
@@ -442,6 +445,7 @@ export async function retireByPredicate(
   };
 
   let incomplete: string[] = [];
+  deps.hiding?.([...found.values()].map((m) => m.text));
   try {
     for (const c of stores(deps)) await deps.setPayload(c, target, fields);
     if (deps.cold) await deps.cold.retire(ids, fields);
@@ -451,6 +455,7 @@ export async function retireByPredicate(
     for (let pass = 0; pass < VERIFY_PASSES; pass++) {
       const more = await addCopies(deps, found, ids);
       if (more.length) {
+        deps.hiding?.(more.map((id) => found.get(id)!.text));
         ids = sorted([...ids, ...more]);
         target = liveOf(ids);
         if (deps.cold) await deps.cold.retire(more, fields);
