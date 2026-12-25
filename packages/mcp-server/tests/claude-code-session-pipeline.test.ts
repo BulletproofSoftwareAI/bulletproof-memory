@@ -127,7 +127,7 @@ function transcript(replies: number) {
 
 interface Call { tool: string; args: any; keyOk: boolean }
 
-async function fakeBridge(key: string) {
+async function fakeBridge(key: string, health: unknown = { ok: true, team: false }) {
   const calls: Call[] = [];
   server = createServer((req, res) => {
     let raw = "";
@@ -135,6 +135,11 @@ async function fakeBridge(key: string) {
     req.on("end", () => {
       const body = JSON.parse(raw || "{}");
       const keyOk = req.headers["x-api-key"] === key;
+      if (req.method === "GET") {
+        const known = req.url === "/governance/health" && keyOk && health !== null;
+        res.writeHead(known ? 200 : 500, { "content-type": "application/json" });
+        return res.end(JSON.stringify(known ? health : { error: "no" }));
+      }
       calls.push({ tool: body.tool, args: body.args, keyOk });
       res.writeHead(keyOk ? 200 : 401, { "content-type": "application/json" });
       res.end(JSON.stringify(keyOk ? { content: [{ type: "text", text: JSON.stringify({ success: true, id: "m-1" }) }] } : { error: "Unauthorized" }));
@@ -362,6 +367,35 @@ describe("session-end.sh", () => {
       await run("bash", ["-p", END_HOOK], { ...withServer(w), BPM_GOVERNANCE_URL: url, FAKE_MCP_MODE: "hang", FAKE_MCP_TOOLS: "memory_recall,memory_store" }, w.input);
       expect(await waitForLog(w, /end=done/)).toContain("remember=tools-unknown");
       expect(claudeCalls(w)).toHaveLength(1);
+    }, 30_000);
+
+    // The memory server that the pass starts writes as the person of its own settings, which may be a shared one.
+    it.each([["is in team mode", { ok: true, team: true }], ["does not say", { ok: true }], ["does not answer", null]])("does not run when the server %s and nobody is named", async (_name, health) => {
+      const w = world();
+      const { url, calls } = await fakeBridge(w.key, health);
+      await run("bash", ["-p", END_HOOK], { ...withServer(w), BPM_GOVERNANCE_URL: url, FAKE_MCP_TOOLS: "memory_recall,memory_store" }, w.input);
+      const log = await waitForLog(w, /end=done/);
+      expect(log).toContain("remember=person-unknown");
+      expect(log).toContain("summary=ok"); // goes through the bridge, as the person of the key
+      expect(calls.map((c) => c.tool)).toEqual(["memory_store"]);
+      expect(claudeCalls(w)).toHaveLength(1);
+    }, 30_000);
+
+    it("does not take the person of the env file, which may be the container's", async () => {
+      const w = world();
+      const { url } = await fakeBridge(w.key, { ok: true, team: true });
+      writeFileSync(join(w.dir, "env"), `GOVERNANCE_API_KEY=${w.key}\nBPM_PERSON=shared\n`);
+      await run("bash", ["-p", END_HOOK], { ...withServer(w), BPM_GOVERNANCE_URL: url, FAKE_MCP_TOOLS: "memory_recall,memory_store" }, w.input);
+      expect(await waitForLog(w, /end=done/)).toContain("remember=person-unknown");
+      expect(claudeCalls(w)).toHaveLength(1);
+    }, 30_000);
+
+    it("runs in team mode when the person is named", async () => {
+      const w = world();
+      const { url } = await fakeBridge(w.key, { ok: true, team: true });
+      await run("bash", ["-p", END_HOOK], { ...withServer(w), BPM_GOVERNANCE_URL: url, BPM_PERSON: "alice", FAKE_MCP_TOOLS: "memory_recall,memory_store" }, w.input);
+      expect(await waitForLog(w, /end=done/)).toContain("remember=ok");
+      expect(JSON.parse(claudeCalls(w)[1].mcp_config).mcpServers["bulletproof-memory"].env).toEqual({ BPM_PERSON: "alice" });
     }, 30_000);
 
     it("negative: is off by default", async () => {

@@ -314,6 +314,21 @@ def bridge_call(tool, args, timeout=10):
     return inner, "ok"
 
 
+def one_person_use():
+    """True only when the memory server says that it is not in team mode."""
+    key = env_value("GOVERNANCE_API_KEY")
+    if not key:
+        return False
+    port = env_value("GOVERNANCE_HTTP_PORT") or "5681"
+    url = setting("BPM_GOVERNANCE_URL", f"http://127.0.0.1:{port}").rstrip("/") + "/governance/health"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(urllib.request.Request(url, headers={"x-api-key": key}), timeout=5) as resp:
+            return json.loads(resp.read(MAX_HTTP_BYTES)).get("team") is False
+    except Exception:
+        return False
+
+
 # ── claude -p ─────────────────────────────────────────────────────────────────
 def claude_bin():
     if not enabled("BPM_SESSION_LLM", "1"):
@@ -467,6 +482,13 @@ def remember(binary, digest, project, run_dir, log):
     entry = mcp_server_entry(name)
     if entry is None:
         return log("remember", "no-mcp-config")
+    # The server started here writes as the person of its own settings, in team mode perhaps a shared one.
+    # The env file does not count: next to the compose file it holds the container's person.
+    named = (entry.get("env") or {}).get("BPM_PERSON") or os.environ.get("BPM_PERSON")
+    if named:
+        entry = {**entry, "env": {**(entry.get("env") or {}), "BPM_PERSON": str(named)}}
+    elif not one_person_use():
+        return log("remember", "person-unknown")
     child_env = {"CLAUDE_PROJECT": project}
     tools = list_server_tools(entry, {**os.environ, **child_env}, int_setting("BPM_SESSION_MCP_TIMEOUT", 20))
     # Fail closed: --allowedTools does not hide the server's other tools, so each one the

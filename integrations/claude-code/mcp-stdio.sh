@@ -8,7 +8,9 @@
 # The server scopes memories to a project named after its working directory. Inside the
 # container that would always be /app, so the client's directory is passed in as
 # CLAUDE_PROJECT (an explicit CLAUDE_PROJECT wins), the way the source-built server and
-# the hooks name it. The stack must be running (docker compose up -d).
+# the hooks name it. A BPM_PERSON of the client is passed in too, when set: in team mode the
+# server would otherwise act as the container's person
+# (docs/TEAM-MEMORY.md). The stack must be running (docker compose up -d).
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 if [ -z "${CLAUDE_PROJECT:-}" ]; then
@@ -16,4 +18,4 @@ if [ -z "${CLAUDE_PROJECT:-}" ]; then
   [ "$CLAUDE_PROJECT" = "/" ] && CLAUDE_PROJECT=global
 fi
 exec "${DOCKER:-docker}" compose -f "$ROOT/docker-compose.yml" exec -T \
-  -e CLAUDE_PROJECT="$CLAUDE_PROJECT" mcp-server node dist/index.js
+  -e CLAUDE_PROJECT="$CLAUDE_PROJECT" ${BPM_PERSON:+-e "BPM_PERSON=$BPM_PERSON"} mcp-server node dist/index.js

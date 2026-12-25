@@ -85,7 +85,7 @@ in the [access policy](ADMINISTRATOR.md#per-principal-access) a `person`, a `key
 mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then that person's own key.
 
 Or one stdio server per person on a shared store (`self-declared`): set `BPM_PERSON` in each
-launch configuration. **Set every server and hook on a shared store to team mode.** One that is not
+launch configuration; `integrations/claude-code/mcp-stdio.sh` passes it on. **Set every server and hook on a shared store to team mode.** One that is not
 does not show private memories, but its counts include them and its deletes by filter reach them.
 
 ## Where the rule is applied

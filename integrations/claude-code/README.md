@@ -213,6 +213,12 @@ stdio) and denies every tool except `memory_recall` and `memory_store` by name. 
 cannot be read, or lacks either tool, nothing is dispatched (fail closed). The child runs with
 `CLAUDE_PROJECT` set to the session's project, so its recall and stores are scoped there.
 
+In [team mode](../../docs/TEAM-MEMORY.md) the pass runs only when the person is named: `BPM_PERSON` in the
+environment of the hook, or in the `env` of the server's entry. Otherwise the memory server it
+starts could store under the shared container's person. Without one, the worker asks the bridge
+whether team mode is off; when it is on, or the bridge does not say, the log has
+`remember=person-unknown` and nothing is dispatched. `BPM_PERSON` in the env file does not count.
+
 To register them, add these entries to the `hooks` object of your Claude Code `settings.json`
 next to the ones above (`install-hooks.sh` does not add or remove them):
 
