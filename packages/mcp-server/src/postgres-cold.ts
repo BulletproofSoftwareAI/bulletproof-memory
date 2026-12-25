@@ -399,12 +399,19 @@ export async function retiredColdTexts(): Promise<string[]> {
 
 /** For callers that read as the system and check the owner themselves: the rows with these ids, and those whose payload has one of `fields`. Throws. */
 export async function coldRowsLinked(ids: string[], fields: readonly string[]): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
-  const r = await getPool().query("SELECT qdrant_id AS id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]", [ids, [...fields]]);
-  return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null }>).map((row) => ({ id: String(row.id), payload: row.payload ?? {} }));
+  try {
+    const r = await getPool().query("SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]", [ids, [...fields]]);
+    return (r.rows as StoredRow[]).map((row) => asPoint({ ...row, content: row.content ?? null }));
+  } catch (err) {
+    if (noTable(err)) return [];
+    throw err;
+  }
 }
-/** Set payload fields of a row while it is this owner's (null: nobody's). Throws. */
-export async function changeColdRow(id: string, fields: Record<string, unknown>, owner: string | null): Promise<void> {
-  await getPool().query("UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1 AND payload->>'owner' IS NOT DISTINCT FROM $3::text", [id, JSON.stringify(fields), owner]);
+/** Set payload fields of a row while it is this owner's (null: nobody's) and, with `read`, while it has the text that was read. Throws. */
+export async function changeColdRow(id: string, fields: Record<string, unknown>, owner: string | null, read?: { content?: unknown }): Promise<void> {
+  const text = read ? " AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $4::text" : "";
+  await getPool().query(`UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1 AND payload->>'owner' IS NOT DISTINCT FROM $3::text${text}`,
+    [id, JSON.stringify(fields), owner, ...(read ? [typeof read.content === "string" ? read.content : null] : [])]);
 }
 
 // ---------- mirrorMemoryCold ----------

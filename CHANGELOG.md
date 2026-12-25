@@ -38,7 +38,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The memory journal no longer records a private memory in the Postgres cold tier as gone.** Its service has no team settings and did not see such rows, so its sweep also raised no alert about them. It now reads every row, whoever runs it; `docker-compose.yml` needs no new setting for it.
 - **`graph_store` answers the same whether or not a teammate has made the same link.** In team mode the id of a link is per person; ids in one-person use stay as they are.
 - **The prompt hook reads Qdrant itself only when the server says that team mode is off.** Before, it did not notice team mode that comes from the access policy alone. `GET /governance/health` has the new field `team` for this. With an older server the hook shows no pointers to past episodes and trajectories.
-- **The optional `remember` step at session end does not run in team mode unless the person is named** (`BPM_PERSON` in the hook's environment or in the `env` of the server's entry). The log then says `remember=person-unknown`. `mcp-stdio.sh` passes `BPM_PERSON` on to the server in the container.
+- **The optional `remember` step at session end does not run in team mode unless the person is named** (`BPM_PERSON` in the hook's environment or in the `env` of the server's entry). The log then says `remember=person-unknown`. The memory server that the step starts is asked for the mode, so in one-person use the step runs as before, also with an older server or while the bridge does not answer. `mcp-stdio.sh` passes `BPM_PERSON` on to the server in the container.
 
 ### Removed
 

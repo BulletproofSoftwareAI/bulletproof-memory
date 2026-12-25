@@ -34,9 +34,10 @@ answer is that there is no such memory. Every switch is recorded in the audit lo
 **Sharing** covers the owner's copies that have the same text. A summary or another text made from the memory
 stays as it is, because it may hold other private memories. The answer names the notes on the memory
 (why it was retired or released, its verifications) that teammates now see too. The owner needs the right to
-write in the memory's project.
+write in the memory's own project, whatever project the server was started in.
 
-**Taking back** makes private what the server made of the memory for its owner:
+**Taking back** needs no grant: the owner can always do it. It makes private what the server made of the memory
+for its owner, also a summary that is being stored at that moment:
 
 | What | After `visibility: "private"` |
 |---|---|
@@ -83,6 +84,7 @@ One server that all use, each person with their own bridge key (`verified`): giv
 in the [access policy](ADMINISTRATOR.md#per-principal-access) a `person`, a `key_env` and its
 `projects`, and set `BPM_TEAM=on` as well, so that an unreadable policy file cannot turn team
 mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then that person's own key.
+What a person stored with their own key is switched with that key: `memory_share` is one of the tools of `POST /tools/call`.
 
 `"sign_in": true` in an entry says that its key is for a person signing in to a program such as the
 dashboard. It needs `person` and `key_env`. Only such a key may confirm a memory as guidance or release
@@ -109,26 +111,26 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 
 | Path that returns or uses memory text | Where | How it is covered |
 |---|---|---|
-| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5308`, `5466`, `5361`, `5536`, `7779`, `5874`, `5628` | guard; scratch keys are per person |
-| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:6062`, `6245`, `6501`, `6741`, `13469`, `13527` | guard |
-| Provenance, impact, trace, contradiction check | `src/index.ts:9768`, `7715`, `7629`, `9674` | guard |
-| Graph neighbours, traversal and paths | `src/index.ts:13189`, `13170`, `13207` | guard, for the links and for the memories at both ends |
+| `memory_recall`, `rag_search`, `pin_memory`, `memory_boost`, `memory_verify`, `memory_promote`, `memory_scratch` | `src/index.ts:5316`, `5474`, `5369`, `5544`, `7787`, `5882`, `5636` | guard; scratch keys are per person |
+| `episode`, `learning`, `procedure`, `trajectory`, process tools | `src/index.ts:6070`, `6253`, `6509`, `6749`, `13477`, `13535` | guard |
+| Provenance, impact, trace, contradiction check | `src/index.ts:9776`, `7723`, `7637`, `9682` | guard |
+| Graph neighbours, traversal and paths | `src/index.ts:13197`, `13178`, `13215` | guard, for the links and for the memories at both ends |
 | Trails (`stigmergy_*`) | `src/stigmergy-tools.ts:17` | guard |
-| Merge, summary, consolidation, pruning | `src/index.ts:6938`, `5953`, `9874`, `9998`; `src/stored-text.ts:265` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
+| Merge, summary, consolidation, pruning | `src/index.ts:6946`, `5961`, `9882`, `10006`; `src/stored-text.ts:265` | guard; originals are only replaced when the same people see them all; a text made from private and shared memories is private to the caller |
 | Counts of a collection | `src/visibility.ts` | what the person sees; with project prefixes in the policy (`alp*`) the records are read to count them |
-| Supersede | `src/index.ts:9548`, `src/supersession.ts`, `src/memory-enhancements.ts:392` | guard; private and project memories cannot replace each other |
-| Share and take back (`memory_share`) | `src/memory-share.ts` | reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it |
-| Forget, cascading delete | `src/index.ts:7360`, `12168`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
-| Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1824`, `1845` | the same rule as SQL, and checked again on every row that is returned |
-| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5326`–`5341`, `5512` | only over stdio. `sessions_*` read the session files on that server's disk, and in Postgres the rows whose owner is the person (`ownRowsSql`, checked again on every row); see "Past sessions" below. `session_recalled` answers from the server's own process |
+| Supersede | `src/index.ts:9556`, `src/supersession.ts`, `src/memory-enhancements.ts:392` | guard; private and project memories cannot replace each other |
+| Share and take back (`memory_share`) | `src/memory-share.ts` | over stdio and on the bridge. Reads as the system, changes only the owner's records; a teammate's record leaves it as a number, unless the caller sees it. Sharing needs the right to write in the memory's own project; taking back needs no such right |
+| Forget, cascading delete | `src/index.ts:7368`, `12176`; `src/erasure.ts` | guard; a hidden id is reported as not found, and no delete note is written about it |
+| Cold tier in Postgres | `src/postgres-cold.ts:200`, `272`, `298`, `324`; `src/index.ts:1829`, `1850` | the same rule as SQL, and checked again on every row that is returned |
+| Past sessions (`sessions_*`, `session_recalled`) | `src/index.ts:5334`–`5349`, `5520` | only over stdio. `sessions_*` read the session files on that server's disk, and in Postgres the rows whose owner is the person (`ownRowsSql`, checked again on every row); see "Past sessions" below. `session_recalled` answers from the server's own process |
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
-| Journal and rollback | `src/index.ts:9644`, `12966` | refused: they cover everybody's changes |
-| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:13030`, `12903`, `13000` | the person of the key; guard |
+| Journal and rollback | `src/index.ts:9652`, `12974` | refused: they cover everybody's changes |
+| Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts:13038`, `12911`, `13008` | the person of the key; guard |
 | Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard, and the person's own past sessions from Postgres; the quarantine and the notes of unfinished deletes are answered as missing |
 | Bridge: `/memory/change` (edit, confirm, release, share, take back, forget) | `src/person-change.ts` | only for a key that belongs to a person; the memory is read through the guard first, and a hidden one is answered as missing. Then the rights in the memory's own project count, and the text must be the one the person had on screen. The audit entry of an edit holds the earlier wording, so it belongs to the memory's owner; whoever may delete the memory deletes that wording too |
-| Bridge: `/governance/report`, collection counts | `src/index.ts:13057`, `412` | guard: only what the caller sees is counted |
+| Bridge: `/governance/report`, collection counts | `src/index.ts:13065`, `412` | guard: only what the caller sees is counted |
 | Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; it reads Qdrant itself only when the server answers that team mode is off |
-| Background work | `src/index.ts:14179` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
+| Background work | `src/index.ts:14187` | the daily consolidation does not run in team mode. Upkeep that must see all records (`asSystem`) returns none; the places are pinned by a test |
 
 `tests/visibility-coverage.test.ts` calls every registered tool and operation as a teammate, with and without
 the private records in the store, and fails when an answer holds their text or differs.

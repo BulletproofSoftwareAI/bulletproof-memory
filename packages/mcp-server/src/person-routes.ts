@@ -47,7 +47,7 @@ export const ACTION_RULES: Readonly<Record<Action, { needs: readonly Operation[]
   release: { needs: ["quarantine", "write"], signIn: true },
   forget: { needs: ["forget"] },
   share: { needs: ["write"], owner: true },
-  take_back: { needs: ["write"], owner: true },
+  take_back: { needs: [], owner: true }, // it only hides what is their own
 });
 const projectOf = (p: Payload): string | undefined => (typeof p.project === "string" && p.project !== "" ? p.project : undefined);
 

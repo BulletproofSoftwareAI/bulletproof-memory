@@ -293,11 +293,11 @@ import {
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
 import { changeColdRow, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
-import { NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
+import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, PERSON_ROUTES } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
@@ -1448,6 +1448,11 @@ const storeDeps: StoreDeps & Required<Pick<StoreDeps, "guard">> = {
     return true;
   },
   changePayload: (c, id, fields, only) => changePayload(c, id, fields, only),
+  readAll: async (ids) => {
+    const cold = coldTierConfigured() ? (await coldRowsLinked(ids, [])).map((r) => ({ id: normalizePointId(r.id), payload: r.payload })) : [];
+    const points = await Promise.all(ALL_ERASURE_COLLECTIONS.map(({ name }) => everyPoint({ scrollPoints }, name, { must: [{ has_id: ids.filter(isPointId).map(qdrantPointId) }] })));
+    return [...points.flat().map((p) => ({ id: normalizePointId(p.id), payload: p.payload ?? {} })), ...cold];
+  },
   changeVector: (c, id, vector, only) => qdrantRequest("PUT", `/collections/${c}/points/vectors?wait=true`, { points: [{ id, vector }], update_filter: only }).then(() => {}),
   guard: {
     hold: (c, id, vector, payload, read) => storePointLanded(c, id, vector, payload, { read }).then(() => true, (err: unknown) => {
@@ -1864,12 +1869,13 @@ const SUPERSEDED_WITH = "superseded_with";
 const WITH_COPIES = [...MEMORY_COLLECTIONS, ...COPY_COLLECTIONS];
 /**
  * SupersessionDeps.updateCopies. The copies are looked up as the system: one of a shared memory may belong to a
- * teammate, and it follows. A private memory takes only copies with the same owner along. The number tells the
+ * teammate, and it follows; one that is private follows only with the same text. A private memory takes only copies
+ * with the same owner along. The number tells the
  * caller nothing about copies that they do not see.
  */
 async function updateCopies(id: string, successor: string, fields: Record<string, unknown> | null): Promise<number> {
   const caller = currentViewer(), memory = normalizePointId(id), marks = ["status", "superseded_by", "superseded_at", SUPERSEDED_WITH];
-  const target = caller.team ? audienceOf((await memoryStoreReader().readCurrent([memory])).get(memory)) : "";
+  const replaced = caller.team ? (await memoryStoreReader().readCurrent([memory])).get(memory) : null, target = caller.team ? audienceOf(replaced) : "";
   const pool = journalEnabled() ? getJournalPool() : null;
   const changed = await asSystem(async () => {
     const seen: Record<string, unknown>[] = [], synced: string[] = [];
@@ -1888,7 +1894,7 @@ async function updateCopies(id: string, successor: string, fields: Record<string
       const reader = { collections: WITH_COPIES, every: everyMatch, cold: pool ? (ids: string[]) => coldRowsLinked(ids, COPY_LINK_FIELDS) : null };
       const kept = new Set((await copiesOf(reader, [successor])).map((r) => r.id)).add(normalizePointId(successor));
       const copies = (await copiesOf(reader, [memory])).filter((r) => !kept.has(r.id) && r.payload.status !== "superseded" && !isRetired(r.payload)
-        && (!caller.team || target.startsWith("project:") || audienceOf(r.payload) === target));
+        && (!caller.team || audienceOf(r.payload) === target || (target.startsWith("project:") && (r.payload.visibility === "project" || r.payload.content === replaced?.content))));
       const write = { ...fields, [SUPERSEDED_WITH]: memory };
       for (const c of WITH_COPIES) {
         const here = copies.filter((r) => r.where === c);
@@ -2681,6 +2687,8 @@ const HTTP_TOOL_ALLOWLIST = new Set([
   // ASI06 P1: the n8n gateway webhook stores through here, so its writes get the
   // provenance cap, the write screen, the size cap and the rate limit.
   "memory_store",
+  // A person with a key of their own has their memories stored as "verified". Only this key can switch them.
+  "memory_share",
   "semantic_diff",
   "memory_verify",
   "red_team",
@@ -9518,7 +9526,7 @@ async function shareMemory(id: string, visibility: Visibility): Promise<ShareRes
   const viewer = currentViewer(), caller = currentPrincipal();
   const result = await asSystem(() => switchVisibility({
     scrollPoints, changePayload,
-    cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields) => changeColdRow(row, fields, owner) } : null,
+    cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
     mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
   }, viewer, id, visibility));
   if (!result.changed?.length) return result;

@@ -269,8 +269,9 @@ describe("every way to the store goes through the guard", () => {
   it("asSystem, which sees every record, is used in these places only", () => {
     // Deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies;
     // in index.ts also the copies that a supersession takes along, whether a source is retired, the retired texts to hide,
-    // and the two writes of an edit's audit entry, which belongs to the memory's owner; in erasure.ts also those entries of an erased memory.
-    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 4, "index.ts": 9, "memory-journal.ts": 2, "open-delete.ts": 1 });
+    // and the two writes of an edit's audit entry, which belongs to the memory's owner; in erasure.ts also those entries of an erased memory;
+    // in stored-text.ts the sources of a text, read once more, and the switch of that text to private.
+    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 1, "erasure.ts": 4, "index.ts": 9, "memory-journal.ts": 2, "open-delete.ts": 1, "stored-text.ts": 2 });
   });
 
   it("the statements on the cold tier's table that serve a caller carry the rule", () => {

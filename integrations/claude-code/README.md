@@ -215,9 +215,10 @@ cannot be read, or lacks either tool, nothing is dispatched (fail closed). The c
 
 In [team mode](../../docs/TEAM-MEMORY.md) the pass runs only when the person is named: `BPM_PERSON` in the
 environment of the hook, or in the `env` of the server's entry. Otherwise the memory server it
-starts could store under the shared container's person. Without one, the worker asks the bridge
-whether team mode is off; when it is on, or the bridge does not say, the log has
-`remember=person-unknown` and nothing is dispatched. `BPM_PERSON` in the env file does not count.
+starts could store under the shared container's person. Without one, the worker asks that
+server itself whether team mode is off (with a `memory_share` call for an id that does not exist; a server
+without that tool is older than team mode). When it is on, or the server does not say, the log has
+`remember=person-unknown` and nothing is dispatched. The bridge is not needed for this. `BPM_PERSON` in the env file does not count.
 
 To register them, add these entries to the `hooks` object of your Claude Code `settings.json`
 next to the ones above (`install-hooks.sh` does not add or remove them):

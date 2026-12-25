@@ -352,6 +352,8 @@ interface ToolRule {
   unconfined?: (a: Args) => boolean;
   /** The call writes into this project (its `project`, else the active one): "global" needs global_write. */
   writesInto?: (a: Args, activeProject: string) => string;
+  /** It names one memory, and its handler checks the owner and the grants in that memory's own project. */
+  ownRecord?: true;
 }
 const rule = (op: ToolRule["op"], scope: ToolRule["scope"] = "none", unconfined?: ToolRule["unconfined"]): ToolRule =>
   ({ op, scope, ...(unconfined ? { unconfined } : {}) });
@@ -388,8 +390,9 @@ export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // clear deletes every scratch of a task, or of all tasks: a bulk edit. Unknown operations too.
   memory_scratch: rule((a) => (a.operation === "read" || a.operation === "list" ? "read"
     : a.operation === "create" || a.operation === "update" || a.operation === "delete" ? "write" : "bulk")),
-  // memory_share also asks for the right to write in the memory's own project (src/memory-share.ts).
-  memory_share: rule("write", "active"), pin_memory: W, memory_promote: W, memory_summarize: W,
+  // Sharing asks for the right to write in the memory's own project (src/memory-share.ts), whatever project the
+  // server was started in. Taking back only hides what is the caller's own, so no grant to write is asked for.
+  memory_share: { op: (a) => (a.visibility === "private" ? "read" : "write"), scope: "none", ownRecord: true }, pin_memory: W, memory_promote: W, memory_summarize: W,
   // Both stamp last_verified_date (memory_boost also stretches the half-life).
   memory_verify: rule("verify"), memory_boost: rule("verify"),
   episode: WA, learning: WACTIVE, procedure: WACTIVE, trajectory: WACTIVE, memory_trace_feedback: W, benchmark: W,
@@ -489,6 +492,8 @@ export interface AccessRequest {
   unconfined?: boolean;
   /** It writes into "global" (a tool with no project scope that stamps the active project). */
   writesGlobal?: boolean;
+  /** The handler checks the project: that of the one memory it is about. */
+  ownRecord?: boolean;
   activeProject: string;
 }
 
@@ -509,6 +514,7 @@ export function toolAccessRequest(tool: string, args: unknown, activeProject: st
     ...(allProjects ? { includeAllProjects: true } : {}),
     ...(unconfined ? { unconfined: true } : {}),
     ...(r?.writesInto && r.writesInto(a, activeProject) === "global" ? { writesGlobal: true } : {}),
+    ...(r?.ownRecord ? { ownRecord: true } : {}),
     activeProject,
   };
 }
@@ -547,7 +553,7 @@ export function authorize(principal: Principal, req: AccessRequest): AccessDecis
     if (!principal.grants.has(n)) return deny(`principal "${principal.id}" has no "${n}" grant (${req.target})`);
   }
   const anyProject = principal.projects.includes("*");
-  if (!anyProject) {
+  if (!anyProject && !req.ownRecord) {
     if (req.scope === "none") return deny(`principal "${principal.id}" is limited to projects ${principal.projects.join(", ")} and ${req.target} has no project scope`);
     if (req.includeAllProjects) return deny(`principal "${principal.id}" is limited to projects ${principal.projects.join(", ")}`);
     if (project === undefined) return deny(`principal "${principal.id}" is limited to projects ${principal.projects.join(", ")}: name one with project (${req.target})`);

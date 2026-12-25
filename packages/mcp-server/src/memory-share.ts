@@ -27,7 +27,7 @@ export interface ShareDeps {
   /** Changes fields of one point while it matches `only`. */
   changePayload: (collection: string, id: string | number, fields: Payload, only: Payload) => Promise<void>;
   /** The rows of the cold tier in Postgres; null without one. Both throw when it does not answer. */
-  cold: { linked: (ids: string[], fields: readonly string[]) => Promise<Array<{ id: string; payload: Payload }>>; change: (id: string, owner: string | null, fields: Payload) => Promise<void> } | null;
+  cold: { linked: (ids: string[], fields: readonly string[]) => Promise<Array<{ id: string; payload: Payload }>>; change: (id: string, owner: string | null, fields: Payload, read?: Payload) => Promise<void> } | null;
   /** Whether the caller's grants allow a write in this project. */
   mayWrite: (project: string) => Promise<boolean>;
 }
@@ -186,11 +186,12 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
     for (const { rec, fields } of todo) {
       const owner = typeof rec.payload.owner === "string" ? rec.payload.owner : null;
       try {
-        if (rec.collection === COLD) await deps.cold!.change(rec.id, owner, fields);
+        // What becomes readable is what was looked at; to hide it, its owner is enough.
+        const asLooked = to === "project" || fields.previously !== undefined;
+        if (rec.collection === COLD) await deps.cold!.change(rec.id, owner, fields, asLooked ? rec.payload : undefined);
         else {
           const still = owner === null ? { is_empty: { key: "owner" } } : { key: "owner", match: { value: owner } };
-          // What becomes readable is what was looked at; to hide it, its owner is enough.
-          await deps.changePayload(rec.collection, qdrantPointId(rec.id), fields, { must: [still, ...(to === "project" || fields.previously ? [asRead(rec.payload)] : [])] });
+          await deps.changePayload(rec.collection, qdrantPointId(rec.id), fields, { must: [still, ...(asLooked ? [asRead(rec.payload)] : [])] });
         }
         changed.set(keyOf(rec), refOf(rec));
         failures.delete(keyOf(rec));

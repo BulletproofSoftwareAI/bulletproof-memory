@@ -115,15 +115,17 @@ export function isOwner(viewer: Viewer, payload: unknown): boolean {
   return isUnowned(p) ? viewer.unownedOwner === me.id : p.owner === me.id && (me.assurance === "verified" || p.owner_assurance !== "verified");
 }
 
+/** A verified person's own records are hidden from somebody who only declares that name (isOwner): another audience. */
+const personAudience = (id: string, assurance: unknown): string => `person:${id}${assurance === "verified" ? " (verified)" : ""}`;
 /** Who sees a memory, as a value to compare: two memories with the same audience may become one. */
 export function audienceOf(payload: unknown): string {
   const p = (payload ?? {}) as Payload;
   if (isUnowned(p)) return `person:${currentViewer().unownedOwner ?? ""}`;
-  return isShared(p) ? `project:${projectOf(p)}` : `person:${String(p.owner)}`;
+  return isShared(p) ? `project:${projectOf(p)}` : personAudience(String(p.owner), p.owner_assurance);
 }
 /** The audience of a memory the current viewer is about to store. */
 export function newAudience(visibility: unknown, project: string): string {
-  return visibility === "project" ? `project:${project}` : `person:${currentViewer().person?.id ?? ""}`;
+  return visibility === "project" ? `project:${project}` : personAudience(currentViewer().person?.id ?? "", currentViewer().person?.assurance);
 }
 /** Whether the same people see all of these. Memories that are replaced by one must be. */
 export const oneAudience = (payloads: ReadonlyArray<unknown>): boolean => !currentViewer().team || new Set(payloads.map(audienceOf)).size <= 1;

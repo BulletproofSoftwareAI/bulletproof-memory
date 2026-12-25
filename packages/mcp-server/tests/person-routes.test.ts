@@ -157,7 +157,7 @@ describe("a team", () => {
     expect(alice[1]).toMatchObject({ owner: "alice", visibility: "private", project: PROJECT, mine: true, may: ["edit", "confirm", "forget", "share"] });
     expect(alice[2]).toMatchObject({ owner: "bob", visibility: "project", mine: false, may: ["edit", "confirm", "forget"] });
     expect(alice[3].may).toEqual(["edit", "confirm", "forget", "take_back"]);
-    expect(alice[4].may).toEqual([]); // "global" needs global_write
+    expect(alice[4].may).toEqual(["take_back"]); // "global" needs global_write; to hide what is their own, nobody needs a grant
     const assistant = await rights("alice");
     expect(assistant[1].may).toEqual(["edit", "share"]); // no forget grant, and its key is not for signing in
     const bob = await rights("bob-dashboard");

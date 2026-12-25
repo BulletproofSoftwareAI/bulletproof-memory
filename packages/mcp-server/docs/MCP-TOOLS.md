@@ -378,16 +378,17 @@ memory_share(args: {
 ```
 
 **Behavior:**
+- Available over stdio and at the bridge's `POST /tools/call`. What a person stored with a bridge key of their own can be switched only with such a key.
 - Only the owner can switch a memory. Anybody else, also a teammate who sees it, gets `no memory with id …`, as for an id that does not exist.
 - `project` needs the right to write in the memory's own project (`global` needs `global_write`). A memory without a project, or one held for review, is not shared. It covers the owner's copies with the same text and drops the stored preview of what the memory replaced; `stays_private` names the other copies, `also_visible` the note fields teammates now see. Summaries and other texts made from the memory stay as they are.
-- `private` covers every copy of the owner's in every tier and in Postgres, whatever version of the text it has, the texts the owner's calls made from it, and its preview in the owner's shared memories. Teammates' own records are not changed: `still_shared` names those the caller sees, `kept_by_teammates` counts the others.
+- `private` needs no grant to write. It covers every copy of the owner's in every tier and in Postgres, whatever version of the text it has, the texts the owner's calls made from it, and its preview in the owner's shared memories. Teammates' own records are not changed: `still_shared` names those the caller sees, `kept_by_teammates` counts the others.
 - A tier that could not be read or changed is in `incomplete`, with `success: false`. Repeating the call finishes it.
 - Each switch leaves a `visibility_change` entry in the audit log, with ids and no text.
 
 **Returns:** `{ success, memory_id, visibility, project, from, changed: [{ collection, id }], stays_private?, also_visible?, still_shared?, kept_by_teammates?, incomplete?, note }`.
 
 ### memory_supersede (NEW in v1.2)
-Retire memories that a newer memory replaces, without deleting them. A retired memory gets `status: "superseded"`, `superseded_by` and `superseded_at` on every copy (each Qdrant tier, working memory and the Postgres cold row; also a copy under another id). `copies_updated` counts them. `memory_recall` stops returning it unless `include_superseded: true`, and the successor carries `supersedes` and a `previously` preview. `memory_store` does the same through its `supersedes` argument.
+Retire memories that a newer memory replaces, without deleting them. A retired memory gets `status: "superseded"`, `superseded_by` and `superseded_at` on every copy (each Qdrant tier, working memory and the Postgres cold row; also a copy under another id). In team mode the owner's private copy of a shared memory goes along only when it has the same text. `copies_updated` counts them. `memory_recall` stops returning it unless `include_superseded: true`, and the successor carries `supersedes` and a `previously` preview. `memory_store` does the same through its `supersedes` argument.
 
 **Trust rule:** only a `user_confirmed` or `imported` memory can retire an instruction-grade memory (`can_use_as_instruction: true`). From any other memory the link is kept as `supersession_pending`, and the target stays active.
 
