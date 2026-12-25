@@ -88,7 +88,7 @@ lists which suite repository owns which port.
 | **Memgraph** *(opt-in, compose profile `graph`)* | Only to move an existing Memgraph graph into `memory_links`; memory links live in Qdrant |
 
 Recall searches the vector tiers and the Postgres cold tier in parallel, and promotes
-cold hits back to a warm tier on access. Nothing in this release writes the Postgres cold
+cold hits back to a warm tier on access. Nothing in this release adds memories to the Postgres cold
 tier, though: `memory_prune` moves memories into the Qdrant `memories_cold` collection (kept 90
 days), which recall does not search, so a pruned memory is not recallable. The scheduled
 active pruning only copies memories there and deletes nothing, so its originals stay recallable. The n8n

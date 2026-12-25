@@ -26,7 +26,7 @@ graph into the system.
 ## The five tiers
 
 - **Hot, warm, short-term and long-term** are in Qdrant and are searched by meaning.
-- **Cold** is in Postgres and is searched by text. Nothing in this release writes to it.
+- **Cold** is in Postgres and is searched by text. Nothing in this release adds memories to it.
 
 Everyday use is two tools: `memory_store` and `memory_recall`. `memory_store` writes a memory to the
 long-term tier. `memory_recall` searches the vector tiers and the cold tier in parallel. A cold hit is
@@ -54,8 +54,9 @@ collection, and a daily job deletes a pruned memory after 90 days unless it is p
 - **Access per principal.** Each principal holds grants, such as `read`, `write` and `forget`. By
   default the assistant's session holds every grant. Set `BPM_ACCESS_DEFAULT=agent` in `.env` and run
   `docker compose up -d` to give it `read` and `write` only. This is the recommended setting.
-- **Deletion.** `memory_forget` first searches, then deletes when you confirm. It erases every copy in
-  the Qdrant memory collections and the memory's row in the Postgres cold tier. It does not cover Memgraph, links or
+- **Deletion.** `memory_forget` first searches, then deletes when you confirm. A delete that
+  names no `collection` erases every copy in the Qdrant memory collections and the memory's row in the
+  Postgres cold tier; the answer says so if Postgres did not answer. It does not cover Memgraph, links or
   text that says the same in other words. Short or unclear quotes in the notes of other memories can stay;
   the answer names those of 20 characters or more. While a delete is running, the server starts no move and no
   copy of a memory.

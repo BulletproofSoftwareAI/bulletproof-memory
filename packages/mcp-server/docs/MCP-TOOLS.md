@@ -242,7 +242,7 @@ trail's `collections_searched`, which names only tiers that genuinely ran.
 > top level of each memory element, as a live `/tools/call` response shows.
 
 **Behavior:**
-- Searches HOT, WARM, LONG_TERM, SHORT_TERM and the Postgres COLD tier in parallel. Nothing in this release writes the Postgres COLD tier, and the Qdrant `memories_cold` collection that pruning fills is not searched
+- Searches HOT, WARM, LONG_TERM, SHORT_TERM and the Postgres COLD tier in parallel. Nothing in this release adds memories to the Postgres COLD tier, and the Qdrant `memories_cold` collection that pruning fills is not searched
 - Graph-based expansion over the Qdrant `memory_links` graph (graph-first routing and coactivation)
 - **Feature 2 (v1.1):** Persists a durable trace to `audit.recall_trace` with query, results, and tier info. Trace write is fire-and-forget (fail-open).
 - Returns `trace_id` so downstream code can report back which memories were used via `memory_trace_feedback`
@@ -844,7 +844,7 @@ Guarantees, enforced in server code (`src/past-sessions/`):
   match is replaced: the whole text, or a long part of it in one piece (48 letters or digits, or
   two thirds of a shorter text, but at least 24), in both cases in whole words: "Use port 80" is not
   replaced in "Use port 8080". A single point, comma or colon directly between two digits belongs to the
-  number: "Use node 22" is not replaced in "Use node 22.3". A hyphen does not: "Use node 22-alpine"
+  number: "Use node 22" is not replaced in "Use node 22.3". A hyphen does not: "Start on 2026" is replaced in "Start on 2026-12-24", and "Use node 22-alpine"
   becomes "[RETIRED MEMORY]-alpine". Other punctuation, line breaks, JSON escapes, masked parts and the way
   an accent is stored make no difference.
   - **A short fragment of a retired memory can stay visible**, and so can the same content in other

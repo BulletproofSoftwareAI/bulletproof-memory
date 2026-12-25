@@ -50,7 +50,7 @@ access pattern:
 | Tier | Store | Purpose |
 |------|-------|---------|
 | **Hot / Warm / Short-term / Long-term** | Qdrant (vectors) | Semantic recall over the active pool. Kept small so every query has low competitor density. |
-| **Cold** | Postgres (FTS + trigram) | Full-text search tier. Nothing in this release writes it: `memory_prune` moves memories, and the scheduled active pruning copies them, to the Qdrant `memories_cold` collection instead (kept 90 days, not searched by recall). |
+| **Cold** | Postgres (FTS + trigram) | Full-text search tier. Nothing in this release adds memories to it: `memory_prune` moves memories, and the scheduled active pruning copies them, to the Qdrant `memories_cold` collection instead (kept 90 days, not searched by recall). |
 | **Episodes / Transcripts / Audit** | Postgres (relational) | Rich structured records: multi-step episodes, session transcripts (searchable), and the audit trail. |
 | **Links** | Qdrant (`memory_links`) | Typed links between memories (`graph_store`, `memory_organize`), read by graph-first recall, `memory_trace`, the `graph_*` tools and the dashboard graph. |
 
