@@ -1216,10 +1216,19 @@ function qdrantUrlPath(path: string): string {
   }
 }
 
+/** The dashboard asks every collection at each request whether a record has an owner: with this index that takes no scan. */
+async function indexOwner(name: string): Promise<void> {
+  await sendQdrantRequest("PUT", `/collections/${name}/index?wait=false`, { field_name: "owner", field_schema: "keyword" })
+    .catch((err: unknown) => console.error(`No index on owner in ${name} (non-fatal):`, err instanceof Error ? err.message : err));
+}
+
 /** Every Qdrant request of the server: as the caller sees the store (src/visibility.ts). */
 async function qdrantRequest(method: string, path: string, body?: unknown): Promise<unknown> {
   try {
-    return await guardedQdrant(method, path, body, sendQdrantRequest);
+    const answer = await guardedQdrant(method, path, body, sendQdrantRequest);
+    const made = method === "PUT" ? /^\/collections\/([^/?]+)$/.exec(path) : null;
+    if (made) await indexOwner(made[1]);
+    return answer;
   } catch (err) {
     if (err !== NOT_THERE) throw err;
     const op = `${method} ${pathTemplate(path)}`;
@@ -1655,6 +1664,7 @@ export const _storeAuditEntryForTests = (...a: Parameters<typeof storeAuditEntry
 export const _storeDepsForTests = storeDeps;
 /** For tests: the one Qdrant request helper, to prove its path checks directly. */
 export const _qdrantRequestForTests = qdrantRequest;
+export const _ensureCollectionForTests = (...a: Parameters<typeof ensureCollection>) => ensureCollection(...a);
 
 // The quarantine collection is created by store-init; a deployment initialised
 // before it existed gets it on the first quarantined write.
@@ -2196,13 +2206,17 @@ const createCollection = async (name: string, size: number, distance: string): P
   await qdrantRequest("PUT", `/collections/${name}`, { vectors: { size, distance } });
 };
 async function ensureCollection(name: string, size: number = 768): Promise<void> {
+  let info: { result?: { payload_schema?: Record<string, unknown> } } | null;
   try {
-    await qdrantRequest("GET", `/collections/${name}`);
+    info = await qdrantRequest("GET", `/collections/${name}`) as typeof info;
   } catch {
     await qdrantRequest("PUT", `/collections/${name}`, {
       vectors: { size, distance: "Cosine" },
     });
+    return;
   }
+  const schema = info?.result?.payload_schema;
+  if (schema && schema.owner === undefined) await indexOwner(name);
 }
 
 /** Stands for "no meaning", in the size the collection has, or is made with (ensureCollection) when that cannot be read. */

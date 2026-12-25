@@ -24,7 +24,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - 25 of the 33 workflows refuse to run in team mode, because they read what several people stored and cannot say whose the result is. The exact dedup treats only copies of the same owner and visibility as duplicates. Import the workflows again to get this. Without team mode the results are unchanged; each of the 25 first asks the store whether a record has an owner. The memory gateway answers its caller with an error (403, or 503 when the store cannot be read).
   - `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` to the dashboard and n8n as well. `install.sh` and `workflows/import-workflows.sh` leave the 25 workflows inactive when one of them is set.
   - New settings `BPM_ACCESS_POLICY_FILE` and `BPM_PEOPLE_KEYS_FILE`: `docker-compose.yml` mounts the access policy read-only into `mcp-server` and gives it, and no other service, the keys of the people the policy names. Empty = no policy, as before.
-  - The set-up creates a payload index on `owner` in every Qdrant collection. On an existing store, run `bash init/run-init.sh` again (or `bulletproof-memory-init`); until then the latter's `--check` names the missing indexes. Nothing else depends on it.
+  - The set-up creates a payload index on `owner` in every Qdrant collection. On an existing store, run `bash init/run-init.sh` again (or `bulletproof-memory-init`); until then the latter's `--check` names the missing indexes. Nothing else depends on it. A collection that the memory server makes itself on first use gets the index when it is made, and the ones it looks for when it starts get a missing one then.
 
 ### Fixed
 
