@@ -9688,7 +9688,7 @@ server.tool(
           const result = await contradictionDetector.detect(args.content, existingMemories);
 
           await logAudit("contradiction_check", {
-            content_preview: args.content.slice(0, 80),
+            ...(currentPrincipal()?.group ? {} : { content_preview: args.content.slice(0, 80) }), // a workflow sends the texts of many memories
             contradictions_found: result.contradictions.length,
             has_contradiction: result.has_contradiction,
           }, undefined, undefined, existingMemories);
