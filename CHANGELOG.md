@@ -23,6 +23,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The dashboard in team mode shows and counts project memories only and refuses every change, because its one sign-in does not tell people apart. A route without an entry in `app/team.py` is refused. It does the same when no setting reaches it but the store has a record with an owner; for this it asks the store at every request, and it changes nothing when the store cannot be read.
   - 25 of the 33 workflows refuse to run in team mode, because they read what several people stored and cannot say whose the result is. The exact dedup treats only copies of the same owner and visibility as duplicates. Import the workflows again to get this. Without team mode the results are unchanged; each of the 25 first asks the store whether a record has an owner. The memory gateway answers its caller with an error (403, or 503 when the store cannot be read).
   - `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` to the dashboard and n8n as well. `install.sh` and `workflows/import-workflows.sh` leave the 25 workflows inactive when one of them is set.
+  - New settings `BPM_ACCESS_POLICY_FILE` and `BPM_PEOPLE_KEYS_FILE`: `docker-compose.yml` mounts the access policy read-only into `mcp-server` and gives it, and no other service, the keys of the people the policy names. Empty = no policy, as before.
 
 ### Fixed
 
