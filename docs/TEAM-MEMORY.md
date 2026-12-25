@@ -103,17 +103,22 @@ the private records in the store, and fails when an answer holds their text or d
   backup, the maintenance commands. Memories are not encrypted per person.
 - **The dashboard has one sign-in** and does not know who is looking. In team mode it shows and
   counts project memories only, and changes nothing. Nobody sees their own private memories
-  there. Set `BPM_TEAM=on` in the dashboard's own environment; the shipped `docker-compose.yml`
-  does not pass it there. Without it, private memories are left out of the answers, but the
-  counts include them, and edits and deletes stay possible.
+  there. It does the same when no setting reaches it but a record in the store has an owner; it
+  asks the store at every request, and changes nothing when it cannot read it.
 - **Most scheduled workflows do not run on a team's store** (`workflows/`). 25 of the 33 read
   what several people stored and cannot say whose the result is, so in team mode they stop with
-  a message before they read any text; deactivate them. This includes the summaries, the reports
-  and the memory gateway. They detect team mode by `BPM_TEAM` or `BPM_PERSON` in n8n's environment, or by a
-  record with an owner in the store. The other 8 move or delete by age, date or use, remove
+  a message before they read any text. This includes the summaries, the reports and the memory
+  gateway, whose caller gets an error. `install.sh` and `workflows/import-workflows.sh` leave
+  them inactive when `BPM_TEAM` or `BPM_PERSON` is set; if you set it later, run the second
+  again and restart n8n. They detect team mode by `BPM_TEAM` or `BPM_PERSON` in n8n's
+  environment, or by a record with an owner in the store. The other 8 move or delete by age, date or use, remove
   exact copies of the same owner and visibility, or handle no stored memory text. This holds
   for the workflows as shipped here: import them again if n8n has an older version. n8n can keep
   what a run read in its execution history, so whoever signs in to n8n can read private memories.
+- **Set `BPM_TEAM=on` even when the access policy names the people.** The dashboard and n8n do not
+  read the policy. Without the setting they notice team mode only once a record has an owner.
+  The shipped `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` from `.env` to the server,
+  the dashboard and n8n alike.
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
   If a delete could not finish, the person who started it has to repeat it.

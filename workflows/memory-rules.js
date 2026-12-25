@@ -125,10 +125,12 @@ const deriveOnServer = (workflow, kind, text, points) => askServer('/memory/deri
 // Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).
 // The collections are those of init/n8n-qdrant-collections.txt.
 async function refuseInTeamMode() {
-  const set = (name) => String($env[name] || '').trim();
+  let mode, person;
+  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }
+  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to "false" for n8n, as docker-compose.yml does.'); }
   const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);
   const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');
-  let team = !['', 'off'].includes(set('BPM_TEAM').toLowerCase()) || set('BPM_PERSON') !== '';
+  let team = !['', 'off'].includes(mode.toLowerCase()) || person !== '';
   for (const name of team ? [] : collections) {
     let points;
     try {

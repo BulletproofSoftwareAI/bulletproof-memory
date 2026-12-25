@@ -17,8 +17,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Memories without an owner are shown to nobody in team mode until `BPM_UNOWNED_OWNER` names their owner.
   - A caller without a person sees project memories only and cannot write. `memory_journal` and `POST /memory/rollback` are refused in team mode; past sessions and tools that keep their state in the server's process work over stdio only.
   - The operator commands read the store directly and do not apply the rule. Every server and hook on a shared store must be set to team mode.
-  - The dashboard in team mode (`BPM_TEAM=on` in its environment) shows and counts project memories only and refuses every change, because its one sign-in does not tell people apart. A route without an entry in `app/team.py` is refused.
-  - 25 of the 33 workflows refuse to run in team mode, because they read what several people stored and cannot say whose the result is. The exact dedup treats only copies of the same owner and visibility as duplicates. Import the workflows again to get this. Without team mode the results are unchanged; each of the 25 first asks the store whether a record has an owner.
+  - The dashboard in team mode shows and counts project memories only and refuses every change, because its one sign-in does not tell people apart. A route without an entry in `app/team.py` is refused. It does the same when no setting reaches it but the store has a record with an owner; for this it asks the store at every request, and it changes nothing when the store cannot be read.
+  - 25 of the 33 workflows refuse to run in team mode, because they read what several people stored and cannot say whose the result is. The exact dedup treats only copies of the same owner and visibility as duplicates. Import the workflows again to get this. Without team mode the results are unchanged; each of the 25 first asks the store whether a record has an owner. The memory gateway answers its caller with an error (403, or 503 when the store cannot be read).
+  - `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` to the dashboard and n8n as well. `install.sh` and `workflows/import-workflows.sh` leave the 25 workflows inactive when one of them is set.
 
 ### Removed
 

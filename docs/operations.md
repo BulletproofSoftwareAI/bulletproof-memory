@@ -6,8 +6,9 @@ webhook-only helpers. All run inside the n8n
 container, so scheduling is cross-platform — there is no host cron or launchd.
 
 After install, they appear in the n8n UI (http://localhost:5679) and are activated by
-`workflows/import-workflows.sh`. You can pause/edit any of them there. Times below are in
-the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC).
+`workflows/import-workflows.sh`, except those that do not run in
+[team mode](TEAM-MEMORY.md#what-it-does-not-guarantee) when it is set. You can pause/edit any
+of them there. Times below are in the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC).
 
 ## Daily
 
