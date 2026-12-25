@@ -100,8 +100,12 @@ With the shipped `docker-compose.yml`, on the server, in the folder of bulletpro
 
 Alex opens the dashboard, pastes the dashboard key and is signed in as `alex`. For new keys run
 `bash init/team-person.sh new-key alex`, to take the access away `bash init/team-person.sh remove alex`,
-each followed by step 3. After `remove`, shared memories stay; private ones stay in the store, and no
-teammate sees them. Do not give somebody else the name of a person who left: the memories carry it.
+each followed by step 3. **Until step 3 has run, nothing changes:** somebody who was removed can still sign in, a
+replaced key still works, and a new key does not work yet. Do it at once when a key was lost. The script can run
+twice at the same time: the second run waits for the first.
+
+After `remove`, shared memories stay; private ones stay in the store, and no teammate sees them. Do not give
+somebody else the name of a person who left: the memories belong to the name, so the new person would get them.
 
 The operator can hand the memories of somebody who left to a teammate, on the server:
 
@@ -109,11 +113,17 @@ The operator can hand the memories of somebody who left to a teammate, on the se
 docker compose exec mcp-server node dist/memory-handover-cli.js --from alex --to sam
 ```
 
-This counts and changes nothing. To hand over the shared memories, repeat it with `--confirm` and the
-number it names; it is refused if the number has changed. With `--include-private` it also hands over the private
-memories and the past sessions, and sam can then read them. The command works with the store's own
-keys: no tool, route or page leads to it. It writes who handed over what, as counts, to the audit log,
-before the first change and at the end. No command undoes it. Older audit entries keep the old name.
+This counts and changes nothing. **A hand-over cannot be undone:** afterwards nothing tells which of sam's
+memories were alex's. So make a [backup](ADMINISTRATOR.md#backups) of Qdrant and Postgres before the next step.
+
+To hand over the shared memories, repeat the command with `--confirm` and the number it names. It is refused if
+the number has changed, or if the receiver is not a `person` in the access policy. With `--include-private` it also
+hands over the private memories and the past sessions, and sam can then read them. At the end it says how many
+records it really handed over: that can be another number when memories were added or taken back meanwhile.
+
+The command works with the store's own keys: no tool, route or page leads to it. It writes who handed over
+how many records to the audit log, before the first change and at the end. The names are readable in the
+audit log in Qdrant; the copy in Postgres holds only a digest of them. Older audit entries keep the old name.
 
 The script writes `team/access-policy.json` and `team/keys.env` and names them in `.env`, with `BPM_TEAM=on`.
 It gives the assistant's stdio session on the server the rights it had, because a policy file replaces
@@ -202,14 +212,19 @@ grants and the rule above allow. The memory server decides that at every request
 
 - Give the sign-in key to the person only, not to their assistant: whoever has it can confirm a
   memory as guidance in that person's name.
-- **From another computer** the key can be typed only where the connection is encrypted. Either put
+- **From another computer** a person needs an encrypted connection to sign in. Either put
   an HTTPS proxy in front and set `DASHBOARD_PUBLIC_URL=https://memory.example.org` in `.env`, or
   each person opens an SSH tunnel, `ssh -L 8092:127.0.0.1:8092 server`, and then
-  `http://localhost:8092`.
+  `http://localhost:8092`. The field for the key stays off until the browser says that the page came over https
+  or from `localhost`. That prevents a mistake, not an attack: somebody in the network can change a page that is not
+  encrypted. So give people only the https address, and leave `BIND_ADDR` at `127.0.0.1`.
 - Give the dashboard a host name of its own. A browser sends its cookies to every port of a host.
 - A sign-in ends after 12 hours without use, after 7 days in any case, when the dashboard restarts,
   and when the key is removed from the policy and the server restarted. "Sign out everywhere" ends
   all sign-ins of that person.
+- Signing out empties the other tabs of that browser. In other browsers, and when a sign-in ends by itself, an
+  open page keeps showing what it showed until it is reloaded or closed; it gets nothing new.
+- A wrong key is answered after a second, and locks nobody out.
 - The raw database tables are shown to nobody in team mode, because their rows do not say whose
   they are.
 - With the trusted header on (docs/ADMINISTRATOR.md), the header in team mode only opens the sign-in
