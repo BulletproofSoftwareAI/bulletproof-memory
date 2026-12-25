@@ -21,13 +21,14 @@ from urllib.parse import quote
 import asyncpg
 import httpx
 import yaml
-from fastapi import FastAPI, Query, Request, Form, HTTPException
+from fastapi import FastAPI, Query, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
 from markupsafe import Markup
+from starlette.datastructures import FormData
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
@@ -974,7 +975,7 @@ async def login_page(request: Request, error: str = Query(None)):
 
 
 @app.post("/login/key")
-async def login_with_key(request: Request, key: str = Form("")):
+async def login_with_key(request: Request):
     """Signing in as a person, with their own key of the memory server (people.py)."""
     if not team.signs_in():
         return JSONResponse({"error": "Not Found"}, status_code=404)
@@ -983,7 +984,9 @@ async def login_with_key(request: Request, key: str = Form("")):
     origin = people.own_origin(request, PUBLIC_ORIGIN)
     if origin is None:
         return JSONResponse({"error": "Forbidden: a key can be sent only from this dashboard's own sign-in page, over https or on this machine."}, status_code=403)
-    sid, code = await people.sign_in(key, governance_api_key, _ask_server)
+    form = await _short_form(request)
+    key = form.get("key") if form is not None else None  # too long: answered like a key that is not valid
+    sid, code = await people.sign_in(key if isinstance(key, str) else "", governance_api_key, _ask_server)
     if sid is None:
         log.warning("Sign-in with a key failed (%s)", code)
         return RedirectResponse(_at_base(f"/login?error={code}"), status_code=303)
@@ -1012,8 +1015,8 @@ _password_turn = asyncio.Lock()
 _waiting = 0
 
 
-async def _login_fields(request: Request) -> tuple[str, str] | None:
-    """Name and password of the form, or None when it is too long: the rest of it is then not read."""
+async def _short_form(request: Request) -> FormData | None:
+    """The fields of a sign-in form, or None when it is too long: the rest of it is then not read."""
     body = bytearray()
     try:
         async for chunk in request.stream():
@@ -1025,7 +1028,14 @@ async def _login_fields(request: Request) -> tuple[str, str] | None:
 
     async def read_already():
         return {"type": "http.request", "body": bytes(body), "more_body": False}
-    form = await Request(request.scope, read_already).form()
+    return await Request(request.scope, read_already).form()
+
+
+async def _login_fields(request: Request) -> tuple[str, str] | None:
+    """Name and password of the form, or None when it is too long."""
+    form = await _short_form(request)
+    if form is None:
+        return None
     username, password = form.get("username"), form.get("password")
     missing = [n for n, v in (("username", username), ("password", password)) if not isinstance(v, str) or not v]
     if missing:

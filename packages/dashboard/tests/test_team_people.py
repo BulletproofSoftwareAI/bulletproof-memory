@@ -212,6 +212,45 @@ def test_a_page_of_another_origin_signs_nobody_in(load, headers):
     assert r.status_code == 403 and store.asked == [] and "set-cookie" not in r.headers
 
 
+def test_a_key_form_that_is_too_long_is_not_read_to_its_end(load):
+    """As the form with the password: the rest of it is not read, and the answer is the one for a wrong key."""
+    store = FakeTeam(*records())
+    main, sent = load(store), []
+
+    def body():
+        yield b"key=" + ANA.encode() + b"&more="
+        for _ in range(100):
+            sent.append(1)
+            yield b"x" * 4096
+    messages = body()
+
+    async def post():
+        answer = []
+
+        async def receive():
+            chunk = next(messages, None)
+            return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
+
+        async def send(message):
+            answer.append(message)
+        host = HOST.split("//")[1]
+        await main.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": HOST.split(":")[0], "path": "/login/key", "raw_path": b"/login/key",
+                        "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1), "server": (host.split(":")[0], int(host.split(":")[1]) if ":" in host else 80),
+                        "headers": [(b"host", host.encode()), (b"origin", HOST.encode()), (b"content-type", b"application/x-www-form-urlencoded")]}, receive, send)
+        return answer[0]
+    start = asyncio.run(post())
+    headers = dict(start["headers"])
+    assert start["status"] == 303 and headers[b"location"] == b"/login?error=key" and b"set-cookie" not in headers
+    assert len(sent) <= 5 and store.asked == []
+
+
+def test_a_form_without_a_key_is_answered_as_before(load):
+    b = Browser(load(FakeTeam(*records())))
+    for data in ({}, {"key": ""}, {"other": "x"}):
+        r = b.http.post("/login/key", data=data, headers={"origin": HOST})
+        assert (r.status_code, r.headers.get("location")) == (303, "/login?error=key")
+
+
 def test_no_origin_no_sign_in(load):
     assert Browser(load(FakeTeam())).http.post("/login/key", data={"key": ANA}).status_code == 403
 
