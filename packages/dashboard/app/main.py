@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import URLSafeTimedSerializer
 
+import audit_text
 import discovery
 import credential_hosts
 import secret_files
@@ -3358,7 +3359,9 @@ def _strip_text(v, ctx=None):
         return v
     out = {}
     for k, x in v.items():
-        if k in ("from", "to"):
+        if audit_text.all_digests(x):
+            out[k] = x
+        elif k in ("from", "to"):
             out[f"{k}_sha256"] = _sha(x)
         elif ctx and _is_audit_id_key(k):  # in an entry that a delete goes through (ctx: ids, matcher, tags, kept): an id stays, words there are text
             out[k] = _keep_ids(x, *ctx, k)
@@ -3572,18 +3575,19 @@ def _text_about(s: str, ids: set, m: "_ContentMatcher", tags: set) -> bool:
     return _quotes_any_id(s, ids) or m.holds_content(s) or (bool(tags) and _norm_text(s) in tags)
 
 
-def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None):
+def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None, free=False):
     """v with the text stripped from every object, at any depth, that names an
     erased id (and from everything under it), and every other string about an
     erased memory (it quotes the id, holds the text, or is one of its tags in an
-    entry naming it) hashed; other text is kept (erasure.ts stripNaming)."""
+    entry naming it) hashed; other text is kept (erasure.ts stripNaming). free: the entry was written without memory
+    text, so what is readable in it goes only when it quotes the memory."""
     if isinstance(v, str):
         return f"sha256:{_sha(v)}" if _text_about(v, ids, m, tags) else v
     if isinstance(v, list):
-        return [_strip_naming(e, ids, m, tags, kept) for e in v]
+        return [_strip_naming(e, ids, m, tags, kept, free) for e in v]
     if not isinstance(v, dict):
         return v
-    if _names_any_id(v, ids):
+    if not free and _names_any_id(v, ids):
         return _strip_text(v, (ids, m, tags, kept))
     out = {}
     for k, x in v.items():
@@ -3595,7 +3599,7 @@ def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None):
             else:
                 out[k] = x
         else:
-            out[k] = _keep_ids(x, ids, m, tags, kept, k) if _is_audit_id_key(k) else _strip_naming(x, ids, m, tags, kept)
+            out[k] = _keep_ids(x, ids, m, tags, kept, k) if _is_audit_id_key(k) else _strip_naming(x, ids, m, tags, kept, free)
     return out
 
 
@@ -3690,7 +3694,7 @@ async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None =
             return
         ch = v.get("changes")
         if isinstance(ch, dict) and _names_any_id(v, ids):
-            before = {k: c.get("from") for k, c in ch.items() if isinstance(c, dict) and "from" in c}
+            before = {k: c.get("from") for k, c in ch.items() if isinstance(c, dict) and "from" in c and not audit_text.all_digests(c["from"])}
             for i in _named_ids_in({k: x for k, x in v.items() if _is_audit_id_key(k)}, ids):
                 text = {k: x for k, x in _payload_text(i, before).items() if k != "own"}
                 head = 0 if i in own or text["content"] is None else _head_of(None, text["content"])
@@ -4033,7 +4037,7 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
                     (alike if how == "other" else stay).append({**({"memory_id": edited[0]} if edited else {}), "collection": audit_collection, "entry_id": pid, "field": field.removeprefix("details."), _LENGTH: quotes.longest})
             nxt = _strip_naming(body, ids, _TheseStrings(gone), set(), kept)
         else:
-            nxt = _strip_naming(body, ids, all_, all_.tags_of(named), kept)
+            nxt = _strip_naming(body, ids, all_, all_.tags_of(named), kept, body.get(audit_text.CONTENT_FREE) is True)
         return None if nxt == body else nxt
 
     pts, err = await _scan_all(audit_collection, None, True)
@@ -4487,8 +4491,6 @@ async def _log_audit(
         # the content, never the text.
         content = old_payload.get("content")
         details["content_sha256"] = hashlib.sha256(content.encode()).hexdigest() if isinstance(content, str) else None
-    else:
-        details["content_preview"] = (old_payload.get("content", "") or "")[:200]
     details.update(extra or {})
 
     if action == "edit" and new_payload:
@@ -4500,12 +4502,11 @@ async def _log_audit(
             if old_val != new_val:
                 details["changes"][key] = {"from": old_val, "to": new_val}
 
+    # The log keeps no memory text: fingerprints stand for it, and the vector is made from the action alone.
+    details = audit_text.audit_details(details)
+    vector = await embed_text(f"dashboard_{action}")
 
-    # Embed the audit text for searchability
-    audit_text = f"dashboard_{action} {memory_id} {details.get('content_preview', '')[:100]}"
-    vector = await embed_text(audit_text)
-
-    payload = {"action": f"dashboard_{action}", "timestamp": now, "session_id": "dashboard", "details": details}
+    payload = {"action": f"dashboard_{action}", "timestamp": now, "session_id": "dashboard", "details": details, audit_text.CONTENT_FREE: True}
     point_id, about = point_id or str(uuid.uuid4()), _text_of(details)
     if about:
         payload[_UNSETTLED] = about

@@ -145,7 +145,11 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
     q.col("claude_memories").set(X, { content: ERASED });
     const v = await callTool("memory_verify", { memory_id: X, notes: `still true: ${ERASED}` });
     expect(v.isError, v.text).toBeFalsy();
-    const id = [...q.col("audit_log")].find(([, p]) => p.action === "verify")![0];
+    const [id, entry] = [...q.col("audit_log")].find(([, p]) => p.action === "verify")!;
+    expect(entry.details.notes).toMatch(/^hmac-sha256:/);
+    // As an earlier version wrote it.
+    const { content_free: _new, ...old } = entry;
+    q.col("audit_log").set(id, { ...old, details: { ...entry.details, notes: `still true: ${ERASED}` } });
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     expect(q.col("audit_log").get(id)?.details).toMatchObject({ memory_id: X, notes_sha256: sha(`still true: ${ERASED}`) });

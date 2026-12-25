@@ -108,7 +108,11 @@ describe("R13-F1: audit entries that hold an erased memory's text lose it, named
     const point = (await runNode("memory-contradiction-check-daily-100am", "Build Audit", { embedding: [0.1] }, { Summarize: [summary] })).json.point;
     q.col("audit_log").set(point.id, point.payload);
     const check = [...q.col("audit_log")].find(([, p]) => p.action === "contradiction_check")!;
-    expect(check[1].details.content_preview).toContain("EXAMPLE private phrase");
+    // The server's own entry never had the words; the workflow's entry below did in earlier versions.
+    expect(JSON.stringify(check[1])).not.toContain("EXAMPLE private phrase");
+    // As an earlier version wrote the first of them.
+    const { content_free: _new, ...old } = check[1];
+    q.col("audit_log").set(check[0], { ...old, details: { ...check[1].details, content_preview: content.slice(0, 80) } });
     const keepEl = point.payload.details.details.find((d: Json) => d.existing_memory_id === KEEP);
     expect(keepEl.entity).toBe("EXAMPLE private phrase: the deploy");
 
@@ -158,7 +162,10 @@ describe("R13-F1: audit entries that hold an erased memory's text lose it, named
     const id = s.json?.id;
     expect(id, s.text).toBeTruthy();
     const store = [...q.col("audit_log")].find(([, p]) => p.action === "store")!;
-    expect(store[1].details.tags).toEqual(["EXAMPLE-tag-alpha", "proj-x"]);
+    expect(store[1].details.tags).toEqual([expect.stringMatching(/^hmac-sha256:/), expect.stringMatching(/^hmac-sha256:/)]);
+    // As an earlier version wrote it.
+    const { content_free: _new, ...old } = store[1];
+    q.col("audit_log").set(store[0], { ...old, details: { ...store[1].details, content_preview: ERASED, tags: ["EXAMPLE-tag-alpha", "proj-x"] } });
     const r = await forget([id]);
     expect(r.json?.success, r.text).toBe(true);
     const details = q.col("audit_log").get(store[0])!.details;

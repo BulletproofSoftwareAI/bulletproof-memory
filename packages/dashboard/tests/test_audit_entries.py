@@ -91,7 +91,10 @@ def test_a_delete_whose_entries_cannot_be_written_stands_and_says_so(env, log): 
 @pytest.mark.parametrize("action", ["edit", "confirm", "release"])
 def test_an_entry_of_a_change_is_written_again_by_the_delete(env, log, action, change, erase, size):  # noqa: F811
     log["size"], env["state"]["embed_down"] = size, change
-    assert asyncio.run(env["main"]._log_audit(action, X, LT, {"content": SECRET}, {"content": "b"})) is True
+    # As an earlier version wrote it, with the text: a new entry has none to lose (test_audit_without_text.py).
+    details = {"memory_id": X, "collection": LT, "content_preview": SECRET, **({"changes": {"content": {"from": SECRET, "to": "b"}}} if action == "edit" else {})}
+    entry = {"action": f"dashboard_{action}", "timestamp": "2026-01-01T00:00:00Z", "session_id": "dashboard", "details": details}
+    assert asyncio.run(env["main"]._put_audit_entry(LOG, "0d0d0d0d-0000-4000-8000-00000000000d", None if change else [1.0, 2.0], entry)) is None
     env["state"]["embed_down"] = erase
     r = env["delete"](X)
     assert r.status_code == 200 and r.json()["status"] == "ok" and r.json()["audit_entries_stripped"] == 1 and "note" not in r.json(), r.text

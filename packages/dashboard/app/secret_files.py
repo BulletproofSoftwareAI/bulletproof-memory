@@ -59,6 +59,8 @@ DASHBOARD_FILE_SETTINGS: tuple[FileSetting, ...] = (
     FileSetting("DECISIONS_PG_PASSWORD", True),
     # The MCP server's governance bridge key: the memory edit route's write screen.
     FileSetting("GOVERNANCE_API_KEY", True),
+    # Makes the audit log's fingerprints (audit_text.py); the same key as the MCP server's.
+    FileSetting("BPM_AUDIT_KEY", True),
     FileSetting("DASHBOARD_USER", False),
     FileSetting("MEMPG_USER", False),
     FileSetting("MEMPG_DB", False),

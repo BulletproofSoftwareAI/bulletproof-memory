@@ -28,6 +28,7 @@ const AUDIT_VOCABULARY_KEYS = new Set([
   "result", "move", "kind", "workflow", "version", "reason_code", "failure_code", "violated_rules",
   "from_tier", "to_tier", "task_type", "source_agent", "target_agent", "approved_by", "permissions", "algorithm",
   "from_stage", "to_stage", "risk_level", "risk_flag", "health", "modality", "gate", "jurisdiction", "retention_policy",
+  "requested_provenance_status", "source", "created_after", "created_before", "incomplete",
   "confidence_basis", "edge_types_found", "change_types", "release_screen", "held_entry", "model_tier", "priority", "scope", "state", "previous_state",
 ]);
 /** Lists that a writer joins with commas: `memory:read,memory:write`. */
@@ -35,6 +36,9 @@ const LABEL_LIST_KEYS = new Set(["operations", "collections_searched", "degraded
 // A kept value must also look like a label, id, time or digest, never prose: a
 // caller cannot smuggle text in by choosing a metadata-shaped key.
 const VOCABULARY_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.:+\-]{0,127}$/;
+/** The bridge's own entries name the workflow that asked, and a workflow's name has spaces. */
+const WORKFLOW_ACTIONS = new Set(["workflow_move", "workflow_derive"]);
+const WORKFLOW_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.:+()\-]{0,127}$/;
 
 /** Every free-text string at any depth becomes a fingerprint; metadata keys keep short label-shaped values. */
 export function contentFree(value: unknown, key: string | null = null, depth = 0): unknown {
@@ -74,6 +78,7 @@ export function auditDetails(action: unknown, details: unknown): Record<string, 
   const out = contentFree(given) as Record<string, unknown>;
   const { reason, summary } = given;
   if (typeof reason === "string" && ((typeof action === "string" && TYPED_REASONS.has(action)) || FIXED_TEXTS.has(reason))) out.reason = reason;
+  if (typeof action === "string" && WORKFLOW_ACTIONS.has(action) && typeof given.workflow === "string" && WORKFLOW_NAME.test(given.workflow)) out.workflow = given.workflow;
   if (action === "forget" && (summary === "deleted" || summary === "rewritten")) out.summary = summary;
   return out;
 }
