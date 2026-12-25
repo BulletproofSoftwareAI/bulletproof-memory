@@ -100,9 +100,20 @@ the private records in the store, and fails when an answer holds their text or d
 - **`self-declared` is not proof.** Whoever can change the launch configuration can name another
   person. Use a key per person where people must not read each other's memories.
 - **Whoever holds the store's own credentials reads everything**: the Qdrant key, Postgres, a
-  backup, the maintenance commands, and the dashboard, which has no team rule. Memories are not encrypted per person.
-- **The scheduled workflows** (`workflows/`) read and write the store directly and do not know
-  owners. Do not activate them on a team's store: a summary or merge could mix people's memories.
+  backup, the maintenance commands. Memories are not encrypted per person.
+- **The dashboard has one sign-in** and does not know who is looking. In team mode it shows and
+  counts project memories only, and changes nothing. Nobody sees their own private memories
+  there. Set `BPM_TEAM=on` in the dashboard's own environment; the shipped `docker-compose.yml`
+  does not pass it there. Without it, private memories are left out of the answers, but the
+  counts include them, and edits and deletes stay possible.
+- **Most scheduled workflows do not run on a team's store** (`workflows/`). 25 of the 33 read
+  what several people stored and cannot say whose the result is, so in team mode they stop with
+  a message before they read any text; deactivate them. This includes the summaries, the reports
+  and the memory gateway. They detect team mode by `BPM_TEAM` or `BPM_PERSON` in n8n's environment, or by a
+  record with an owner in the store. The other 8 move or delete by age, date or use, remove
+  exact copies of the same owner and visibility, or handle no stored memory text. This holds
+  for the workflows as shipped here: import them again if n8n has an older version. n8n can keep
+  what a run read in its execution history, so whoever signs in to n8n can read private memories.
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
   If a delete could not finish, the person who started it has to repeat it.

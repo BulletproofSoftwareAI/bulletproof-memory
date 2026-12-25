@@ -16,7 +16,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - A merge, a consolidation or a supersede never replaces a private memory by a shared one, or the other way round.
   - Memories without an owner are shown to nobody in team mode until `BPM_UNOWNED_OWNER` names their owner.
   - A caller without a person sees project memories only and cannot write. `memory_journal` and `POST /memory/rollback` are refused in team mode; past sessions and tools that keep their state in the server's process work over stdio only.
-  - The dashboard, the scheduled workflows and the operator commands read the store directly and do not apply the rule. Every server and hook on a shared store must be set to team mode.
+  - The operator commands read the store directly and do not apply the rule. Every server and hook on a shared store must be set to team mode.
+  - The dashboard in team mode (`BPM_TEAM=on` in its environment) shows and counts project memories only and refuses every change, because its one sign-in does not tell people apart. A route without an entry in `app/team.py` is refused.
+  - 25 of the 33 workflows refuse to run in team mode, because they read what several people stored and cannot say whose the result is. The exact dedup treats only copies of the same owner and visibility as duplicates. Import the workflows again to get this. Without team mode the results are unchanged; each of the 25 first asks the store whether a record has an owner.
 
 ### Removed
 
