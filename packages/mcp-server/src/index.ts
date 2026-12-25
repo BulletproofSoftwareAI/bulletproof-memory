@@ -311,7 +311,7 @@ function safeToolError(err: unknown): string {
 import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { settleRecallTraces, writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
 import {
-  JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createStoreReader, defaultAnchorFile,
+  JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createJournalReader, createStoreReader, defaultAnchorFile,
   getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
   type JournalDeps, type StoreReader,
 } from "./memory-journal.js";
@@ -1774,7 +1774,7 @@ function memoryJournalDeps(): JournalDeps | null {
     journalDepsCache = journalEnabled()
       ? {
         journal: new PgJournal(getJournalPool(), process.env.MEMORY_JOURNAL_TABLE || "memory.journal"),
-        reader: memoryStoreReader(),
+        reader: createJournalReader(qdrantRequest, getJournalPool()),
       }
       : null;
   }
@@ -1791,7 +1791,7 @@ function scheduleJournalSync(ids: string[]): void {
     journalPending.clear();
     const deps = memoryJournalDeps();
     if (!deps || batch.length === 0) return;
-    asSystem(() => syncJournal(deps, batch, `mcp:${SESSION_ID}`, "inline")).catch((err) => {
+    syncJournal(deps, batch, `mcp:${SESSION_ID}`, "inline").catch((err) => {
       process.stderr.write(`[memory-journal] inline sync skipped: ${err instanceof Error ? err.message : String(err)}\n`);
     });
   }, JOURNAL_FLUSH_MS);

@@ -2,7 +2,7 @@
 // The cold tier is tested with a recording pool: which statements are sent, and that a row
 // the caller does not see is left out even if the database returned it.
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
@@ -11,7 +11,7 @@ import {
   type Principal,
 } from "../src/access-control.js";
 import { loadTeamSettings, viewerOf, withViewerSource, type Viewer } from "../src/visibility.js";
-import { createStoreReader } from "../src/memory-journal.js";
+import { createJournalReader, createStoreReader, syncJournal, sweep, type JournalDeps, type PendingEvent } from "../src/memory-journal.js";
 import { deleteColdRow, getColdRow, searchColdPostgresOutcome, setPoolForTests } from "../src/postgres-cold.js";
 
 const policyOf = (people: Record<string, string | undefined>) => ({
@@ -130,6 +130,26 @@ describe("the cold tier", () => {
     expect(found.get(hers)).toBeNull();
     expect(found.get(ours)).toEqual(OURS);
     expect(asked[0]).toContain("->>'owner'");
+  });
+  it("the journal reads every row, whoever runs it: a private row is not journaled as gone", async () => {
+    const hers = "00000000-0000-4000-8000-000000000001";
+    // As the store does: with a clause, only what it lets through.
+    const pool = { query: async (sql: string, params: unknown[] = []) => ({ rows: /->>'owner'/.test(sql) || String(params[0] ?? "") > hers ? [] : [{ qdrant_id: hers, payload: HERS }] }) } as unknown as Pool;
+    const written: PendingEvent[] = [], heads = new Map<string, string | null>();
+    const journal = { heads: async () => heads, append: async (events: PendingEvent[]) => { for (const e of events) { written.push(e); heads.set(e.memory_id, e.content_hash); } return events.length; } };
+    const deps = { journal, reader: createJournalReader(async (_m: string, path: string) => ({ result: path.endsWith("/scroll") ? { points: [] } : [] }), pool) } as unknown as JournalDeps;
+    for (const viewer of [solo, bob]) {
+      written.length = 0; heads.clear();
+      await withViewerSource(() => viewer, () => syncJournal(deps, [hers], "server"));
+      const { drift } = await withViewerSource(() => viewer, () => sweep(deps));
+      expect(written.map((e) => e.op), viewer.team ? "team" : "no team settings").toEqual(["put"]);
+      expect(drift).toEqual({ created: [], changed: [], gone: [] });
+    }
+  });
+  it("the journal's own command uses that reader", () => {
+    const cli = readFileSync(new URL("../src/memory-journal-cli.ts", import.meta.url), "utf8");
+    expect(cli).toContain("reader: createJournalReader(");
+    expect(cli).not.toContain("createStoreReader");
   });
   it("outside team mode the statements have no clause, and only a private row that has an owner is left out", async () => {
     careless();

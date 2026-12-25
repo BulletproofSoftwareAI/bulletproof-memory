@@ -22,7 +22,7 @@
  */
 import { DEFAULT_ALERT_GRACE_MS, describeAlert, runCycle, sendAlertWebhook } from "./memory-journal-cycle.js";
 import {
-  PgJournal, closeJournalPool, createStoreReader, defaultAnchorFile, getJournalPool,
+  PgJournal, closeJournalPool, createJournalReader, defaultAnchorFile, getJournalPool,
   journalEnabled, sweep, verifyJournal, type JournalDeps, type VerifyReport,
 } from "./memory-journal.js";
 
@@ -80,7 +80,7 @@ async function main(): Promise<number> {
   }
   const pool = getJournalPool();
   const journal = new PgJournal(pool, arg("--table") || process.env.MEMORY_JOURNAL_TABLE || "memory.journal");
-  const deps: JournalDeps = { journal, reader: createStoreReader(qdrantRequestFactory(), pool) };
+  const deps: JournalDeps = { journal, reader: createJournalReader(qdrantRequestFactory(), pool) };
   const anchorFile = arg("--anchor-file") || defaultAnchorFile();
   const json = process.argv.includes("--json");
 

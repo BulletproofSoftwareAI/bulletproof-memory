@@ -26,6 +26,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A federation sync merges two similar memories only when the same people see both.** Before, the newer text was written over the older record in any case, also over one that is shared.
 - **Retiring a memory covers all its copies.** A rollback, a supersede and a resolved contradiction now also reach copies in working memory and copies under another id, and a rollback accepts an id that the memory had before it was moved. The answer counts them (`copies_included`, `copies_updated`), and undo restores the same set.
 - **A retired memory stays out of more answers:** `memory_scratch`, `memory_promote`, `memory_summarize`, and the past-session tools, which show `[RETIRED MEMORY]` where a session quotes it. If the server cannot read which memories are retired, `sessions_search` and `sessions_read` answer with an error.
+- **The memory journal no longer records a private memory in the Postgres cold tier as gone.** Its service has no team settings and did not see such rows, so its sweep also raised no alert about them. It now reads every row, whoever runs it; `docker-compose.yml` needs no new setting for it.
 
 ### Removed
 

@@ -21,7 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Pool, type PoolClient, type PoolConfig } from "pg";
-import { seesPayload, visibilitySql } from "./visibility.js";
+import { asSystem, seesPayload, visibilitySql } from "./visibility.js";
 
 // ---------------------------------------------------------------------------
 // Canonical record and hashes (pure)
@@ -290,6 +290,15 @@ export function createStoreReader(qdrant: QdrantRequest, pool: Pool | null): Sto
       return live;
     },
   };
+}
+
+/**
+ * The reader for the journal itself. It sees every record, whoever runs it: the scheduled service has
+ * no team settings and would otherwise take a private row of the cold tier for a memory that is gone.
+ */
+export function createJournalReader(qdrant: QdrantRequest, pool: Pool | null): StoreReader {
+  const reader = createStoreReader(qdrant, pool);
+  return { readCurrent: (ids) => asSystem(() => reader.readCurrent(ids)), scanAll: () => asSystem(() => reader.scanAll()) };
 }
 
 // ---------------------------------------------------------------------------
