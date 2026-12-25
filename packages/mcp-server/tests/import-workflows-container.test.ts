@@ -47,7 +47,7 @@ async function importWith(compose: Compose, env: Record<string, string> = {}): P
     "fi",
     'case "$*" in',
     '  *"psql "*) echo project-1 ;;',
-    '  *"grep -vcE"*) echo 33 ;;',
+    '  *"grep -cE"*) echo 33 ;;',
     "esac",
     "exit 0",
     "",

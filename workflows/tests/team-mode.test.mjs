@@ -326,7 +326,7 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
     writeFileSync(join(repo, ".env"), dotenv);
     for (const f of ["ensure-secrets", "ensure-session-secret", "ensure-qdrant-tokens", "init-pg-roles", "run-init", "seed-canary-fixtures"]) exe(join(repo, "init", f + ".sh"), `echo "ran ${f}"`);
     exe(join(bin, "sleep"), "exit 0");
-    const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n");
+    const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n") + "\ntheirOwn1|A workflow of the user's own";
     // n8n 2.45.7 on Postgres 16 writes these lines of its log to the same output as the list.
     writeFileSync(join(tmp, "list"), "Postgres 16 is outside the supported range and receives compatibility support only. Upgrade to Postgres 17 or newer.\nAcquiring database migration lock...\n" + list + "\n");
     exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; grep -q "^${2#--id=}|" "' + join(tmp, "list") + '" || exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) for a in "$@"; do case "$a" in --input=*) cp -R "${a#--input=}" "' + join(tmp, "imported") + '" ;; esac; done; ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
@@ -342,13 +342,22 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
       env: { PATH: bin + ":" + process.env.PATH, HOME: tmp, TMPDIR: tmp, DOCKER: join(bin, "docker"), BPM_CLAUDE_HOOKS: "0", ...host } });
     const set = Object.fromEntries(readFileSync(log, "utf8").trim().split("\n").map((l) => l.replace("--id=", "").split(" --active=")));
     const imported = existsSync(join(tmp, "imported")) ? files.map((f) => JSON.parse(readFileSync(join(tmp, "imported", f), "utf8")).settings) : [];
-    return { imported, status: r.status, out: r.stdout + r.stderr, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
+    return { others: Object.keys(set).filter((id) => id && !files.some((f) => read(f).id === id)), imported, status: r.status, out: r.stdout + r.stderr, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 const refusing = files.filter((f) => RULE[f.slice(0, -5)] === REFUSES);
 /** Waits for its fixtures: init/seed-canary-fixtures.sh switches it on. */
 const CANARY = "memory-drm-canary-weekly-mon-3am.json", off = files.filter((f) => refusing.includes(f) || f === CANARY);
 const IMPORT = "workflows/import-workflows.sh", LINE = new RegExp(`^==> Team mode: .* Off, .*: ${refusing.length} workflow `, "gm");
+
+test("the importer neither switches on nor off a workflow that it did not import", () => {
+  for (const how of [{}, { host: { BPM_TEAM: "on" }, container: { BPM_TEAM: "on" } }]) {
+    const r = install(IMPORT, how);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(r.active.length > 0, r.out);
+    assert.deepEqual(r.others, []);
+  }
+});
 
 for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=on\n", container: { BPM_TEAM: "on" } }], ["install.sh", { dotenv: "BPM_PERSON=ana\n", container: { BPM_PERSON: "ana" } }], [IMPORT, { host: { BPM_TEAM: " ON " }, container: { BPM_TEAM: "on" } }],
   [IMPORT, { container: { BPM_TEAM: "on" } }], [IMPORT, { container: { BPM_TEAM: "off", BPM_PERSON: "ana" } }]]) {
@@ -375,7 +384,7 @@ test("lines of n8n's log are not taken for workflows", () => {
     const r = install(IMPORT, how);
     assert.equal(r.status, 0, r.out);
     assert.doesNotMatch(r.out, /could not be/);
-    assert.match(r.out, new RegExp(`Workflows present in n8n: ${files.length}$`, "m"));
+    assert.match(r.out, new RegExp(`Workflows present in n8n: ${files.length + 1}$`, "m"));
   }
 });
 

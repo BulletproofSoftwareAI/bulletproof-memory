@@ -105,11 +105,14 @@ if [ "$IMPORT_STATUS" -ne 0 ]; then
   echo "ERROR: the import failed (exit $IMPORT_STATUS), so no workflow is activated; the prepared files are kept for inspection in $IMPORT_DIR (container $N8N_CONTAINER)" >&2
 fi
 
+id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' "$1"; }
+# Only these are switched on or off below, never another workflow in this n8n.
+IMPORTED=()
+for f in "$(dirname -- "$0")"/*.json; do IMPORTED+=("$(id_of "$f")"); done
 # After a failed import n8n may still have workflows from before team mode, whose dedup
-# removes a teammate's copy: in team mode all of them are then switched off.
+# removes a teammate's copy: in team mode all shipped ones are then switched off.
 INACTIVE=()
 if [ -n "$TEAM" ]; then
-  id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' "$1"; }
   for f in "$(dirname -- "$0")"/*.json; do
     [ "$IMPORT_STATUS" -ne 0 ] || grep -qF 'await refuseInTeamMode();' "$f" || continue
     INACTIVE+=("$(id_of "$f")")
@@ -127,10 +130,11 @@ fi
 NOT_SET="$($DOCKER exec "$N8N_CONTAINER" sh -c '
   # n8n also writes lines of its log here; a workflow is a line "id|name".
   for id in $(n8n list:workflow 2>/dev/null | grep -E "^[A-Za-z0-9_-]+[|]" | cut -d"|" -f1); do
+    case " $3 " in *" $id "*) ;; *) continue ;; esac
     case " $1 " in *" $id "*) active=false ;; *) [ "$2" = 0 ] || continue; active=true ;; esac
     n8n update:workflow --id="$id" --active="$active" >/dev/null 2>&1 || echo "$active $id"
   done
-' sh "${INACTIVE[*]-}" "$IMPORT_STATUS")" || echo "   (activation had non-fatal errors — activate in the n8n UI if needed)"
+' sh "${INACTIVE[*]-}" "$IMPORT_STATUS" "${IMPORTED[*]}")" || echo "   (activation had non-fatal errors — activate in the n8n UI if needed)"
 STATE_STATUS=0
 while read -r active id; do
   case "$active" in
