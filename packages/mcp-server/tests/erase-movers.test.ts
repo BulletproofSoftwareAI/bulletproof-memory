@@ -219,7 +219,7 @@ afterEach(() => {
 const ALL = [...TIERS, "memory_quarantine", "working_memory", "episodes", "learnings"];
 const erase = async () => {
   const { eraseMemory } = await import("../src/erasure.js");
-  coldRow = null; // as if the row were gone too: memory_forget does NOT reach Postgres today (docs/MCP-TOOLS.md, "What a delete does not erase")
+  coldRow = null; // the delete removes the row too (delete-cold-row.test.ts); this one is given only the Qdrant collections
   const pts = (c: string) => `/collections/${c}/points`;
   return eraseMemory(A, {
     getPoint: async (c: string, id: any) => qdrant("POST", pts(c), { ids: [id] }).result[0] ?? null,

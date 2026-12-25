@@ -1,0 +1,110 @@
+"""Delete in the dashboard covers the memory's rows in the Postgres cold tier (memory.memories_cold), as the server does
+(packages/mcp-server/tests/delete-cold-row.test.ts). While Postgres does not answer, the delete is not a success."""
+import json
+
+import pytest
+from test_delete_erasure import C1, KEEP, SECRET, X, Y, _FakePool, env  # noqa: F401 - env is the fixture
+
+
+class _ColdConn:
+    """The statements of main.py _cold_rows on rows {id: [content, payload]}."""
+
+    def __init__(self, rows, error=None):
+        self.rows, self.error, self.asked = rows, error, 0
+
+    def _start(self):
+        self.asked += 1
+        if self.error:
+            raise self.error
+
+    async def fetch(self, sql, *p):
+        if "audit.recall_trace" in sql:
+            return []
+        self._start()
+        if "= ANY(" in sql:
+            ids = [i for i in p[0] if i in self.rows]
+        else:
+            assert "?| $1" in sql and "ORDER BY qdrant_id LIMIT $3" in sql, sql
+            ids = sorted(i for i, (_, x) in self.rows.items() if i >= p[1] and any(f in x for f in p[0]))[: p[2]]
+        return [{"id": i, "content": self.rows[i][0], "payload": json.dumps(self.rows[i][1])} for i in ids]
+
+    async def execute(self, sql, *p):
+        self._start()
+        row = self.rows.get(p[0])
+        if row is None or (row[0] if row[0] is not None else row[1].get("content")) != p[1]:
+            return
+        if sql.startswith("DELETE FROM memory.memories_cold"):
+            del self.rows[p[0]]
+        else:
+            assert sql.startswith("UPDATE memory.memories_cold"), sql
+            kept = {k: v for k, v in row[1].items() if k not in p[3]}
+            self.rows[p[0]] = [p[2] if p[2] is not None else row[0], {**kept, **json.loads(p[4])}]
+
+
+def _row(content=SECRET, **more):
+    return [content, {"content": content, **more}]
+
+
+@pytest.fixture
+def cold(env, monkeypatch):  # noqa: F811
+    conn = _ColdConn({})
+    monkeypatch.setattr(env["main"], "_mempg_params", {"host": "postgres"})
+
+    async def pool():
+        return None if conn.error == "down" else _FakePool(conn)
+    monkeypatch.setattr(env["main"], "ensure_mempg_pool", pool)
+    return conn
+
+
+def test_the_row_goes_with_the_memory(env, cold):  # noqa: F811
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    cold.rows.update({X: _row(), C1: _row(original_id=X), KEEP: _row("keep")})
+    r = env["delete"](X)
+    assert r.status_code == 200, r.text
+    assert list(cold.rows) == [KEEP]
+    assert "memory.memories_cold" in r.json()["deleted_from"]
+    assert r.json()["copies_deleted"] == [{"collection": "memory.memories_cold", "id": C1}]
+
+
+def test_a_memory_that_is_only_there_is_found(env, cold):  # noqa: F811
+    cold.rows[X] = _row()
+    assert env["delete"](X).status_code == 200
+    assert cold.rows == {}
+
+
+def test_a_summary_there_loses_the_section(env, cold):  # noqa: F811
+    env["store"]["claude_memories"].update({X: {"content": SECRET}, Y: {"content": "the other part"}})
+    cold.rows[C1] = _row(f"[SUMMARIZED from 2 memories]\n\n[1] {SECRET}\n\n---\n\n[2] the other part", is_summary=True, summarized_from=[X, Y])
+    r = env["delete"](X)
+    assert r.status_code == 200, r.text
+    content, payload = cold.rows[C1]
+    assert SECRET not in json.dumps(cold.rows) and "the other part" in content
+    assert payload["content"] == content and payload["summarized_from"] == [Y]
+
+
+@pytest.mark.parametrize("how", ["down", RuntimeError("connection reset")])
+def test_no_success_while_postgres_does_not_answer_and_a_repeat_finishes(env, cold, how):  # noqa: F811
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    cold.rows[X] = _row()
+    cold.error = how
+    r = env["delete"](X)
+    assert r.status_code == 500, r.text
+    assert r.json()["status"] == "incomplete"
+    assert any(e["error"].startswith("memory.memories_cold: ") for e in r.json()["errors"])
+    assert "connection reset" not in r.text
+    assert cold.asked <= 1  # each try may take as long as a timeout
+    cold.error = None
+    r = env["delete"](X)
+    assert r.status_code == 200, r.text
+    assert cold.rows == {}
+
+
+def test_a_table_that_does_not_exist_has_no_rows(env, cold):  # noqa: F811
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    cold.error = type("UndefinedTableError", (Exception,), {"sqlstate": "42P01"})("no table")
+    assert env["delete"](X).status_code == 200
+
+
+def test_without_a_memory_postgres_it_is_not_asked(env):  # noqa: F811
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    assert env["delete"](X).status_code == 200

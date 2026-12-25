@@ -332,13 +332,55 @@ export async function getColdRow(qdrantId: string): Promise<{ id: string; conten
   }
 }
 
+// ---------- for a delete (erasure.ts): these throw, so that a row that was not removed is reported ----------
+
+/** A table that does not exist has no rows. */
+const noTable = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === "42P01";
+interface StoredRow { id: string; content: string | null; payload: Record<string, unknown> | null }
+/** A row in the form of a point; the text in its own column is what recall searches. */
+const asPoint = (r: StoredRow) => ({ id: String(r.id), payload: { ...r.payload, ...(r.content === null ? {} : { content: r.content }) } as Record<string, unknown> });
+
+/** The row, or null. */
+export async function coldPoint(id: string): Promise<{ id: string; payload: Record<string, unknown> } | null> {
+  try {
+    const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = $1`, [id]);
+    return (r.rows as StoredRow[]).map(asPoint)[0] ?? null;
+  } catch (err) {
+    if (noTable(err)) return null;
+    throw err;
+  }
+}
+
+/** A page of the rows whose payload has one of `fields`, in the order of their ids, from `from` on. */
+export async function coldPointsWith(fields: readonly string[], limit: number, from = ""): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
+  try {
+    const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE payload ?| $1::text[] AND qdrant_id >= $2 ORDER BY qdrant_id LIMIT $3`, [[...fields], from, limit]);
+    return (r.rows as StoredRow[]).map(asPoint);
+  } catch (err) {
+    if (noTable(err)) return [];
+    throw err;
+  }
+}
+
+/** Delete the row while it has this text. */
+export async function deleteColdPoint(id: string, content: unknown): Promise<void> {
+  await getPool().query(`DELETE FROM memory.memories_cold WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text`, [id, typeof content === "string" ? content : null]);
+}
+
+/** Replace text and payload of the row while it has the text that was read. False when it has another one. */
+export async function rewriteColdPoint(id: string, content: unknown, next: Record<string, unknown>): Promise<boolean> {
+  const r = await getPool().query(`UPDATE memory.memories_cold SET content = $3, payload = $4::jsonb WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text`,
+    [id, typeof content === "string" ? content : null, typeof next.content === "string" ? next.content : null, JSON.stringify(next)]);
+  return (r.rowCount ?? 0) > 0;
+}
+
 /** The texts of the rows that a rollback retired. Throws; a table that does not exist has none. */
 export async function retiredColdTexts(): Promise<string[]> {
   try {
     const r = await getPool().query("SELECT content, payload->>'content' AS stored FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
     return (r.rows as Array<{ content?: unknown; stored?: unknown }>).flatMap((row) => [row.content, row.stored]).filter((t): t is string => typeof t === "string");
   } catch (err) {
-    if ((err as { code?: unknown } | null)?.code === "42P01") return [];
+    if (noTable(err)) return [];
     throw err;
   }
 }

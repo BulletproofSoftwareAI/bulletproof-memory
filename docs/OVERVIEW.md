@@ -104,7 +104,7 @@ of a dashboard edit of another memory that does not name this one, change only f
 erasure incomplete. Not covered: a paraphrase or a model's summary in other words; text under 12
 characters (except a short content as whole words); a hyphen-less id inside free text;
 `pheromone_trails.task_context`; `recall_trace_result.ignore_reason`; the words another memory uses itself; the opt-in Postgres audit mirror; anything outside these stores; also
-not Postgres cold-tier rows or the other opt-in Postgres mirrors, Memgraph or `memory_links`),
+not the other opt-in Postgres mirrors, Memgraph or `memory_links`),
 `memory_forget`,
 `episode`, `graph_*` (link graph), `procedure` / `trajectory` (reusable how-tos),
 `memory_provenance`, and a large surface of consolidation, governance, and analysis

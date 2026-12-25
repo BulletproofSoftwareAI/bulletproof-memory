@@ -17,6 +17,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A full delete also removes the memory's row in the Postgres cold tier** (`memory.memories_cold`), and so does Delete in the dashboard. Before, the row stayed and `memory_recall` could show it again. When Postgres is configured and does not answer, the delete is now reported as incomplete; repeat it. Until then recall leaves the row out.
 - **Retiring a memory covers all its copies.** A rollback, a supersede and a resolved contradiction now also reach copies in working memory and copies under another id, and a rollback accepts an id that the memory had before it was moved. The answer counts them (`copies_included`, `copies_updated`), and undo restores the same set.
 - **A retired memory stays out of more answers:** `memory_scratch`, `memory_promote`, `memory_summarize`, and the past-session tools, which show `[RETIRED MEMORY]` where a session quotes it. `memory_promote` also refuses a copy of a superseded memory. If the server cannot read which memories are retired, `sessions_search` and `sessions_read` answer with an error.
 
