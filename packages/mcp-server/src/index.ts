@@ -537,6 +537,8 @@ const ACTIVE_PROJECT = detectActiveProject();
 const accessPolicy = loadAccessPolicy(process.env);
 const STDIO_PRINCIPAL: Principal = stdioPrincipal(accessPolicy);
 const teamSettings = loadTeamSettings(process.env, accessPolicy.namesPeople === true);
+/** Said to whoever asks for a visibility without team mode: it is never dropped silently. */
+const TEAM_OFF = "Team mode is off on this server, so it has no private or shared memories. It is on when BPM_PERSON or BPM_TEAM=on is set, or the access policy names a person (check the spelling; docs/TEAM-MEMORY.md).";
 if (teamSettings.problem) console.error(`Team memory: ${teamSettings.problem}. Until this is fixed no person is known: private memories are hidden and nothing can be written.`);
 /** A credential named by the access policy or the broker settings: `<NAME>`, or `<NAME>_FILE`. */
 function readNamedSecret(name: string): string | undefined {
@@ -874,7 +876,7 @@ export const StoreMemorySchema = z.object({
   tags: z.array(z.string()).optional().describe("Tags for organizing the memory"),
   project: z.string().optional().describe("Project scope for the memory (defaults to auto-detected project from working directory)"),
   visibility: z.enum(["private", "project"]).optional()
-    .describe(`Who the server shows the memory to when it is set up for a team: private (default) is you, project is everybody who may read its project. ${PRIVATE_MEANS} A server without a person ignores it.`),
+    .describe(`Who the server shows the memory to when it is set up for a team: private (default) is you, project is everybody who may read its project. ${PRIVATE_MEANS} Without team mode a request for either is refused.`),
   sensitivity: SensitivityLevel.optional().describe("Manual sensitivity override: public, internal, sensitive, or restricted"),
   // REQ-EVO-002: Temporal reasoning fields
   temporal_class: TemporalClass.optional().default("permanent")
@@ -3283,6 +3285,9 @@ export interface MemoryStoreDeps {
 
 export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemoryStoreDeps = {}) {
   try {
+    if (rawArgs.visibility !== undefined && !teamSettings.team) {
+      return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: `${TEAM_OFF} Memory NOT stored: leave visibility out to store it as before.` }, null, 2) }], isError: true };
+    }
     // ── ASI06 P0 (C2): rate limit, then screen and mask BEFORE anything sees the
     // text: the embedding, both classifiers and the audit preview all get the
     // masked content. storePoint screens again (idempotent) as the chokepoint.
@@ -9406,7 +9411,7 @@ server.tool(
   }).shape,
   async (args) => {
     const viewer = currentViewer(), caller = currentPrincipal();
-    if (!viewer.team) return jsonResult({ success: false, error: "Team mode is off, so nothing is shared or private and nothing was changed. docs/TEAM-MEMORY.md says how to set it up." }, true);
+    if (!viewer.team) return jsonResult({ success: false, error: `${TEAM_OFF} Nothing was changed.` }, true);
     try {
       const result = await asSystem(() => switchVisibility({
         scrollPoints, changePayload,

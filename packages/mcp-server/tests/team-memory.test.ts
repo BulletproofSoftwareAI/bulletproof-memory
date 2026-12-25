@@ -233,12 +233,22 @@ describe("a person that is missing, not usable, or somebody else", () => {
 describe("an installation for one person", () => {
   it("stores and reads as before: no owner fields, and an old memory is found", async () => {
     const s = await start({});
-    const { payload } = await remember(s, "deploy: only one of us here", { visibility: "project" });
+    const { payload } = await remember(s, "deploy: only one of us here");
     for (const k of ["owner", "owner_assurance", "visibility"]) expect(payload).not.toHaveProperty(k);
     put(store, MAIN, uuid(3), { content: "deploy text without an owner", type: "context", project: PROJECT, created_at: "2026-01-02T03:04:05.000Z" });
     const text = (await recall(s)).text;
     expect(text).toContain("only one of us");
     expect(text).toContain("without an owner");
+  });
+
+  it.each(["private", "project"])("a request for visibility %s is refused: nothing is stored as something else", async (visibility) => {
+    const s = await start({ BPM_PERSN: "alice", BPM_TEEM: "on" }); // misspelt names: team mode stays off
+    const a = await s.call("memory_store", { content: "deploy: who sees this", type: "context", visibility });
+    expect(a.isError, a.text).toBe(true);
+    expect(a.json).toMatchObject({ success: false });
+    expect(a.text).toContain("Team mode is off");
+    expect(a.text).toContain("BPM_PERSON");
+    expect(store.col(MAIN).size).toBe(0);
   });
 
   it("a private memory that has an owner is not shown: nobody is known to be them", async () => {

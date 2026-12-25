@@ -183,7 +183,7 @@
     },
     {
       "name": "memory_store",
-      "input_schema_sha256": "8b82887f2721fd63232ba7b992ce99f617f67c1e294159875e8f1c6b8800a5eb"
+      "input_schema_sha256": "d9afc2b85b30f785a728c28e027ba358a90ed9992c812474c445b9bdce9e73af"
     },
     {
       "name": "memory_summarize",
