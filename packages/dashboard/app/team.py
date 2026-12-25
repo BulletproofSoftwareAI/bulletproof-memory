@@ -9,10 +9,15 @@ for what they do not know:
   guarded()     every Qdrant request (main.qdrant_request)
   guard_pool()  every Postgres connection; rows there have no owner
 
+Team mode is on by setting, or, for one request of a browser, because the store holds a record
+with an owner (`look`). A store that cannot be read is treated the same: nothing is changed.
+
 Outside team mode a request gets no filter; where it asks for part of a payload it also asks
 for the fields of the rule, which are taken out of the answer again. Only a private memory
 that has an owner is left out. This hides memories from teammates, not from whoever runs the server.
 """
+import asyncio
+import contextvars
 import os
 import re
 
@@ -27,6 +32,42 @@ def team_mode(env) -> bool:
 
 
 TEAM = team_mode(os.environ)
+OWNERS, UNREADABLE = "owners", "unreadable"
+# What `look` found for the request being answered.
+_found: contextvars.ContextVar[str | None] = contextvars.ContextVar("team_found", default=None)
+
+
+def on() -> bool:
+    """Whether this request is answered under the rule."""
+    return TEAM or _found.get() is not None
+
+
+def known() -> bool:
+    """Whether several people use the store, as opposed to a store that could not be read."""
+    return TEAM or _found.get() == OWNERS
+
+
+async def look(send) -> None:
+    """Ask the store, for this request, whether a record has an owner. Nothing is kept: the next request asks again."""
+    if TEAM:
+        return
+    try:
+        _found.set(OWNERS if await has_owners(send) else None)
+    except Exception:  # noqa: BLE001 - whatever went wrong, nobody has said that one person uses the store
+        _found.set(UNREADABLE)
+
+
+async def has_owners(send) -> bool:
+    listed = (await send("GET", "/collections", None))["result"]["collections"]
+
+    async def one(name: str) -> bool:
+        answer = await send("POST", f"/collections/{name}/points/scroll", {
+            "limit": 1, "with_payload": ["owner"], "with_vector": False, "filter": {"must_not": [{"is_empty": {"key": "owner"}}]}})
+        if answer.get("http_status") == 404:  # deleted since the list was made
+            return False
+        return len(answer["result"]["points"]) > 0
+
+    return any(await asyncio.gather(*(one(c["name"]) for c in listed)))
 
 
 class Refused(Exception):
@@ -37,6 +78,7 @@ _NO_PERSON = ("Forbidden: in team mode the dashboard changes no memory, because 
               "Use the memory tools of a person.")
 _NO_OWNER = "Forbidden: database tables are not shown in team mode, because their rows do not say whose they are."
 NO_TRANSCRIPTS = "Past sessions are not shown in team mode, because their rows do not say whose they are."
+NOT_READ = "Refused: the store could not be read to see whether several people use it."
 
 # None: allowed; what it reads goes through guarded() and guard_pool(). A text: refused, and why.
 ROUTES: dict[tuple[str, str], str | None] = {
@@ -67,9 +109,9 @@ def refusal(method: str, route: str) -> str | None:
 
 def can_see(payload) -> bool:
     if not isinstance(payload, dict):
-        return not TEAM
+        return not on()
     if payload.get("owner") is None:
-        return not TEAM
+        return not on()
     project = payload.get("project")
     return payload.get("visibility") == "project" and isinstance(project, str) and project != ""
 
@@ -108,7 +150,7 @@ async def guarded(method: str, path: str, body: dict | None, send) -> dict:
         wanted = b.get("with_payload", op != "POST points/search")
         selector, strip = _with_fields(wanted)
         request = b if selector is wanted else {**b, "with_payload": selector}
-        if TEAM and op != "POST points":
+        if on() and op != "POST points":
             request = {**request, "filter": {"must": [b["filter"], FILTER]} if b.get("filter") else FILTER}
         answer = await send(method, path, request)
         result = answer.get("result")
@@ -123,7 +165,7 @@ async def guarded(method: str, path: str, body: dict | None, send) -> dict:
         if isinstance(found, dict) and not can_see(found.get("payload") or {}):
             return qdrant_error_answer(404, {"status": {"error": QDRANT_MISSING_POINT}})
         return answer
-    if not TEAM or (method == "GET" and path == "/collections"):
+    if not on() or (method == "GET" and path == "/collections"):
         return await send(method, path, body)
     if op == "POST points/count":
         return await send(method, path, {**b, "filter": {"must": [b["filter"], FILTER]} if b.get("filter") else FILTER})
@@ -173,4 +215,4 @@ class _Pool:
 
 
 def guard_pool(pool):
-    return _Pool(pool) if TEAM and pool is not None else pool
+    return _Pool(pool) if on() and pool is not None else pool

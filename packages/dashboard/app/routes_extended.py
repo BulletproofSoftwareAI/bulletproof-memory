@@ -254,8 +254,8 @@ async def api_sessions():
     data = await _summary(names)
     # session_transcripts live in memory Postgres (memory schema)
     transcripts = {"count": 0, "recent": [], "available": False,
-                   "error": team.NO_TRANSCRIPTS if team.TEAM else "memory Postgres not connected"}
-    pool = None if team.TEAM else await _deps["ensure_mempg_pool"]()
+                   "error": team.NO_TRANSCRIPTS if team.known() else team.NOT_READ if team.on() else "memory Postgres not connected"}
+    pool = None if team.on() else await _deps["ensure_mempg_pool"]()
     if pool is not None:
         try:
             async with pool.acquire() as conn:

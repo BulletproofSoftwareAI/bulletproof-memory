@@ -689,8 +689,8 @@ app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan, redirect_slashes
 templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
 # Every template writes its URLs as {{ base }}/..., and its scripts as BASE + '/...'.
 templates.env.globals["base"] = BASE_PATH
-templates.env.globals["read_only"] = READ_ONLY or team.TEAM
-templates.env.globals["team_mode"] = team.TEAM
+templates.env.globals["read_only"] = lambda: READ_ONLY or team.known()
+templates.env.globals["team_mode"] = team.known
 # The pages' two third-party scripts (Chart.js, d3) are served from here, copied from
 # their npm releases (static/vendor/README.md), never from another origin: on a front
 # door's origin a script from a CDN would run with that origin's signed-in session.
@@ -707,11 +707,17 @@ def _at_base(path: str) -> str:
 
 @app.middleware("http")
 async def team_middleware(request: Request, call_next):
-    """In team mode only routes with an entry in team.ROUTES run. Defined before auth_middleware, so it runs after it."""
-    if team.TEAM:
+    """In team mode, also when only the store shows it, just the routes with an entry in team.ROUTES run.
+    Defined before auth_middleware, so it runs after it. The public paths read no memory and do not ask the store."""
+    path = request.url.path
+    if not (path in _PUBLIC_PATHS or path.startswith("/static/")):
+        await team.look(lambda m, p, b: _qdrant_send(m, p, b, 10))
+    if team.on():
         for route in app.router.routes:
             if route.matches(request.scope)[0] is Match.FULL:
                 reason = team.refusal(request.method, getattr(route, "path", ""))
+                if reason and not team.known():
+                    return JSONResponse({"error": team.NOT_READ}, status_code=503)
                 if reason:
                     return JSONResponse({"error": reason}, status_code=403)
                 break
@@ -1173,7 +1179,7 @@ async def api_stats():
     unprocessed = None
     processed = None
     try:
-        mempg = None if team.TEAM else await ensure_mempg_pool()
+        mempg = None if team.on() else await ensure_mempg_pool()
         if mempg:
             async with mempg.acquire() as conn:
                 unprocessed = await conn.fetchval(
@@ -1186,7 +1192,7 @@ async def api_stats():
         unprocessed = processed = None
     if unprocessed is None or processed is None:
         unprocessed = processed = None
-        unread.append("the transcript pipeline" + (" (not shown in team mode)" if team.TEAM else ""))
+        unread.append("the transcript pipeline" + (" (not shown in team mode)" if team.known() else ""))
 
     # Tier counts (live, across the hot/warm/cold pipeline)
     tier_counts = {}
@@ -1602,7 +1608,7 @@ async def _build_memory_view(
             })
 
     returned = {n["id"] for n in nodes}
-    if team.TEAM:  # a link to a memory that is not shown would tell that it exists
+    if team.on():  # a link to a memory that is not shown would tell that it exists
         edges = [e for e in edges if e["source"] in returned and e["target"] in returned]
         memory_ids = {end for e in edges for end in (e["source"], e["target"])}
         nodes = [n for n in nodes if n["id"] in memory_ids]

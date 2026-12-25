@@ -6,12 +6,15 @@ The store here is a fake that answers over the app's own HTTP client, so every r
 passes through main.qdrant_request as in production. Nothing is dialled.
 """
 import importlib
+import glob
 import json
+import os
 import re
 import sys
 
 import httpx
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 @pytest.fixture
@@ -93,7 +96,7 @@ class FakeStore:
 
     def __init__(self, *parts, deaf=False):
         self.records = {c: [p for part in parts for p in part.get(c, [])] for c in LISTED}
-        self.deaf, self.requests = deaf, []
+        self.deaf, self.requests, self.broken = deaf, [], None
 
     def _shown(self, p, selector):
         out = {"id": p["id"], "version": 1}
@@ -107,6 +110,8 @@ class FakeStore:
         path = httpx.URL(url).path
         self.requests.append((method, path, json))
         body, segs = json or {}, path.strip("/").split("/")
+        if self.broken and re.search(self.broken, path):
+            return httpx.Response(500, json={"status": {"error": "Service internal error"}})
         if path == "/collections":
             return self._ok({"collections": [{"name": c} for c in LISTED]})
         rows = self.records.get(segs[1])
@@ -323,3 +328,80 @@ def test_without_team_mode_everything_is_shown_and_private_records_of_a_person_a
     for path, (_, text) in _answers(mixed).items():
         if not path.startswith(("/api/pg2", "/api/sessions")):  # rows of Postgres
             assert SECRET not in text, path
+
+
+# ── Nobody told the dashboard, but the store shows it ───────────────────────
+
+def _changes(client, one):
+    return (client.put(one, json={"content": "x"}), client.delete(one), client.post(one + "/confirm", json={}), client.post(one + "/release", json={}))
+
+
+def test_owners_in_the_store_are_enough(load):
+    """No setting: the same answers as in team mode, so what is private is not counted either."""
+    told = _answers(load(FakeStore(shared_records(), hidden_records()), BPM_TEAM="on"))
+    untold = _answers(load(FakeStore(shared_records(), hidden_records())))
+    for path in told:
+        assert untold[path] == told[path], path
+
+
+@pytest.mark.parametrize("where", LISTED)
+def test_one_record_with_an_owner_anywhere_stops_every_change(load, where):
+    store = FakeStore(_plain_records(), {where: [_point(10, SECRET, **_owned("private"))]})
+    client = TestClient(load(store).app)
+    for n in (10, 1):  # hers, and one without an owner
+        for r in _changes(client, f"/api/memories/{_uuid(n)}"):
+            assert r.status_code == 403 and "team mode" in r.json()["error"]
+    assert {m for m, _, _ in store.requests} == {"GET", "POST"}
+    assert all(p == "/collections" or p.endswith("/points/scroll") for _, p, _ in store.requests)
+
+
+@pytest.mark.parametrize("broken", ["^/collections$", "episodes/points/scroll"])
+def test_a_store_that_cannot_be_asked_changes_nothing(load, broken):
+    store = FakeStore(_plain_records(), {"claude_memories": [_point(10, SECRET, **_owned("private"))]} if broken[0] == "^" else {})
+    store.broken = broken
+    client = TestClient(load(store).app)
+    for r in (*_changes(client, f"/api/memories/{_uuid(1)}"), client.get("/api/pg2/tables")):
+        assert r.status_code == 503 and "could not be read" in r.json()["error"]
+    assert SECRET not in client.get("/api/memories").text
+    assert FakeConn.asked == [] or set(FakeConn.asked) == {"SELECT 1"}
+    assert "team-note" not in client.get("/memories").text  # it is not known
+
+
+def test_the_store_is_asked_again_for_every_request(load):
+    store = FakeStore(_plain_records())
+    client = TestClient(load(store).app)
+    before = client.get("/api/stats").json()
+    store.records["claude_memories"].append(_point(10, SECRET, **_owned("private")))
+    assert client.delete(f"/api/memories/{_uuid(10)}").status_code == 403
+    store.records["claude_memories"].pop()
+    assert client.get("/api/stats").json() == before
+
+
+def test_health_and_sign_in_do_not_ask(load):
+    store = FakeStore(_plain_records())
+    client = TestClient(load(store).app)
+    for path in ("/login", "/health"):
+        client.get(path, follow_redirects=False)
+    assert not [p for _, p, _ in store.requests if p.endswith("scroll")]
+
+
+# ── The shipped compose files ───────────────────────────────────────────────
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+# Does not read these settings (packages/mcp-server/src/memory-journal-cli.ts), and shows nobody a memory.
+NOT_TOLD = {"memory-journal"}
+
+
+def test_every_service_that_reads_the_store_gets_the_servers_team_settings():
+    readers = set()
+    files = glob.glob(os.path.join(REPO, "docker-compose*.yml"))
+    assert files
+    for f in files:
+        for name, svc in yaml.safe_load(open(f))["services"].items():
+            env = svc.get("environment") or {}
+            env = env if isinstance(env, dict) else dict(e.partition("=")[::2] for e in env)
+            if not {"QDRANT_URL", "QDRANT_API_KEY", "CLAUDE_MEMORY_PG_HOST", "MEMPG_HOST"} & set(env) or name in NOT_TOLD:
+                continue
+            readers.add(name)
+            assert (env.get("BPM_TEAM"), env.get("BPM_PERSON")) == ("${BPM_TEAM:-}", "${BPM_PERSON:-}"), (f, name)
+    assert readers == {"mcp-server", "n8n", "dashboard"}
