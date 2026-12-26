@@ -956,6 +956,38 @@ def test_a_deleted_merge_with_a_summary_in_it_names_the_sources_of_the_summary(e
     assert [x["of"] for x in body.get("other_text_removed", [])] == [[B, X]] and body["sources_not_deleted"] == {C: sorted([S, H])}, body
 
 
+ELSEWHERE = [HOT, "memories_warm", "memories_cold", Q]
+
+
+@pytest.mark.parametrize("where", ELSEWHERE)
+def test_a_source_in_any_collection_is_not_named_as_gone(env, where):  # noqa: F811
+    store = _summarized(env, *SUMMARIES[0])
+    store[where][X] = {"content": TX, "created_at": T}
+    body = _body(asyncio.run(_delete(env["main"], S)))
+    assert [x["of"] for x in body["other_text_removed"]] == [[B]] and body["sources_not_deleted"] == {S: [X]}
+    assert X in store[where]
+
+
+@pytest.mark.parametrize("where", ELSEWHERE)
+def test_a_collection_that_cannot_be_read_does_not_make_a_memory_gone(env, monkeypatch, where):  # noqa: F811
+    store, main = _summarized(env, *SUMMARIES[0]), env["main"]
+    inner = main.qdrant_request
+
+    async def request(method, path, body=None, *a, **k):
+        if path == f"/collections/{where}/points" and {B, X}.intersection((body or {}).get("ids", [])):
+            return {"status": {"error": "Service internal error"}}
+        return await inner(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    r = asyncio.run(main.api_delete_memory(S))
+    body = _body(r)
+    assert r.status_code == 500 and "other_text_removed" not in body and "sources_not_deleted" not in body, body
+    assert "You have no memory with that id" not in json.dumps(body)
+    monkeypatch.setattr(main, "qdrant_request", inner)
+    store[where][X] = {"content": TX, "created_at": T}
+    body = _body(asyncio.run(_delete(main, S)))
+    assert [(x["id"], x["of"]) for x in body.get("other_text_removed", [])] == [(D, [B])], body
+
+
 @pytest.mark.parametrize("there", [True, False])
 def test_a_part_whose_memory_is_still_there_stays_and_is_named(env, there):  # noqa: F811
     store = _made(env)

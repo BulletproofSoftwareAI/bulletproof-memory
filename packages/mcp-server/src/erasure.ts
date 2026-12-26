@@ -169,6 +169,8 @@ export interface ErasureResult {
   inseparable: Array<{ collection: string; id: string }>;
   /** Text of other memories (`of`) that went from the merged text `id`: it was in one part with the deleted memory's, and the caller sees no memory with their ids. */
   also_removed: Array<{ collection: string; id: string; of: string[] }>;
+  /** Memories whose text went like that, while it could not be read whether they are still there. */
+  not_known: string[];
   /** Merged texts that keep the part of `part_of`, which came from the deleted memory, because that one is still a memory of its own. */
   parts_left: Array<{ collection: string; id: string; part_of: string }>;
 }
@@ -487,24 +489,24 @@ export function sectionSplits(format: SectionFormat, content: string, n: number)
     end = last[i] = at < 0 ? -1 : body.lastIndexOf(lead(i), at);
     if (end < 0) return [];
   }
-  const splits: string[][] = [];
-  let overflow = false;
-  const walk = (i: number, start: number, acc: string[]) => {
-    if (overflow) return;
-    const from = start + lead(i).length;
+  // Without recursion: a memory can have more sources than there is room for calls. The texts are cut only when the number is known.
+  const found: number[][] = [], at = [0, 0]; // at[i]: where section i begins
+  const from = [0, lead(1).length]; // from[i]: where to look next for the begin of section i + 1
+  for (let i = 1; i > 0;) {
     if (i === n) {
-      const sections = [...acc, body.slice(from)];
-      if (buildSectioned(format, sections) === content) splits.push(sections);
-      if (splits.length > MAX_SPLITS) overflow = true;
-      return;
+      found.push(at.slice(1, n + 1));
+      if (found.length > MAX_SPLITS) return null;
+      i--;
+      continue;
     }
-    for (let next = body.indexOf(lead(i + 1), from); next >= 0 && next <= last[i + 1]; next = body.indexOf(lead(i + 1), next + 1)) {
-      walk(i + 1, next, [...acc, body.slice(from, next)]);
-      if (overflow) return;
-    }
-  };
-  walk(1, 0, []);
-  return overflow ? null : splits;
+    const next = body.indexOf(lead(i + 1), from[i]);
+    if (next < 0 || next > last[i + 1]) { i--; continue; }
+    from[i] = next + 1;
+    i++;
+    at[i] = next;
+    from[i] = next + lead(i).length;
+  }
+  return found.map((begins) => begins.map((begin, k) => body.slice(begin + lead(k + 1).length, begins[k + 1])));
 }
 
 export const lineageOf = (payload: Record<string, unknown> | undefined): Array<{ id: string; original_ids: string[]; made_from_several?: true }> =>
@@ -712,8 +714,11 @@ export async function eraseMemory(
   limited = false,
 ): Promise<ErasureResult> {
   const rootId = normalizePointId(rawRootId);
+  // Where a memory can be, whatever the delete is limited to: `exists` asks there.
+  const anywhere = coldTierConfigured() ? withColdRows(deps) : deps;
+  const everywhere = [...new Map([...collections, ...ALL_ERASURE_COLLECTIONS, ...(coldTierConfigured() ? [COLD_TABLE] : [])].map((c) => [c.name, c])).values()];
   // First, so that no row is left to copy from when the points are gone.
-  if (!limited && coldTierConfigured()) { deps = withColdRows(deps); collections = [COLD_TABLE, ...collections]; }
+  if (!limited && coldTierConfigured()) { deps = anywhere; collections = [COLD_TABLE, ...collections]; }
   const erased: ErasedPoint[] = [];
   const derived: DerivedPoint[] = [];
   const errors: ErasureResult["errors"] = [];
@@ -805,9 +810,9 @@ export async function eraseMemory(
     return errors.some((e) => e.error !== TEXT_GONE) ? "open" : "done";
   };
   const still_present: ErasureResult["still_present"] = [], inseparable: ErasureResult["inseparable"] = [];
-  const also_removed: ErasureResult["also_removed"] = [], parts_left: ErasureResult["parts_left"] = [];
+  const also_removed: ErasureResult["also_removed"] = [], parts_left: ErasureResult["parts_left"] = [], not_known: string[] = [];
   const result = (ids: Iterable<string>, more: Partial<ErasureResult> = {}): ErasureResult =>
-    ({ ids: [...new Set([...ids, ...open.ids])], root_id: rootId, found: erased.length > 0 || seen.size > 1 || derived.length > 0 || open.resumed, erased, derived, errors, still_present, inseparable, also_removed, parts_left, open, finish, textKnown: ownTextKnown, ...more });
+    ({ ids: [...new Set([...ids, ...open.ids])], root_id: rootId, found: erased.length > 0 || seen.size > 1 || derived.length > 0 || open.resumed, erased, derived, errors, still_present, inseparable, also_removed, parts_left, not_known, open, finish, textKnown: ownTextKnown, ...more });
   /** Whether the text of `id` was read from the memory itself, now or by an earlier run. */
   const textKnown = (id: string) => open.texts.some((t) => t.id === id && !t.earlier && (typeof t.content === "string" || (t.texts?.length ?? 0) > 0));
   const ownTextKnown = (): boolean => [rootId, ...doomed, ...noted, ...seen].some(textKnown);
@@ -911,12 +916,12 @@ export async function eraseMemory(
       derivedIndex.set(c.name, byId);
     }
   };
-  /** Whether a point has this id. Null when a collection could not be read (reported). */
+  /** Whether the caller sees a memory with this id in any collection, one the delete is not for included. Null when one could not be read (reported). */
   const exists = async (id: string): Promise<boolean | null> => {
     let known = true;
-    for (const c of collections) {
+    for (const c of everywhere) {
       try {
-        if (await deps.getPoint(c.name, qdrantPointId(id))) return true;
+        if (await anywhere.getPoint(c.name, qdrantPointId(id))) return true;
       } catch (err) {
         if (!isMissingCollection(err)) { fail(c, id, err); known = false; }
       }
@@ -1164,7 +1169,12 @@ export async function eraseMemory(
     }
     if (namesId(now, DERIVED_LINK_FIELDS, part)) continue; // it is still there
     const left = new Set([...namedIds(now, DERIVED_LINK_FIELDS), ...lineageOf(now).flatMap((r) => r.original_ids)]), lostOf: string[] = [];
-    for (const k of of) if (!seen.has(k) && !doomed.has(k) && !left.has(k) && await exists(k) !== true) lostOf.push(k);
+    for (const k of of) {
+      if (seen.has(k) || doomed.has(k) || left.has(k)) continue;
+      const there = await exists(k);
+      if (there === false) lostOf.push(k);
+      else if (there === null) not_known.push(k); // the delete stays open, and the repeat asks again
+    }
     if (lostOf.length > 0) also_removed.push({ collection: c.label, id, of: lostOf });
   }
 
@@ -2255,7 +2265,7 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
   const asked = new Set(results.map((r) => r.root_id));
   const merged = results.flatMap((r) => r.inseparable.map((x) => ({ memory_id: r.root_id, ...x })));
   const lost = results.flatMap((r) => r.also_removed.map((x) => ({ memory_id: r.root_id, ...x, of: x.of.filter((id) => !asked.has(id)) }))).filter((x) => x.of.length > 0);
-  const sources: Record<string, string[]> = {}, gone = new Set(lost.flatMap((x) => x.of)); // of those the text went: not "not deleted"
+  const sources: Record<string, string[]> = {}, gone = new Set([...lost.flatMap((x) => x.of), ...results.flatMap((r) => r.not_known)]); // of those the text went, and they are not known to be there: not "not deleted"
   let ofMerge = false;
   for (const r of results) {
     const named = (p: { payload?: Record<string, unknown> }): string[] => namedIds(p.payload, DERIVED_LINK_FIELDS).filter((id) => !asked.has(id) && !r.ids.includes(id) && !gone.has(id));

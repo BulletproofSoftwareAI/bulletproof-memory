@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SUMMARY_FORMAT, buildSectioned, mergedSources, planDerived } from "../src/erasure.js";
+import { CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SUMMARY_FORMAT, buildSectioned, mergedSources, planDerived, sectionSplits } from "../src/erasure.js";
 
 type Text = string | Array<string | [string, number]>;
 interface Case { name: string; format: string; parts?: Array<string | [string, number]>; content?: Text; ids?: number; digests?: "none" | string[]; drop?: number[]; kept?: false }
@@ -44,6 +44,11 @@ describe("a part is taken out of a text made of several", () => {
     const parts = Array.from({ length: 1100 }, (_, i) => `note ${i}`);
     expect(planDerived(madeOf(MERGED_FORMAT, parts, { section_sha256: undefined }), idOf(1), new Set(), null)).toMatchObject({ kind: "rewrite", content: parts.filter((_, i) => i !== 1).join("\n\n---\n\n") });
     expect(planDerived(madeOf(MERGED_FORMAT, ["a\n\n---\n\nb", ...parts], { [MERGED_FORMAT.field]: parts.map((_, i) => idOf(i)), section_sha256: undefined }), idOf(1), new Set(), null)).toMatchObject({ kind: "delete", inseparable: true });
+  });
+  it.each([[8000], [20000]])("%i sources without digests", (n) => {
+    const parts = Array.from({ length: n }, (_, i) => `note ${i}`), body = parts.join("\n\n---\n\n");
+    expect(sectionSplits(MERGED_FORMAT, body, n)).toEqual([parts]);
+    expect(sectionSplits(MERGED_FORMAT, `a\n\n---\n\n${body}`, n)?.length ?? null).toBe(null);
   });
   it("the largest memories, full of separator lines: a merge takes over each part, and a delete takes out one", () => {
     const line = "\n\n---\n\n";

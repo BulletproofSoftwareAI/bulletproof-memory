@@ -411,3 +411,103 @@ describe("in a team", () => {
     expect(late).toBeGreaterThan(0); // some came when only the new merged memory still named it
   }, 60_000);
 });
+
+describe("a memory is only said to be gone when no collection has it", () => {
+  const S = uuid(22), PART = uuid(30), OWN = "both of them in short", NO_MEMORY = "You have no memory with that id";
+  const LIMITS: Array<[string, Json]> = [["with `collection`", { collection: "long_term" }], ["without a limit", {}]];
+  const ELSEWHERE = [HOT, "memories_warm", "memories_cold", "memory_quarantine"];
+  const CASES = LIMITS.flatMap(([name, limit]) => ELSEWHERE.map((c) => [c, name, limit] as const));
+  const del = (s: Server, id: string, limit: Json): Promise<Answer> => s.call("memory_forget", { mode: "delete", confirm: true, memory_ids: [id], ...limit });
+  /** S, a summary of FOUR and FIVE; D has all three in one part, as a version before this one stored it. */
+  const stored = (more: Json = {}): void => {
+    const part = [OWN, TEXT[FOUR], TEXT[FIVE]].join(SEP);
+    put(store, MAIN, S, memory(OWN, { is_summary: true, summarized_from: [FOUR, FIVE], ...more }));
+    put(store, MAIN, D, memory(`${part}${SEP}${TEXT[SIX]}`, {
+      is_merged: true, source_ids: [PART, SIX], section_sha256: [sha(part), sha(TEXT[SIX]!)],
+      source_lineage: [{ id: PART, original_ids: [S, FOUR, FIVE], made_from_several: true }], ...more,
+    }));
+  };
+  /** The store does not answer whether `c` has one of the sources until the returned function is called. */
+  const unreadable = (c: string): (() => void) => {
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (u: any, i?: any) => (new URL(String(u)).pathname === `/collections/${c}/points` && [FOUR, FIVE].includes(JSON.parse(i?.body ?? "{}").ids?.[0]) ? new Response("{}", { status: 500 }) : inner(u, i))) as typeof fetch;
+    return () => { globalThis.fetch = inner; };
+  };
+
+  it.each(CASES)("a source in %s, a delete %s: only the other one is gone", async (where, _name, limit) => {
+    const s = await start();
+    stored();
+    put(store, where, FOUR, memory(TEXT[FOUR]!));
+    const r = await del(s, S, limit);
+    expect(r.json, r.text).toMatchObject({ success: true, deleted: [S], other_text_removed: [{ memory_id: S, collection: "long_term", id: D, of: [FIVE] }], sources_not_deleted: { [S]: [FOUR] } });
+    expect(r.json.message).toContain(`What it had there of ${FIVE} is gone. ${NO_MEMORY}`);
+    expect(lt(D)?.content).toBe(TEXT[SIX]);
+    expect(store.col(where).get(FOUR)?.content).toBe(TEXT[FOUR]);
+  });
+  it.each(LIMITS)("both sources in other collections, a delete %s: nothing is gone", async (_name, limit) => {
+    const s = await start();
+    stored();
+    put(store, HOT, FOUR, memory(TEXT[FOUR]!)); put(store, "memories_warm", FIVE, memory(TEXT[FIVE]!));
+    const r = await del(s, S, limit);
+    expect(r.json, r.text).toMatchObject({ success: true, sources_not_deleted: { [S]: [FOUR, FIVE] } });
+    expect(r.json).not.toHaveProperty("other_text_removed");
+    expect(r.text).not.toContain(NO_MEMORY);
+  });
+  it.each(CASES)("%s cannot be read, a delete %s: that is not \"gone\", and the repeat says what is so", async (where, _name, limit) => {
+    const s = await start();
+    stored();
+    const readable = unreadable(where);
+    const r = await del(s, S, limit);
+    expect(r.json, r.text).toMatchObject({ success: false });
+    expect(r.json).not.toHaveProperty("other_text_removed");
+    expect(r.json).not.toHaveProperty("sources_not_deleted"); // nor is it "not deleted"
+    expect(r.text).not.toContain(NO_MEMORY);
+    readable();
+    put(store, where, FOUR, memory(TEXT[FOUR]!));
+    const again = await del(s, S, limit);
+    expect(again.json, again.text).toMatchObject({ success: true, other_text_removed: [{ id: D, of: [FIVE] }] });
+  });
+  it.each(CASES)("a part whose memory is in %s stays, a delete %s, and is named", async (where, _name, limit) => {
+    const s = await start(), M = uuid(20);
+    put(store, MAIN, M, memory(`${TEXT[FOUR]}${SEP}${TEXT[FIVE]}`, { is_merged: true, source_ids: [FOUR, FIVE], section_sha256: [sha(TEXT[FOUR]!), sha(TEXT[FIVE]!)] }));
+    put(store, MAIN, D, memory(`${TEXT[FOUR]}${SEP}${TEXT[SIX]}`, { is_merged: true, source_ids: [FOUR, SIX], section_sha256: [sha(TEXT[FOUR]!), sha(TEXT[SIX]!)], source_lineage: [{ id: FOUR, original_ids: [M] }] }));
+    put(store, where, FOUR, memory(TEXT[FOUR]!));
+    const r = await del(s, M, limit);
+    expect(r.json, r.text).toMatchObject({ success: true, parts_left: [{ memory_id: M, collection: "long_term", id: D, part_of: FOUR }] });
+    expect(lt(D)?.source_ids).toEqual([FOUR, SIX]);
+  });
+  it.each(CASES)("a merged text that cannot be split, the other memory in %s: a delete %s does not say that it is only there", async (where, _name, limit) => {
+    const s = await start();
+    put(store, MAIN, FIVE, memory(TEXT[FIVE]!));
+    put(store, MAIN, D, memory("an edited text of the two", { is_merged: true, source_ids: [FOUR, FIVE] }));
+    put(store, where, FOUR, memory(TEXT[FOUR]!));
+    const r = await del(s, FIVE, limit);
+    expect(r.json, r.text).toMatchObject({ success: true });
+    expect(r.json).not.toHaveProperty("merged_to_check");
+    expect(lt(D)).toBeUndefined();
+    expect(store.col(where).get(FOUR)?.content).toBe(TEXT[FOUR]);
+  });
+  it.each(CASES)("a copy whose source is in %s: a delete of the copy %s leaves the source its part", async (where, _name, limit) => {
+    const s = await start(), COPY = uuid(25);
+    put(store, MAIN, COPY, memory(TEXT[FOUR]!, { source_memory_id: FOUR, original_id: FOUR }));
+    put(store, MAIN, D, memory(`${TEXT[FOUR]}${SEP}${TEXT[SIX]}`, { is_merged: true, source_ids: [FOUR, SIX], section_sha256: [sha(TEXT[FOUR]!), sha(TEXT[SIX]!)] }));
+    put(store, where, FOUR, memory(TEXT[FOUR]!));
+    const r = await del(s, COPY, limit);
+    expect(r.json, r.text).toMatchObject({ success: true, deleted: [COPY] });
+    expect(lt(D)?.source_ids).toEqual([FOUR, SIX]);
+  });
+  it.each(LIMITS)("in a team, a delete %s says the same whether a teammate has a private memory with that id or not", async (_name, limit) => {
+    const bob = await start({ BPM_PERSON: "bob" }), said: string[] = [];
+    const of = (visibility: string): Json => ({ owner: "alice", owner_assurance: "self-declared", visibility });
+    for (const where of [undefined, ...ELSEWHERE]) {
+      store.empty();
+      stored(of("project"));
+      if (where) put(store, where, FOUR, memory(TEXT[FOUR]!, of("private")));
+      const r = await del(bob, S, limit);
+      expect(r.json, r.text).toMatchObject({ success: true, other_text_removed: [{ id: D, of: [FOUR, FIVE] }] });
+      if (where) expect(store.col(where).get(FOUR)?.content).toBe(TEXT[FOUR]);
+      said.push(r.text);
+    }
+    expect(new Set(said).size).toBe(1);
+  });
+});

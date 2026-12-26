@@ -3298,7 +3298,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         _COLD_ERROR.set([])
     erased, derived, errors, reported, still_present, noted = [], [], [], set(), [], set()
     started = datetime.now(timezone.utc).isoformat()
-    open_, inseparable, also_removed, parts_left = _OpenDelete(root, started), [], [], []  # erasure.ts ErasureResult
+    open_, inseparable, also_removed, parts_left, not_known = _OpenDelete(root, started), [], [], [], []  # erasure.ts ErasureResult
     _AT_WORK.set(open_)  # what this request reads and writes from here on renews the record
 
     def texts_of(pid, payload):
@@ -3330,7 +3330,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
 
     def result(ids, **more) -> dict:
         return {"root": root, "ids": sorted({*ids, *open_.ids}), "erased": erased, "derived": derived, "errors": errors,
-                "still_present": still_present, "inseparable": inseparable, "also_removed": also_removed, "parts_left": parts_left, "open": open_, "finish": finish,
+                "still_present": still_present, "inseparable": inseparable, "also_removed": also_removed, "parts_left": parts_left, "not_known": not_known, "open": open_, "finish": finish,
                 "text_known": lambda: any(text_known(pid) for pid in {root, *doomed, *noted, *seen}), **more}
 
     async def not_started(ids, e) -> dict:
@@ -3757,8 +3757,9 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         if (p["collection"], p["id"]) in reported or _names_id(now, DERIVED_LINK_FIELDS, p["part"]):
             continue  # not known, or it is still there
         left = {*_named_ids(now, DERIVED_LINK_FIELDS), *(k for _, ks in _lineage_of(now) for k in ks)}
-        of = [k for k in p["of"] if k not in seen and k not in doomed and k not in left and await exists(k) is not True]
-        if of:
+        there = {k: await exists(k) for k in p["of"] if k not in seen and k not in doomed and k not in left}
+        not_known.extend(k for k, is_there in there.items() if is_there is None)  # the delete stays open, and the repeat asks again
+        if of := [k for k, is_there in there.items() if is_there is False]:
             also_removed.append({"collection": p["collection"], "id": p["id"], "of": of})
 
     # Re-read: a delete Qdrant accepted but that did not stick is not an erasure.
@@ -4823,7 +4824,7 @@ def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     """erasure.ts deleteNotes: what the answer says beyond its lists, as fields and in words."""
     merged = [{"memory_id": res["root"], **x} for x in res["inseparable"]]
     lost = [{"memory_id": res["root"], **x} for x in res["also_removed"]]
-    not_these = {res["root"], *res["ids"], *(i for x in lost for i in x["of"])}  # of the last ones the text went: not "not deleted"
+    not_these = {res["root"], *res["ids"], *(i for x in lost for i in x["of"]), *res["not_known"]}  # of the last ones the text went, and they are not known to be there: not "not deleted"
     made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - not_these)
     of_merge = any((p["payload"] or {}).get("is_merged") is True and set(_named_ids(p["payload"], DERIVED_LINK_FIELDS)) - not_these for p in res["erased"])
     left = [{"memory_id": res["root"], **x} for x in res["parts_left"]]
