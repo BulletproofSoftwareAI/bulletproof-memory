@@ -17,8 +17,9 @@ import { applyWriteGuard, contentSha256, isQuarantined } from "./memory-guard.js
 import type { ShareResult, Visibility } from "./memory-share.js";
 import { ACTION_RULES, NO_PERSON, actionRequests, personOf, pointId, type Action, type Caller, type Reply } from "./person-routes.js";
 import { QUARANTINE_COLLECTION } from "./quarantine.js";
+import { isRetired, notRetiredFilter } from "./rollback.js";
 import { asRead, isUnfinished } from "./stored-text.js";
-import { canSee } from "./visibility.js";
+import { canSee, staysWithin, withinFilter } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
 interface Copy { collection: string; payload: Payload }
@@ -51,8 +52,8 @@ export interface ChangeDeps {
   generateEmbedding: (text: string) => Promise<number[] | null>;
   /** The rows of the cold tier with these ids or with one of these fields, whoever owns them; null without one. */
   cold: ((ids: string[], fields: readonly string[]) => Promise<Array<{ id: string; payload: Payload }>>) | null;
-  /** Gives a row of the cold tier another text while it has the one that was read; false when it did not. */
-  changeColdText: (id: string, was: unknown, content: string, fields: Payload) => Promise<boolean>;
+  /** Gives a row of the cold tier the new text of `memory` while it has the one that was read, is not retired, and nobody else sees it; false when it did not. */
+  changeColdText: (id: string, was: unknown, content: string, fields: Payload, memory: Payload) => Promise<boolean>;
   /** checkAccess for the caller. */
   allowed: (request: AccessRequest) => Promise<boolean>;
   audit: (action: string, details: Payload, project: string) => Promise<string | null>;
@@ -117,8 +118,11 @@ async function refusal(deps: ChangeDeps, caller: Caller, action: Action, payload
 /**
  * The other copies of an edited memory that the person sees get the new text where they had the same one as the memory;
  * the others are named. A copy that is hidden from the person is not mentioned: whoever sees it is its owner.
+ *
+ * `memory` is the memory after the edit. A copy that somebody sees who does not see the memory never gets its text, and a
+ * retired copy keeps its own, which an undo brings back. The store checks both as it writes. A pin is no obstacle.
  */
-async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Payload, fields: Payload, vector: number[] | null): Promise<{ answer: Payload; notes: string[] }> {
+async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Payload, memory: Payload, fields: Payload, vector: number[] | null): Promise<{ answer: Payload; notes: string[] }> {
   const notes: string[] = [], changed: Array<{ collection: string; id: string }> = [], left: typeof changed = [];
   const reader = {
     collections: ALL_ERASURE_COLLECTIONS.map((c) => c.name).filter((name) => name !== QUARANTINE_COLLECTION),
@@ -136,20 +140,23 @@ async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Pay
       return { answer: {}, notes: ["The copies in other tiers could not be read: one may still have the earlier text."] };
     }
   }
+  const open = (read: Payload): Payload => notRetiredFilter({ must: [asRead(read), withinFilter(memory)] }) as Payload;
+  const places = (list: typeof left): string => `${list.length} ${list.length === 1 ? "copy" : "copies"} of this memory (${[...new Set(list.map((c) => c.collection))].join(", ")})`;
+  const retired: typeof left = [], wider: typeof left = [], other: typeof left = [];
   for (const { where, id: copy, payload } of found) {
     if ((where === LONG_TERM && copy === id) || payload.content === fields.content || (payload.content === undefined && payload.text === undefined)) continue;
     const ref = { collection: where, id: copy }, stamp = randomUUID();
     const update: Payload = { ...fields, last_change: stamp, ...(TRUST_GRANTS.includes(payload.provenance_status) ? { requested_provenance_status: payload.provenance_status } : {}) };
     let done = false;
     try {
-      if (payload.content === old.content && (payload.owner ?? null) === (old.owner ?? null) && (await refusal(deps, caller, "edit", [payload])) === null) {
-        if (where === COLD_ROWS) done = await deps.changeColdText(copy, payload.content, String(fields.content), update);
+      if (payload.content === old.content && !isRetired(payload) && staysWithin(payload, memory) && (await refusal(deps, caller, "edit", [payload])) === null) {
+        if (where === COLD_ROWS) done = await deps.changeColdText(copy, payload.content, String(fields.content), update, memory);
         else {
-          await deps.changePayload(where, qdrantPointId(copy), update, asRead(payload)).catch(deps.log);
+          await deps.changePayload(where, qdrantPointId(copy), update, open(payload)).catch(deps.log);
           const now = await read(deps, where, copy);
           done = now?.last_change === stamp;
           if (now && done && vector) {
-            await deps.changeVector(where, qdrantPointId(copy), vector, asRead(now)).catch((err: unknown) => {
+            await deps.changeVector(where, qdrantPointId(copy), vector, open(now)).catch((err: unknown) => {
               deps.log(err);
               notes.push(`Search still ranks the copy in ${where} by the old text.`);
             });
@@ -158,10 +165,13 @@ async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Pay
       }
     } catch (err) { deps.log(err); }
     (done ? changed : left).push(ref);
+    if (!done) (isRetired(payload) ? retired : (payload.owner ?? null) === (memory.owner ?? null) && !staysWithin(payload, memory) ? wider : other).push(ref);
   }
-  if (left.length > 0) {
-    notes.push(`Not changed, with another text than the new one: ${left.length} ${left.length === 1 ? "copy" : "copies"} of this memory (${[...new Set(left.map((c) => c.collection))].join(", ")}). Whoever sees them can still read that text.`);
+  if (other.length > 0) notes.push(`Not changed, with another text than the new one: ${places(other)}. Whoever sees them can still read that text.`);
+  if (wider.length > 0) {
+    notes.push(`Not changed, because more can see them than this memory: ${places(wider)}. They keep their text. Its owner makes them private with memory_share and visibility private, also when this memory is private already, or deletes them.`);
   }
+  if (retired.length > 0) notes.push(`Not changed, because they are retired: ${places(retired)}. They keep their text, which an undo of the rollback brings back.`);
   return { answer: { ...(changed.length > 0 ? { copies_changed: changed } : {}), ...(left.length > 0 ? { copies_unchanged: left } : {}) }, notes };
 }
 
@@ -245,7 +255,7 @@ async function edit(deps: ChangeDeps, caller: Caller, change: Extract<Change, { 
     if (update.content !== old.content) {
       // What belongs to the text goes along; a copy keeps its own project, type, tags and trust that was asked for.
       const fields = Object.fromEntries(["content", "content_sha256", "guard", "quarantine_status", "provenance_status", "can_use_as_instruction", "requires_user_confirmation"].filter((k) => k in update).map((k) => [k, update[k]]));
-      const { answer, notes: said } = await editCopies(deps, caller, id, old, { ...fields, updated_at: stamp.updated_at, updated_by: stamp.updated_by }, vector);
+      const { answer, notes: said } = await editCopies(deps, caller, id, old, now, { ...fields, updated_at: stamp.updated_at, updated_by: stamp.updated_by }, vector);
       copies = answer;
       notes.push(...said);
     }

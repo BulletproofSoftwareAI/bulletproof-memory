@@ -12,7 +12,7 @@ import { Pool, type PoolConfig } from "pg";
 import { classifyFailure, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
-import { seesPayload, visibilitySql } from "./visibility.js";
+import { seesPayload, visibilitySql, withinSql } from "./visibility.js";
 
 // process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
@@ -408,11 +408,15 @@ export async function rewriteColdPoint(id: string, content: unknown, next: Recor
   return (r.rowCount ?? 0) > 0;
 }
 
-/** Give a row another text while it has the one that was read. The fields in `fields` change with it, the others stay as they are by then. */
-export async function changeColdText(id: string, was: unknown, content: string, fields: Record<string, unknown>): Promise<boolean> {
-  const seen = visibilitySql("payload", 5);
-  const r = await getPool().query(`UPDATE memory.memories_cold SET content = $3, payload = payload || $4::jsonb WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text${seen.sql}`,
-    [id, typeof was === "string" ? was : null, content, JSON.stringify({ ...fields, content }), ...seen.params]);
+/**
+ * Give a row the new text of `memory`, whose copy it is, while it has the one that was read, is not retired, and nobody
+ * sees it who does not see the memory. The fields in `fields` change with it, the others stay as they are by then.
+ */
+export async function changeColdText(id: string, was: unknown, content: string, fields: Record<string, unknown>, memory: Record<string, unknown>): Promise<boolean> {
+  const within = withinSql("payload", 5, memory), seen = visibilitySql("payload", 5 + within.params.length);
+  const r = await getPool().query(`UPDATE memory.memories_cold SET content = $3, payload = payload || $4::jsonb WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text`
+    + ` AND payload->>'status' IS DISTINCT FROM 'retired' AND jsonb_typeof(payload->'retired_by_rollback') IS DISTINCT FROM 'string'${within.sql}${seen.sql}`,
+    [id, typeof was === "string" ? was : null, content, JSON.stringify({ ...fields, content }), ...within.params, ...seen.params]);
   return (r.rowCount ?? 0) > 0;
 }
 

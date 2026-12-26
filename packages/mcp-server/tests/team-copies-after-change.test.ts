@@ -112,3 +112,131 @@ describe("an edit", () => {
     expect(at(HOT, 1)).toEqual(before);
   });
 });
+
+describe("an edit gives its text only to copies that nobody else sees", () => {
+  const named = (a: Reply): Set<string> => new Set((a.json.copies_unchanged ?? []).map((c: Json) => `${c.collection}/${c.id}`));
+  const readBy = async (as: string, collection: string, n: number): Promise<string> => (await b.ask(as, "/person/read", { collection, read: "points", ids: [uuid(n)], with_payload: true })).text;
+  /** Runs `then` right before the first conditional write to a point of this collection. */
+  const beforeWriteTo = (collection: string, then: () => void): void => {
+    const inner = globalThis.fetch;
+    let done = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!done && init?.method !== "GET" && new RegExp(`/collections/${collection}/points(/payload|/batch)?(\\?|$)`).test(String(input)) && String(init?.body).includes(NEW)) { done = true; then(); }
+      return inner(input, init);
+    }) as typeof fetch;
+  };
+
+  it("after a take-back that did not finish: teammates read nothing new, and the answer says what to do", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "project"));
+    row(1, OLD, owned("alice", "project"));
+    pg.before = (sql) => { if (/^\s*UPDATE/.test(sql)) throw new Error("connection refused"); };
+    expect((await change("alice-dashboard", { action: "take_back", id: uuid(1) })).status).toBe(502);
+    pg.before = null;
+    const a = await edit("alice-dashboard");
+    expect(a.status, a.text).toBe(200);
+    expect(at(MAIN, 1)).toMatchObject({ content: NEW, visibility: "private" });
+    expect(pg.rows.get(uuid(1))).toMatchObject({ content: OLD, payload: { visibility: "project" } });
+    expect(named(a)).toEqual(new Set([`${COLD}/${uuid(1)}`]));
+    expect(a.json.copies_changed).toBeUndefined();
+    expect(a.json.note).toMatch(/more can see.*1 copy.*postgres_cold.*memory_share.*private/);
+    // What the note says to do.
+    expect((await change("alice-dashboard", { action: "take_back", id: uuid(1) })).status).toBe(200);
+    expect(pg.rows.get(uuid(1))!.payload.visibility).toBe("private");
+  });
+
+  it("a private memory: its shared copies in Qdrant and Postgres keep their text", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "private", { content: OLD }));
+    put(b.store, HOT, uuid(1), owned("alice", "project"));
+    put(b.store, WARM, uuid(2), owned("alice", "private", { content: OLD, original_id: uuid(1) }));
+    row(1, OLD, owned("alice", "project"));
+    const a = await edit("alice-dashboard");
+    expect(a.status, a.text).toBe(200);
+    expect(at(HOT, 1).content).toBe(OLD);
+    expect(pg.rows.get(uuid(1))!.content).toBe(OLD);
+    expect(at(WARM, 2).content).toBe(NEW);
+    expect(named(a)).toEqual(new Set([`${HOT}/${uuid(1)}`, `${COLD}/${uuid(1)}`]));
+    expect(await readBy("bob-dashboard", HOT, 1)).not.toContain(NEW);
+  });
+
+  it("a shared memory: a copy shared with another project keeps its text", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "project"));
+    put(b.store, HOT, uuid(1), owned("alice", "project", { project: "beta" }));
+    row(1, OLD, owned("alice", "project", { project: "beta" }));
+    const a = await edit("alice-dashboard");
+    expect(a.status, a.text).toBe(200);
+    expect(at(HOT, 1).content).toBe(OLD);
+    expect(pg.rows.get(uuid(1))!.content).toBe(OLD);
+    expect(named(a)).toEqual(new Set([`${HOT}/${uuid(1)}`, `${COLD}/${uuid(1)}`]));
+  });
+
+  it("a copy stored without the person's key is seen by more sessions, and keeps its text", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "private", { content: OLD }));
+    put(b.store, HOT, uuid(1), owned("alice", "private", { content: OLD, owner_assurance: "self-declared" }));
+    row(1, OLD, owned("alice", "private", { owner_assurance: "self-declared" }));
+    const a = await edit("alice-dashboard");
+    expect(at(HOT, 1).content).toBe(OLD);
+    expect(pg.rows.get(uuid(1))!.content).toBe(OLD);
+    expect(named(a).size).toBe(2);
+  });
+
+  it.each([["is shared", { visibility: "project" }], ["gets another owner", { owner: "bob" }], ["loses the mark of the key", { owner_assurance: "self-declared" }], ["is retired", { status: "retired" }], ["is retired by a rollback", { retired_by_rollback: "rb1" }]])(
+    "looks as it writes: a copy that %s in between keeps its text", async (_what, fields) => {
+      put(b.store, MAIN, uuid(1), owned("alice", "private", { content: OLD }));
+      put(b.store, HOT, uuid(1), owned("alice", "private", { content: OLD }));
+      row(1, OLD, owned("alice", "private"));
+      let row_ = 0, point = 0;
+      pg.before = (sql) => { if (/^\s*UPDATE/.test(sql)) { row_++; Object.assign(pg.rows.get(uuid(1))!.payload, fields); } };
+      beforeWriteTo(HOT, () => { point++; Object.assign(at(HOT, 1), fields); });
+      const a = await edit("alice-dashboard");
+      expect(a.status, a.text).toBe(200);
+      expect([row_, point]).toEqual([1, 1]);
+      expect(at(HOT, 1).content).toBe(OLD);
+      expect(pg.rows.get(uuid(1))!.content).toBe(OLD);
+      expect(named(a)).toEqual(new Set([`${HOT}/${uuid(1)}`, `${COLD}/${uuid(1)}`]));
+    });
+
+  it("a shared copy that moves to another project in between keeps its text", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "project"));
+    put(b.store, HOT, uuid(1), owned("alice", "project"));
+    row(1, OLD, owned("alice", "project"));
+    pg.before = (sql) => { if (/^\s*UPDATE/.test(sql)) pg.rows.get(uuid(1))!.payload.project = "beta"; };
+    beforeWriteTo(HOT, () => { at(HOT, 1).project = "beta"; });
+    await edit("alice-dashboard");
+    expect(at(HOT, 1).content).toBe(OLD);
+    expect(pg.rows.get(uuid(1))!.content).toBe(OLD);
+  });
+
+  it("the memory itself is taken back while its copies wait: the shared copies keep their text", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "project"));
+    put(b.store, HOT, uuid(1), owned("alice", "project"));
+    beforeWriteTo(MAIN, () => { at(MAIN, 1).visibility = "private"; });
+    await edit("alice-dashboard");
+    expect(at(HOT, 1).content).toBe(OLD);
+  });
+});
+
+describe("an edit and copies that are out of use or pinned", () => {
+  it.each([["the status", { status: "retired" }], ["the id of a rollback", { retired_by_rollback: "rb1" }]])("leaves a retired copy (%s) alone and names it: an undo brings back what was there", async (_what, marks) => {
+    put(b.store, MAIN, uuid(1), owned("alice", "project"));
+    put(b.store, HOT, uuid(1), owned("alice", "project", marks));
+    row(1, OLD, owned("alice", "project", marks));
+    const point = structuredClone(at(HOT, 1)), before = structuredClone(pg.rows.get(uuid(1)));
+    const a = await edit("alice-dashboard");
+    expect(a.status, a.text).toBe(200);
+    expect(at(HOT, 1)).toEqual(point);
+    expect(pg.rows.get(uuid(1))).toEqual(before);
+    expect(new Set(a.json.copies_unchanged.map((c: Json) => c.collection))).toEqual(new Set([HOT, COLD]));
+    expect(a.json.note).toMatch(/retired.*2 copies/);
+    expect(a.json.note).not.toMatch(/more can see/);
+  });
+
+  it("changes a pinned copy, which stays pinned: a pin keeps a memory from expiring, not from its owner's edit", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "project"));
+    put(b.store, HOT, uuid(1), owned("alice", "project", { pinned: true }));
+    row(1, OLD, owned("alice", "project", { pinned: true }));
+    const a = await edit("alice-dashboard");
+    expect(at(HOT, 1)).toMatchObject({ content: NEW, pinned: true });
+    expect(pg.rows.get(uuid(1))).toMatchObject({ content: NEW, payload: { pinned: true } });
+    expect(a.json.copies_unchanged).toBeUndefined();
+  });
+});

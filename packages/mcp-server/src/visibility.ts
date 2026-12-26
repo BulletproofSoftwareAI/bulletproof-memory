@@ -194,6 +194,32 @@ export function sharedAudience(sources: ReadonlyArray<unknown>): string | null {
   return sources.every((s) => audienceOf(s) === audienceOf(first)) ? projectOf(first) : null;
 }
 
+/**
+ * Whether nobody sees `copy` who does not see `memory`: only such a copy may get a text of the memory. It has the same
+ * owner, is not open to more of the owner's sessions, and is private or shared with the same project. The two
+ * after it say the same as a condition of a write in Qdrant and in Postgres, so that the store looks as it writes.
+ */
+export function staysWithin(copy: unknown, memory: unknown): boolean {
+  const c = (copy ?? {}) as Payload, m = (memory ?? {}) as Payload;
+  return (c.owner ?? null) === (m.owner ?? null) && (m.owner_assurance !== "verified" || c.owner_assurance === "verified")
+    && (c.visibility !== "project" || (isShared(m) && c.project === m.project));
+}
+export function withinFilter(memory: Payload): Payload {
+  const is = (key: string, value: unknown): Payload => ({ key, match: { value } });
+  return { must: [
+    isUnowned(memory) ? { is_empty: { key: "owner" } } : is("owner", memory.owner),
+    ...(memory.owner_assurance === "verified" ? [is("owner_assurance", "verified")] : []),
+    { should: [{ must_not: [is("visibility", "project")] }, ...(isShared(memory) ? [is("project", memory.project)] : [])] },
+  ] };
+}
+export function withinSql(column: string, first: number, memory: Payload): { sql: string; params: unknown[] } {
+  return {
+    sql: ` AND ${column}->>'owner' IS NOT DISTINCT FROM $${first}::text${memory.owner_assurance === "verified" ? ` AND ${column}->>'owner_assurance' = 'verified'` : ""}`
+      + ` AND (${column}->>'visibility' IS DISTINCT FROM 'project'${isShared(memory) ? ` OR ${column}->>'project' = $${first + 1}::text` : ""})`,
+    params: [memory.owner ?? null, ...(isShared(memory) ? [memory.project] : [])],
+  };
+}
+
 // ── The guard ───────────────────────────────────────────────────────────────
 
 export const OWNER_FIELDS = ["owner", "owner_assurance", "visibility"] as const;
