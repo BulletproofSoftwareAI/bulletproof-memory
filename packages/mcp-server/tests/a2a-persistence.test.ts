@@ -1,7 +1,7 @@
 /**
  * REQ-A2AJ-010/011/012 — the durable a2a_tasks record.
  *
- * Two writes per delegation, same point id, re-embedded at the terminal write
+ * Three writes per delegation (dispatch, job id, outcome), same point id, re-embedded at the terminal write
  * because pending / completed / failed must not be semantically identical.
  */
 
@@ -12,17 +12,17 @@ import type { A2ATaskRecord } from "../src/advanced-memory.js";
 import { a2aHarness, httpResult, JOB_ID, TARGET_CARD } from "./helpers/a2a-harness.js";
 
 describe("a2a_tasks record", () => {
-  it("writes exactly twice per successful delegation, to the same point id", async () => {
+  it("writes exactly three times per successful delegation, to the same point id", async () => {
     const h = a2aHarness();
     const bridge = new A2AProtocolBridge(h.deps, h.poll, h.gateway);
 
     await bridge.delegateTask(TARGET_CARD.id, "code_review", { file: "a.ts" });
 
-    expect(h.storedPoints.length).toBe(2);
+    expect(h.storedPoints.length).toBe(3);
     expect(h.storedPoints[0].collection).toBe(ADVANCED_COLLECTIONS.A2A_TASKS);
-    expect(h.storedPoints[0].id).toBe(h.storedPoints[1].id);
-    // A full upsert both times: updatePayload cannot replace a vector.
-    expect(h.storedPoints[1].vector.length).toBeGreaterThan(0);
+    expect(new Set(h.storedPoints.map((p) => p.id)).size).toBe(1);
+    // The outcome gets its own vector; the job id does not change the text the first one stands for.
+    expect(h.storedPoints.map((p) => p.vector.length > 0)).toEqual([true, false, true]);
   });
 
   it("re-embeds at the terminal write, so pending and completed differ", async () => {
@@ -32,7 +32,7 @@ describe("a2a_tasks record", () => {
     await bridge.delegateTask(TARGET_CARD.id, "code_review", {});
 
     const pending = h.storedPoints[0].payload;
-    const terminal = h.storedPoints[1].payload;
+    const terminal = h.storedPoints[2].payload;
 
     expect(pending.embedding_text).not.toBe(terminal.embedding_text);
     expect(String(pending.embedding_text)).toContain("A2A delegation pending");
@@ -69,21 +69,21 @@ describe("a2a_tasks record", () => {
 
     await bridge.delegateTask(TARGET_CARD.id, "code_review", {});
 
-    const terminal = h.storedPoints[1].payload;
+    const terminal = h.storedPoints[2].payload;
     expect(terminal).toMatchObject({
       status: "completed",
       terminal: true,
-      write_count: 2,
+      write_count: 3,
       job_id: JOB_ID,
       invoke_http_status: 202,
       poll_attempts: 1,
-      failure_code: null,
       // A-5: the card's 4-value enum is advisory; the gateway credential class
       // is what actually governs. Both are recorded so a 403 stays explicable.
       card_trust_level: "verified",
       gateway_credential_class: "elevated",
       gateway_base_url: "http://127.0.0.1:8100",
     });
+    expect(terminal.failure_code ?? null).toBeNull();
     expect(terminal.completed_at).toBeTruthy();
     expect((terminal.result as Record<string, unknown>).output).toBe("REAL AGENT OUTPUT");
   });
@@ -106,10 +106,10 @@ describe("a2a_tasks record", () => {
     let writes = 0;
     const deps = {
       ...h.deps,
-      storePoint: async (collection: string, id: string, vector: number[], payload: Record<string, unknown>) => {
+      changePayload: async (...args: Parameters<NonNullable<typeof h.deps.changePayload>>) => {
         writes += 1;
-        if (writes === 2) throw new Error("qdrant went away mid-flight");
-        h.storedPoints.push({ collection, id, vector, payload });
+        if (writes === 2) throw new Error("qdrant went away mid-flight"); // the first one stores the job id
+        await h.deps.changePayload!(...args);
       },
     };
     const bridge = new A2AProtocolBridge(deps, h.poll, h.gateway);
@@ -123,7 +123,7 @@ describe("a2a_tasks record", () => {
     expect(result.result?.persistence_error).toContain("qdrant went away mid-flight");
   });
 
-  it("keeps the ceiling record non-terminal with two writes (row 24)", async () => {
+  it("keeps the ceiling record non-terminal with three writes (row 24)", async () => {
     const h = a2aHarness({
       respond: (call) =>
         call.method === "POST" ? httpResult(202, { job_id: JOB_ID }) : httpResult(200, { status: "running" }),
@@ -136,7 +136,7 @@ describe("a2a_tasks record", () => {
     expect(record).toMatchObject({
       status: "pending",
       terminal: false,
-      write_count: 2,
+      write_count: 3,
       failure_code: "A2A_POLL_CEILING_EXCEEDED",
     });
   });

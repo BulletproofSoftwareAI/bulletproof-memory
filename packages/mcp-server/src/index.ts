@@ -246,6 +246,7 @@ import {
   type JurisdictionTag,
 } from "./advanced-memory.js";
 import { isAabSigner, loadAabSignerFromEnv } from "./aab-principal.js";
+import { a2aOverHttp, parseA2aOverHttp } from "./a2a-over-http.js";
 
 // W3-Completion + W4: Frontier Capabilities (REQ-EVO-039/040/051/053/056/057)
 import {
@@ -2749,6 +2750,9 @@ const HTTP_TOOL_ALLOWLIST = new Set([
   "contradiction_check",
 ]);
 const httpExposedTools = new Map<string, (args: unknown) => Promise<unknown>>();
+/** The operator's switch for a2a_protocol on the bridge; without it the tool is refused like any other that is not listed. */
+const a2aBridge = a2aOverHttp(process.env, teamSettings.team);
+if (a2aBridge.note) console.error(a2aBridge.note);
 
 /**
  * Strict MCP input schema for a tool's raw zod shape: unknown argument keys are
@@ -2824,6 +2828,19 @@ let forgetHandler: ((args: unknown) => Promise<{ content: Array<{ text: string }
           handler(z.object(shape as z.ZodRawShape).parse(args ?? {}))
         );
       }
+    }
+    if (name === "a2a_protocol" && a2aBridge.on) {
+      const handler = rest[rest.length - 1];
+      httpExposedTools.set(name, async (args: unknown) => {
+        const request = parseA2aOverHttp(args);
+        // A result belongs to whoever may delegate: a poll needs the same grant here. The handler checks a delegate
+        // itself; asking the broker twice would use one proof twice.
+        if (request.operation === "poll") {
+          const decision = await checkAccess(currentPrincipal(), toolAccessRequest(name, { operation: "delegate" }, ACTIVE_PROJECT));
+          if (!decision.allowed) return accessDeniedResult(decision.reason);
+        }
+        return handler(request);
+      });
     }
     // Every registration here is tool(name, description, shape, handler).
     if (rest.length === 3 && typeof rest[0] === "string" && typeof rest[2] === "function") {

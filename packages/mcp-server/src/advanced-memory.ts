@@ -2347,8 +2347,10 @@ export type A2AFailureCode =
   // back out of Qdrant, so it has two failure modes the dispatch side cannot.
   /** No a2a_task record is stored under that task id. */
   | "A2A_TASK_NOT_FOUND"
-  /** The record is non-terminal but carries no job_id: never redeemable. */
+  /** No job_id, and too old for its delegate to be still at work: never redeemable. */
   | "A2A_TASK_NOT_DISPATCHED"
+  /** No job_id yet: the task may be on its way to the gateway. Says nothing about the job. */
+  | "A2A_TASK_BEING_SENT"
   // Poll.
   | "A2A_POLL_UNREACHABLE"
   | "A2A_JOB_LOST"
@@ -2652,6 +2654,31 @@ export function createGatewayRequest(config: {
 
 /** Recursive-dispatch lookback window (amendment B-4). */
 export const A2A_LOOP_GUARD_WINDOW_MS = 60_000;
+
+/**
+ * How long, beyond the poll ceiling, a delegate can take from its first record write to its last. Until then a record
+ * without a job_id may belong to a delegate that is at work. The time limits of its other calls:
+ *   180 s  3 embeddings of 60 s
+ *    15 s  the check of a pinned embedding model before each of them, 5 s
+ *   600 s  5 store requests of 120 s: the record, the audit entry, the vector size for an audit entry without an
+ *          embedding, the job id, the last write
+ *    30 s  2 gateway requests of 15 s
+ *     4 s  the Postgres mirror of the audit entry
+ * That is 829 s (13.8 minutes). Team mode looks a point up before each of the 2 full point writes: 240 s more, 1069 s
+ * (17.8 minutes), rounded up. Not counted, for team mode only: 120 s or more to count the audit entries when one has no
+ * embedding, and 240 s for lookups before the other 2 writes when the access policy names projects by pattern. If all
+ * of that takes its full time too, a poll can close the record early; the delegate's next write corrects it.
+ */
+export const A2A_IN_FLIGHT_MARGIN_MS = 20 * 60_000;
+
+/** What a task record can say about its job, weakest first: a write never replaces a stronger one. Every other state is replaceable. */
+const A2A_VERDICTS = [
+  { key: "failure_code", value: "A2A_JOB_LOST" },
+  { key: "failure_code", value: "A2A_AGENT_FAILED" },
+  { key: "status", value: "completed" },
+] as const;
+const a2aVerdict = (record: Record<string, unknown>): number =>
+  A2A_VERDICTS.reduce((best, v, i) => (record[v.key] === v.value ? i + 1 : best), 0);
 
 /**
  * What one run of the gateway poll loop observed.
@@ -3127,29 +3154,51 @@ export class A2AProtocolBridge {
   }
 
   /**
-   * Writes one A2A task record as a FULL upsert (REQ-A2AJ-011/012).
+   * Writes one A2A task record in full (REQ-A2AJ-011/012), with its vector:
+   * pending, completed and failed records embed to different text. Returns null
+   * on success, or a human-readable reason on failure.
    *
-   * Deliberately `storePoint`, not `updatePayload`: pending, completed and
-   * failed records embed to different text, and `updatePayload` cannot replace
-   * a vector. Returns null on success, or a human-readable reason on failure.
+   * The first write makes the point. A poll and the waiting delegate may write
+   * after it at the same time, from two processes, so every later write is
+   * conditional, and the store checks the condition as it applies the write:
+   * nothing replaces a stronger verdict (A2A_VERDICTS), and a writer that knows
+   * no job_id does not touch a record that has one.
+   *
+   * `embed: false` leaves the vector: the text it stands for has not changed.
    */
-  private async writeA2ATaskRecord(record: A2ATaskRecord): Promise<string | null> {
+  private async writeA2ATaskRecord(record: A2ATaskRecord, embed = true): Promise<string | null> {
+    const id = record.record_id, writes = record.write_count;
+    const payload = record as unknown as Record<string, unknown>;
     try {
       record.updated_at = new Date(this.poll.now()).toISOString();
       record.embedding_text = buildA2ATaskEmbeddingText(record);
-      const embedding = await this.deps.generateEmbedding(record.embedding_text);
-      if (!embedding) return "embedding unavailable (Ollama returned no vector)";
+      const embedding = embed ? await this.deps.generateEmbedding(record.embedding_text) : null;
+      if (embed && !embedding) return "embedding unavailable (Ollama returned no vector)";
       record.write_count += 1;
-      await this.deps.storePoint(
-        ADVANCED_COLLECTIONS.A2A_TASKS,
-        record.record_id,
-        embedding,
-        record as unknown as Record<string, unknown>
-      );
+      if (writes === 0) {
+        await this.deps.storePoint(ADVANCED_COLLECTIONS.A2A_TASKS, id, embedding!, payload);
+        return null;
+      }
+      if (!this.deps.changePayload) throw new Error("this store cannot make a conditional change");
+      const only = {
+        must: record.job_id ? [] : [{ is_empty: { key: "job_id" } }],
+        must_not: A2A_VERDICTS.slice(a2aVerdict(payload)).map(({ key, value }) => ({ key, match: { value } })),
+      };
+      await this.deps.changePayload(ADVANCED_COLLECTIONS.A2A_TASKS, id, payload, only);
+      // The store answers the same whether the condition held or not, so the record is read back.
+      const stored = (await this.readPointById(ADVANCED_COLLECTIONS.A2A_TASKS, id))?.payload as Record<string, unknown> | undefined;
+      if (!stored) throw new Error("the record is no longer in the store");
+      if (a2aVerdict(stored) > a2aVerdict(payload)) {
+        throw new Error(`the task is already recorded as ${stored.status}, and that stays: poll it for the outcome`);
+      }
+      if (!record.job_id && stored.job_id) throw new Error("the gateway has accepted the task meanwhile: poll it again");
+      if (embedding) {
+        await this.deps.changeVector?.(ADVANCED_COLLECTIONS.A2A_TASKS, id, embedding, only)
+          .catch(() => console.error(`[a2a] task ${id}: stored, but search still ranks it by its earlier state`));
+      }
       return null;
     } catch (err) {
-      // Keep write_count truthful: only successful writes are counted.
-      if (record.write_count > 0) record.write_count -= 1;
+      record.write_count = writes; // only successful writes are counted
       return err instanceof Error ? err.message : String(err);
     }
   }
@@ -3846,6 +3895,10 @@ export class A2AProtocolBridge {
       );
     }
     record.job_id = jobId;
+    // Stored now and not after the wait: a poll meanwhile, or after a restart, finds the job.
+    if (await this.writeA2ATaskRecord(record, false)) {
+      console.error(`[a2a] task ${taskId}: the gateway accepted it, but its job id could not be stored; the wait goes on, and until it ends a poll cannot find the job`);
+    }
     const pollPath = `/api/v1/jobs/${jobId}`;
 
     // =====================================================================
@@ -4093,7 +4146,7 @@ export class A2AProtocolBridge {
     // them before arithmetic: a NaN write_count would silently stop counting.
     if (!Number.isFinite(record.poll_attempts)) record.poll_attempts = 0;
     if (!Number.isFinite(record.polled_for_ms)) record.polled_for_ms = 0;
-    if (!Number.isFinite(record.write_count)) record.write_count = 0;
+    if (!Number.isFinite(record.write_count) || record.write_count < 1) record.write_count = 1; // it is stored, so it was written
     if (!record.governance_check || typeof record.governance_check !== "object") {
       record.governance_check = {
         passed: false,
@@ -4119,7 +4172,7 @@ export class A2AProtocolBridge {
           record_id: record.record_id,
           job_id: recordedJobId,
         },
-        error: record.error ?? null,
+        error: completed ? null : record.error ?? null, // an earlier version could leave a failure text on a completed record
         governance_check: record.governance_check,
       };
     }
@@ -4181,15 +4234,26 @@ export class A2AProtocolBridge {
       };
     };
 
-    // A pending record with no job id can NEVER be redeemed: the delegation
-    // never reached the point of the gateway issuing one, so there is nothing
-    // to poll. Left open, it would be a task that is permanently "maybe
-    // running", so it is closed here rather than re-polled forever.
+    // No job id: either the delegate is still at work (the gateway has not
+    // answered yet, or the id could not be stored and only the delegate has it),
+    // or it ended without storing one. Only the record's age tells them apart,
+    // also after a restart and from another process. Then it is closed, or it
+    // would be "maybe running" for ever. A time far ahead is no time.
     if (recordedJobId === null || recordedJobId === "") {
+      const age = Math.abs(this.poll.now() - Date.parse(record.updated_at));
+      if (age < this.poll.ceilingMs + A2A_IN_FLIGHT_MARGIN_MS) {
+        return failPollOnly(
+          "A2A_TASK_BEING_SENT",
+          `task ${taskId} is being sent: no job id is recorded yet, so there is nothing to ask the gateway. ` +
+          `This says nothing about the job. The record remains pending; poll it again.`,
+          null,
+          false
+        );
+      }
       return failTerminal(
         "A2A_TASK_NOT_DISPATCHED",
-        `task ${taskId} is recorded as ${record.status} but carries no gateway job_id, so it ` +
-        `was never dispatched and there is nothing to poll; it can never be redeemed`
+        `no job id was recorded for task ${taskId}, and its delegate can no longer be at work. Whether the ` +
+        `gateway got the task is not known; its result cannot be fetched`
       );
     }
 
@@ -4264,6 +4328,7 @@ export class A2AProtocolBridge {
       record.status = "completed";
       record.terminal = true;
       record.failure_code = null;
+      record.error = null; // explicit: a field that is left out keeps what the delegate may have stored meanwhile
       record.completed_at = new Date(this.poll.now()).toISOString();
       record.result = {
         output,
