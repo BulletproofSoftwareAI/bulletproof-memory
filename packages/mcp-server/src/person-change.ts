@@ -142,7 +142,7 @@ async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Pay
   }
   const open = (read: Payload): Payload => notRetiredFilter({ must: [asRead(read), withinFilter(memory)] }) as Payload;
   const places = (list: typeof left): string => `${list.length} ${list.length === 1 ? "copy" : "copies"} of this memory (${[...new Set(list.map((c) => c.collection))].join(", ")})`;
-  const retired: typeof left = [], wider: typeof left = [], other: typeof left = [];
+  const retired: typeof left = [], wider: typeof left = [], keyless: typeof left = [], other: typeof left = [];
   for (const { where, id: copy, payload } of found) {
     if ((where === LONG_TERM && copy === id) || payload.content === fields.content || (payload.content === undefined && payload.text === undefined)) continue;
     const ref = { collection: where, id: copy }, stamp = randomUUID();
@@ -165,11 +165,17 @@ async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Pay
       }
     } catch (err) { deps.log(err); }
     (done ? changed : left).push(ref);
-    if (!done) (isRetired(payload) ? retired : (payload.owner ?? null) === (memory.owner ?? null) && !staysWithin(payload, memory) ? wider : other).push(ref);
+    if (done) continue;
+    if (isRetired(payload)) retired.push(ref);
+    else if ((payload.owner ?? null) !== (memory.owner ?? null) || staysWithin(payload, memory)) other.push(ref);
+    else (staysWithin({ ...payload, owner_assurance: memory.owner_assurance }, memory) ? keyless : wider).push(ref); // keyless: only the key is missing
   }
   if (other.length > 0) notes.push(`Not changed, with another text than the new one: ${places(other)}. Whoever sees them can still read that text.`);
   if (wider.length > 0) {
-    notes.push(`Not changed, because more can see them than this memory: ${places(wider)}. They keep their text. Its owner makes them private with memory_share and visibility private, also when this memory is private already, or deletes them.`);
+    notes.push(`Not changed, because more can see them than this memory: ${places(wider)}. They keep their text. Its owner makes them private with memory_share and visibility private${memory.visibility === "project" ? ". That makes this memory private too; share it again afterwards if teammates should see it" : ", also when this memory is private already"}.`);
+  }
+  if (keyless.length > 0) {
+    notes.push(`Not changed, because they were stored without the owner's key: ${places(keyless)}. They keep their text, which sessions that only state the owner's name can also read. memory_share does not change that; a delete of this memory removes them with it.`);
   }
   if (retired.length > 0) notes.push(`Not changed, because they are retired: ${places(retired)}. They keep their text, which an undo of the rollback brings back.`);
   return { answer: { ...(changed.length > 0 ? { copies_changed: changed } : {}), ...(left.length > 0 ? { copies_unchanged: left } : {}) }, notes };

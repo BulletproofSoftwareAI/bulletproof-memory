@@ -15,7 +15,7 @@ import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "cryp
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
 import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { COPIED_BY, isOrLacks, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
-import { audienceOf } from "./visibility.js";
+import { audienceOf, currentViewer, staysWithin } from "./visibility.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
 import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
@@ -642,8 +642,11 @@ export class FederationManager {
 
       if (near.length > 0) {
         // One is written over the other only when the same people see both: a private text never lands in a shared
-        // record. Without such a record there is nothing to merge, and this memory is in the collection already.
-        const twin = near.find((r) => audienceOf(r.payload) === audienceOf(memPayload));
+        // record. In team mode both also belong to the same person: nobody loses their wording to a teammate's. The write
+        // looks again at the owner and the audience. Without such a record there is nothing to merge, and this memory is
+        // in the collection already.
+        const team = currentViewer().team;
+        const twin = near.find((r) => audienceOf(r.payload) === audienceOf(memPayload) && (!team || staysWithin(r.payload, memPayload)));
         if (!twin) continue;
         // Conflict: use latest timestamp wins
         const existingTs = twin.payload?.updated_at || twin.payload?.created_at || "";
@@ -654,7 +657,7 @@ export class FederationManager {
           const read = twin.payload ?? {};
           const wrote = this.deps.generateUUID();
           const next = { ...read, ...syncPayload, [COPIED_BY]: wrote, ...(intoOther ? copyOfLiving(memPayload, mem.id) : {}) };
-          if (await this.deps.rewriteStored!(collection, String(twin.id), read, next, existingEmb, ["visibility", "owner", "project"].map((k) => isOrLacks(read, k))) === true) { // else edited or shared meanwhile (that stays), or held in quarantine
+          if (await this.deps.rewriteStored!(collection, String(twin.id), read, next, existingEmb, ["visibility", "owner", "owner_assurance", "project"].map((k) => isOrLacks(read, k))) === true) { // else edited or shared meanwhile (that stays), or held in quarantine
             if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: twin.id, wrote }, "over");
             conflictsResolved++;
           }

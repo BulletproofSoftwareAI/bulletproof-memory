@@ -150,8 +150,8 @@ export async function changeStored(deps: StoreDeps, collection: string, id: Poin
   for (const k of new Set([...Object.keys(read), ...Object.keys(text)])) {
     if (JSON.stringify(read[k]) !== JSON.stringify(text[k])) fields[k] = text[k] ?? null; // null removes the field
   }
-  // Another text goes only to those who saw the point when it was read: `fields` leaves out an owner, project or visibility that is the same.
-  if (vectors) also = [...also, ...["visibility", "owner", "project"].map((k) => isOrLacks(read, k))];
+  // Another text goes only to those who saw the point when it was read: `fields` leaves out what is the same.
+  if (vectors) also = [...also, ...["visibility", "owner", "owner_assurance", "project"].map((k) => isOrLacks(read, k))];
   await deps.changePayload(collection, id, fields, also.length ? { must: [asRead(read), ...also] } : asRead(read));
   const after = (await deps.getPoint(collection, id) as { payload?: Payload } | null)?.payload;
   if (!after || JSON.stringify(asRead(after)) !== JSON.stringify(asRead(text))) return false;

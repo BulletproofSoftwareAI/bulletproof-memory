@@ -139,6 +139,7 @@ describe("an edit gives its text only to copies that nobody else sees", () => {
     expect(named(a)).toEqual(new Set([`${COLD}/${uuid(1)}`]));
     expect(a.json.copies_changed).toBeUndefined();
     expect(a.json.note).toMatch(/more can see.*1 copy.*postgres_cold.*memory_share.*private/);
+    expect(a.json.note).not.toMatch(/share it again/); // it is private already
     // What the note says to do.
     expect((await change("alice-dashboard", { action: "take_back", id: uuid(1) })).status).toBe(200);
     expect(pg.rows.get(uuid(1))!.payload.visibility).toBe("private");
@@ -167,6 +168,12 @@ describe("an edit gives its text only to copies that nobody else sees", () => {
     expect(at(HOT, 1).content).toBe(OLD);
     expect(pg.rows.get(uuid(1))!.content).toBe(OLD);
     expect(named(a)).toEqual(new Set([`${HOT}/${uuid(1)}`, `${COLD}/${uuid(1)}`]));
+    // The note's advice makes the memory private too, and says so; shared again, the memory leaves those copies private.
+    expect(a.json.note).toMatch(/memory_share.*this memory private too.*share it again/);
+    expect((await change("alice-dashboard", { action: "take_back", id: uuid(1) })).status).toBe(200);
+    expect([at(MAIN, 1).visibility, at(HOT, 1).visibility, pg.rows.get(uuid(1))!.payload.visibility]).toEqual(["private", "private", "private"]);
+    expect((await change("alice-dashboard", { action: "share", id: uuid(1), content_sha256: sha(NEW) })).status).toBe(200);
+    expect([at(MAIN, 1).visibility, at(HOT, 1).visibility, pg.rows.get(uuid(1))!.payload.visibility]).toEqual(["project", "private", "private"]);
   });
 
   it("a copy stored without the person's key is seen by more sessions, and keeps its text", async () => {
@@ -177,6 +184,13 @@ describe("an edit gives its text only to copies that nobody else sees", () => {
     expect(at(HOT, 1).content).toBe(OLD);
     expect(pg.rows.get(uuid(1))!.content).toBe(OLD);
     expect(named(a).size).toBe(2);
+    expect(a.json.note).toMatch(/without the owner's key: 2 copies/);
+    expect(a.json.note).not.toMatch(/more can see|visibility private/); // that would not help
+    expect((await change("alice-dashboard", { action: "take_back", id: uuid(1) })).status).toBe(200);
+    expect([at(HOT, 1).owner_assurance, pg.rows.get(uuid(1))!.payload.owner_assurance]).toEqual(["self-declared", "self-declared"]);
+    const gone = await change("alice-dashboard", { action: "forget", id: uuid(1) });
+    expect(gone.status, gone.text).toBe(200);
+    expect([at(MAIN, 1), at(HOT, 1), pg.rows.get(uuid(1))]).toEqual([undefined, undefined, undefined]);
   });
 
   it.each([["is shared", { visibility: "project" }], ["gets another owner", { owner: "bob" }], ["loses the mark of the key", { owner_assurance: "self-declared" }], ["is retired", { status: "retired" }], ["is retired by a rollback", { retired_by_rollback: "rb1" }]])(

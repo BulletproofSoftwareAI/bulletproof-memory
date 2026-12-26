@@ -57,6 +57,58 @@ describe("federation sync and who sees a record", () => {
     expect(store.col(MAIN).get(uuid(1))).toMatchObject({ content: SHARED, visibility: "project" });
   });
 
+  it("a teammate's shared near-duplicate keeps its text and its owner", async () => {
+    const alice = await start({ BPM_PERSON: "alice" });
+    put(store, MAIN, uuid(1), record(SHARED, OLDER, of("bob", "project")));
+    put(store, MAIN, uuid(3), record(OWN, NEWER, of("alice", "project")));
+    const before = store.dump()[MAIN];
+    expect((await sync(alice)).conflicts_resolved).toBe(0);
+    expect(store.dump()[MAIN]).toEqual(before);
+  });
+
+  it("the person's own shared near-duplicate is found behind a teammate's", async () => {
+    const alice = await start({ BPM_PERSON: "alice" });
+    put(store, MAIN, uuid(1), record(SHARED, OLDER, of("bob", "project")));
+    const before = store.dump()[MAIN];
+    put(store, MAIN, uuid(2), record("the service listens on 8443", OLDER, of("alice", "project")));
+    put(store, MAIN, uuid(3), record(OWN, NEWER, of("alice", "project")));
+    expect((await sync(alice)).conflicts_resolved).toBe(1);
+    expect(store.dump()[MAIN][uuid(1)]).toEqual(before[uuid(1)]);
+    expect(store.col(MAIN).get(uuid(2))).toMatchObject({ content: OWN, owner: "alice" });
+  });
+
+  it("a near-duplicate that gets another owner while the sync runs keeps its text", async () => {
+    const alice = await start({ BPM_PERSON: "alice" });
+    put(store, MAIN, uuid(1), record(SHARED, OLDER, of("alice", "project")));
+    put(store, MAIN, uuid(2), record(OWN, NEWER, of("alice", "project")));
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new RegExp(`/collections/${MAIN}/points/payload(\\?|$)`).test(String(input))) store.col(MAIN).get(uuid(1))!.owner = "bob";
+      return inner(input, init);
+    }) as typeof fetch;
+    await sync(alice);
+    expect(store.col(MAIN).get(uuid(1))).toMatchObject({ content: SHARED, owner: "bob" });
+  });
+
+  it("known limit: a memory taken back while the sync runs may leave its shared text in the owner's other memory, until the take-back is repeated", async () => {
+    const alice = await start({ BPM_PERSON: "alice" });
+    put(store, MAIN, uuid(1), record(SHARED, OLDER, of("alice", "project")));
+    put(store, MAIN, uuid(2), record(OWN, NEWER, of("alice", "project")));
+    const inner = globalThis.fetch;
+    let taken = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!taken && new RegExp(`/collections/${MAIN}/points/(search|query)`).test(String(input))) { taken = true; store.col(MAIN).get(uuid(2))!.visibility = "private"; }
+      return inner(input, init);
+    }) as typeof fetch;
+    await sync(alice);
+    globalThis.fetch = inner;
+    expect(taken).toBe(true);
+    expect(store.col(MAIN).get(uuid(1))).toMatchObject({ content: OWN, visibility: "project" });
+    const again = await alice.call("memory_share", { memory_id: uuid(2), visibility: "private" });
+    expect(again.isError, again.text).toBe(false);
+    expect(store.col(MAIN).get(uuid(1))).toMatchObject({ content: OWN, visibility: "private" });
+  });
+
   it.each<[string, Record<string, string>, Json]>([["one-person install", {}, {}], ["team mode", { BPM_PERSON: "alice" }, of("alice", "private")]])(
     "%s: near-duplicates that the same people see are still merged", async (_, env, whose) => {
       const s = await start(env);

@@ -314,9 +314,11 @@ person who edits sees. The answer lists them in `copies_changed`. These copies k
 the note name them:
 
 - one with another text, one that belongs to somebody else, or one that did not answer;
-- one that more can see than the memory: still shared after a take-back that did not finish, shared with another project, or
-  stored without the owner's key while the memory was stored with it. `memory_share` with `visibility: "private"` makes the
-  shared ones private, also when the memory itself is private already;
+- one that more can see than the memory: still shared after a take-back that did not finish, or shared with another project.
+  `memory_share` with `visibility: "private"` makes them private, also when the memory itself is private already. A memory
+  that is shared becomes private with them; share it again afterwards if teammates should see it;
+- one stored without the owner's key while the memory was stored with it: sessions that only state the owner's name can
+  read it too. `memory_share` does not change that; a delete of the memory removes the copy with it;
 - one that a rollback retired: an undo brings back the text it had.
 
 A pinned copy is changed and stays pinned: a pin keeps a memory from expiring, not from an edit. A private copy of the owner
@@ -383,6 +385,10 @@ through it: it keeps counts for up to a minute (names of projects for five), and
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
   If a delete could not finish, the person who started it has to repeat it.
+- **A take-back during a federation sync.** A sync merges two very similar memories only when the same people see both and
+  both belong to the same person. When the owner takes one back between the sync listing it and writing it, the other,
+  which is still shared, can get its text, which was already shared. Repeat the take-back after the sync: that makes the
+  other one private too.
 - **Hashes of a deleted text stay.** The journal and the audit entries in Postgres keep SHA-256
   hashes of memory texts, without a salt, also after a full delete. The text cannot be read from
   them, but whoever can read these tables can check whether a guessed text was the deleted one.
