@@ -154,7 +154,9 @@ describe("the cold tier", () => {
   it("outside team mode the statements have no clause, and only a private row that has an owner is left out", async () => {
     careless();
     await withViewerSource(() => solo, () => deleteColdRow("id-0"));
-    expect(main()).toEqual({ sql: "DELETE FROM memory.memories_cold WHERE qdrant_id = $1", params: ["id-0"] });
+    expect(main().params).toEqual(["id-0"]);
+    expect(main().sql).toMatch(/^DELETE FROM memory\.memories_cold WHERE qdrant_id = \$1\s+AND payload->'pinned'/);
+    expect(main().sql).not.toMatch(/owner|visibility/);
     careless();
     expect(await withViewerSource(() => solo, () => getColdRow("id-0"))).toBeNull();
   });

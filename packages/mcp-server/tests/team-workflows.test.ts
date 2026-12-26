@@ -1,11 +1,12 @@
 // The scheduled workflows in team mode, from their start to the store: the published copies of workflows/*.json against
 // the server's real request handler. Two people with private and shared memories; no text may cross from one group to another.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanEnvironment, createStore, put, restoreEnvironment, serve as twoPeople, uuid, type Server, type Store } from "./helpers/two-people.js";
+import { groupKey, groupOf } from "../src/visibility.js";
 import { CONSOLIDATION, loadWorkflow, PRUNING, runNode, runWorkflow, serve, TRANSFER, type Bridge, type Options } from "./helpers/workflow-run.js";
 
 type Json = Record<string, any>;
@@ -345,7 +346,13 @@ describe("when something is wrong", () => {
     expect(notes.map((n) => [n.details.failed_groups, n.details.groups, n.owner])).toEqual([[1, 4, undefined]]);
   });
 
-  it("a memory shared while a summary of it is made: no summary, and every original stays", async () => {
+  // The server takes the groups in another order every day (workflow-groups.ts), so each order gets a day that has it.
+  it.each([["last", false], ["first", true]] as const)("a memory shared while a summary of it is made: no private summary, and no text is lost, when the private group comes %s", async (_when, privateFirst) => {
+    const DAY = 86_400_000, start = Math.floor(Date.now() / DAY);
+    const place = (day: number, who: number) => createHash("sha256").update(`${day} ${groupKey(groupOf("owner", { ...PEOPLE[who]![1], project: "alpha" })!)}`).digest("hex");
+    const day = Array.from({ length: 200 }, (_, k) => start + k).find((d) => (place(d, 0) < place(d, 1)) === privateFirst)!;
+    vi.useFakeTimers({ toFake: ["Date"], now: day * DAY + DAY / 2 });
+    try {
     PEOPLE.forEach(([mark, stamp], who) => {
       for (let n = 0; n < 52; n++) put(store, "claude_memories", id(who, n), { ...stamp, project: "alpha", type: "fact", content: `${mark} number ${n}`, created_at: ago(100 - n) });
     });
@@ -359,8 +366,12 @@ describe("when something is wrong", () => {
     await expect(run(COMPACTION, { asked })).rejects.toThrow(/groups were not finished/);
     expect(shared).toBe(true);
     const made = all("claude_memories").filter((p) => String(p.content).startsWith("[COMPACTED"));
-    expect(made.some((p) => p.content.includes("ANN-PRIVATE"))).toBe(false);
-    expect(all("claude_memories").filter((p) => String(p.content).startsWith("ANN-PRIVATE number"))).toHaveLength(52);
+    // Taken after the private group, the shared one rightly has the memories that are shared by then.
+    expect(made.filter((p) => p.content.includes("ANN-PRIVATE")).map(whose)).toEqual(privateFirst ? ["ANN-SHARED"] : []);
+    const left = all("claude_memories").map((p) => String(p.content));
+    for (let n = 0; n < 52; n++) expect(left.some((t) => t === `ANN-PRIVATE number ${n}` || (t.startsWith("[COMPACTED") && t.split("\n").some((l) => l.endsWith(` ANN-PRIVATE number ${n}`))))).toBe(true);
+    if (!privateFirst) expect(left.filter((t) => t.startsWith("ANN-PRIVATE number"))).toHaveLength(52);
+    } finally { vi.useRealTimers(); }
   });
 
   it("no time left: nothing is changed and the run says so; work that waits for its turn is no failure", async () => {
