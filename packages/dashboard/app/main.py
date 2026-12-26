@@ -4943,8 +4943,10 @@ async def _keep_wording(point_id: str, entry: dict, words: dict, memory: dict) -
     kept = {k: {"from": c["from"]} for k, c in changes.items() if c["from"] is not None and c["from"] != free[k]["from"]}
     if not kept:
         return None
-    # Who may see the memory: the wording has the same rules.
-    owner = {k: memory[k] for k in ("owner", "owner_assurance", "visibility", "project", "sensitivity") if memory.get(k) is not None}
+    # It belongs to the owner of the memory, and stays private to them when that is shared.
+    owner = {k: memory[k] for k in ("owner", "owner_assurance", "project", "sensitivity") if memory.get(k) is not None}
+    if "owner" in owner:
+        owner["visibility"] = "private"
     wording = {"action": entry["action"], "timestamp": entry["timestamp"], "details": {"memory_id": words["memory_id"], "changes": kept}, **owner}
 
     async def put():

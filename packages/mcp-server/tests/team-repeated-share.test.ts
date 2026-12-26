@@ -20,6 +20,7 @@ beforeEach(async () => {
   bob = await serve({ BPM_PERSON: "bob" });
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const s of [alice, bob]) await s.close();
   store.restore();
   vi.doUnmock("pg");
@@ -80,6 +81,7 @@ describe("a repeated share", () => {
   });
 
   it("control: a teammate's delete of their own memory with the same id does not stop it", async () => {
+    vi.stubEnv("BPM_AUDIT_KEY", "k".repeat(32)); // without it nobody can tell whose text the delete was about, and the memory stays private
     pg.rows.set(ID, { content: TEXT, payload: mem("private") });
     put(store, MAIN, ID, { ...mem("private"), owner: "bob", content: "words of bob" });
     const gone = await bob.call("memory_forget", { mode: "delete", memory_ids: [ID], confirm: true });

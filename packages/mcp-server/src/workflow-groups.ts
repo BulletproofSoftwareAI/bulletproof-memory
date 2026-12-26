@@ -18,7 +18,7 @@ import { z } from "zod";
 import { MIN_PRINCIPAL_KEY_CHARS, PERSON_ID, WORKFLOW_KEY_ENV, type Operation, type Principal } from "./access-control.js";
 import { asSystem, groupKey, groupOf, withoutOwner, WORKFLOWS_OWNER, type Group, type TeamSettings } from "./visibility.js";
 import { asRead, entryDigest, isUnfinished, UNFINISHED } from "./stored-text.js";
-import { contentDigest, isMissingCollection, normalizePointId } from "./erasure.js";
+import { CONTENT_FREE, contentDigest, isMissingCollection, normalizePointId } from "./erasure.js";
 import { beingDeleted } from "./deletion-note.js";
 import { isRetired } from "./rollback.js";
 import { WORKFLOW_SOURCES } from "./workflow-results.js";
@@ -109,7 +109,7 @@ const figure = z.union([amount, z.boolean(), z.null(), id, z.array(id).max(200)]
 const name = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
 const figures = z.record(name, z.union([figure, z.record(name, amount)])).refine((d) => Object.keys(d).length <= 30);
 const METRICS = ["completion_rate", "avg_steps", "avg_cost", "error_rate", "governance_compliance"] as const;
-const auditEntry = (action: string, details: Payload, now: string): Payload => ({ action, timestamp: now, session_id: "n8n-workflow", sensitivity: "internal", details });
+const auditEntry = (action: string, details: Payload, now: string): Payload => ({ action, timestamp: now, session_id: "n8n-workflow", sensitivity: "internal", details, [CONTENT_FREE]: true });
 
 const WRITES: Readonly<Record<string, Write>> = Object.freeze({
   error_pattern: {

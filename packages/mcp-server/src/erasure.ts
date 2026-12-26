@@ -1576,10 +1576,11 @@ function earlierWordings(payload: Record<string, unknown>, ids: ReadonlySet<stri
  * In team mode an edit's entry belongs to the owner of the memory, because it holds the earlier wording. Whoever may
  * delete the memory deletes that wording too: visit the entries of edits of these memories that the caller does not see,
  * and leave alone those of an id under which somebody has a memory that the caller does not see (mayNote).
+ * A wording that is kept beside the log has an owner outside team mode too.
  */
 async function editsOfOthers(collection: string, deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, ids: ReadonlySet<string>, visit: (p: Pt & { id: PointId }) => Promise<void>): Promise<string | null> {
   const viewer = currentViewer();
-  if (!viewer.team || viewer.system || ids.size === 0) return null;
+  if ((!viewer.team && collection !== EARLIER_WORDINGS) || viewer.system || ids.size === 0) return null;
   const may = new Map<string, boolean>();
   try {
     for (const id of ids) may.set(id, await mayNote(deps, id));
@@ -1915,10 +1916,10 @@ export async function settleEntry(deps: SettleDeps, id: string, entry: Record<st
       ?? (from ? (await deps.getPoint(from.name, qdrantPointId(x)) as { payload?: Record<string, unknown> } | null)?.payload : undefined);
     if (now && !(await isBeingDeleted(deps, x, now))) continue;
     // The edit may be saved before that delete reads the memory: then this entry, or the wording kept with it, is the only place with the earlier text.
-    const kept = (await deps.getPoint(EARLIER_WORDINGS, qdrantPointId(id)).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as { payload?: Record<string, unknown> } | null)?.payload;
+    const kept = (await asSystem(() => deps.getPoint(EARLIER_WORDINGS, qdrantPointId(id))).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as { payload?: Record<string, unknown> } | null)?.payload;
     const theirs = await unfinishedDelete(deps, x), had = theirs && !theirs.textRead ? [entry, kept ?? {}].flatMap((p) => earlierWordings(p, new Set([x]), ownWords([{ id: x, payload: now }]))) : [];
     if (theirs && had.length > 0) await leaveFor(deps, x, theirs, had, []);
-    if (kept) await deps.deletePoints(EARLIER_WORDINGS, [qdrantPointId(id)]);
+    if (kept) await asSystem(() => deps.deletePoints(EARLIER_WORDINGS, [qdrantPointId(id)]));
     await replaceEntry(deps, NOTE_COLLECTION, id, entry, ({ [UNSETTLED]: open, ...body }) => (open === undefined ? null : { ...body, details: stripText(body.details) }));
     return;
   }
@@ -2348,7 +2349,7 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
     if (round > 0) try {
       // Their text is on the record of the delete until that is closed, so a repeat can go on without them.
       const done = preEdit.wordings.filter((w) => gone.has(w.memory));
-      if (done.length > 0) await deps.deletePoints(EARLIER_WORDINGS, done.map((w) => w.id));
+      if (done.length > 0) await asSystem(() => deps.deletePoints(EARLIER_WORDINGS, done.map((w) => w.id))); // they may belong to the memory's owner
       for (const w of done) used.add(w.memory);
     } catch (err) { out.errors.push({ collection: EARLIER_WORDINGS, id: "*", error: message(err) }); break; }
     if (round > 0) for (const r of results) if (!finished.has(r)) { const s = await r.finish(); if (s === "done") finished.add(r); if (s === "again") again = true; }

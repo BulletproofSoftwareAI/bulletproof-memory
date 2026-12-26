@@ -46,7 +46,7 @@ All configuration is environment-driven via `.env` (from
 | `N8N_ENCRYPTION_KEY` | Encrypts n8n's stored credentials | `openssl rand -hex 24` |
 | `GOVERNANCE_API_KEY` | Guards the MCP governance HTTP endpoint (`:5681`) | `openssl rand -hex 32` |
 | `WEBHOOK_API_KEY` | Guards the Claude Memory Gateway webhook (`x-api-key`) | `openssl rand -hex 32` |
-| `BPM_AUDIT_KEY` | Makes the audit log's fingerprints of texts; the server and the dashboard need the same value. The only one the stack starts without: then each process makes its own at its start | `openssl rand -hex 32` |
+| `BPM_AUDIT_KEY` | Makes the audit log's fingerprints of texts; the server and the dashboard need the same value. The stack starts without it too: then each process makes its own at its start | `openssl rand -hex 32` |
 | `BPM_WORKFLOW_KEY` | Team mode only: opens the workflows' calls on the memory server for every person's records. Only `mcp-server` and `n8n` get it ([Team memory](TEAM-MEMORY.md#the-workflows-key)) | `bash init/ensure-secrets.sh` |
 | `DASHBOARD_PASS_HASH` | Dashboard login (salted PBKDF2-HMAC-SHA256, 600k iterations) | see [INSTALL](INSTALL.md) for the generator. Only `pbkdf2_sha256$...` is accepted; a bare SHA-256 digest refuses every login |
 | `SESSION_SECRET` | Dashboard session signing. Required: compose refuses an empty value and the dashboard refuses one shorter than 32 characters | `bash init/ensure-session-secret.sh` (install.sh runs it), or `python3 -c "import secrets;print(secrets.token_hex(32))"` |
@@ -281,22 +281,31 @@ docker compose exec mcp-server rm /tmp/audit-backup.jsonl
   append-only and refuse every change, so their older rows stay as they are, plain digests included.
   In `operational.audit_log` texts in older rows are plain `sha256:` digests, and rows that versions before 3.1.0 wrote with
   `STAGE_8_DUAL_WRITE=true` can hold the full text. New rows have keyed fingerprints, also for typed reasons.
+- **The proof database is not cleaned either** (SQLite under `PROOF_STATE_DIR`). For a governed action it has `args_hash`, a plain
+  SHA-256 of the details of the audit entry. In proofs from before 3.3.0 these details had readable text, so a guess of all of
+  them can be checked; in newer ones they have fingerprints. The proofs are signed, so changing a hash would break them.
+- **Links are not cleaned.** What older automatic links in `memory_links` hold is in MCP-TOOLS ("What a delete does not erase").
+- In team mode the command cleans everybody's entries. The backup then has the old text of everybody, private memories included.
 - Actions, times, ids, names and the typed reasons of the actions listed in
   [MCP-TOOLS](../packages/mcp-server/docs/MCP-TOOLS.md) ("Entries hold fingerprints, not text") stay. Undoing a rollback does not need the old text.
 - What a memory said before an edit moves from its audit entry to the internal collection `earlier_wordings`, so
   a later delete still finds quotes of it. It goes with the memory.
 
-### Going back to 3.1.2
+### Going back to 3.2.0
 
-3.1.2 starts on the same data and needs no change to it, but it does not know the `hmac-sha256:` fingerprints:
+3.2.0 starts on the same data and needs no change to it, but it does not know the `hmac-sha256:` fingerprints. Go back
+with the server and the dashboard together. For 3.1.2 the same holds, and the warning about private memories above.
 
 - It writes new audit entries and recall records with their text again. After the next update, count and clean once more.
 - It takes a fingerprint for an ordinary text. A delete may replace one by a `sha256:` digest and count that entry as
   changed (`audit_entries_stripped`, `recall_traces_stripped`). No memory is affected.
 - It does not know the collection `earlier_wordings`. After an edit that was made with the newer version, a delete does
   not find quotes of the earlier wording and does not say so, nothing removes the kept wordings, and the dashboard lists
-  the collection like any other. If you stay on 3.1.2, delete that collection.
-- Cleaned entries stay cleaned. The seven workflows named in the changelog work with both versions.
+  the collection like any other. In team mode a kept wording is then still shown only to the owner of the memory. If you stay
+  on the older version, delete that collection.
+- In team mode, 3.2.0 cannot compare the fingerprint in the entry of a delete. A private copy that a teammate's delete did
+  not reach can then be shared again, when the memory was not shared at the time of that delete.
+- Cleaned entries stay cleaned. The workflows of 3.3.0 work with 3.2.0 too.
 
 ---
 

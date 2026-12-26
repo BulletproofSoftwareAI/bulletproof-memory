@@ -129,7 +129,8 @@ records it really handed over: that can be another number when memories were add
 
 The command works with the store's own keys: no tool, route or page leads to it. It writes who handed over
 how many records to the audit log, before the first change and at the end. The names are readable in the
-audit log in Qdrant; the copy in Postgres holds only a digest of them. Older audit entries keep the old name.
+audit log in Qdrant; the copy in Postgres holds only a digest of them. Older audit entries keep the old name,
+and so does what a memory said before an edit; a delete by the new owner still finds and removes that.
 
 The script writes `team/access-policy.json` and `team/keys.env` and names them in `.env`, with `BPM_TEAM=on`.
 It gives the assistant's stdio session on the server the rights it had, because a policy file replaces
@@ -274,8 +275,8 @@ Every tool also needs an entry in `TEAM_RULES` (`src/access-control.ts`); one wi
 | Tools with state in the server's process (identity, planning, simulation, diffs) | `TEAM_RULES`, `stdio` | only over stdio, with a person |
 | Journal and rollback | `src/index.ts`: `memory_journal`, `/memory/rollback` in `governanceRequestHandler` | refused: they cover everybody's changes |
 | Bridge: `/tools/call`, `/memory/move`, `/memory/derive`, `/memory/quarantine` | `src/index.ts`: `governanceRequestHandler`, `callBridgeTool`, `moveOrDerive` | the person of the key; guard |
-| Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard, and the person's own past sessions from Postgres; the quarantine and the notes of unfinished deletes are answered as missing |
-| Bridge: `/memory/change` (edit, confirm, release, share, take back, forget) | `src/person-change.ts` | only for a key that belongs to a person; the memory is read through the guard first, and a hidden one is answered as missing. Then the rights in the memory's own project count, and the text must be the one the person had on screen. The audit entry of an edit holds the earlier wording, so it belongs to the memory's owner; whoever may delete the memory deletes that wording too |
+| Bridge: `/person`, `/person/read`, `/person/rights` | `src/person-routes.ts` | only for a key that belongs to a person; a closed list of reads, each through the guard, and the person's own past sessions from Postgres; the quarantine, the notes of unfinished deletes and the wordings from before an edit are answered as missing |
+| Bridge: `/memory/change` (edit, confirm, release, share, take back, forget) | `src/person-change.ts` | only for a key that belongs to a person; the memory is read through the guard first, and a hidden one is answered as missing. Then the rights in the memory's own project count, and the text must be the one the person had on screen. The audit entry of an edit has only fingerprints. The earlier wording is kept beside the log in `earlier_wordings`; both belong to the memory's owner and are private to them, also when a teammate made the edit. No route shows the wording, and whoever may delete the memory deletes it too |
 | Bridge: `/governance/report`, collection counts | `src/index.ts`: `governanceRequestHandler`, `getCachedCollectionCount` | guard: only what the caller sees is counted |
 | Bridge: `/workflow/groups`, `/workflow/read`, `/workflow/write`, `/workflow/system` | `src/workflow-routes.ts`, `src/workflow-groups.ts` | only with `BPM_WORKFLOW_KEY`; the guard shows one group at a time and stamps its owner. Moves, summaries and a short list of tools take the same key together with a group |
 | Hook at every prompt | `integrations/claude-code/hooks/prompt-memory-recall.sh` | recall goes over the bridge; it reads Qdrant itself only when the server answers that team mode is off |
@@ -389,9 +390,12 @@ through it: it keeps counts for up to a minute (names of projects for five), and
   both belong to the same person. When the owner takes one back between the sync listing it and writing it, the other,
   which is still shared, can get its text, which was already shared. Repeat the take-back after the sync: that makes the
   other one private too.
-- **Hashes of a deleted text stay.** The journal and the audit entries in Postgres keep SHA-256
-  hashes of memory texts, without a salt, also after a full delete. The text cannot be read from
+- **Hashes of a deleted text stay.** The journal, and the audit entries in Postgres from before 3.3.0, keep SHA-256
+  hashes of memory texts, without a key, also after a full delete. The text cannot be read from
   them, but whoever can read these tables can check whether a guessed text was the deleted one.
+- **Set `BPM_AUDIT_KEY`, and keep it.** `memory_share` compares the fingerprint in the entry of a delete, so that a private copy
+  the delete did not reach is not shared again. Without the key it cannot, and refuses to share a memory whose id has such an
+  entry; after a change of the key it can miss one.
 - **The session-end hook sends text to the model provider.** If you install it, it sends a digest
   of the session (your messages and the assistant's text) through `claude -p` when a session ends.
   Keys, tokens, passwords, e-mail addresses and similar patterns are masked first; everything else

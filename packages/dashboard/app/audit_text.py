@@ -43,11 +43,21 @@ def fingerprint(text: str) -> str:
     return "hmac-sha256:" + hmac.new(_key(), text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
 
 
+_HEX_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _keyed(digest: str) -> str:
+    """The key put over a plain digest of a text (audit-text.ts fingerprintOfDigest)."""
+    return "hmac-sha256:" + hmac.new(_key(), f"sha256:{digest}".encode(), hashlib.sha256).hexdigest()
+
+
 def content_free(v, key: str | None = None, depth: int = 0):
     """v with every text as its fingerprint; under a label key a value in the form of a label, an id or a time stays."""
     if depth > 16:
         return None
     if isinstance(v, str):
+        if key is not None and key.endswith("content_sha256") and _HEX_RE.fullmatch(v):
+            return _keyed(v)
         label = key is not None and (key in _LABEL_KEYS or key.endswith(("_at", "_date")))
         return v if v == "" or (label and _LABEL_RE.fullmatch(v)) else fingerprint(v)
     if isinstance(v, list):

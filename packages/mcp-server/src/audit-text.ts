@@ -8,6 +8,7 @@
 //
 // The dashboard does the same in Python (packages/dashboard/app/audit_text.py).
 import { createHmac, randomBytes } from "node:crypto";
+import { PERSON_ID } from "./access-control.js";
 import { configValue } from "./secret-env.js";
 import { IS_DIGEST, isErasedTextMetaKey } from "./erasure.js";
 
@@ -42,6 +43,7 @@ const AUDIT_VOCABULARY_KEYS = new Set([
   "from_stage", "to_stage", "risk_level", "risk_flag", "health", "modality", "gate", "jurisdiction", "retention_policy",
   "requested_provenance_status", "source", "created_after", "created_before", "incomplete",
   "confidence_basis", "edge_types_found", "change_types", "release_screen", "held_entry", "model_tier", "priority", "scope", "state", "previous_state",
+  "by", "owner", "assurance", "visibility", "phase", "tool", "step", "framework", "control_id", "overall_risk", "metric", "collections", "latest_run", "previous_run",
 ]);
 /** Lists that a writer joins with commas: `memory:read,memory:write`. */
 const LABEL_LIST_KEYS = new Set(["operations", "collections_searched", "degraded", "removed_from", "quarantined_from", "broker_decisions", "collection"]);
@@ -49,7 +51,15 @@ const LABEL_LIST_KEYS = new Set(["operations", "collections_searched", "degraded
 // caller cannot smuggle text in by choosing a metadata-shaped key.
 const VOCABULARY_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.:+\-]{0,127}$/;
 /** The bridge's own entries name the workflow that asked, and a workflow's name has spaces. */
-const WORKFLOW_ACTIONS = new Set(["workflow_move", "workflow_derive"]);
+const WORKFLOW_ACTIONS = new Set([
+  "workflow_move", "workflow_derive", "workflow_groups", "workflow_read", "workflow_write", "workflow_tool",
+  "WORKFLOW_RUN_FAILED", "RED_TEAM_SCAN", "COMPLIANCE_DASHBOARD", "FORMAL_VERIFY_LIST",
+]);
+/** "EU AI Act": the server's own names of the frameworks it reports on. */
+const FRAMEWORK_NAME = /^(?=.{1,40}$)[A-Za-z0-9][A-Za-z0-9.:+\-]*(?: [A-Za-z0-9.:+\-]+){0,3}$/;
+/** The name of the workflows themselves (visibility.ts WORKFLOWS_OWNER). */
+const WORKFLOWS = /^_workflows$/;
+const PLAIN_DIGEST = /^[0-9a-f]{64}$/;
 const WORKFLOW_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.:+()\-]{0,127}$/;
 
 /** Every free-text string at any depth becomes a fingerprint; metadata keys keep short label-shaped values. */
@@ -57,6 +67,7 @@ export function contentFree(value: unknown, key: string | null = null, depth = 0
   if (depth > 16) return null;
   if (typeof value === "string") {
     if (value === "") return value;
+    if (key?.endsWith("content_sha256") && PLAIN_DIGEST.test(value)) return fingerprintOfDigest(`sha256:${value}`);
     if (key !== null && (isErasedTextMetaKey(key) || AUDIT_VOCABULARY_KEYS.has(key)) && VOCABULARY_VALUE.test(value)) return value;
     if (key !== null && LABEL_LIST_KEYS.has(key) && value.split(",").every((v) => VOCABULARY_VALUE.test(v))) return value;
     return fingerprint(value);
@@ -86,8 +97,24 @@ const FIXED_TEXTS = new Set([
 ]);
 
 /** Who did it: a name, a mail address or an account id of at most five words. */
-const PERSON_KEYS = ["actor", "principal", "approved_by"];
+const PERSON_KEYS = ["actor", "principal", "approved_by", "by"];
 const PERSON_NAME = /^(?=.{1,128}$)[\p{L}\p{N}][\p{L}\p{N}_.:+\-@\/|'()]*(?: [\p{L}\p{N}(][\p{L}\p{N}_.:+\-@\/|'()]*){0,4}$/u;
+/** What a request asked for: the path of the bridge, and the change or the kind of record. */
+const ROUTE = /^\/[a-z/_-]{1,60}(?: [a-z_]{1,40})?$/;
+/** The labels of an action that `contentFree` does not know by their key alone. */
+function labelsOf(action: unknown, given: Record<string, unknown>): Record<string, unknown> {
+  const only = (keys: string[], form: RegExp, from = given) => Object.fromEntries(keys.flatMap((k) => (typeof from[k] === "string" && form.test(from[k] as string) ? [[k, from[k]]] : [])));
+  const group = given.group as Record<string, unknown> | null | undefined;
+  if (action === "access") return { ...only(["target"], ROUTE), ...only(["principal"], WORKFLOWS) };
+  if (action === "visibility_change") return only(["from", "to"], /^(?:private|project)$/);
+  if (action === "ownership_handover") return only(["from", "to"], PERSON_ID);
+  if (typeof action !== "string" || !WORKFLOW_ACTIONS.has(action)) return {};
+  return {
+    ...only(["workflow", "step"], WORKFLOW_NAME), ...only(["principal"], WORKFLOWS),
+    ...(group && typeof group === "object" && !Array.isArray(group) ? { group: { ...contentFree(group) as object, ...only(["owner"], PERSON_ID, group) } } : {}),
+    ...(action === "COMPLIANCE_DASHBOARD" && Array.isArray(given.gaps) ? { gaps: given.gaps.map((g) => (g && typeof g === "object" ? { ...contentFree(g) as object, ...only(["framework"], FRAMEWORK_NAME, g) } : contentFree(g))) } : {}),
+  };
+}
 /** The actions whose `reason` the server words itself when it refuses something. Only the project in it was sent by the caller. */
 const REFUSALS = new Set(["access", "policy_reject"]);
 const refusal = (reason: string): string => reason.replace(/(may not act in project )("(?:[^"\\]|\\.)*")/, (all, lead: string, name: string) =>
@@ -101,7 +128,7 @@ export function auditDetails(action: unknown, details: unknown): Record<string, 
   if (typeof reason === "string" && ((typeof action === "string" && TYPED_REASONS.has(action)) || FIXED_TEXTS.has(reason))) out.reason = reason;
   else if (typeof reason === "string" && typeof action === "string" && REFUSALS.has(action)) out.reason = refusal(reason);
   for (const k of PERSON_KEYS) if (typeof given[k] === "string" && PERSON_NAME.test(given[k] as string)) out[k] = given[k];
-  if (typeof action === "string" && WORKFLOW_ACTIONS.has(action) && typeof given.workflow === "string" && WORKFLOW_NAME.test(given.workflow)) out.workflow = given.workflow;
+  Object.assign(out, labelsOf(action, given));
   if (action === "forget" && (summary === "deleted" || summary === "rewritten")) out.summary = summary;
   return out;
 }

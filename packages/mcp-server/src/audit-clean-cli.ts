@@ -2,6 +2,7 @@
 // wrote with readable text or a plain digest of it, and with --apply --backup <file> replaces both with fingerprints.
 // Never run by the server.
 import { AuditCleanRefused, cleanAudit, type AuditCleanDeps, type AuditCleanResult } from "./audit-clean.js";
+import { asSystem } from "./visibility.js";
 
 export const HELP = `Usage: node dist/audit-clean-cli.js [--apply --backup <file>] [--json]
 
@@ -54,7 +55,7 @@ export async function runCli(argv: string[], load: () => Promise<AuditCleanDeps>
   if ("error" in args) { err(`${args.error}\n\n${HELP}`); return 2; }
   if (args.help) { out(HELP); return 0; }
   try {
-    const r = await cleanAudit(await load(), args);
+    const deps = await load(), r = await asSystem(() => cleanAudit(deps, args)); // in team mode an entry can belong to a person
     out(args.json ? JSON.stringify(r) : report(r));
     return r.applied && (r.applied.errors.length > 0 || r.applied.changed_since > 0) ? 1 : 0;
   } catch (e) {

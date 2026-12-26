@@ -2674,11 +2674,6 @@ async function createCausalEdgesAsync(
       const edgeType = inferCausalEdgeType(newContent, candidate.payload?.content || "", candidate.score);
       if (!edgeType) continue;
 
-      const evidence = createHash("sha256")
-        .update(candidate.payload?.content || "")
-        .digest("hex")
-        .slice(0, 16);
-
       const edgeId = generateUUID();
       const linkText = `${newMemoryId} ${edgeType} ${candidate.id}`;
       const linkEmbedding = await generateEmbedding(linkText);
@@ -2692,7 +2687,6 @@ async function createCausalEdgesAsync(
         confidence: candidate.score,
         strength: candidate.score,
         timestamp: new Date().toISOString(),
-        evidence,
         auto_generated: true,
         // Inferred from a similarity score, not derivation: cascading_delete
         // never follows this link (erasure.ts isSimilarityLink).

@@ -15,17 +15,17 @@ import { EARLIER_WORDINGS, type OpenDeleteDeps } from "./open-delete.js";
 
 type Payload = Record<string, unknown>;
 const SIZE = 4;
-/** Who may see the memory: the wording has the same rules. */
-const OWNER_FIELDS = ["owner", "owner_assurance", "visibility", "project", "sensitivity"] as const;
+/** It belongs to the owner of the memory, and stays private to them when that is shared. */
+const OWNER_FIELDS = ["owner", "owner_assurance", "project", "sensitivity"] as const;
 
 /** What an audit entry would lose of the text from before an edit, or null. */
 export function wordingOf(action: string, details: Payload, timestamp: string, memory: Payload = {}): Payload | null {
   const changes = details.changes, free = auditDetails(action, details).changes as Record<string, { from?: unknown }> | undefined;
   if (!changes || typeof changes !== "object" || Array.isArray(changes) || details.memory_id === undefined) return null;
   const kept = Object.entries(changes as Record<string, { from?: unknown } | null>)
-    .flatMap(([field, change]) => (change?.from !== undefined && JSON.stringify(change.from) !== JSON.stringify(free?.[field]?.from) ? [[field, { from: change.from }]] : []));
+    .flatMap(([field, change]) => (!field.endsWith("content_sha256") && change?.from !== undefined && JSON.stringify(change.from) !== JSON.stringify(free?.[field]?.from) ? [[field, { from: change.from }]] : []));
   if (kept.length === 0) return null;
-  return { action, timestamp, details: { memory_id: normalizePointId(details.memory_id), changes: Object.fromEntries(kept) }, ...Object.fromEntries(OWNER_FIELDS.filter((k) => memory[k] !== undefined).map((k) => [k, memory[k]])) };
+  return { action, timestamp, details: { memory_id: normalizePointId(details.memory_id), changes: Object.fromEntries(kept) }, ...Object.fromEntries(OWNER_FIELDS.filter((k) => memory[k] !== undefined).map((k) => [k, memory[k]])), ...(memory.owner !== undefined ? { visibility: "private" } : {}) };
 }
 
 /** The first one makes the collection; another program may be doing the same. */

@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AccessRequest } from "./access-control.js";
+import { textFingerprint } from "./audit-text.js";
 import { BackendError } from "./backend-error.js";
 import { COLD_ROWS, copiesOf as familyOf, type CopyRecord } from "./copies.js";
 import { everyPoint } from "./deletion-note.js";
@@ -224,7 +225,7 @@ async function edit(deps: ChangeDeps, caller: Caller, change: Extract<Change, { 
     }
   }
   if (Object.keys(update).length === 0) return reply(200, { status: "ok", updated_fields: [], note: "Nothing is different, so nothing was saved." });
-  const changes = Object.fromEntries(Object.entries(update).map(([k, v]) => [k, { from: old[k] ?? null, to: v }]));
+  const changes = Object.fromEntries(Object.entries(update).filter(([k]) => k !== "content_sha256").map(([k, v]) => [k, { from: old[k] ?? null, to: v }]));
   const stamp = { updated_at: new Date().toISOString(), updated_by: caller.viewer.person!.id, last_change: randomUUID() };
 
   // The log has the earlier wording before the memory loses it: a delete looks there for what other records may quote.
@@ -301,7 +302,7 @@ async function decide(deps: ChangeDeps, caller: Caller, change: { action: "confi
   }
   const count = { outcome, copies: done, copies_total: todo.length };
   // With no copy done nothing is on record, unless that is not known.
-  const written = (outcome === "partial" && done === 0) || await deps.audit(action, { memory_id: id, collection: todo[0].collection, by, content_sha256: digest, ...count }, projectOf(first)) !== null;
+  const written = (outcome === "partial" && done === 0) || await deps.audit(action, { memory_id: id, collection: todo[0].collection, by, content_sha256: textFingerprint(first.content), ...count }, projectOf(first)) !== null;
   const unwritten = written ? "" : " The decision may be stored, but its audit entry could not be written.";
   if (outcome === "partial") return reply(written ? 409 : 502, { error: `This memory was changed meanwhile, or the store refused the decision; ${done} of ${todo.length} copies have it. Read it again, then decide.${unwritten}`, ...count });
   if (outcome === "unknown") return reply(502, { error: `It could not be read back whether the decision was stored. Look at the memory again.${unwritten}`, ...count });

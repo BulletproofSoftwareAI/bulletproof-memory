@@ -12,9 +12,8 @@
 import { z } from "zod";
 import { authorize, teamRefusal, type AccessRequest, type Operation, type Principal } from "./access-control.js";
 import { BackendError } from "./backend-error.js";
-import { OPEN_DELETES } from "./open-delete.js";
+import { INTERNAL_COLLECTIONS } from "./open-delete.js";
 import { personSessions } from "./past-sessions/service.js";
-import { QUARANTINE_COLLECTION } from "./quarantine.js";
 import { isOwner, type Viewer } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
@@ -22,8 +21,8 @@ export interface Reply { status: number; json: unknown }
 export interface Caller { principal: Principal; viewer: Viewer; activeProject: string }
 
 export const PERSON_ROUTES: Readonly<Record<string, string>> = Object.freeze({ "/person": "GET", "/person/read": "POST", "/person/rights": "POST", "/memory/change": "POST" });
-/** Held writes and the notes of unfinished deletes have their own review: here they are collections that do not exist. */
-const INTERNAL: ReadonlySet<string> = new Set([QUARANTINE_COLLECTION, OPEN_DELETES]);
+/** Held writes, the notes of unfinished deletes and the wordings from before an edit: here they are collections that do not exist. */
+const INTERNAL: ReadonlySet<string> = new Set(INTERNAL_COLLECTIONS);
 export const MAX_PAGE = 10_000;
 export const MAX_IDS = 200;
 

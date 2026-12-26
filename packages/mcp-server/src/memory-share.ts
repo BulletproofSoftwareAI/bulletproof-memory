@@ -12,6 +12,7 @@
 
 import { ALL_ERASURE_COLLECTIONS, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, NOTE_FIELDS, SOURCE_LINEAGE, anyFieldSet, isPointId, namedIds, normalizePointId, ownEarlierIds, qdrantPointId, replacedBy, withoutPreview } from "./erasure.js";
 import { NOTE_COLLECTION, everyPoint, isBeingDeleted } from "./deletion-note.js";
+import { auditKeyConfigured, fingerprintOfDigest, textFingerprint } from "./audit-text.js";
 import { BackendError, safeBackendError } from "./backend-error.js";
 import { contentSha256, isQuarantined } from "./memory-guard.js";
 import { asRead, isUnfinished } from "./stored-text.js";
@@ -127,6 +128,17 @@ async function familyOf(deps: ShareDeps, viewer: Viewer, id: string): Promise<{ 
 const withoutQuotes = (p: Payload, ids?: ReadonlySet<string>): Payload => ({ previously: replacedBy(p).map((e) => (!ids || ids.has(normalizePointId(e.id)) ? withoutPreview(e) : e)) });
 
 /**
+ * Whether the digest in the entry of a delete is that of `content`: plain in an older entry, else a fingerprint, or one
+ * over the plain digest (audit-clean.ts). Without a configured key a fingerprint of another run cannot be compared: then yes.
+ */
+function isDigestOf(digest: unknown, content: unknown): boolean {
+  if (typeof digest !== "string") return false;
+  const plain = contentSha256(content);
+  if (digest === plain) return true;
+  return digest.startsWith("hmac-") && (!auditKeyConfigured() || digest === textFingerprint(content) || digest === fingerprintOfDigest(`sha256:${plain}`));
+}
+
+/**
  * The records among `mine` that a delete was meant for and did not reach. Its note says so, except for a delete by
  * somebody who did not see all of the memory: that one leaves no note (erasure.ts mayNote). Its entries in the audit
  * log then count when they are later than the record, and either for the same text or from while the memory was shared.
@@ -141,7 +153,7 @@ async function deletedAmong(deps: ShareDeps, viewer: Viewer, mine: Rec[]): Promi
   for (const r of mine) {
     const names = namesOf(r), made = Date.parse(String(r.payload.created_at));
     const reached = entries.some(({ p, at, d }) => p.action === "forget" && d.summary !== "rewritten" && names.includes(String(d.memory_id)) && !(made > at)
-      && (d.content_sha256 === contentSha256(r.payload.content) || switches.filter((s) => s.at <= at && names.includes(String(s.d.memory_id))).at(-1)?.d.to === "project"));
+      && (isDigestOf(d.content_sha256, r.payload.content) || switches.filter((s) => s.at <= at && names.includes(String(s.d.memory_id))).at(-1)?.d.to === "project"));
     if (reached || await isBeingDeleted(deps, r.id, r.payload)) out.add(r);
   }
   return out;

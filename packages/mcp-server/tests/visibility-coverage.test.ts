@@ -267,11 +267,11 @@ describe("every way to the store goes through the guard", () => {
   });
 
   it("asSystem, which sees every record, is used in these places only", () => {
-    // Deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies;
+    // The operator's cleaning of the audit log; deletion notes and whether the caller may leave one, whether a delete is running, the journal's digests, unfinished copies;
     // in index.ts also the copies that a supersession takes along, whether a source is retired, the retired texts to hide,
-    // and the two writes of an edit's audit entry, which belongs to the memory's owner; in erasure.ts also those entries of an erased memory;
+    // and the two writes of an edit's audit entry, which belongs to the memory's owner; the wording kept beside it too; in erasure.ts also those entries and wordings of an erased memory;
     // in stored-text.ts the sources of a text, read once more, and the switch of that text to private.
-    expect(matching(/\basSystem\(/g)).toEqual({ "deletion-note.ts": 2, "erasure.ts": 4, "index.ts": 11, "memory-journal.ts": 2, "open-delete.ts": 1, "stored-text.ts": 2, "workflow-groups.ts": 1, "workflow-results.ts": 1, "workflow-routes.ts": 1 });
+    expect(matching(/\basSystem\(/g)).toEqual({ "audit-clean-cli.ts": 1, "deletion-note.ts": 2, "erasure.ts": 7, "index.ts": 12, "memory-journal.ts": 2, "open-delete.ts": 1, "stored-text.ts": 2, "workflow-groups.ts": 1, "workflow-results.ts": 1, "workflow-routes.ts": 1 });
   });
 
   it("the statements on the cold tier's table that serve a caller carry the rule", () => {

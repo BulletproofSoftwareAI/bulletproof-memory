@@ -8,7 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { PERSON_ID } from "./access-control.js";
-import { ALL_ERASURE_COLLECTIONS } from "./erasure.js";
+import { ALL_ERASURE_COLLECTIONS, CONTENT_FREE } from "./erasure.js";
 import { QDRANT_COLLECTIONS } from "./store-init.js";
 
 type Json = Record<string, any>;
@@ -82,7 +82,7 @@ async function audit(deps: HandoverDeps, details: Json): Promise<void> {
   const info = await deps.qdrant("GET", `/collections/${AUDIT}`);
   if (info === null) throw new Error("the audit log does not exist yet: start the memory server once");
   const size = info?.config?.params?.vectors?.size, id = randomUUID();
-  const entry = { action: "ownership_handover", timestamp: new Date().toISOString(), session_id: "operator-command", project: "", sensitivity: "internal", details };
+  const entry = { action: "ownership_handover", timestamp: new Date().toISOString(), session_id: "operator-command", project: "", sensitivity: "internal", details, [CONTENT_FREE]: true };
   await deps.qdrant("PUT", `/collections/${AUDIT}/points?wait=true`, {
     points: [{ id, vector: Array.from({ length: typeof size === "number" ? size : 768 }, (_, i) => (i === 0 ? 1 : 0)), payload: entry }],
   });

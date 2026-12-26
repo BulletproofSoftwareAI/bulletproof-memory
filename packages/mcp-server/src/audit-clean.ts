@@ -153,7 +153,7 @@ export async function cleanAudit(deps: AuditCleanDeps, options: { apply: boolean
       if (!vectors.has(text)) vectors.set(text, text ? await deps.generateEmbedding(text).catch(() => null) : null);
       // The store compares only an entry's own text fields; what is deeper in it is compared here, right before the write.
       const now = (await deps.getPoint(AUDIT_LOG, id) as { payload?: Payload } | null)?.payload;
-      const wording = now && payload.details && typeof payload.details === "object" ? wordingOf(String(payload.action), payload.details as Payload, String(payload.timestamp)) : null;
+      const wording = now && payload.details && typeof payload.details === "object" ? wordingOf(String(payload.action), payload.details as Payload, String(payload.timestamp), payload) : null;
       if (wording && sameEntry(now!, payload)) await keepWording(deps, id, wording); // a later delete still has to find who quotes it
       if (now && sameEntry(now, payload) && await deps.replaceAuditEntry(String(id), vectors.get(text)!, payload, cleanEntry(payload)!)) applied.entries++; else applied.changed_since++;
     } catch (err) {

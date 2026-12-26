@@ -204,3 +204,23 @@ def test_a_delete_puts_the_keyed_fingerprint_in_the_log(q, monkeypatch):
     assert not [t for t in (OLD, NOW, reason, line) if hashlib.sha256(t.encode()).hexdigest() in log]
     # A note of another memory is compared with a copy of that memory later, so its digest has no key.
     assert store[LT][N]["release_note"] == "sha256:" + hashlib.sha256(f"because {NOW}".encode()).hexdigest()
+
+
+def test_the_wording_of_a_shared_memory_is_private_to_its_owner(q):
+    q["store"][LT][A] = {"content": OLD, "owner": "alice", "owner_assurance": "verified", "visibility": "project", "project": "alpha"}
+    q["store"][LT][B] = {"content": OLD, "project": "alpha"}
+    main = q["main"]
+    for pid in (A, B):
+        assert asyncio.run(main._log_audit("edit", pid, LT, q["store"][LT][pid], {"content": NOW}))
+    of = {w["details"]["memory_id"]: w for w in q["store"][EW].values()}
+    assert {k: of[A].get(k) for k in ("owner", "owner_assurance", "visibility", "project")} == {
+        "owner": "alice", "owner_assurance": "verified", "visibility": "private", "project": "alpha"}
+    assert "owner" not in of[B] and "visibility" not in of[B]
+
+
+def test_a_plain_digest_of_a_text_gets_the_key():
+    import audit_text
+    plain = hashlib.sha256(OLD.encode()).hexdigest()
+    kept = audit_text.audit_details({"changes": {"content_sha256": {"from": plain, "to": "x"}}, "released_content_sha256": plain})
+    assert plain not in json.dumps(kept)
+    assert kept["released_content_sha256"].startswith("hmac-sha256:")
