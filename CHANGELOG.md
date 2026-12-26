@@ -7,7 +7,29 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.2.0 — 2026-12-25 Team memory
+
+### Before you update
+
+- **One-person use needs no new setting.** Team mode stays off until you name a person or set `BPM_TEAM=on`.
+- **Do not go back to 3.1.x once private memories are stored.** An earlier version does not know the owner of a memory: it shows everybody's private memories to everyone who uses the store. Before going back, remove the private memories or make sure that only one person can reach the store.
+- **Import the workflows again:** `bash workflows/import-workflows.sh`. 31 of the 33 files changed; only `memory-drm-canary-weekly-mon-3am.json` and `memory-stigmergy-decay-daily-4am.json` are as in 3.1.2. The update of the server does not change workflows that are already imported, and an older version of them does not know who may see what.
+- **Before team mode:** update every server, hook, the dashboard and n8n on the store and set all of them to team mode; run `bulletproof-memory-init` once (it adds the columns of `011_session_owner.sql` and the index on `owner`); set `BPM_UNOWNED_OWNER` to the owner of the memories stored so far. `docs/TEAM-MEMORY.md` has the steps.
+- **Private means hidden from teammates, not encrypted.** The operator, whoever holds the store's keys, and whoever has a backup can read it.
+
+### Not tested
+
+- The real n8n program with these workflows. 12 of the 33 were run against real stores outside n8n; the other 21 only in the offline tests.
+- Real embedding and language models, Memgraph, large stores.
+- Signing in over TLS or behind a trusted header, and the hand-over command (`memory-handover-cli`), on a running system.
+- The last fixes of this version (the kept dashboard answers, the copies after an edit, the repeated share) on running stores; they came after that test and ran in the automated tests.
+- Container images built from this version. The new conditions for owner and visibility in the cold-tier expiry, and the change of a Postgres row by an edit, ran only against a stand-in for Postgres.
+
+### Known limits
+
+- A delete while others work on the same memory can answer "incomplete" (HTTP 500). Repeat it: that finishes it.
+- An edit in one-person use changes the long-term memory only; copies in other tiers keep the earlier text, as before.
+- An edit does not change summaries and other texts that were made from the memory.
 
 ### Added
 
@@ -33,6 +55,10 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **After a change no page of the dashboard shows the earlier text to anybody.** An edit, a delete, a share or a take-back drops every kept answer, not only those of the person who made it. In team mode the dashboard keeps no memory text at all, because it does not see the changes that tools and workflows make.
+- **An edit in team mode also reaches the copies.** The owner's copies in other tiers and in Postgres that had the same text get the new one. The answer lists them, and names a copy that keeps its text.
+- **A repeated share does not show again what a teammate deleted** after a share that did not finish. What is left of it stays private to the owner.
+- **The retirement by a rollback (3.1.2) and the rule for owners hold together** in the workflows, the federation sync and the expiry in the cold tier.
 - **The dashboard no longer keeps a page's numbers for somebody else.** Statistics, the project graph and the collection counts were kept for one to five minutes. When the first record with an owner arrived in that time, they still showed what one person had seen. And when the store could not say who uses it, an answer with zeros was kept.
 - **One command adds a person to a shared store.** `bash init/team-person.sh add alex --projects website` writes the access policy entries and the keys, names them in `.env` and turns team mode on; `new-key` and `remove` do the rest. No key is printed. Two runs at once wait for each other.
 - **The operator can hand over the memories of somebody who left.** `memory-handover-cli` on the server counts first, changes only with `--confirm` and that count, takes private memories and past sessions only with `--include-private`, refuses a receiver who is not in the access policy, and writes to the audit log before and after, with the number of records it really handed over.

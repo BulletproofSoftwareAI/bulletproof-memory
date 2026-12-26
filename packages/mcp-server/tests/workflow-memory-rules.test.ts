@@ -77,7 +77,7 @@ describe("ttl sweep", () => {
   it("says which version ran, once per workflow, also when nobody has yet", async () => {
     q.missing.add("workflow_runs");
     for (let i = 0; i < 2; i++) await run(wf, "List Collections", {});
-    expect([...q.col("workflow_runs").values()]).toEqual([{ workflow: wf.name, version: "3.1.2", ran_at: expect.any(String) }]);
+    expect([...q.col("workflow_runs").values()]).toEqual([{ workflow: wf.name, version: "3.2.0", ran_at: expect.any(String) }]);
   });
 });
 
