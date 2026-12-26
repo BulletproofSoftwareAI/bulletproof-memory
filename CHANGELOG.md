@@ -7,6 +7,12 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A memory that is deleted while `memory_organize` merges it does not stay in the merged memory.** The limit named in 3.1.0 is gone: once a merged memory is stored, the merge only takes parts out of it, and a merge of a merged memory also names that one, so a delete of it finds its parts. This holds for deletes in the dashboard too. Merged memories made by earlier versions are not changed: if one took in another merged memory, delete the ids it was made from (`source_ids`). `docs/MCP-TOOLS.md`, `memory_forget`, says what is left.
+
 ## 3.3.0 — 2026-12-26 The audit log without memory text
 
 ### Before you update

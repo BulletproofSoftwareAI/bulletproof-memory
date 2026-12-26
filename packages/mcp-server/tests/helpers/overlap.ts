@@ -252,6 +252,27 @@ Object.assign(OPERATIONS, {
 export const MORE = Object.keys(OPERATIONS);
 const DAILY = { [HERE]: async () => { const r = await forget(A, { collection: "long_term" }); if (!q.col(LT).has(A)) tookLast = true; return r; }, "delete A too": () => forget(A), "delete ok": () => forget(OK), "delete one of two": () => forget(TWIN), "delete unknown": () => forget(UNKNOWN) };
 Object.assign(OPERATIONS, DAILY);
+/** M0 is the merge of A and B, and is merged again with D; no summary has their texts. Not in MORE: the seeds choose from it. */
+const D = id(923);
+let m0 = "";
+const contents = () => [...q.col(LT)].map(([x, p]) => [x, String((p as Json).content)] as const);
+export async function fillNested(): Promise<void> {
+  fill(false, true);
+  q.col(LT).delete(S); q.col(Q).delete(H);
+  q.col(LT).set(D, { ...BASE(), content: own(D) });
+  await start("merge");
+  m0 = contents().find(([, c]) => c.includes(TA) && c.includes(TB))![0];
+}
+/** Whether a memory still has what the deleted M0 said, or D is lost. A delete that came too late to read M0 says that it could not look for quotes: its parts go all the same. */
+export function checkNested(): string[] {
+  const now = contents(), left = now.find(([, c]) => c.includes(TA) || c.includes(TB));
+  return [...(left ? [`M0 is deleted, left in ${left[0]}`] : []), ...(now.some(([, c]) => c.includes(own(D))) ? [] : ["D is lost"])];
+}
+OPERATIONS["merge M0"] = () => { q.searchHits[LT] = [m0, D]; return call("memory_organize", { operation: "cluster", action: "merge", query: "q", min_cluster_size: 2 }); };
+OPERATIONS["delete M0"] = () => forget(m0);
+OPERATIONS["pin D"] = async () => { await ask("POST", `/collections/${LT}/points/payload`, { payload: { pinned: true }, filter: { must: [{ has_id: [D] }] } }); return { text: "pinned" }; };
+/** Changes B without its text. Not in MORE: the seeds choose from it. */
+OPERATIONS["pin B"] = async () => { await ask("POST", `/collections/${LT}/points/payload`, { payload: { pinned: true }, filter: { must: [{ has_id: [B] }] } }); return { text: "pinned" }; };
 /** All of them, the delete from one collection too. MORE stays as it is: the seeds that once found something choose from it. */
 export const ALL = [...MORE, HERE];
 /** Texts made from several memories, and what quotes them. C, and the memory that G is now, are never deleted: what quotes them stays in every run. */

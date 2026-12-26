@@ -299,7 +299,7 @@ import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, st
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, fingerprint, textFingerprint } from "./audit-text.js";
-import { CONTENT_FREE, coldFailed, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { CONTENT_FREE, coldFailed, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
@@ -7296,18 +7296,28 @@ server.tool(
             const idsToDelete = gone.map((c) => String(c.id));
             const namedSources = (cs: any[]): string[] => mergedSources(cs).map((c) => normalizePointId(c.id));
             if (changed.length + missing.length > 0) {
-              const keep = new Set(namedSources(gone));
+              const keep = new Set(namedSources(gone)), all = namedSources(mergeable);
               let settled = false;
               // A delete may rewrite the merge at the same time: then it is read again.
               for (let tries = 0; !settled && tries < MAX_TRIES; tries++) {
                 const stored = (await getPoint(COLLECTIONS.LONG_TERM, mergedId) as { payload?: Record<string, unknown> } | null)?.payload;
                 const named = Array.isArray(stored?.source_ids) ? stored.source_ids.map(normalizePointId) : [];
-                // Still the text this merge, or a delete, gave it? An edit by somebody else stays.
-                const written = applyWriteGuard(COLLECTIONS.LONG_TERM, mergeOf(mergeable.filter((c: any) => namedSources([c]).some((x) => named.includes(x))))).payload.content;
-                if (!stored || (keep.size > 0 && named.length > 0 && named.every((x) => keep.has(x))) || stored.content !== written) settled = true;
-                else if (keep.size === 0) settled = await removeAsRead(storeDeps, COLLECTIONS.LONG_TERM, mergedId, stored);
+                const out = named.filter((x) => !keep.has(x));
+                if (!stored || out.length === 0) { settled = true; continue; }
+                let next: Record<string, unknown> | null = null; // null: nothing is left of it
+                if (all.every((x) => named.includes(x))) {
+                  // Still the text this merge gave it? An edit by somebody else stays.
+                  if (stored.content !== applyWriteGuard(COLLECTIONS.LONG_TERM, mergeOf(mergeable)).payload.content) { settled = true; continue; }
+                  if (keep.size > 0) next = { ...Object.fromEntries(Object.keys(stored).map((k) => [k, null])), ...mergeOf(gone) };
+                } else {
+                  // A delete took a part out. What this call read has that part, so from here on the text only loses parts.
+                  const plan = planDerived(stored, out[0], new Set(), null, new Set(out));
+                  if (plan.kind === "delete" && plan.inseparable) break; // nobody can say whose part is whose: said below
+                  if (plan.kind === "rewrite") next = plan.payload;
+                }
+                if (!next) settled = await removeAsRead(storeDeps, COLLECTIONS.LONG_TERM, mergedId, stored);
                 else {
-                  const again = canonicalizeIdFields(COLLECTIONS.LONG_TERM, { ...Object.fromEntries(Object.keys(stored).map((k) => [k, null])), ...mergeOf(gone) });
+                  const again = canonicalizeIdFields(COLLECTIONS.LONG_TERM, next);
                   settled = await rewriteStored(COLLECTIONS.LONG_TERM, mergedId, stored, again, await generateEmbedding(String(again.content)) ?? undefined) !== false;
                 }
               }

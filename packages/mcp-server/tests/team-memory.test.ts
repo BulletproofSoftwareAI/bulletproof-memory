@@ -170,6 +170,22 @@ describe("a private memory never becomes part of a shared one", () => {
     expect(left[0]).toMatchObject({ visibility: "project", project: PROJECT });
   });
 
+  it("a merge that is made again without a memory that was changed meanwhile keeps its owner and stays shared", async () => {
+    const alice = await as("alice");
+    for (const n of [4, 5, 6]) put(store, MAIN, uuid(n), owned("alice", "project", { content: `deploy text ${n}` }));
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (u: any, i?: any) => {
+      if (String(u).includes(`/collections/${MAIN}/points/delete`)) store.col(MAIN).get(uuid(6))!.pinned = true;
+      return inner(u, i);
+    }) as typeof fetch;
+    const r = await alice.call("memory_organize", { operation: "cluster", action: "merge", query: "deploy", min_cluster_size: 2, project: PROJECT });
+    globalThis.fetch = inner;
+    expect(r.isError, r.text).toBe(false);
+    const [merged] = [...store.col(MAIN)].filter(([id]) => id !== uuid(6)).map(([, p]) => p);
+    expect(merged!.content).not.toContain("deploy text 6");
+    expect(merged).toMatchObject({ owner: "alice", visibility: "project", project: PROJECT });
+  });
+
   it("a teammate's merge of what they see leaves the private one alone", async () => {
     const bob = await as("bob");
     seed();

@@ -12,7 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { A, ALL, atRequest, B, check, checkDaily, EVERYDAY, checkMade, fill, fillDaily, fillMade, forget, load, MORE, NAMES, notHeard, notSaid, q, SEVERAL, start, startUp, TA, underWay, unload } from "./helpers/overlap.js";
+import { A, ALL, atRequest, B, check, checkDaily, checkNested, EVERYDAY, checkMade, fill, fillDaily, fillMade, fillNested, forget, load, MORE, NAMES, notHeard, notSaid, q, SEVERAL, start, startUp, TA, underWay, unload } from "./helpers/overlap.js";
 
 /** The short form takes every ninth position, each round starting at another one; the long form (OVERLAP_EVERY=1) takes all. */
 const EVERY = Number(process.env.OVERLAP_EVERY ?? 9);
@@ -128,6 +128,8 @@ describe("a delete that stops or waits, and another delete", () => {
     ["summary; A waits; B; A goes on", ["summary", a, b], (n) => [["summary", "end"], [a, n], [b, "end"], [a, "end"]]],
     ["A stops; merge; B", ["merge", a, b], (n) => [[a, n], [a, "dies"], ["merge", "end"], [b, "end"]]],
     ["merge stops; A; B", ["merge", a, b], (n) => [["merge", n], ["merge", "dies"], [a, "end"], [b, "end"]]],
+    ["merge waits; A; B; merge goes on", ["merge", a, b], (n) => [["merge", n], [a, "end"], [b, "end"], ["merge", "end"]]],
+    ["merge waits; B; A; merge goes on", ["merge", a, b], (n) => [["merge", n], [b, "end"], [a, "end"], ["merge", "end"]]],
   ];
   for (const [i, [name, ops, plan]] of FORMS.entries()) it(`${name}, at each request`, async () => {
     const red: string[] = [];
@@ -144,6 +146,35 @@ describe("a delete that stops or waits, and another delete", () => {
     expect(red.length ? [`${red.length} of ${runs}`, ...red.slice(0, 3)] : []).toEqual([]);
   }, LIMIT);
 });
+
+/** `pin B`: B is changed while it is merged, so the merge is made again without it. */
+it.each([["B is being deleted", "delete B"], ["B is pinned", "pin B"]])("a merge waits, A is deleted, %s, the merge goes on, at each request", async (_name, other) => {
+  const ops = ["merge", "delete A", other], red: string[] = [], whole = other === "pin B";
+  let runs = 0;
+  // From about the first removal of an original on; the long form takes the requests before it too.
+  for (let n = EVERY === 1 ? 1 : 20; n < 32; n++) for (let k = 1 + ((n * 2) % EVERY); k < (whole ? 1 + EVERY : 170); k += EVERY, runs++) {
+    begin(11);
+    const r = await together(ops, "none", [["merge", n], ["delete A", "end"], [other, whole ? "end" : k], ["merge", "end"], [other, "end"]]);
+    const bad = await after(r, "none");
+    if (bad.length) red.push(`${n}/${k}: ${bad.join(" | ")}`);
+  }
+  expect(runs).toBeGreaterThan(0);
+  expect(red.length ? [`${red.length} of ${runs}`, ...red.slice(0, 3)] : []).toEqual([]);
+}, LIMIT);
+
+/** The new merge names what M0 was made from, and M0 is gone: a delete of M0 has to find it all the same. */
+it.each([["merge M0", "delete M0", []], ["delete M0", "merge M0", []], ["merge M0", "delete M0", ["pin D"]]])("a merge of a merge: %s waits, %s runs, %j, at each request", async (first, second, more) => {
+  const red: string[] = [];
+  let runs = 0;
+  for (let n = 0; n < (first === "merge M0" ? 45 : 170); n += first === "merge M0" ? 1 : Math.ceil(EVERY / 2), runs++) {
+    begin(11);
+    await fillNested();
+    await together([first, second, ...more], "none", [[first, n], [second, "end"], ...more.map((o): Plan[number] => [o, "end"]), [first, "end"]]);
+    const bad = checkNested();
+    if (bad.length) red.push(`${n}: ${bad.join(" | ")}`);
+  }
+  expect(red.length ? [`${red.length} of ${runs}`, ...red.slice(0, 3)] : []).toEqual([]);
+}, LIMIT);
 
 it.each(["goes on", "stops"])("a release waits, A is deleted, the release %s, at each request", async (then) => {
   const red: string[] = [];

@@ -824,6 +824,16 @@ def test_a_part_is_the_memorys_own_only_with_a_digest_and_a_source_not_made_from
     _goes(store) if own else _stays(store, r, OF_D)
 
 
+def test_a_merge_that_took_the_deleted_one_in_loses_its_parts(env):  # noqa: F811
+    store = _made(env)
+    del store[LT][S], store[LT][B]
+    store[LT].pop(M, None)  # its originals went into M, and M into D: the lineage alone still names M
+    store[LT][D] = _merged([OF_B, TX, TC], [B, X, H], section_sha256=[_sha(OF_B), _sha(TX), _sha(TC)], source_lineage=[{"id": B, "original_ids": [M]}, {"id": X, "original_ids": [M]}])
+    store[LT].pop(X, None)
+    asyncio.run(_delete(env["main"], M))
+    assert store[LT][D]["content"] == TC and store[LT][D]["source_ids"] == [H]
+
+
 def test_a_part_taken_out_leaves_the_mark_of_the_others(env):  # noqa: F811
     store = _made(env)
     store[LT][M] = _merged([OF_B, TX, TC], [B, X, H], section_sha256=[_sha(OF_B), _sha(TX), _sha(TC)], source_lineage=[{"id": X, "original_ids": [], "made_from_several": True}])
