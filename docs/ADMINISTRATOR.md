@@ -46,6 +46,7 @@ All configuration is environment-driven via `.env` (from
 | `N8N_ENCRYPTION_KEY` | Encrypts n8n's stored credentials | `openssl rand -hex 24` |
 | `GOVERNANCE_API_KEY` | Guards the MCP governance HTTP endpoint (`:5681`) | `openssl rand -hex 32` |
 | `WEBHOOK_API_KEY` | Guards the Claude Memory Gateway webhook (`x-api-key`) | `openssl rand -hex 32` |
+| `BPM_WORKFLOW_KEY` | Team mode only: opens the workflows' calls on the memory server for every person's records. Only `mcp-server` and `n8n` get it ([Team memory](TEAM-MEMORY.md#the-workflows-key)) | `bash init/ensure-secrets.sh` |
 | `DASHBOARD_PASS_HASH` | Dashboard login (salted PBKDF2-HMAC-SHA256, 600k iterations) | see [INSTALL](INSTALL.md) for the generator. Only `pbkdf2_sha256$...` is accepted; a bare SHA-256 digest refuses every login |
 | `SESSION_SECRET` | Dashboard session signing. Required: compose refuses an empty value and the dashboard refuses one shorter than 32 characters | `bash init/ensure-session-secret.sh` (install.sh runs it), or `python3 -c "import secrets;print(secrets.token_hex(32))"` |
 
@@ -99,6 +100,8 @@ docker compose exec n8n node -e 'fetch(process.env.MEMORY_SERVER_URL + "/governa
 ```
 
 `200` and a line of JSON: it works. `401` or `403`: the keys of n8n and the server differ. `not reachable`: check the address, and that the server listens on an address n8n can reach (`mcp-server` in a compose network, not `127.0.0.1`).
+
+**In [team mode](TEAM-MEMORY.md#the-n8n-workflows-in-a-team)** the workflows use `BPM_WORKFLOW_KEY` and the server reads and writes for all of them; the messages then name the setting to correct. What follows is one-person use.
 
 **Six workflows have the memory server write for them:** tier transfer, active pruning, hippocampal consolidation, hot rehydration, compaction and hierarchical abstraction. The workflow chooses the memories, the server copies them or stores the summary. n8n needs `MEMORY_SERVER_URL` and `GOVERNANCE_API_KEY` for that; with an access policy, the principal of that key needs `read`, `write`, `all_projects` and `global_write`, and `forget` for compaction, which removes the originals.
 
@@ -224,6 +227,11 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
      not part of the backups above.
 - The `init/*` scripts are idempotent — safe to re-run.
 - Re-run `workflows/import-workflows.sh` if a release adds/changes workflows.
+- **Going back to 3.1.x or older shows private memories.** 3.1.x starts on the same volumes and works, but it does
+  not know owners: whoever has the dashboard password, `GOVERNANCE_API_KEY` or a session of that server then sees everybody's
+  private memories, and people's own keys do not separate them. What is stored then has no owner. After upgrading again, the
+  private memories are private again, and those without an owner belong to `BPM_UNOWNED_OWNER`. With several
+  people on the store, do not go back; if you must, take the dashboard and the bridge out of reach first.
 - **Back up first** (above) before any major version bump of Qdrant or Postgres.
 - **Qdrant 1.16 or later is required** (the shipped compose file has 1.20.0). The server makes and changes copies under a condition that older versions do not check. With an older version, or while the version cannot be read, it does not copy or move a memory under its own id and refuses a quarantine release; the memory stays where it is. A version that could not be read is asked again on the next try. The log line starts with `[store]`, and `moves` in `GET /governance/health` says what to do. The key the server and the dashboard use must be allowed to create collections: `open_deletes`, `memory_quarantine` and `audit_log` are made when they are first needed. Without that right a delete answers `not_started`, unless `open_deletes` was made beforehand (vector size 4, distance `Dot`).
 - **While a delete is at work, no move and no copy of a memory is started.** One that has started already goes on, and compares its copy with the memory once more after writing it. A tool answers "a delete is running", a scheduled job takes the memory at its next run, a recall answers as usual but does not promote, and preload and federation leave the memory out. Summaries, merges and releases look only at the memories they use. A delete that takes long says once a minute that it is still at work; one that has not done so for ten minutes was broken off and holds up nothing (a repeat starts the ten minutes again). Repeat it to finish it. One limit: a new note that is added to a memory in the few milliseconds between the last look at it and its removal from the old place can be lost. And do not merge memories with `memory_organize` while they are being deleted: see "Known limits" of 3.1.0 in the changelog.
@@ -391,26 +399,26 @@ process holds is refused whole, with the class `credential in answer`
 
 | Site | Backend | Could carry text | Now |
 |---|---|---|---|
-| `index.ts:1050` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
-| `index.ts:349` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
-| `stigmergy-tools.ts:12` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
-| `advanced-memory.ts:2456` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
+| `index.ts` qdrantRequest (every server Qdrant call: its own and those of the modules given it as a dependency) | Qdrant, cred | 2xx parse error; ids, counts, statuses | `readQdrantAnswer` (changed: the finding) |
+| `index.ts` getCachedCollectionCount | Qdrant, cred | `res.json()`; a count that is text | `readQdrantAnswer`; a non-2xx body cancelled (changed) |
+| `stigmergy-tools.ts` qdrantFetch | Qdrant, cred | 2xx parse error; hit id, score | `readQdrantAnswer` (changed) |
+| `advanced-memory.ts` createGatewayRequest | A2A gateway, cred | 2xx non-JSON body kept as `bodyText` | dropped, `bodyText` always null (changed) |
 | `advanced-memory.ts:3648, 3726, 4084, 3122, 3133` | A2A gateway, cred | `detail`; a bad `job_id` (quoted and recorded); job status; job error text | fixed phrases, lengths only, status `other` (changed) |
-| `guardrail-proofs.ts:522` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
-| `index.ts:998` generateEmbedding, `stigmergy-tools.ts:37` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
-| `index.ts:1266` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
-| `index.ts:2626, 3190` rerank | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
+| `guardrail-proofs.ts` publishToRekor | Rekor, no cred | parse error and entry uuid logged and stored | `readJsonAnswer` + hex uuid, integer logIndex (changed) |
+| `index.ts` generateEmbedding, `stigmergy-tools.ts` embed | Ollama, no cred | parse error (stigmergy threw it); an embedding that is text | `readJsonAnswer` + list of finite numbers (changed) |
+| `index.ts` ollamaGenerate | Ollama, no cred | parse error | `readJsonAnswer`, failures are `null` (changed; was silent already) |
+| `index.ts` rerankDocuments, probeRerankHealth | rerank service, no cred | parse error, shape | already a class only (`safeBackendError`), shape checked; unchanged |
 | `constitutional-monitor.ts:514`, `dx-tooling.ts:2039`, `polarity.ts:309, 672` | Ollama, no cred | parse error | caught silently or to a fixed outcome; unchanged |
-| `postgres-cold.ts:48`, `postgres-mirror.ts:73`, `recall-trace.ts:60` | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
+| `postgres-cold.ts`, `postgres-mirror.ts`, `recall-trace.ts`: getPool | PostgreSQL, cred | driver message, a row the driver cannot parse, a query-time ErrorResponse | `guardPgPool` (every rejection a BackendError with the SQLSTATE); unchanged, now tested |
 | `store-init.ts:185, 617` | Qdrant and PostgreSQL, cred | bodies, driver messages | status, SQLSTATE or errno only; unchanged |
 | `memgraph-link-import.ts` (`httpLinkStore`, `ollamaEmbedder`, `boltGraphSource`) | Qdrant, Memgraph (Bolt), cred; Ollama, no cred | bodies, driver messages | HTTP status, Bolt error code or errno only (added with the tool) |
 | `polarity-backfill-cli.ts:370`, `polarity-tunnel.ts:346` | Qdrant, cred | parse error | `null` on failure, shapes checked by the callers; unchanged |
 | `lib/mgconsole-parser.ts:68, 150` | Memgraph, no cred (docker exec) | stdout of a failed query | fixed phrase (150 changed) |
-| `main.py:383` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
-| `main.py:468` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
-| `main.py:693` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
-| `routes_extended.py:268` | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
-| `discovery.py:39, 83` | Qdrant, PostgreSQL | shapes | through `_qdrant_answer` and the barrier |
+| `main.py` _qdrant_answer | Qdrant, cred | 2xx JSONDecodeError into routes; ids, counts, offsets | `qdrant_answer_ok`, else a fixed error answer (changed) |
+| `main.py` embed_text | Ollama, no cred | an embedding that is text | list of numbers only (changed) |
+| `main.py` BackendErrorBarrier | any | an exception escaping a route (asyncpg message, detail, hint) logged by the server | class and route template only, 500 fixed body (added) |
+| `routes_extended.py` api_sessions | PostgreSQL, cred | `log.exception` traceback | class only (changed) |
+| `discovery.py` list_collections, list_pg_tables | Qdrant, PostgreSQL | shapes | through `_qdrant_answer` and the barrier |
 | `init/init-qdrant.sh`, `init-collections-v3.sh`, `init-session-transcripts.sh`, `init-evo-indexes.sh` | Qdrant, cred | bodies printed (`jq .`, raw, `head -c 200`) | `HTTP <code>`; numbers or names only (changed) |
 | `integrations/claude-code/hooks/*.sh`, `init/backup-qdrant.sh` | Qdrant, cred | parse errors | `2>/dev/null`; output is stored data; unchanged |
 
@@ -644,6 +652,8 @@ stack's Caddy):
 
 - **Off by default.** Unset or empty, the dashboard has only its cookie login, and a
   request carrying any header is handled exactly as before.
+- **In team mode** (`BPM_TEAM=on`) the header opens only the sign-in page, and names nobody. Each
+  person then signs in with their own key (docs/TEAM-MEMORY.md, "The dashboard").
 - **The trust boundary.** With the mode on, **every process that can open a loopback
   connection to the dashboard is trusted as the operator**, with no password. That
   includes any relay or sidecar in the dashboard's network namespace, **and every client
@@ -872,12 +882,22 @@ forward it), so an admin stdio session overrides it per command:
 `docker compose exec -T -e BPM_ACCESS_DEFAULT=admin -e CLAUDE_PROJECT=<project> mcp-server node dist/index.js`
 (register that as a second MCP server, or use the bridge). Pass `CLAUDE_PROJECT` as the
 launcher does, or the session is scoped to the container's working directory (`app`). The
-shipped `docker-compose.yml` passes `BPM_ACCESS_DEFAULT` only; to use a policy file under
-Compose, add `BPM_ACCESS_POLICY`, `BPM_PRINCIPAL` and the principals' `key_env` variables,
-plus a read-only mount of the file, to the `mcp-server` service. With a policy file,
+shipped `docker-compose.yml` takes a policy file from `BPM_ACCESS_POLICY_FILE` in `.env` (mode 644: the
+container's user has to read it, and it holds no key) and the principals' `key_env` variables from the file
+named by `BPM_PEOPLE_KEYS_FILE` (mode 600). `init/team-person.sh` writes both. With a policy file,
 `BPM_ACCESS_DEFAULT` no longer applies: `BPM_PRINCIPAL` (or the policy's `stdio_principal`)
 decides the stdio grants, and the file must not be group- or world-writable. The default stays `admin` so that no existing install
 breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
+
+**Several people on one store.** Give each principal a `person` (an id such as
+`"person": "alex"`) and its own `key_env`: memories are then hidden from teammates unless they
+are shared with the project. They are not encrypted per person: whoever runs the server, and anyone
+with the store's keys or a backup, can read them. Set `BPM_TEAM=on` as well. The dashboard and n8n
+do not read the policy, so they need that setting. The shipped `docker-compose.yml` passes
+`BPM_TEAM` and `BPM_PERSON` from `.env` to the server, the dashboard and n8n, and
+`BPM_UNOWNED_OWNER` to the server. Before you turn it on for a store that is in use, read
+[Team memory](TEAM-MEMORY.md): the memories already there have no owner, the dashboard shows
+project memories only, and the workflows need a key of their own.
 
 **Optional: the Bulletproof authz broker as a second check.** With `BPM_AUTHZ=broker`,
 `AAB_URL`, `AAB_PEP_TOKEN` and `AAB_NODE_ID`, every consequential operation also needs a
@@ -962,7 +982,8 @@ The dashboard surfaces backend health and tier distribution visually at `/`.
 | Dashboard 500s on a page | Postgres tier not reachable | `docker compose logs postgres dashboard`; confirm `postgres` healthy. |
 | Workflows not running | workflows inactive / keys not in the n8n environment | Open n8n UI and activate the workflows; check `docker compose exec n8n env` lists `QDRANT_API_KEY` and `GOVERNANCE_API_KEY` (the governance workflows get `401` without the latter). |
 | Container unhealthy after upgrade | Image/schema mismatch | `bash init/run-init.sh` and `bash packages/mcp-server/db/apply-schema.sh --compose`; check `docker compose logs <service>`. |
-| An action has no audit entry | The entry could not be written, or Qdrant did not confirm it | `memory_forget`, `data_sovereignty` `cascading_delete` and the dashboard's delete say so (`audit_entries_missing`); the delete stands. The dashboard refuses an edit whose entry cannot be written: it answers 503, nothing is saved, and the edit can be repeated. For a confirm or a release the dashboard answers 502 and says so; the server's release still answers with success. The server counts every failure in `bpm_audit_write_failures_total` on the governance bridge's `/metrics` (since the server started) and writes a security event to stderr; the dashboard writes a warning to its log. Check that Qdrant accepts writes to `audit_log`. |
+| An action has no audit entry | The entry could not be written, or Qdrant did not confirm it | `memory_forget`, `data_sovereignty` `cascading_delete` and the dashboard's delete say so (`audit_entries_missing`); the delete stands. The dashboard refuses an edit whose entry cannot be written: it answers 503, nothing is saved, and the edit can be repeated. For a confirm or a release the dashboard answers 502 and says so; the server's release still answers with success. The workflows' calls (docs/TEAM-MEMORY.md, "The workflows' key"): a write, a move and a derived text say `audit_entry_missing` and stand; a group list, a page of records and a tool's answer are withheld (502), and the tool has run by then. The server counts every failure in `bpm_audit_write_failures_total` on the governance bridge's `/metrics` (since the server started) and writes a security event to stderr; the dashboard writes a warning to its log. Check that Qdrant accepts writes to `audit_log`. |
+| An audit entry `workflow_write` has the result `left_behind` | A workflow stored a record while one of its sources was deleted, taken back or not readable, and the store did not remove the record in three tries | The entry names collection and id (`left`), also in the server's log. The record may repeat words of a deleted or private memory: remove that point from the store. |
 | Edit, confirm or release answers 409 "another text" or "content_sha256 is required" | The memory was changed after the page was loaded, or a script does not send the new required field | Load the memory again and look at it. A script sends the `content_sha256` that `GET /api/memories` (dashboard) or `list` (`POST /memory/quarantine`) returned with the text. |
 | Confirm or release names copies with another text | Two tiers hold different texts under one id | A decision covers the copies with the text that was read. Look at the named copies: a repeated release covers the next text. A copy of a confirmed memory keeps its own trust until a promotion replaces it. |
 | Disk filling up | Vector/transcript growth; recall traces | `memory-active-pruning` frees nothing: it adds `memories_cold` copies and deletes no original. What frees space: `memory_forget` (deletes the named memory), `memory_organize` `operation: "prune"` with `dry_run: false` (deletes matching long-term memories, pinned ones skipped), and an active `memory-ttl-sweep` (deletes unpinned memories past `expires_at`). `memory_prune` moves a memory into `memories_cold`, so its space comes back only when cold-tier expiry deletes the copy after 90 days. Prune old backups. Recall traces (`audit.recall_trace*`) are never pruned automatically: run `SELECT audit.prune_recall_traces(90);` periodically. |

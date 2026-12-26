@@ -107,6 +107,22 @@ services:
       # The governance workflows call mcp-server:5681 with this key (x-api-key).
       # Must equal the mcp-server value below; the bridge does not accept QDRANT_API_KEY.
       GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # Several people on one store: the same settings as mcp-server. See docs/TEAM-MEMORY.md.
+      BPM_TEAM: ${BPM_TEAM:-}
+      BPM_PERSON: ${BPM_PERSON:-}
+      # Team mode only: the key the workflows use for their closed list of calls on the memory
+      # server. Only n8n and mcp-server get it.
+      BPM_WORKFLOW_KEY: ${BPM_WORKFLOW_KEY:-}
+      # What n8n keeps of finished runs. These are n8n's own defaults; in team mode
+      # init/ensure-secrets.sh sets them to keep nothing, as a run holds memory text.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: ${EXECUTIONS_DATA_SAVE_ON_SUCCESS:-all}
+      EXECUTIONS_DATA_SAVE_ON_ERROR: ${EXECUTIONS_DATA_SAVE_ON_ERROR:-all}
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: ${EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS:-true}
+      # Minutes between n8n's clean-ups (its default). Until the next one a finished run that is not
+      # kept stays in n8n's database, a gateway call with its text and the caller's key. Team mode: 1.
+      EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL: ${EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL:-15}
+      # Seconds a Code node may run (n8n's default). Raise it for a large store in team mode.
+      N8N_RUNNERS_TASK_TIMEOUT: ${N8N_RUNNERS_TASK_TIMEOUT:-300}
       # Where the workflows reach the memory server. Set MEMORY_SERVER_URL in .env when it runs elsewhere.
       MEMORY_SERVER_URL: ${MEMORY_SERVER_URL:-http://mcp-server:5681}
       # Ollama endpoint and embedding model the workflows use (same values as mcp-server).
@@ -167,6 +183,14 @@ services:
       # access policy file. admin = every grant (unchanged default); agent = read and write
       # only, the secure opt-in for an assistant session. See docs/ADMINISTRATOR.md.
       BPM_ACCESS_DEFAULT: ${BPM_ACCESS_DEFAULT:-admin}
+      # Several people on one store; empty = one person, unchanged. See docs/TEAM-MEMORY.md.
+      BPM_TEAM: ${BPM_TEAM:-}
+      BPM_PERSON: ${BPM_PERSON:-}
+      BPM_UNOWNED_OWNER: ${BPM_UNOWNED_OWNER:-}
+      # Team mode only: the key of the n8n workflows. Only n8n and mcp-server get it.
+      BPM_WORKFLOW_KEY: ${BPM_WORKFLOW_KEY:-}
+      # Who may do what: the file named by BPM_ACCESS_POLICY_FILE, mounted below. Empty = no policy.
+      BPM_ACCESS_POLICY: ${BPM_ACCESS_POLICY_FILE:+/etc/bulletproof/access-policy.json}
       # Security events (AMG P2 item 12): GET /metrics on the bridge, stderr lines, the
       # audit.security_events table, and an optional alert webhook.
       BPM_SECURITY_EVENTS_STDERR: ${BPM_SECURITY_EVENTS_STDERR:-flagged}
@@ -177,6 +201,12 @@ services:
       EMBED_MODEL_DIGEST: ${EMBED_MODEL_DIGEST:-}
       CLASSIFIER_MODEL_DIGEST: ${CLASSIFIER_MODEL_DIGEST:-}
       RERANK_MODEL_DIGEST: ${RERANK_MODEL_DIGEST:-}
+    # The people's keys, one NAME=value line for each "key_env" of the policy. Only this service
+    # gets them, and a line here never replaces a setting above. /dev/null = no such file.
+    env_file:
+      - ${BPM_PEOPLE_KEYS_FILE:-/dev/null}
+    volumes:
+      - ${BPM_ACCESS_POLICY_FILE:-/dev/null}:/etc/bulletproof/access-policy.json:ro
     ports:
       - "127.0.0.1:${GOVERNANCE_HTTP_PORT:-5681}:5681"
     depends_on:
@@ -274,6 +304,11 @@ services:
       # Signs the login cookie. Required: an empty value once signed sessions with an
       # empty key (forgeable). install.sh writes a random one via init/ensure-session-secret.sh.
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is empty - run bash init/ensure-session-secret.sh or set 32+ random characters in .env}
+      # Several people on one store: the same settings as mcp-server. See docs/TEAM-MEMORY.md.
+      BPM_TEAM: ${BPM_TEAM:-}
+      BPM_PERSON: ${BPM_PERSON:-}
+      # The https:// address people open, when it is not localhost.
+      DASHBOARD_PUBLIC_URL: ${DASHBOARD_PUBLIC_URL:-}
       N8N_HEALTH_URL: http://n8n:5678/healthz
       MEMGRAPH_HOST: memgraph
       # Memgraph is opt-in (profile "graph"), so /health reports "memgraph": "disabled"

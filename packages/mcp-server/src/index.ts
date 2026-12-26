@@ -291,12 +291,16 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { coldMemories, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
-import { deleteTimes, isBeingDeleted, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
+import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
+import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { coldFailed, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { coldFailed, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
+import { changeMemory, type ChangeDeps } from "./person-change.js";
+import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -310,7 +314,7 @@ function safeToolError(err: unknown): string {
 import { classifyFailure, sanitizeDetail, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { settleRecallTraces, writeRecallTrace, recordTraceFeedback, stripRecallTraceQueries } from "./recall-trace.js";
 import {
-  JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createStoreReader, defaultAnchorFile,
+  JOURNALED_COLLECTIONS, MEMORY_COLLECTIONS, PgJournal, createJournalReader, createStoreReader, defaultAnchorFile,
   getColdRowsPool, getJournalPool, journalEnabled, syncJournal, touchesCanonicalField, verifyJournal,
   type JournalDeps, type StoreReader,
 } from "./memory-journal.js";
@@ -339,10 +343,16 @@ import { SecretConfigError, configValue, loadServerFileSettings, registerHeldSec
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import {
   CONSEQUENTIAL_OPERATIONS, authorize, bridgeKeys, bridgePrincipal, loadAccessPolicy, matchBridgeKey,
-  operatorPrincipal, stdioPrincipal, toolAccessRequest,
+  operatorPrincipal, stdioPrincipal, teamRefusal, toolAccessRequest,
   type AccessDecision, type AccessRequest, type Operation, type Principal,
+  WORKFLOW_KEY_ENV,
 } from "./access-control.js";
 import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } from "./authz-broker.js";
+// Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
+import {
+  NOT_THERE, asSystem, audienceOf, canSee, currentViewer, guardedQdrant, loadTeamSettings, newAudience,
+  PRIVATE_MEANS, oneAudience, ownerOf, seesPayload, setViewerSource, viewerOf, visibilitySql,
+} from "./visibility.js";
 // Proof engine paths and the Rekor switch (PROOF_STATE_DIR, REKOR_ENABLED).
 import { ProofConfigError, proofConfigFromEnv, type ProofEngineConfig } from "./proof-config.js";
 
@@ -404,6 +414,7 @@ const COLLECTION_INVALIDATE_FLOOR_MS = 1_000;
 const RECALL_SKIP_THRESHOLD = 0; // skip only when truly empty
 
 export async function getCachedCollectionCount(collection: string): Promise<number | null> {
+  if (currentViewer().team) return null; // the count covers everybody's memories, and the cache serves every caller
   const cached = collectionSizeCache.get(collection);
   const now = Date.now();
   if (cached && now - cached.refreshed_at < COLLECTION_SIZE_TTL_MS) {
@@ -532,6 +543,10 @@ const ACTIVE_PROJECT = detectActiveProject();
 // holds every grant and the bridge knows only the operator (GOVERNANCE_API_KEY).
 const accessPolicy = loadAccessPolicy(process.env);
 const STDIO_PRINCIPAL: Principal = stdioPrincipal(accessPolicy);
+const teamSettings = loadTeamSettings(process.env, accessPolicy.namesPeople === true);
+/** Said to whoever asks for a visibility without team mode: it is never dropped silently. */
+const TEAM_OFF = "Team mode is off on this server, so it has no private or shared memories. It is on when BPM_PERSON or BPM_TEAM=on is set, or the access policy names a person (check the spelling; docs/TEAM-MEMORY.md).";
+if (teamSettings.problem) console.error(`Team memory: ${teamSettings.problem}. Until this is fixed no person is known: private memories are hidden and nothing can be written.`);
 /** A credential named by the access policy or the broker settings: `<NAME>`, or `<NAME>_FILE`. */
 function readNamedSecret(name: string): string | undefined {
   const fromFile = resolveFileSettings(process.env, [{ name, secret: true }]).get(name);
@@ -540,6 +555,12 @@ function readNamedSecret(name: string): string | undefined {
   return value;
 }
 const principalKeys = bridgeKeys(accessPolicy, readNamedSecret, GOVERNANCE_API_KEY);
+/** The workflows' own key in team mode (workflow-groups.ts). It is no principal's: it opens a closed list of calls. */
+const workflowsKey = workflowKey(readNamedSecret(WORKFLOW_KEY_ENV), [
+  { name: "GOVERNANCE_API_KEY", value: GOVERNANCE_API_KEY }, ...["WEBHOOK_API_KEY", "QDRANT_API_KEY"].map((name) => ({ name, value: readNamedSecret(name) })),
+  ...principalKeys.keys.map((k) => ({ name: `the key of principal ${k.principal.id}`, value: k.key })),
+]);
+if (workflowsKey.problem) console.error(`Team memory: ${workflowsKey.problem}.`);
 const brokerConfig = loadBrokerConfig(process.env, () => readNamedSecret("AAB_PEP_TOKEN"));
 if (accessPolicy.source !== "default" || accessPolicy.error) {
   console.error(accessPolicy.error
@@ -564,6 +585,12 @@ const UNBOUND_PRINCIPAL: Principal = {
  */
 export function currentPrincipal(): Principal {
   return principalStore.getStore() ?? UNBOUND_PRINCIPAL;
+}
+setViewerSource(() => viewerOf(currentPrincipal(), teamSettings));
+/** The name of a record that is found by its name: one per person in team mode. Whoever sees the records without an owner keeps the names they have. */
+function ownKey(key: string): string {
+  const { team, person, unownedOwner } = currentViewer();
+  return !team || (person !== null && person.id === unownedOwner) ? key : `${key}\u0000${person?.id ?? ""}\u0000${person?.assurance ?? ""}`;
 }
 /**
  * Run every message the transport delivers as the stdio principal. Call before
@@ -861,6 +888,8 @@ export const StoreMemorySchema = z.object({
     .describe("Cognitive class: episodic, semantic, procedural, emotional, or reflective. Auto-inferred from type if omitted (fact/preference->semantic, context->episodic, decision->reflective)."),
   tags: z.array(z.string()).optional().describe("Tags for organizing the memory"),
   project: z.string().optional().describe("Project scope for the memory (defaults to auto-detected project from working directory)"),
+  visibility: z.enum(["private", "project"]).optional()
+    .describe(`Who the server shows the memory to when it is set up for a team: private (default) is you, project is everybody who may read its project. ${PRIVATE_MEANS} Without team mode a request for either is refused.`),
   sensitivity: SensitivityLevel.optional().describe("Manual sensitivity override: public, internal, sensitive, or restricted"),
   // REQ-EVO-002: Temporal reasoning fields
   temporal_class: TemporalClass.optional().default("permanent")
@@ -1197,7 +1226,27 @@ function qdrantUrlPath(path: string): string {
   }
 }
 
-async function qdrantRequest(
+/** The dashboard asks every collection at each request whether a record has an owner: with this index that takes no scan. */
+async function indexOwner(name: string): Promise<void> {
+  await sendQdrantRequest("PUT", `/collections/${name}/index?wait=false`, { field_name: "owner", field_schema: "keyword" })
+    .catch((err: unknown) => console.error(`No index on owner in ${name} (non-fatal):`, err instanceof Error ? err.message : err));
+}
+
+/** Every Qdrant request of the server: as the caller sees the store (src/visibility.ts). */
+async function qdrantRequest(method: string, path: string, body?: unknown): Promise<unknown> {
+  try {
+    const answer = await guardedQdrant(method, path, body, sendQdrantRequest);
+    const made = method === "PUT" ? /^\/collections\/([^/?]+)$/.exec(path) : null;
+    if (made) await indexOwner(made[1]);
+    return answer;
+  } catch (err) {
+    if (err !== NOT_THERE) throw err;
+    const op = `${method} ${pathTemplate(path)}`;
+    throw new BackendError("Qdrant", op, { status: 404 }, `Qdrant error: 404 (${op})`);
+  }
+}
+
+async function sendQdrantRequest(
   method: string,
   path: string,
   body?: unknown
@@ -1276,6 +1325,9 @@ const gatewayRequest = createGatewayRequest({
  */
 export async function checkAccess(principal: Principal, req: AccessRequest): Promise<AccessDecision & { broker?: BrokerVerdict[] }> {
   let decision: AccessDecision & { broker?: BrokerVerdict[] } = authorize(principal, req);
+  const viewer = viewerOf(principal, teamSettings);
+  const refusal = viewer.team && decision.allowed ? teamRefusal(principal, viewer.person !== null, req) : null;
+  if (refusal !== null) decision = { ...decision, allowed: false, reason: refusal };
   const consequential = decision.needed.filter((op) => CONSEQUENTIAL_OPERATIONS.has(op));
   if (decision.allowed && brokerConfig !== null && consequential.length > 0) {
     if (!isBrokerConfig(brokerConfig)) {
@@ -1406,6 +1458,11 @@ const storeDeps: StoreDeps & Required<Pick<StoreDeps, "guard">> = {
     return true;
   },
   changePayload: (c, id, fields, only) => changePayload(c, id, fields, only),
+  readAll: async (ids) => {
+    const cold = coldTierConfigured() ? (await coldRowsLinked(ids, [])).map((r) => ({ id: normalizePointId(r.id), payload: r.payload })) : [];
+    const points = await Promise.all(ALL_ERASURE_COLLECTIONS.map(({ name }) => everyPoint({ scrollPoints }, name, { must: [{ has_id: ids.filter(isPointId).map(qdrantPointId) }] })));
+    return [...points.flat().map((p) => ({ id: normalizePointId(p.id), payload: p.payload ?? {} })), ...cold];
+  },
   changeVector: (c, id, vector, only) => qdrantRequest("PUT", `/collections/${c}/points/vectors?wait=true`, { points: [{ id, vector }], update_filter: only }).then(() => {}),
   guard: {
     hold: (c, id, vector, payload, read) => storePointLanded(c, id, vector, payload, { read }).then(() => true, (err: unknown) => {
@@ -1426,9 +1483,9 @@ async function changePayload(collection: string, id: string | number, fields: Re
  * Change a stored memory that was read: only the fields that differ, only while nobody changed it
  * since (false when somebody did, and then nothing was written), and never making a point. `next`
  * has another text; a point without a content field gets a new REV_FIELD. A text the screen holds
- * back goes to quarantine as a store's would ("held"), under the same condition.
+ * back goes to quarantine as a store's would ("held"), under the same condition. `also`: more that must still hold.
  */
-async function rewriteStored(collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]): Promise<boolean | "held"> {
+async function rewriteStored(collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[], also: Record<string, unknown>[] = []): Promise<boolean | "held"> {
   if (typeof next.content !== "string") next = { ...next, [REV_FIELD]: generateUUID() };
   const screened = applyWriteGuard(collection, next);
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
@@ -1439,7 +1496,7 @@ async function rewriteStored(collection: string, id: string, read: Record<string
   }
   const { payload } = screened;
   const fields = Object.fromEntries(Object.entries(payload).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(read[k])));
-  await changePayload(collection, id, fields, asRead(read));
+  await changePayload(collection, id, fields, also.length > 0 ? { must: [asRead(read), ...also] } : asRead(read));
   const now = (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload;
   if (!now || JSON.stringify(asRead(now)) !== JSON.stringify(asRead(payload))) return false;
   if (screened.guard) reportGuardDecision(screened, {}, collection, id, appliedFor(screened.guard, collection), collection);
@@ -1622,6 +1679,7 @@ export const _storeAuditEntryForTests = (...a: Parameters<typeof storeAuditEntry
 export const _storeDepsForTests = storeDeps;
 /** For tests: the one Qdrant request helper, to prove its path checks directly. */
 export const _qdrantRequestForTests = qdrantRequest;
+export const _ensureCollectionForTests = (...a: Parameters<typeof ensureCollection>) => ensureCollection(...a);
 
 // The quarantine collection is created by store-init; a deployment initialised
 // before it existed gets it on the first quarantined write.
@@ -1743,7 +1801,7 @@ function memoryJournalDeps(): JournalDeps | null {
     journalDepsCache = journalEnabled()
       ? {
         journal: new PgJournal(getJournalPool(), process.env.MEMORY_JOURNAL_TABLE || "memory.journal"),
-        reader: memoryStoreReader(),
+        reader: createJournalReader(qdrantRequest, getJournalPool()),
       }
       : null;
   }
@@ -1778,9 +1836,10 @@ async function updateEverywhere(id: string, fields: Record<string, unknown>): Pr
     n += 1;
   }
   if (journalEnabled()) {
+    const seen = visibilitySql("payload", 3);
     const res = await getColdRowsPool().query(
-      "UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1",
-      [id, JSON.stringify(fields)],
+      `UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1${seen.sql}`,
+      [id, JSON.stringify(fields), ...seen.params],
     );
     n += res.rowCount ?? 0;
   }
@@ -1792,9 +1851,10 @@ async function deleteKeysEverywhere(id: string, keys: string[]): Promise<number>
   let n = 0;
   // The row first: it is what can fail while the collections answer, and an undo that is repeated looks at them first.
   if (journalEnabled()) {
+    const seen = visibilitySql("payload", 3);
     const res = await getColdRowsPool().query(
-      "UPDATE memory.memories_cold SET payload = payload - $2::text[] WHERE qdrant_id = $1",
-      [id, keys],
+      `UPDATE memory.memories_cold SET payload = payload - $2::text[] WHERE qdrant_id = $1${seen.sql}`,
+      [id, keys, ...seen.params],
     );
     n += res.rowCount ?? 0;
   }
@@ -1818,70 +1878,89 @@ async function everyMatch(collection: string, filter: Record<string, unknown>): 
 /** On a copy that was superseded because its memory was: that memory. An undo restores these and no others. */
 const SUPERSEDED_WITH = "superseded_with";
 const WITH_COPIES = [...MEMORY_COLLECTIONS, ...COPY_COLLECTIONS];
-/** SupersessionDeps.updateCopies. */
+/**
+ * SupersessionDeps.updateCopies. The copies are looked up as the system: one of a shared memory may belong to a
+ * teammate, and it follows; one that is private follows only with the same text. A private memory takes only copies
+ * with the same owner along. The number tells the
+ * caller nothing about copies that they do not see.
+ */
 async function updateCopies(id: string, successor: string, fields: Record<string, unknown> | null): Promise<number> {
-  const memory = normalizePointId(id), marks = ["status", "superseded_by", "superseded_at", SUPERSEDED_WITH];
+  const caller = currentViewer(), memory = normalizePointId(id), marks = ["status", "superseded_by", "superseded_at", SUPERSEDED_WITH];
+  const replaced = caller.team ? (await memoryStoreReader().readCurrent([memory])).get(memory) : null, target = caller.team ? audienceOf(replaced) : "";
   const pool = journalEnabled() ? getColdRowsPool() : null;
-  const synced: string[] = [];
-  let changed = 0;
-  if (fields === null) {
-    const filter = { must: [{ key: SUPERSEDED_WITH, match: { value: memory } }, { key: "superseded_by", match: { value: successor } }, { key: "status", match: { value: "superseded" } }], must_not: [CARRIES_ROLLBACK] };
-    for (const c of WITH_COPIES) {
-      const found = await everyMatch(c, filter);
-      if (found.length === 0) continue;
-      await rollbackPayloadWrite("payload/delete", c, { keys: marks, filter });
-      changed += found.length;
-      if (JOURNALED_COLLECTIONS.has(c)) synced.push(...found.map((p) => p.id));
+  const changed = await asSystem(async () => {
+    const seen: Record<string, unknown>[] = [], synced: string[] = [];
+    if (fields === null) {
+      const filter = { must: [{ key: SUPERSEDED_WITH, match: { value: memory } }, { key: "superseded_by", match: { value: successor } }, { key: "status", match: { value: "superseded" } }], must_not: [CARRIES_ROLLBACK] };
+      for (const c of WITH_COPIES) {
+        const found = await everyMatch(c, filter);
+        if (found.length === 0) continue;
+        await rollbackPayloadWrite("payload/delete", c, { keys: marks, filter });
+        seen.push(...found.map((p) => p.payload));
+        if (JOURNALED_COLLECTIONS.has(c)) synced.push(...found.map((p) => p.id));
+      }
+      const rows = pool ? (await pool.query("UPDATE memory.memories_cold SET payload = payload - $3::text[] WHERE payload->>'superseded_with' = $1 AND payload->>'superseded_by' = $2 AND payload->>'status' = 'superseded' AND NOT (payload ? 'retired_by_rollback') RETURNING qdrant_id, payload", [memory, successor, marks])).rows as Array<{ qdrant_id: string; payload: Record<string, unknown> }> : [];
+      for (const r of rows) { seen.push(r.payload); synced.push(String(r.qdrant_id)); }
+    } else {
+      const reader = { collections: WITH_COPIES, every: everyMatch, cold: pool ? (ids: string[]) => coldRowsLinked(ids, COPY_LINK_FIELDS) : null };
+      const kept = new Set((await copiesOf(reader, [successor])).map((r) => r.id)).add(normalizePointId(successor));
+      const copies = (await copiesOf(reader, [memory])).filter((r) => !kept.has(r.id) && r.payload.status !== "superseded" && !isRetired(r.payload)
+        && (!caller.team || audienceOf(r.payload) === target || (target.startsWith("project:") && (r.payload.visibility === "project" || r.payload.content === replaced?.content))));
+      const write = { ...fields, [SUPERSEDED_WITH]: memory };
+      for (const c of WITH_COPIES) {
+        const here = copies.filter((r) => r.where === c);
+        if (here.length === 0) continue;
+        await rollbackPayloadWrite("payload", c, { payload: write, filter: { must: [{ has_id: here.map((r) => qdrantPointId(r.id)) }], must_not: [{ key: "status", match: { any: ["superseded", RETIRED_STATUS] } }, CARRIES_ROLLBACK] } });
+        if (JOURNALED_COLLECTIONS.has(c)) synced.push(...here.map((r) => r.id));
+      }
+      const rows = copies.filter((r) => !WITH_COPIES.includes(r.where)).map((r) => r.id);
+      if (pool && rows.length > 0) {
+        await pool.query("UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = ANY($1::text[]) AND coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')", [rows, JSON.stringify(write)]);
+        synced.push(...rows);
+      }
+      seen.push(...copies.map((r) => r.payload));
     }
-    const rows = pool ? (await pool.query("UPDATE memory.memories_cold SET payload = payload - $3::text[] WHERE payload->>'superseded_with' = $1 AND payload->>'superseded_by' = $2 AND payload->>'status' = 'superseded' AND NOT (payload ? 'retired_by_rollback') RETURNING qdrant_id", [memory, successor, marks])).rows as Array<{ qdrant_id: string }> : [];
-    changed += rows.length;
-    synced.push(...rows.map((r) => String(r.qdrant_id)));
-  } else {
-    const reader = { collections: WITH_COPIES, every: everyMatch, cold: pool ? (ids: string[]) => coldRowsLinked(ids, COPY_LINK_FIELDS) : null };
-    const kept = new Set((await copiesOf(reader, [successor])).map((r) => r.id)).add(normalizePointId(successor));
-    const copies = (await copiesOf(reader, [memory])).filter((r) => !kept.has(r.id) && r.payload.status !== "superseded" && !isRetired(r.payload));
-    const write = { ...fields, [SUPERSEDED_WITH]: memory };
-    for (const c of WITH_COPIES) {
-      const here = copies.filter((r) => r.where === c);
-      if (here.length === 0) continue;
-      await rollbackPayloadWrite("payload", c, { payload: write, filter: { must: [{ has_id: here.map((r) => qdrantPointId(r.id)) }], must_not: [{ key: "status", match: { any: ["superseded", RETIRED_STATUS] } }, CARRIES_ROLLBACK] } });
-      if (JOURNALED_COLLECTIONS.has(c)) synced.push(...here.map((r) => r.id));
-    }
-    const rows = copies.filter((r) => !WITH_COPIES.includes(r.where)).map((r) => r.id);
-    if (pool && rows.length > 0) {
-      await pool.query("UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = ANY($1::text[]) AND coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')", [rows, JSON.stringify(write)]);
-      synced.push(...rows);
-    }
-    changed = copies.length;
-  }
-  scheduleJournalSync(synced);
-  return changed;
+    scheduleJournalSync(synced);
+    return seen;
+  });
+  return changed.filter((p) => seesPayload(p)).length;
 }
 
 /**
  * Why the memories that this one was copied from keep it from being used again: one is retired, or superseded by
- * another memory than this one. Null when none is.
+ * another memory than this one. Null when none is. Looked up as the system: a copy names its source.
  */
 async function hiddenSource(id: string, payload: Record<string, unknown> | undefined): Promise<"retired" | "superseded" | null> {
   const sources = namedIds(payload, COPY_LINK_FIELDS);
   if (sources.length === 0) return null;
-  const now = [...(await memoryStoreReader().readCurrent(sources)).values()];
+  const now = [...(await asSystem(() => memoryStoreReader().readCurrent(sources))).values()];
   if (now.some(isRetired)) return "retired";
   return now.some((p) => p?.status === "superseded" && normalizePointId(p.superseded_by) !== normalizePointId(id)) ? "superseded" : null;
 }
 
-// What past sessions must not show: the text of every retired memory.
+// What past sessions must not show: the text of every retired memory that the caller sees. One they do not see is left
+// out: a guess in a session of their own would be replaced only if it is right, which tells them the text. The list is
+// one for all callers and is read as the system, so every entry keeps what says whose it is, and is checked for each
+// caller. An entry that does not say it is for nobody in team mode.
+interface RetiredText { text: string; at: string; who?: Record<string, unknown> }
+const retiredText = (where: string, id: string, text: string, payload: Record<string, unknown> | null): RetiredText =>
+  ({ text, at: `${where} ${normalizePointId(id)}`, ...(payload ? { who: { ...ownerOf(payload), project: payload.project } } : {}) });
 const contentOf = (p: PointRef): string[] => (typeof p.payload.content === "string" ? [p.payload.content] : []);
-const retiredList = new RetiredList(() => [
-  ...(coldTierConfigured() ? [retiredColdTexts] : []),
-  ...WITH_COPIES.map((c) => async () => (await everyMatch(c, { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] })).flatMap(contentOf)),
-], (err) => { failureStatus(err, "retired memories"); });
+const retiredList = new RetiredList<RetiredText>(() => [
+  ...(coldTierConfigured() ? [async () => (await retiredColdTexts()).map((r) => retiredText("postgres_cold", r.id, r.text, r.payload))] : []),
+  ...WITH_COPIES.map((c) => async () => (await everyMatch(c, { should: [CARRIES_ROLLBACK, { key: "status", match: { value: RETIRED_STATUS } }] })).flatMap((p) => contentOf(p).map((t) => retiredText(c, p.id, t, p.payload)))),
+], (err) => { failureStatus(err, "retired memories"); }, (t) => `${t.at} ${t.text}`);
 
 /** Whether a memory speaks for itself: not hidden, not expired, and no summary or merge, whose words can be a retired memory's. */
 const isValidMemory = (p: Record<string, unknown>): boolean =>
   !isHidden(p) && !madeFromSeveral(p) && !(typeof p.expires_at === "string" && Date.parse(p.expires_at) <= Date.now());
 setRetiredReader({
-  read: () => retiredList.read(),
+  async read() {
+    const caller = currentViewer();
+    const { texts, outdated } = await asSystem(() => retiredList.read());
+    return { texts: texts.filter((t) => canSee(caller, t.who)).map((t) => t.text), outdated };
+  },
+  // As the caller: that a memory they do not see says the same would tell them so.
   async valid() {
     const parts = [
       ...(coldTierConfigured() ? [coldMemories] : []),
@@ -2062,7 +2141,7 @@ function rollbackDeps(): RollbackDeps {
     journal: (ids) => scheduleJournalSync(ids),
     now: () => new Date().toISOString(),
     newId: () => generateUUID(),
-    hiding: (texts) => retiredList.note(texts),
+    hiding: (texts) => retiredList.note(texts.map((text) => ({ text, at: "" }))),
   };
 }
 
@@ -2178,13 +2257,17 @@ const createCollection = async (name: string, size: number, distance: string): P
   await qdrantRequest("PUT", `/collections/${name}`, { vectors: { size, distance } });
 };
 async function ensureCollection(name: string, size: number = 768): Promise<void> {
+  let info: { result?: { payload_schema?: Record<string, unknown> } } | null;
   try {
-    await qdrantRequest("GET", `/collections/${name}`);
+    info = await qdrantRequest("GET", `/collections/${name}`) as typeof info;
   } catch {
     await qdrantRequest("PUT", `/collections/${name}`, {
       vectors: { size, distance: "Cosine" },
     });
+    return;
   }
+  const schema = info?.result?.payload_schema;
+  if (schema && schema.owner === undefined) await indexOwner(name);
 }
 
 /** Stands for "no meaning", in the size the collection has, or is made with (ensureCollection) when that cannot be read. */
@@ -2221,7 +2304,8 @@ async function putAuditEntry(id: string, embedding: number[] | null, entry: Reco
 }
 
 /** Replace an audit entry only while it is as it was `read`; false when somebody changed or removed it since. */
-async function replaceAuditEntry(id: string, embedding: number[] | null, read: Record<string, unknown>, entry: Record<string, unknown>): Promise<boolean> {
+async function replaceAuditEntry(id: string, embedding: number[] | null, read: Record<string, unknown>, next: Record<string, unknown>): Promise<boolean> {
+  const entry = { ...next, ...ownerOf(read) }; // whose entry it is does not change
   const fields: Record<string, unknown> = {};
   for (const k of new Set([...Object.keys(read), ...Object.keys(entry)])) if (JSON.stringify(read[k]) !== JSON.stringify(entry[k])) fields[k] = entry[k] ?? null;
   await changePayload(COLLECTIONS.AUDIT_LOG, id, fields, { must: [asRead(read), isOrLacks(read, "text_erased_at"), isOrLacks(read, "finished_at")] });
@@ -2235,13 +2319,17 @@ async function replaceAuditEntry(id: string, embedding: number[] | null, read: R
 }
 const settleDeps = { getPoint, deletePoints, createCollection, scrollPoints: (c: string, f?: any, l?: number, o?: any) => scrollPoints(c, f, l, o), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changePayload };
 
-/** `read`: the memories whose text the caller had when it made `details`, as far as `details` does not name them. */
+/**
+ * `read`: the memories whose text the caller had when it made `details`, as far as `details` does not name them.
+ * `more`: further fields of the entry itself.
+ */
 export async function logAudit(
   action: string,
   details: Record<string, unknown>,
   sensitivity: string = "internal",
   project: string = ACTIVE_PROJECT,
   read: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }> = [],
+  more: Record<string, unknown> = {},
 ): Promise<string | null> {
   try {
     const contentPreview = typeof details.content_preview === "string"
@@ -2252,7 +2340,7 @@ export async function logAudit(
     const id = generateUUID();
     const ts = new Date().toISOString();
     const about = textOf(action, details, read);
-    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
+    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, ...more, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
     await storeAuditEntry(id, embedding, entry);
     if (about.length > 0) await settleEntry(settleDeps, id, entry, read)
       .catch((err: unknown) => console.error("An audit entry could not be compared with the deletes at work; it is looked at again within the hour:", err instanceof Error ? err.message : err));
@@ -2650,6 +2738,10 @@ const HTTP_TOOL_ALLOWLIST = new Set([
   // ASI06 P1: the n8n gateway webhook stores through here, so its writes get the
   // provenance cap, the write screen, the size cap and the rate limit.
   "memory_store",
+  // The gateway asks with its caller's own key in team mode, so that the guard answers what that person sees.
+  "rag_search",
+  // A person with a key of their own has their memories stored as "verified". Only this key can switch them.
+  "memory_share",
   "semantic_diff",
   "memory_verify",
   "red_team",
@@ -2715,10 +2807,14 @@ const requireToolAccess = (name: string, handler: (...a: any[]) => any) =>
     return decision.allowed ? handler(args, ...more) : accessDeniedResult(decision.reason);
   };
 
+/** The handler of memory_forget without the access check of a tool call, for POST /memory/change, which has checked each project. */
+let forgetHandler: ((args: unknown) => Promise<{ content: Array<{ text: string }> }>) | undefined;
+
 {
   const originalTool = server.tool.bind(server);
   (server as any).tool = (name: string, ...rest: any[]) => {
     if (rest.length >= 1 && typeof rest[rest.length - 1] === "function") {
+      if (name === "memory_forget") forgetHandler = rest[rest.length - 1];
       rest[rest.length - 1] = requireToolAccess(name, refuseQuarantineArgs(rest[rest.length - 1]));
     }
     if (HTTP_TOOL_ALLOWLIST.has(name) && rest.length >= 2) {
@@ -2745,10 +2841,20 @@ const requireToolAccess = (name: string, handler: (...a: any[]) => any) =>
 
 // Option 5: Noguchi Self-Organizing — track recalled memory IDs per session.
 // E3 (PRD §4.2): + lastRecalledAt drives recency_weight() for coactivation spreading-activation.
-const sessionRecalledIds: Map<
+type RecallHistory = Map<
   string,
   { tier: string; count: number; lastRecalledAt: number }  // lastRecalledAt = epoch ms
-> = new Map();
+>;
+const sessionRecalledIds: RecallHistory = new Map();
+/** The callers of the bridge in team mode, one history each: nobody's recalls show in another's. */
+const recalledByCaller = new Map<string, RecallHistory>();
+function recallHistory(): RecallHistory {
+  const caller = currentPrincipal();
+  if (!teamSettings.team || caller.via === "stdio") return sessionRecalledIds;
+  let own = recalledByCaller.get(caller.id);
+  if (!own) { own = new Map(); recalledByCaller.set(caller.id, own); }
+  return own;
+}
 
 // ============================================
 // E3: Coactivation Recall Signal (Spreading Activation) — PRD §4
@@ -2854,7 +2960,7 @@ export async function computeCoactivationBoosts(
 ): Promise<Map<string, number>> {
   const boosts = new Map<string, number>();   // default: absent ⇒ caller uses 1.0
   const nowMs = opts?.nowMs ?? Date.now();
-  const history = opts?.recentHistory ?? sessionRecalledIds;
+  const history = opts?.recentHistory ?? recallHistory();
   const linkFetcher = opts?.linkFetcher ?? fetchCandidateLinks;
 
   // D7 cold-session gate: build the recent set with recency weights, drop stale ids.
@@ -3338,6 +3444,9 @@ export interface MemoryStoreDeps {
 
 export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemoryStoreDeps = {}) {
   try {
+    if (rawArgs.visibility !== undefined && !teamSettings.team) {
+      return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: `${TEAM_OFF} Memory NOT stored: leave visibility out to store it as before.` }, null, 2) }], isError: true };
+    }
     // ── ASI06 P0 (C2): rate limit, then screen and mask BEFORE anything sees the
     // text: the embedding, both classifiers and the audit preview all get the
     // masked content. storePoint screens again (idempotent) as the chokepoint.
@@ -3514,7 +3623,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           operation: "write", target: `memory_store supersedes ${target}`, scope: "explicit",
           ...(targetProject !== null ? { project: targetProject } : { unconfined: true }),
           activeProject: ACTIVE_PROJECT,
-        })).allowed);
+        })).allowed, teamSettings.team ? newAudience(args.visibility, project) : undefined);
     } catch (err) {
       if (err instanceof SupersessionError) {
         return {
@@ -3549,6 +3658,9 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       polarity_source: pol?.polarity_source ?? null,
     });
 
+    // The owner is filled in where it is stored (visibility.ts).
+    const visibility = teamSettings.team ? args.visibility ?? "private" : undefined;
+    if (visibility) (payload as Record<string, unknown>).visibility = visibility;
     if (supersession) Object.assign(payload as Record<string, unknown>, supersession.payloadFields);
     if (capped.requested_provenance_status) {
       (payload as Record<string, unknown>).requested_provenance_status = capped.requested_provenance_status;
@@ -3626,6 +3738,8 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
           expires_at,
           classifier,
           project,
+          ...(visibility ? { visibility } : {}),
+          ...(visibility === "private" ? { visibility_note: PRIVATE_MEANS } : {}),
           // Feature 1: echo resolved use-policy so callers see what was applied.
           provenance_status,
           can_use_as_instruction,
@@ -4779,9 +4893,10 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
   // The body has no await, so the history is updated synchronously at the call, as before.
   recordCoactivation: async (hits) => {
     noteRecalledByPrincipal(currentPrincipal().id, hits.map((h) => h.id));
+    const history = recallHistory();
     for (const h of hits) {
-      const existing = sessionRecalledIds.get(h.id);
-      sessionRecalledIds.set(h.id, {
+      const existing = history.get(h.id);
+      history.set(h.id, {
         tier: h.tier,
         count: (existing?.count || 0) + 1,
         lastRecalledAt: Date.now(),  // E3: drives recency_weight() for coactivation
@@ -5466,7 +5581,7 @@ server.tool(
   "Get all memory IDs recalled during this session. Use at SessionEnd to identify which memories were accessed, enabling Noguchi self-organizing boosting.",
   {},
   async () => {
-    const entries = Array.from(sessionRecalledIds.entries()).map(([id, info]) => ({
+    const entries = Array.from(recallHistory().entries()).map(([id, info]) => ({
       id,
       tier: info.tier,
       recall_count: info.count,
@@ -5593,7 +5708,7 @@ server.tool(
           const embedding = await generateEmbedding(content);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          const id = keyToUUID(`scratch_${key}`);
+          const id = keyToUUID(ownKey(`scratch_${key}`));
           const expires_at = new Date(Date.now() + (ttl_minutes || 60) * 60 * 1000).toISOString();
 
           await storePoint(COLLECTIONS.WORKING, id, embedding, {
@@ -5617,12 +5732,12 @@ server.tool(
           if (!key) throw new Error("Key required for read");
 
           try {
-            const point = await getPoint(COLLECTIONS.WORKING, keyToUUID(`scratch_${key}`)) as any;
+            const point = await getPoint(COLLECTIONS.WORKING, keyToUUID(ownKey(`scratch_${key}`))) as any;
             if (!point || isHidden(point.payload)) throw new Error("Scratch not found");
 
             // Check expiration
             if (point.payload?.expires_at && new Date(point.payload.expires_at) < new Date()) {
-              await removeAsRead(storeDeps, COLLECTIONS.WORKING, keyToUUID(`scratch_${key}`), point.payload);
+              await removeAsRead(storeDeps, COLLECTIONS.WORKING, keyToUUID(ownKey(`scratch_${key}`)), point.payload);
               throw new Error("Scratch has expired");
             }
 
@@ -5644,7 +5759,7 @@ server.tool(
 
         case "delete": {
           if (!key) throw new Error("Key required for delete");
-          const scratch = keyToUUID(`scratch_${key}`);
+          const scratch = keyToUUID(ownKey(`scratch_${key}`));
           const point = await getPoint(COLLECTIONS.WORKING, scratch) as { payload?: Record<string, unknown> } | null;
           if (point && !(await removeAsRead(storeDeps, COLLECTIONS.WORKING, scratch, point.payload))) throw new Error("The scratch was written again meanwhile and stays; delete it again if it must go");
           return {
@@ -5944,7 +6059,7 @@ server.tool(
       // is left (each pass drops at least one source, so this ends).
       const newId = generateUUID();
       let kept = sources;
-      const heldBack: string[] = []; // being deleted: left out
+      const heldBack: string[] = []; // retired or being deleted: left out
       for (;;) {
         const summary = buildSectioned(SUMMARY_FORMAT, kept.map((s) => s.content));
         const embedding = await generateEmbedding(summary);
@@ -5960,7 +6075,7 @@ server.tool(
             heldBack.push(...held);
             if (kept !== sources) await deletePoints(collection, [newId]);
             kept = kept.filter((s) => !held.includes(normalizePointId(s.id)));
-            if (kept.length === 0) throw new Error("every source is being deleted; no summary was kept");
+            if (kept.length === 0) throw new Error("every source is retired or being deleted; no summary was kept");
             continue;
           }
         } catch (err) {
@@ -6101,7 +6216,7 @@ server.tool(
           // For now we accept that the Postgres row reflects state-at-start; final
           // state lands on completion. A future "ON CONFLICT DO UPDATE" path can
           // be added when stricter parity is required.
-          await mirrorEpisode(args.episode_id, payload).catch(() => {});
+          await mirrorEpisode(args.episode_id, payload, point.payload || {}).catch(() => {});
 
           return {
             content: [{
@@ -6133,7 +6248,7 @@ server.tool(
           const held = await saveUpdate(COLLECTIONS.EPISODES, args.episode_id, point.payload || {}, payload, embedding);
           // Stage #13 dual-write (flag-gated, non-fatal). On completion the row
           // may already exist (from `start`) — ON CONFLICT DO NOTHING preserves it.
-          await mirrorEpisode(args.episode_id, payload).catch(() => {});
+          await mirrorEpisode(args.episode_id, payload, point.payload || {}).catch(() => {});
 
           return {
             content: [{
@@ -6907,7 +7022,7 @@ server.tool(
           const embedding = await generateEmbedding(linkText);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          const id = keyToUUID(`link_${args.source_id}_${args.target_id}`);
+          const id = keyToUUID(ownKey(`link_${args.source_id}_${args.target_id}`));
           await storePoint(COLLECTIONS.LINKS, id, embedding, {
             source_id: args.source_id,
             target_id: args.target_id,
@@ -6936,7 +7051,7 @@ server.tool(
             throw new Error("source_id and target_id required");
           }
 
-          const id = keyToUUID(`link_${args.source_id}_${args.target_id}`);
+          const id = keyToUUID(ownKey(`link_${args.source_id}_${args.target_id}`));
           await deletePoints(COLLECTIONS.LINKS, [id]);
 
           return {
@@ -7085,9 +7200,9 @@ server.tool(
             // Create summary (simple concatenation - in production, use LLM)
             const summaryId = generateUUID();
             let members = candidates as any[];
-            const heldBack: string[] = []; // being deleted: left out
+            const heldBack: string[] = []; // retired or being deleted: left out
             for (;;) {
-              if (members.length === 0) throw new Error("every memory of the cluster is being deleted; no summary was kept");
+              if (members.length === 0) throw new Error("every memory of the cluster is retired or being deleted; no summary was kept");
               const contents = members.map((c: any) => c.payload?.content).filter(Boolean);
               const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
               const summaryEmbedding = await generateEmbedding(summary);
@@ -7144,15 +7259,28 @@ server.tool(
               typeof c.payload?.project === "string" && c.payload.project !== "" ? c.payload.project : null));
             if (mergeProjects.size > 1) return crossProjectRefusal("merge");
             const mergeProject = [...mergeProjects][0] ?? undefined;
+            if (!oneAudience(mergeable.map((c: any) => c.payload))) {
+              return {
+                isError: true,
+                content: [{
+                  type: "text" as const,
+                  text: JSON.stringify({
+                    success: false,
+                    action: "merge",
+                    error: "MixedVisibility: the cluster holds private and project memories, and a merge replaces them by one text. Nothing was written or deleted.",
+                  }, null, 2),
+                }],
+              };
+            }
 
             const mergeOf = (sources: any[]) => ({
               ...buildMergedPayload({ merged: buildSectioned(MERGED_FORMAT, sources.map((c) => c.payload?.content).filter(Boolean)), candidates: sources, now: new Date().toISOString() }),
               ...sectionDigests(mergedSources(sources), sources.map((c) => c.payload?.content).filter(Boolean)),
               ...(mergeProject ? { project: mergeProject } : {}),
             } as Record<string, unknown>);
-            const mergedId = generateUUID(), heldBack: string[] = []; // being deleted: left out
+            const mergedId = generateUUID(), heldBack: string[] = []; // retired or being deleted: left out
             for (;;) {
-              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} being deleted. Nothing was merged; run it again`);
+              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} retired or being deleted. Nothing was merged; run it again`);
               const merge = mergeOf(mergeable);
               const mergedEmbedding = await generateEmbedding(String(merge.content));
               if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
@@ -7420,6 +7548,8 @@ server.tool(
         for (const rawId of args.memory_ids) {
           const memId = normalizePointId(rawId);
           if (!QDRANT_POINT_ID_PATTERN.test(memId)) { invalid.push(String(rawId)); continue; }
+          // Somebody else's memory is answered like one that does not exist, and no delete of it is noted.
+          if (teamSettings.team && !(await knownToCaller({ getPoint, scrollPoints }, memId))) { failed.push(memId); continue; }
           const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, rewriteStored, createCollection, changePayload }, collectionsToTry, Boolean(args.collection));
           results.push(res);
           for (const p of res.erased) {
@@ -7490,6 +7620,7 @@ server.tool(
               ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),
               ...(quotes.to_check.length > 0 ? { self_assessments_to_check: quotes.to_check, self_assessments_note: "These records of self_assess hold a short text this memory had too. It may be the same by chance, so it was left; look at them." } : {}),
               ...(quotes.recall_traces.configured ? { recall_traces_stripped: quotes.recall_traces.stripped } : {}),
+              ...(quotes.workflow_results_deleted > 0 ? { workflow_results_deleted: quotes.workflow_results_deleted } : {}),
               deleted,
               deleted_from: deletedFrom,
               ...(Object.keys(copiesDeleted).length > 0 ? { copies_deleted: copiesDeleted } : {}),
@@ -9454,6 +9585,37 @@ server.tool(
   }
 );
 
+/** Switch a memory of the caller and write the switch to the audit log. */
+async function shareMemory(id: string, visibility: Visibility): Promise<ShareResult & { audit?: string }> {
+  const viewer = currentViewer(), caller = currentPrincipal();
+  const result = await asSystem(() => switchVisibility({
+    getPoint, scrollPoints, changePayload, deletePoints,
+    cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
+    mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
+  }, viewer, id, visibility));
+  if (!result.changed?.length && !result.workflow_results_deleted) return result;
+  const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, ...(result.workflow_results_deleted ? { workflow_results_deleted: result.workflow_results_deleted } : {}), complete: result.success }, "internal", result.project);
+  return entry === null ? { ...result, audit: "The switch could not be written to the audit log." } : result;
+}
+
+server.tool(
+  "memory_share",
+  `Switch a stored memory between private and shared with its project, when the server is set up for a team. Only its owner can; for anybody else the memory is not found. ${PRIVATE_MEANS} Sharing covers the copies with the same text, not the texts made from it. Taking back also covers the owner's summaries of it, and the answer names what teammates still have; what they read before stays read.`,
+  z.object({
+    memory_id: z.string().describe("The memory to switch"),
+    visibility: z.enum(["private", "project"]).describe(`private takes it back from teammates, project shows it to everybody who may read its project. ${PRIVATE_MEANS}`),
+  }).shape,
+  async (args) => {
+    if (!currentViewer().team) return jsonResult({ success: false, error: `${TEAM_OFF} Nothing was changed.` }, true);
+    try {
+      const result = await shareMemory(args.memory_id, args.visibility);
+      return jsonResult(result, !result.success);
+    } catch (err) {
+      return jsonResult({ success: false, error: safeToolError(err) }, true);
+    }
+  }
+);
+
 server.tool(
   "memory_supersede",
   "Retire memories that a newer memory replaces, without deleting them. Operations: link (new_id retires old_ids; the trust rule applies: only a user_confirmed/imported memory can retire an instruction-grade one), undo (restore a retired memory), history (what a memory replaced, what replaced it, and its journal entries), candidates (heuristic 'supersedes' edges whose target is still active, for review; changes nothing).",
@@ -9613,7 +9775,7 @@ server.tool(
           const result = await contradictionDetector.detect(args.content, existingMemories);
 
           await logAudit("contradiction_check", {
-            content_preview: args.content.slice(0, 80),
+            ...(currentPrincipal()?.group ? {} : { content_preview: args.content.slice(0, 80) }), // a workflow sends the texts of many memories
             contradictions_found: result.contradictions.length,
             has_contradiction: result.has_contradiction,
           }, undefined, undefined, existingMemories);
@@ -9863,7 +10025,7 @@ server.tool(
                 heuristics_created: result.heuristics.length,
                 heuristics: result.heuristics.map(h => ({ id: h.id, content: h.content, sources: h.source_ids.length })),
                 edges_created: result.edges_created,
-                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
                 ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),
             }],
@@ -12722,6 +12884,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
       const matched = key ? matchBridgeKey(key, principalKeys.keys) : null;
       if (matched) principal = bridgePrincipal(matched);
     }
+    if (!principal && workflowsKey.matches(presented)) return routeWorkflowRequest(req, res);
     if (!principal) {
       res.writeHead(401);
       res.end(JSON.stringify({ error: "Unauthorized" }));
@@ -12733,20 +12896,125 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
     return principalStore.run(caller, () => routeGovernanceRequest(req, res, caller, isMetrics));
 }
 
+/** What POST /memory/change works with; the store is the guarded one, as the caller sees it. */
+const changeDeps = (principal: Principal, log: (err: unknown) => void): ChangeDeps => ({
+  getPoint, scrollPoints, changePayload, changeVector: storeDeps.changeVector!, generateEmbedding, log, maxChars: MAX_MEMORY_CHARS,
+  cold: coldTierConfigured() ? coldRowsLinked : null, changeColdText,
+  allowed: async (request) => (await checkAccess(principal, request)).allowed,
+  audit: (action, details, project) => logAudit(action, details, "internal", project),
+  // The entry quotes the earlier wording: it belongs to the owner of the memory, whoever edits, and is private to them.
+  openEdit: (details, { id, payload }) => {
+    const person = currentViewer().person;
+    const owner = typeof payload.owner === "string" ? { owner: payload.owner, owner_assurance: payload.owner_assurance } : { owner: person?.id, owner_assurance: person?.assurance };
+    return asSystem(() => logAudit("dashboard_edit", details, String(payload.sensitivity ?? "internal"), String(payload.project ?? ""), [{ id, payload }], { ...owner, visibility: "private", outcome: "unknown" }));
+  },
+  closeEdit: (entry, stored) => asSystem(() => (stored ? changePayload(COLLECTIONS.AUDIT_LOG, entry, { outcome: "stored" }, { has_id: [entry] }) : deletePoints(COLLECTIONS.AUDIT_LOG, [entry]))).catch(log),
+  share: shareMemory,
+  known: async (id) => (await getPoint(NOTE_COLLECTION, noteId(id))) !== null,
+  forget: async (id) => JSON.parse((await forgetHandler!({ mode: "delete", memory_ids: [id], confirm: true })).content[0].text) as Record<string, unknown>,
+});
+
 /** Answer 403 unless the request's principal may do `req`. True when it may. */
 async function requireBridgeAccess(res: ServerResponse, principal: Principal, req: Omit<AccessRequest, "activeProject">): Promise<boolean> {
+  const refusal = await bridgeRefusal(principal, req);
+  if (!refusal) return true;
+  res.writeHead(refusal.status);
+  res.end(JSON.stringify(refusal.json));
+  return false;
+}
+async function bridgeRefusal(principal: Principal, req: Omit<AccessRequest, "activeProject">): Promise<Reply | null> {
   let decision: AccessDecision;
   try {
     decision = await checkAccess(principal, { ...req, activeProject: ACTIVE_PROJECT });
   } catch {
-    res.writeHead(500);
-    res.end(JSON.stringify({ success: false, error: "AccessDenied: the access check failed" }));
-    return false;
+    return { status: 500, json: { success: false, error: "AccessDenied: the access check failed" } };
   }
-  if (decision.allowed) return true;
-  res.writeHead(403);
-  res.end(JSON.stringify({ success: false, error: `AccessDenied: ${decision.reason ?? "not allowed"}` }));
-  return false;
+  return decision.allowed ? null : { status: 403, json: { success: false, error: `AccessDenied: ${decision.reason ?? "not allowed"}` } };
+}
+
+/** POST /memory/move and /memory/derive (workflow-routes.ts). `note` goes into the audit entries; `fixedId` names a derived text by its sources. */
+async function moveOrDerive(principal: Principal, path: "/memory/move" | "/memory/derive", readRequest: () => unknown, note: Record<string, unknown> = {}, fixedId?: (kind: string, sources: ReadonlyArray<{ id: string; content_sha256: string }>) => string): Promise<Reply> {
+  const mayWrite = await bridgeRefusal(principal, { operation: "write", target: path, scope: "none" });
+  if (mayWrite) return mayWrite;
+  let raw: unknown;
+  try { raw = readRequest(); } catch { raw = null; }
+  const parsed = path === "/memory/move" ? MoveSchema.safeParse(raw) : deriveSchema(MAX_MEMORY_CHARS).safeParse(raw);
+  if (!parsed.success) return { status: 400, json: { error: `Invalid request: ${parsed.error.issues.map((i) => i.path.join(".") || i.code).slice(0, 5).join(", ")}` } };
+  if ("kind" in parsed.data && KINDS[parsed.data.kind].replaces) {
+    const mayForget = await bridgeRefusal(principal, { operation: "forget", target: path, scope: "none" });
+    if (mayForget) return mayForget;
+  }
+  const store = await movesHealth();
+  if (!store.ok) return { status: 503, json: { error: `Nothing was done. ${store.detail}` } };
+  const deps = { ...storeDeps, generateEmbedding, audit: (action: string, details: Record<string, unknown>) => logAudit(action, { ...details, ...note }), log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
+  try {
+    return { status: 200, json: "kind" in parsed.data ? await deriveText(deps, parsed.data, fixedId?.(parsed.data.kind, parsed.data.sources)) : await moveMemories(deps, parsed.data) };
+  } catch (err) {
+    deps.log(err);
+    return { status: 500, json: { error: "The request failed; the server's log has the reason" } };
+  }
+}
+
+/** One tool of the bridge's allowlist, as the current principal. */
+async function callBridgeTool(tool: string, args: unknown): Promise<Reply> {
+  const toolHandler = httpExposedTools.get(tool);
+  if (!toolHandler) return { status: 400, json: { error: `Unsupported tool: ${tool}` } };
+  try {
+    const result = await toolHandler(args || {});
+    // AMG P2 item 16: the tool wrapper refused the principal (requireToolAccess).
+    return { status: result && typeof result === "object" && ACCESS_DENIED_RESULTS.has(result) ? 403 : 200, json: result };
+  } catch (err) {
+    if (err instanceof z.ZodError) return { status: 400, json: { error: `Invalid args for ${tool}: ${err.message}` } };
+    return { status: 500, json: { error: err instanceof Error ? err.message : "Unknown error" } };
+  }
+}
+
+/** A request with the workflows' key: one of the calls of workflow-groups.ts, or refused. */
+async function routeWorkflowRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const answer = (reply: Reply): void => { res.writeHead(reply.status); res.end(JSON.stringify(reply.json)); };
+  const path = req.url ?? "";
+  if (req.method !== "POST" || !WORKFLOW_PATHS.includes(path)) { answer({ status: 403, json: { error: `AccessDenied: ${WORKFLOW_KEY_ENV} is not for this call` } }); return; }
+  const log = (err: unknown): void => console.error(`[governance] ${path}: ${safeBackendError(err)}`);
+  const deps: WorkflowDeps = {
+    team: teamSettings, people: new Set([...accessPolicy.principals.values()].flatMap((p) => (p.person === undefined ? [] : [p.person]))),
+    as: (principal, fn) => principalStore.run(principal, fn),
+    refusal: async (principal, operation, target) => ((await bridgeRefusal(principal, { operation, target, scope: "none" }))?.json as { error?: string } | undefined)?.error ?? null,
+    store: qdrantRequest, getPoint, generateEmbedding, log,
+    storePoint: (collection, id, vector, payload) => storePoint(collection, id, vector, payload),
+    changePayload, audit: (action, details, project) => logAudit(action, details, "internal", project),
+    move: (principal, body, note) => moveOrDerive(principal, "/memory/move", () => body, note),
+    derive: (principal, body, note, fixedId) => moveOrDerive(principal, "/memory/derive", () => body, note, fixedId),
+    tool: callBridgeTool,
+    // Numbers and the names of controls. No memory, no name of a person or project.
+    system: {
+      red_team: async () => {
+        if (!redTeamAgent) throw new Error("the red team engine is not ready");
+        const run = await redTeamAgent.runCampaign(["memory_poisoning", "prompt_injection", "data_exfiltration"] as AttackCategory[], 1);
+        const caught = run.findings.filter((f) => f.defense_caught).length;
+        return { action: "RED_TEAM_SCAN", details: { total_tests: run.summary.total_tests, total_findings: run.findings.length, defense_caught: caught, uncaught: run.findings.length - caught, defense_catch_rate: run.summary.defense_catch_rate, overall_risk: run.summary.overall_risk } };
+      },
+      compliance: async () => {
+        const dashboard = complianceDashboard;
+        if (!dashboard) throw new Error("the compliance dashboard is not ready");
+        const { overall_score, gaps } = await asSystem(() => dashboard.getOverallScore());
+        return { action: "COMPLIANCE_DASHBOARD", details: { overall_score, total_gaps: gaps.length, gaps: gaps.map((g) => ({ framework: g.framework, control_id: g.control_id, priority: g.priority })) } };
+      },
+      formal_verify: async () => {
+        const verifier = workflowVerifier;
+        if (!verifier) throw new Error("the workflow verifier is not ready");
+        const records = await asSystem(() => verifier.listVerifications(1000));
+        return { action: "FORMAL_VERIFY_LIST", details: { verifications: records.length, ...(records.length === 1000 ? { more_exist: true } : {}) } };
+      },
+    },
+  };
+  readBoundedRequestBody(req, res, async (body) => {
+    let raw: unknown;
+    try { raw = JSON.parse(body); } catch { raw = null; }
+    answer(await principalStore.run(WORKFLOWS, () => answerWorkflow(deps, path, raw)).catch((err: unknown) => {
+      log(err);
+      return { status: 502, json: { error: "The request failed; the server's log has the reason" } };
+    }));
+  });
 }
 
 async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse, principal: Principal, isMetrics: boolean): Promise<void> {
@@ -12762,7 +13030,29 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
     if (req.method === "GET" && req.url === "/governance/health") {
       void movesHealth().catch(() => ({ ok: false, detail: STORE_UNREAD })).then((moves) => {
         res.writeHead(200);
-        res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves }));
+        res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves, team: teamSettings.team }));
+      });
+      return;
+    }
+
+    // A program that acts for one signed-in person: who they are, what they see, what they may do (person-routes.ts), and their changes (person-change.ts).
+    if (req.url !== undefined && Object.hasOwn(PERSON_ROUTES, req.url) && req.method === PERSON_ROUTES[req.url]) {
+      const path = req.url;
+      const respond = async (body: unknown): Promise<void> => {
+        // "global" is readable by everyone: a person limited to some projects is not refused, the guard shows them theirs.
+        if (!(await requireBridgeAccess(res, principal, { operation: "read", target: path, scope: "explicit", project: "global" }))) return;
+        const deps = { store: qdrantRequest, log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
+        const caller = { principal, viewer: viewerOf(principal, teamSettings), activeProject: ACTIVE_PROJECT };
+        const reply = await (path === "/memory/change" ? changeMemory(changeDeps(principal, deps.log), caller, body) : answerPerson(deps, caller, path, body))
+          .catch((err: unknown) => { deps.log(err); return { status: 500, json: { error: "The request failed; the server's log has the reason" } }; });
+        res.writeHead(reply.status);
+        res.end(JSON.stringify(reply.json));
+      };
+      if (req.method === "GET") { await respond(null); return; }
+      readBoundedRequestBody(req, res, async (body) => {
+        let raw: unknown;
+        try { raw = JSON.parse(body); } catch { raw = null; }
+        await respond(raw);
       });
       return;
     }
@@ -12771,22 +13061,9 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
     if (req.method === "POST" && (req.url === "/memory/move" || req.url === "/memory/derive")) {
       const path = req.url;
       readBoundedRequestBody(req, res, async (body) => {
-        const answer = (status: number, json: unknown) => { res.writeHead(status); res.end(JSON.stringify(json)); };
-        if (!(await requireBridgeAccess(res, principal, { operation: "write", target: path, scope: "none" }))) return;
-        let raw: unknown;
-        try { raw = JSON.parse(body); } catch { raw = null; }
-        const parsed = path === "/memory/move" ? MoveSchema.safeParse(raw) : deriveSchema(MAX_MEMORY_CHARS).safeParse(raw);
-        if (!parsed.success) { answer(400, { error: `Invalid request: ${parsed.error.issues.map((i) => i.path.join(".") || i.code).slice(0, 5).join(", ")}` }); return; }
-        if ("kind" in parsed.data && KINDS[parsed.data.kind].replaces && !(await requireBridgeAccess(res, principal, { operation: "forget", target: path, scope: "none" }))) return;
-        const store = await movesHealth();
-        if (!store.ok) { answer(503, { error: `Nothing was done. ${store.detail}` }); return; }
-        const deps = { ...storeDeps, generateEmbedding, audit: (action: string, details: Record<string, unknown>) => logAudit(action, details), log: (err: unknown) => console.error(`[governance] ${path}: ${safeBackendError(err)}`) };
-        try {
-          answer(200, "kind" in parsed.data ? await deriveText(deps, parsed.data) : await moveMemories(deps, parsed.data));
-        } catch (err) {
-          deps.log(err);
-          answer(500, { error: "The request failed; the server's log has the reason" });
-        }
+        const reply = await moveOrDerive(principal, path, () => JSON.parse(body));
+        res.writeHead(reply.status);
+        res.end(JSON.stringify(reply.json));
       });
       return;
     }
@@ -12897,27 +13174,15 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
 
     if (req.method === "POST" && req.url === "/tools/call") {
       readBoundedRequestBody(req, res, async (body) => {
+        let reply: Reply;
         try {
           const params = body ? JSON.parse(body) : {};
-          const toolHandler = httpExposedTools.get(params.tool);
-          if (!toolHandler) {
-            res.writeHead(400);
-            res.end(JSON.stringify({ error: `Unsupported tool: ${params.tool}` }));
-            return;
-          }
-          const result = await toolHandler(params.args || {});
-          // AMG P2 item 16: the tool wrapper refused the principal (requireToolAccess).
-          res.writeHead(result && typeof result === "object" && ACCESS_DENIED_RESULTS.has(result) ? 403 : 200);
-          res.end(JSON.stringify(result));
+          reply = await callBridgeTool(params.tool, params.args);
         } catch (err) {
-          if (err instanceof z.ZodError) {
-            res.writeHead(400);
-            res.end(JSON.stringify({ error: `Invalid args for ${JSON.parse(body || "{}").tool}: ${err.message}` }));
-            return;
-          }
-          res.writeHead(500);
-          res.end(JSON.stringify({ error: err instanceof Error ? err.message : "Unknown error" }));
+          reply = { status: 500, json: { error: err instanceof Error ? err.message : "Unknown error" } };
         }
+        res.writeHead(reply.status);
+        res.end(JSON.stringify(reply.json));
       });
       return;
     }
@@ -12982,6 +13247,8 @@ const graphDeps: GraphDeps = {
     const points = await scrollPoints(COLLECTIONS.LINKS, must.length > 0 ? { must } : undefined, limit) as Array<{ id: unknown; payload?: Record<string, unknown> }>;
     return points.map((p) => ({ id: String(p.id), payload: p.payload ?? {} }));
   },
+  // In team mode the id is per person: one that follows from the ends alone would show that a teammate has the link.
+  linkId: (id) => (ownKey(id) === id ? id : keyToUUID(ownKey(id))),
   upsertLink: (id, vector, payload) => storePoint(COLLECTIONS.LINKS, id, vector, payload),
   embed: (text) => generateEmbedding(text),
   hydrate: (ids) => hydrateAcrossTiers(ids),
@@ -13631,19 +13898,19 @@ export function _connectServerForTests(transport: Parameters<typeof server.conne
 }
 
 /** What a job that broke off may have left of a deleted memory (erasure.ts dropHeldOfDeleted and settleNotes). It never holds up its caller: what it cannot read now it looks at the next time. */
-async function tidyHeld(): Promise<void> {
+const tidyHeld = (): Promise<void> => asSystem(async () => {
   await dropHeldOfDeleted({ getPoint, scrollPoints, deletePoints, rewriteStored, generateEmbedding })
     .catch((err: unknown) => console.error("Held texts of deleted memories could not be looked for:", err instanceof Error ? err.message : err));
   await settleNotes({ getPoint, scrollPoints, changePayload }, ALL_ERASURE_COLLECTIONS.map((c) => c.name))
     .catch((err: unknown) => console.error("The notes of copies of a memory could not be compared:", err instanceof Error ? err.message : err));
-}
+});
 /** The same for what a job wrote about a deleted memory and had not looked at when it ended (erasure.ts settleEntries, recall-trace.ts settleRecallTraces). */
-async function tidyWritten(): Promise<void> {
+const tidyWritten = (): Promise<void> => asSystem(async () => {
   await settleEntries(settleDeps)
     .catch((err: unknown) => console.error("Audit entries whose writer ended early could not be looked at:", err instanceof Error ? err.message : err));
   await deleteTimes({ scrollPoints }).then((times) => settleRecallTraces(times, textDigest))
     .catch((err: unknown) => console.error("Recall traces could not be compared with the deletes:", err instanceof Error ? err.message : err));
-}
+});
 export const _tidyHeldForTests = async (): Promise<void> => { await tidyHeld(); await tidyWritten(); };
 
 async function main() {
@@ -13978,6 +14245,7 @@ async function main() {
       updatePayload,
       logAudit,
       generateUUID,
+      recordIdFor: (id: string) => (ownKey(id) === id ? id : keyToUUID(ownKey(`flow_${id}`))),
       ollamaGenerate,
       mayShow: (p: Record<string, unknown>) => mayShow(p, inProject()),
       lookUpTexts: (ids: string[]) => lookUpTexts(ids, inProject()),
@@ -14033,14 +14301,15 @@ async function main() {
     console.error("REQ-EVO-051: Hippocampal Consolidation initialized");
 
     // Copies of movers that died: at the start and once an hour.
-    const tidy = () => { dropUnfinished({ deletePoints, scrollPoints }, [...GUARDED_COLLECTIONS, COLLECTIONS.QUARANTINE]).catch((err) => console.error("Unfinished copies could not be dropped:", err instanceof Error ? err.message : err)); };
+    const tidy = () => { asSystem(() => dropUnfinished({ deletePoints, scrollPoints }, [...GUARDED_COLLECTIONS, COLLECTIONS.QUARANTINE])).catch((err) => console.error("Unfinished copies could not be dropped:", err instanceof Error ? err.message : err)); };
     tidy();
     void tidyHeld().then(tidyWritten);
     setInterval(() => { void tidyHeld().then(tidyWritten); }, 60 * 60 * 1000).unref?.();
     setInterval(tidy, 60 * 60 * 1000).unref?.();
 
     // Daily consolidation cycle (simulated cron)
-    setInterval(() => {
+    // In team mode a job of the server is nobody's: it sees no memory, so there is nothing to consolidate.
+    if (!teamSettings.team) setInterval(() => {
       hippocampalConsolidation?.runConsolidationCycle().catch((err) =>
         console.error("Hippocampal consolidation cycle error:", err)
       );

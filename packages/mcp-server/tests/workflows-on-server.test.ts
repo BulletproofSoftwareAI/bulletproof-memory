@@ -330,7 +330,7 @@ describe("the block for requests to the server", () => {
   const own = readFileSync(file("memory-rules.js"), "utf8"), block = own.slice(own.indexOf("// >>> server requests"), own.indexOf("// <<< server requests"));
   it("stands word for word in each of the six workflows", () => {
     for (const name of ALL) {
-      const wf = load(name), codes = [...(wf.nodes ?? []), ...wf.activeVersion.nodes].map((n: Json) => String(n.parameters.jsCode ?? "")).filter((c) => c.includes("/memory/move") || c.includes("/memory/derive"));
+      const wf = load(name), codes = [...(wf.nodes ?? []), ...wf.activeVersion.nodes].map((n: Json) => String(n.parameters.jsCode ?? "")).filter((c) => !c.includes("// >>> team groups") && (c.includes("/memory/move") || c.includes("/memory/derive"))); // that block has its own check in workflows/tests
       expect(codes.length, name).toBeGreaterThan(0);
       for (const c of codes) expect(c.includes(block), name).toBe(true);
     }

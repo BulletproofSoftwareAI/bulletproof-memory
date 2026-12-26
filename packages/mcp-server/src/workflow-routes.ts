@@ -7,12 +7,15 @@
  * held or being deleted from one that does not exist.
  */
 import { MOVE_REASONS } from "./program-text.js";
+import { isRetired } from "./rollback.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { COPIED_BY, isUnfinished, asRead, removeAsRead, settleCopy, storeDerived, storeOver, type StoreDeps } from "./stored-text.js";
 import { contentDigest, normalizePointId, sourceLineage } from "./erasure.js";
 import { isBeingDeleted } from "./deletion-note.js";
 import { commonProject, derivedFields } from "./memory-enhancements.js";
+import { asSystem, oneAudience } from "./visibility.js";
+import { applyWriteGuard } from "./memory-guard.js";
 
 type Payload = Record<string, unknown>;
 const DAY = 86_400_000;
@@ -46,13 +49,13 @@ export interface RouteDeps extends StoreDeps {
   log: (err: unknown) => void;
 }
 type Reason = "not_available" | "pinned" | "target_differs" | "changed_meanwhile" | "held" | "store_error" | "no_embedding";
-export interface MoveResult { id: string; result: "moved" | "unchanged" | "refused"; reason?: Reason }
+export interface MoveResult { id: string; result: "moved" | "unchanged" | "refused"; reason?: Reason; /** Only when the audit log did not take the entry about it. */ audit_entry_missing?: true }
 const FAILED: readonly unknown[] = ["store_error", "no_embedding"];
 
 const read = async (deps: StoreDeps, collection: string, id: string): Promise<Payload | null> => (await deps.getPoint(collection, id) as { payload?: Payload } | null)?.payload ?? null;
 /** Whether a workflow may work with this memory. */
 const isAvailable = async (deps: StoreDeps, id: string, p: Payload | null): Promise<boolean> =>
-  p !== null && typeof p.content === "string" && p.content !== "" && !p.retired_by_rollback && p.quarantine_status !== "quarantined" && !isUnfinished(p) && !(await isBeingDeleted(deps, id, p));
+  p !== null && typeof p.content === "string" && p.content !== "" && !isRetired(p) && p.quarantine_status !== "quarantined" && !isUnfinished(p) && !(await isBeingDeleted(deps, id, p));
 
 async function moveOne(deps: RouteDeps, move: Move, id: string, reason: string): Promise<Omit<MoveResult, "id">> {
   const refused = (why: Reason) => ({ result: "refused" as const, reason: why });
@@ -80,8 +83,8 @@ export async function moveMemories(deps: RouteDeps, req: z.infer<typeof MoveSche
   for (const item of req.items) {
     const id = normalizePointId(item.id);
     const r = await moveOne(deps, MOVES[req.move], id, item.reason).catch((err: unknown) => { deps.log(err); return { result: "refused" as const, reason: "store_error" as const }; });
-    results.push({ id, ...r });
-    await deps.audit("workflow_move", { memory_id: id, move: req.move, reason_code: item.reason, ...r, workflow: req.workflow, version: req.version });
+    const entry = await deps.audit("workflow_move", { memory_id: id, move: req.move, reason_code: item.reason, ...r, workflow: req.workflow, version: req.version });
+    results.push({ id, ...r, ...(entry ? {} : { audit_entry_missing: true as const }) });
   }
   const count = (what: string) => results.filter((r) => r.result === what).length;
   return { results, moved: count("moved"), unchanged: count("unchanged"), refused: count("refused"), failed: results.filter((r) => FAILED.includes(r.reason)).length };
@@ -92,22 +95,35 @@ const EMBEDDED_CHARS = 6000;
 /** Never ends between the two halves of a character. */
 const startOf = (text: string): string => text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(EMBEDDED_CHARS - 1)) ? EMBEDDED_CHARS - 1 : EMBEDDED_CHARS);
 
-export type DeriveResult = { result: "stored" | "held"; id: string; removed: string[]; kept: string[] } | { result: "refused" };
+export type DeriveResult = ({ result: "stored" | "held"; id: string; removed: string[]; kept: string[] } | { result: "refused" }) & { audit_entry_missing?: true };
 
-/** Stores the text only when every source is still what the caller read. A refusal does not say which one it was, or why. */
-export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof deriveSchema>>): Promise<DeriveResult> {
+/**
+ * Stores the text only when every source is still what the caller read. A refusal does not say which one it was, or why.
+ * `fixedId`: the id this text has for exactly these texts of these sources. A run that repeats an earlier one then finds its text, and stores no second one.
+ * Sources go only while the stored text is the one of this request: another text (the model worded it anew, or its owner edited
+ * it) may not have what they say, so the request is refused and they stay.
+ */
+export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof deriveSchema>>, fixedId?: string): Promise<DeriveResult> {
   const kind = KINDS[req.kind], ids = req.sources.map((s) => normalizePointId(s.id));
-  const done = async (r: DeriveResult) => { await deps.audit("workflow_derive", { kind: req.kind, source_ids: ids, ...("id" in r ? { memory_id: r.id, removed_ids: r.removed } : {}), result: r.result, workflow: req.workflow, version: req.version }); return r; };
+  const done = async (r: DeriveResult): Promise<DeriveResult> => { const entry = await deps.audit("workflow_derive", { kind: req.kind, source_ids: ids, ...("id" in r ? { memory_id: r.id, removed_ids: r.removed } : {}), result: r.result, workflow: req.workflow, version: req.version }); return entry ? r : { ...r, audit_entry_missing: true }; };
   const sources: Array<{ id: string; read: Payload }> = [];
   for (const [i, id] of ids.entries()) {
     const p = await read(deps, kind.from, id);
     if (p && contentDigest(p) === req.sources[i].content_sha256 && !(kind.replaces && p.pinned === true) && await isAvailable(deps, id, p)) sources.push({ id, read: p });
   }
   const projects = new Set(sources.map((s) => (typeof s.read.project === "string" ? s.read.project : "")));
-  if (sources.length < ids.length || projects.size > 1) return done({ result: "refused" });
+  if (sources.length < ids.length || projects.size > 1 || (kind.replaces && !oneAudience(sources.map((s) => s.read)))) return done({ result: "refused" });
+  const id = fixedId ?? randomUUID();
+  if (fixedId && await read(deps, "memory_quarantine", id)) return done({ result: "held", id, removed: [], kept: kind.replaces ? ids : [] });
+  const there = fixedId ? await read(deps, kind.to, id) : null;
+  // As the write screen stores it: it may mask a credential.
+  const text = applyWriteGuard(kind.to, { content: req.text }).payload.content;
+  if (there && await isAvailable(deps, id, there)) return done(kind.replaces && there.content !== text ? { result: "refused" } : { result: "stored", id, ...await removeSources() });
+  // It is there, but out of use, or its owner took it back from this group: it is left alone. One that was not finished is made again.
+  if (fixedId && (there ? !isUnfinished(there) : await asSystem(() => read(deps, kind.to, id)) !== null)) return done({ result: "refused" });
   const vector = await deps.generateEmbedding(startOf(req.text));
   if (!vector) throw new Error("no embedding");
-  const id = randomUUID(), payloads = sources.map((s) => s.read), project = commonProject(payloads), types = new Set(payloads.map((p) => p.type));
+  const payloads = sources.map((s) => s.read), project = commonProject(payloads), types = new Set(payloads.map((p) => p.type));
   const left = await storeDerived(deps, { collection: kind.to, id }, vector, {
     ...(types.size === 1 && typeof payloads[0].type === "string" ? { type: payloads[0].type } : {}), ...kind.fields, content: req.text, created_at: new Date().toISOString(),
     ...(project ? { project } : {}), ...derivedFields(payloads), provenance_status: "generated", can_use_as_instruction: false,
@@ -115,11 +131,16 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
   }, sources);
   if (left.length > 0) return done({ result: "refused" });
   if (!(await read(deps, kind.to, id))) return done({ result: "held", id, removed: [], kept: kind.replaces ? ids : [] });
-  const removed: string[] = [], kept: string[] = [];
-  if (kind.replaces) for (const s of sources) {
-    // One that is being deleted is left to the delete, which needs its text.
-    const gone = await (async () => !(await isBeingDeleted(deps, s.id, s.read)) && removeAsRead(deps, kind.from, s.id, s.read))().catch((err: unknown) => { deps.log(err); return false; });
-    (gone ? removed : kept).push(s.id);
+  return done({ result: "stored", id, ...await removeSources() });
+
+  async function removeSources(): Promise<{ removed: string[]; kept: string[] }> {
+    const removed: string[] = [], kept: string[] = [];
+    const inPlace = async () => { const now = await read(deps, kind.to, id); return now?.content === text && await isAvailable(deps, id, now); };
+    if (kind.replaces) for (const s of sources) {
+      // Looked at before every one. A source that is being deleted is left to the delete, which needs its text.
+      const gone = await (async () => await inPlace() && !(await isBeingDeleted(deps, s.id, s.read)) && removeAsRead(deps, kind.from, s.id, s.read))().catch((err: unknown) => { deps.log(err); return false; });
+      (gone ? removed : kept).push(s.id);
+    }
+    return { removed, kept };
   }
-  return done({ result: "stored", id, removed, kept });
 }

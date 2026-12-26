@@ -1,7 +1,8 @@
 // A full delete covers the memory's row in the Postgres cold tier too. While that row cannot be removed, the delete is
 // not a success, and recall neither shows the row nor copies it back into a warmer tier.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Answer, type Server, type Store } from "./helpers/one-server.js";
+import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Answer, type Server, type Store } from "./helpers/two-people.js";
+import { noteId } from "../src/deletion-note.js";
 
 type Json = Record<string, any>;
 const MAIN = "claude_memories", WARM = "memories_warm";
@@ -113,5 +114,13 @@ describe("while Postgres does not answer", () => {
     const text = await recall();
     expect(text).not.toContain("finance folder");
     expect(text).toMatch(/"component": "cold"/);
+  });
+
+  it("team mode: no note is left on a memory whose row cannot be read", async () => {
+    await s.close(); await start({ BPM_PERSON: "bob" });
+    rows.set(A, memory({ owner: "alice", visibility: "private" }));
+    put(store, MAIN, B, memory({ owner: "bob", visibility: "private", summarized_from: [A], is_summary: true }));
+    down = true;
+    for (const del of [forget, cascade]) { await del(A); expect(store.col("audit_log").has(noteId(A))).toBe(false); }
   });
 });

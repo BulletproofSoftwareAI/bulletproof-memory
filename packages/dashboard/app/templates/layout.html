@@ -4,12 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Memory Dashboard{% endblock %}</title>
-    <script>
+    <script{{ nonce() }}>
     var BASE = {{ base | tojson }};
-    var READ_ONLY = {{ read_only | tojson }};
-    </script>
+    var READ_ONLY = {{ read_only() | tojson }};{% if team_mode() %}
+    var PAGE = {{ page_value() | tojson }};{% endif %}
+    </script>{% if team_mode() %}
+    <script src="{{ base }}/static/team.js"></script>{% endif %}
     <script src="{{ base }}/static/vendor/chart-4.4.7.umd.js"></script>
-    <script>
+    <script{{ nonce() }}>
     // Charts in the light theme: tick, axis and legend text in the second ink, grid and
     // axis lines in the line colour (the --text-2 and --border tokens below).
     if (window.Chart) {
@@ -271,6 +273,9 @@
         /* A plain line under a page's title: what the page can and cannot show here */
         .page-note { margin: -8px 0 16px; font-size: 13px; color: var(--text-muted); }
 
+        /* Who is signed in (team mode) */
+        .signed-in { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: flex-end; margin-bottom: 12px; font-size: 13px; }
+
         /* Loading */
         .spinner {
             width: 16px; height: 16px;
@@ -338,43 +343,48 @@
 <body>
     <!-- Mobile top bar -->
     <div class="topbar">
-        <button class="hamburger" onclick="toggleSidebar()" aria-label="Menu">&#9776;</button>
+        <button class="hamburger" aria-label="Menu">&#9776;</button>
         <span class="topbar-brand">Memory System</span>
     </div>
 
     <!-- Overlay -->
-    <div class="sidebar-overlay" id="sidebar-overlay" onclick="closeSidebar()"></div>
+    <div class="sidebar-overlay" id="sidebar-overlay"></div>
 
     <div class="layout">
         <nav class="sidebar" id="sidebar">
-            <button class="sidebar-close" onclick="closeSidebar()">&times;</button>
+            <button class="sidebar-close">&times;</button>
             <div class="sidebar-brand">
                 <h1>Memory System</h1>
                 <span>Claude Backend</span>
             </div>
             <div class="nav-section">Overview</div>
-            <a href="{{ base }}/" class="nav-item {% if active == 'dashboard' %}active{% endif %}" onclick="closeSidebar()">Dashboard</a>
-            <a href="{{ base }}/analytics" class="nav-item {% if active == 'analytics' %}active{% endif %}" onclick="closeSidebar()">Analytics</a>
-            <a href="{{ base }}/memories" class="nav-item {% if active == 'memories' %}active{% endif %}" onclick="closeSidebar()">Memories</a>
-            <a href="{{ base }}/search" class="nav-item {% if active == 'search' %}active{% endif %}" onclick="closeSidebar()">Search</a>
+            <a href="{{ base }}/" class="nav-item {% if active == 'dashboard' %}active{% endif %}">Dashboard</a>
+            <a href="{{ base }}/analytics" class="nav-item {% if active == 'analytics' %}active{% endif %}">Analytics</a>
+            <a href="{{ base }}/memories" class="nav-item {% if active == 'memories' %}active{% endif %}">Memories</a>
+            <a href="{{ base }}/search" class="nav-item {% if active == 'search' %}active{% endif %}">Search</a>
             <div class="nav-section">Tiers &amp; Knowledge</div>
-            <a href="{{ base }}/tiers" class="nav-item {% if active == 'tiers' %}active{% endif %}" onclick="closeSidebar()">Tiers</a>
-            <a href="{{ base }}/knowledge" class="nav-item {% if active == 'knowledge' %}active{% endif %}" onclick="closeSidebar()">Knowledge</a>
-            <a href="{{ base }}/graph" class="nav-item {% if active == 'graph' %}active{% endif %}" onclick="closeSidebar()">Graph</a>
-            <a href="{{ base }}/decisions" class="nav-item {% if active == 'decisions' %}active{% endif %}" onclick="closeSidebar()">Decisions</a>
+            <a href="{{ base }}/tiers" class="nav-item {% if active == 'tiers' %}active{% endif %}">Tiers</a>
+            <a href="{{ base }}/knowledge" class="nav-item {% if active == 'knowledge' %}active{% endif %}">Knowledge</a>
+            <a href="{{ base }}/graph" class="nav-item {% if active == 'graph' %}active{% endif %}">Graph</a>
+            <a href="{{ base }}/decisions" class="nav-item {% if active == 'decisions' %}active{% endif %}">Decisions</a>
             <div class="nav-section">Governance &amp; Sessions</div>
-            <a href="{{ base }}/governance" class="nav-item {% if active == 'governance' %}active{% endif %}" onclick="closeSidebar()">Governance</a>
-            <a href="{{ base }}/sessions" class="nav-item {% if active == 'sessions' %}active{% endif %}" onclick="closeSidebar()">Sessions</a>
+            <a href="{{ base }}/governance" class="nav-item {% if active == 'governance' %}active{% endif %}">Governance</a>
+            <a href="{{ base }}/sessions" class="nav-item {% if active == 'sessions' %}active{% endif %}">Sessions</a>
             <div class="nav-section">System</div>
-            <a href="{{ base }}/explorer" class="nav-item {% if active == 'explorer' %}active{% endif %}" onclick="closeSidebar()">Explorer</a>
-            <a href="{{ base }}/system" class="nav-item {% if active == 'system' %}active{% endif %}" onclick="closeSidebar()">System</a>
+            <a href="{{ base }}/explorer" class="nav-item {% if active == 'explorer' %}active{% endif %}">Explorer</a>
+            <a href="{{ base }}/system" class="nav-item {% if active == 'system' %}active{% endif %}">System</a>
         </nav>
-        <main class="main">
+        <main class="main">{% if team_mode() %}
+            {% if person() %}<div class="signed-in"><span>Signed in as {{ person().person }}</span>
+                <a href="{{ base }}/logout" id="logout">Sign out</a> <button class="btn btn-ghost" id="logout-everywhere">Sign out everywhere</button></div>
+            <p class="page-note" id="team-note">These pages show your own memories and the shared ones you may read. Private means hidden from your teammates, not encrypted: whoever runs the server, or holds the keys of the store or a backup, can read private memories too.</p>
+            {%- else %}<p class="page-note" id="team-note">You are signed in with the operator password. <a href="{{ base }}/login">Sign in with your own key</a> to see your private memories and make changes. Here you see project memories only. Private ones are not encrypted per person: whoever runs the server, or holds the keys of the store or a backup, can read them.</p>
+            {%- endif %}{% endif %}
             {% block content %}{% endblock %}
         </main>
     </div>
 
-    <script>
+    <script{{ nonce() }}>
     function toggleSidebar() {
         document.getElementById('sidebar').classList.toggle('open');
         document.getElementById('sidebar-overlay').classList.toggle('open');
@@ -446,6 +456,10 @@
         return 'This page could not load its data' + (status ? ' (HTTP ' + status + ')' : '') +
             ', so it says nothing about what the store holds.';
     }
+    </script>
+    <script{{ nonce() }}>
+    document.querySelector('.hamburger').addEventListener('click', toggleSidebar);
+    document.querySelectorAll('.sidebar-overlay, .sidebar-close, .nav-item').forEach(function(el) { el.addEventListener('click', closeSidebar); });
     </script>
     {% block scripts %}{% endblock %}
 </body>

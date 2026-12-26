@@ -16,7 +16,7 @@ for a web UI over the same collections.
 
 ## Getting started (the two tools you need first)
 
-The server exposes 80 tools, but you only need two to start:
+The server exposes 81 tools, but you only need two to start:
 
 - **`memory_store`** — write a memory (content + type + optional tags/project, and
   optional verification metadata `last_verified_date` / `verification_test` / `unverified`).
@@ -24,7 +24,7 @@ The server exposes 80 tools, but you only need two to start:
 - **`memory_recall`** — semantic search across all tiers.
 
 Everything else (consolidation, graph links, provenance, governance, etc.) builds on
-those. See [`docs/MCP-TOOLS.md`](docs/MCP-TOOLS.md) for the core tools; an MCP client lists all 80 at runtime.
+those. See [`docs/MCP-TOOLS.md`](docs/MCP-TOOLS.md) for the core tools; an MCP client lists all 81 at runtime.
 
 ---
 

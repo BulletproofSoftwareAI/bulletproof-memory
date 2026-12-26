@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { copyOfLiving } from "../src/erasure.js";
-import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/one-server.js";
+import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/two-people.js";
 
 type Json = Record<string, any>;
 const MAIN = "claude_memories", WORK = "working_memory", KEY = "made-up-operator-key";
@@ -173,6 +173,7 @@ describe("a retired memory is not used again", () => {
 
 describe("supersede and its copies", () => {
   const link = (x: Server, over = A) => x.call("memory_supersede", { operation: "link", new_id: B, old_ids: [over] });
+  const mine = (owner: string, visibility: string): Json => ({ owner, owner_assurance: "self-declared", visibility });
 
   it("hides the copies, and undo shows them again", async () => {
     put(store, MAIN, A, record()); put(store, MAIN, uuid(5), record(copyOfLiving({}, A))); put(store, WORK, COPY, preloaded(A));
@@ -202,6 +203,26 @@ describe("supersede and its copies", () => {
     await link(s); await s.call("memory_supersede", { operation: "undo", id: A });
     expect(store.dump().memories_warm).toEqual(before.memories_warm);
     expect(store.dump().memories_cold).toEqual(before.memories_cold);
+  });
+
+  it("team mode: a teammate's working copy of a shared memory follows; the answer does not count it", async () => {
+    const alice = await start({ BPM_PERSON: "alice" });
+    put(store, MAIN, A, record(mine("alice", "project"))); put(store, MAIN, B, record({ content: "the report stays inside", ...mine("alice", "project") }));
+    const alone = (await link(alice)).json;
+    await alice.call("memory_supersede", { operation: "undo", id: A });
+    put(store, WORK, COPY, preloaded(A, mine("bob", "private")));
+    expect((await link(alice)).json.copies_updated).toBe(alone.copies_updated);
+    expect(at(WORK, COPY)).toMatchObject({ status: "superseded", owner: "bob", visibility: "private" });
+    expect((await alice.call("memory_supersede", { operation: "undo", id: A })).json.success).toBe(true);
+    expect(at(WORK, COPY).status).toBeUndefined();
+  });
+
+  it("team mode: a private memory does not touch what a teammate has", async () => {
+    const alice = await start({ BPM_PERSON: "alice" });
+    put(store, MAIN, A, record(mine("alice", "private"))); put(store, MAIN, B, record({ content: "x y z", ...mine("alice", "private") }));
+    put(store, WORK, COPY, preloaded(A, mine("bob", "private")));
+    expect((await link(alice)).json.success).toBe(true);
+    expect(at(WORK, COPY).status).toBeUndefined();
   });
 
   it("memory_promote refuses a working copy whose memory is superseded, also one that has no mark; the successor itself can be promoted", async () => {

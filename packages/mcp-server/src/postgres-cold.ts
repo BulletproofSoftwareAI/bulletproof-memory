@@ -12,6 +12,7 @@ import { Pool, type PoolConfig } from "pg";
 import { classifyFailure, rawErrorMessage, type DegradationDetail } from "./degradation-detail.js";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
+import { seesPayload, visibilitySql, withinSql } from "./visibility.js";
 
 // process.env, or the <NAME>_FILE the operator named (src/secret-env.ts).
 function readEnv(name: string): string {
@@ -203,7 +204,10 @@ export async function searchColdPostgresOutcome(
     `(content_tsv @@ websearch_to_tsquery('english', $1) OR similarity(content, $1) > 0.2)`;
   where.push(matchClause);
 
-  const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+  // Only what the caller sees (src/visibility.ts), before the limit applies.
+  const seen = visibilitySql("payload", params.length + 1);
+  params.push(...seen.params);
+  const whereSql = `WHERE ${where.join(" AND ")}${seen.sql}`;
 
   // Score = max of normalized ts_rank and similarity, clamped to [0, 1].
   const sql = `
@@ -244,7 +248,7 @@ export async function searchColdPostgresOutcome(
       const r = await client.query(sql, params);
       return {
         status: "ok",
-        rows: (r.rows as Array<{ id: string; score: number; payload: Record<string, unknown> }>).map((row) => ({
+        rows: (r.rows as Array<{ id: string; score: number; payload: Record<string, unknown> }>).filter((row) => seesPayload(row.payload || {})).map((row) => ({
           id: row.id,
           score: typeof row.score === "number" ? row.score : Number.parseFloat(String(row.score)) || 0,
           payload: row.payload || {},
@@ -273,11 +277,12 @@ export async function touchColdAccess(qdrantId: string): Promise<void> {
     const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
+      const seen = visibilitySql("payload", 2);
       await client.query(
         `UPDATE memory.memories_cold
          SET access_count = access_count + 1, last_accessed_at = now()
-         WHERE qdrant_id = $1`,
-        [qdrantId]
+         WHERE qdrant_id = $1${seen.sql}`,
+        [qdrantId, ...seen.params]
       );
     } finally {
       client.release();
@@ -300,14 +305,15 @@ export async function deleteColdRow(qdrantId: string): Promise<boolean> {
     const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
+      const seen = visibilitySql("payload", 2);
       const res = await client.query(
-        `DELETE FROM memory.memories_cold WHERE qdrant_id = $1
+        `DELETE FROM memory.memories_cold WHERE qdrant_id = $1${seen.sql}
            AND payload->'pinned' IS DISTINCT FROM 'true'::jsonb
            AND payload->>'status' IS DISTINCT FROM 'retired'
            AND jsonb_typeof(payload->'retired_by_rollback') IS DISTINCT FROM 'string'
            AND CASE WHEN payload->>'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' AND pg_input_is_valid(payload->>'expires_at', 'timestamptz')
              THEN (payload->>'expires_at')::timestamptz < now() ELSE false END`,
-        [qdrantId]
+        [qdrantId, ...seen.params]
       );
       return (res.rowCount ?? 0) > 0;
     } finally {
@@ -330,12 +336,14 @@ export async function getColdRow(qdrantId: string): Promise<{ id: string; conten
     const client = await pgClient(p);
     try {
       await client.query("SET LOCAL statement_timeout = '250ms'");
+      const seen = visibilitySql("payload", 2);
       const r = await client.query(
-        `SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = $1 LIMIT 1`,
-        [qdrantId]
+        `SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = $1${seen.sql} LIMIT 1`,
+        [qdrantId, ...seen.params]
       );
       if (r.rowCount === 0) return null;
       const row = r.rows[0] as { id: string; content: string | null; payload: Record<string, unknown> };
+      if (!seesPayload(row.payload ?? {})) return null;
       return { id: row.id, content: row.content, payload: row.payload ?? {} };
     } finally {
       client.release();
@@ -355,11 +363,12 @@ interface StoredRow { id: string; content: string | null; payload: Record<string
 /** A row in the form of a point; the text in its own column is what recall searches. */
 const asPoint = (r: StoredRow) => ({ id: String(r.id), payload: { ...r.payload, ...(r.content === null ? {} : { content: r.content }) } as Record<string, unknown> });
 
-/** The row, or null. */
+/** The row as the caller sees it, or null. */
 export async function coldPoint(id: string): Promise<{ id: string; payload: Record<string, unknown> } | null> {
+  const seen = visibilitySql("payload", 2);
   try {
-    const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = $1`, [id]);
-    return (r.rows as StoredRow[]).map(asPoint)[0] ?? null;
+    const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = $1${seen.sql}`, [id, ...seen.params]);
+    return (r.rows as StoredRow[]).filter((row) => seesPayload(row.payload ?? {})).map(asPoint)[0] ?? null;
   } catch (err) {
     if (noTable(err)) return null;
     throw err;
@@ -368,9 +377,17 @@ export async function coldPoint(id: string): Promise<{ id: string; payload: Reco
 
 /** A page of the rows whose payload has one of `fields`, in the order of their ids, from `from` on. */
 export async function coldPointsWith(fields: readonly string[], limit: number, from = ""): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
+  const seen = visibilitySql("payload", 4);
   try {
-    const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE payload ?| $1::text[] AND qdrant_id >= $2 ORDER BY qdrant_id LIMIT $3`, [[...fields], from, limit]);
-    return (r.rows as StoredRow[]).map(asPoint);
+    const page: StoredRow[] = [];
+    for (;;) {
+      const r = await getPool().query(`SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE payload ?| $1::text[] AND qdrant_id >= $2${seen.sql} ORDER BY qdrant_id LIMIT $3`, [[...fields], from, limit, ...seen.params]);
+      const rows = r.rows as StoredRow[], last = String(rows[rows.length - 1]?.id);
+      page.push(...rows.filter((row) => seesPayload(row.payload ?? {}) && !page.some((p) => p.id === row.id)));
+      // A short page is the last one for the caller, so one that lost rows here is filled up.
+      if (rows.length < limit || page.length >= limit || last === from) return page.map(asPoint);
+      from = last;
+    }
   } catch (err) {
     if (noTable(err)) return [];
     throw err;
@@ -379,42 +396,72 @@ export async function coldPointsWith(fields: readonly string[], limit: number, f
 
 /** Delete the row while it has this text. */
 export async function deleteColdPoint(id: string, content: unknown): Promise<void> {
-  await getPool().query(`DELETE FROM memory.memories_cold WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text`, [id, typeof content === "string" ? content : null]);
+  const seen = visibilitySql("payload", 3);
+  await getPool().query(`DELETE FROM memory.memories_cold WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text${seen.sql}`, [id, typeof content === "string" ? content : null, ...seen.params]);
 }
 
 /** Replace text and payload of the row while it has the text that was read. False when it has another one. */
 export async function rewriteColdPoint(id: string, content: unknown, next: Record<string, unknown>): Promise<boolean> {
-  const r = await getPool().query(`UPDATE memory.memories_cold SET content = $3, payload = $4::jsonb WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text`,
-    [id, typeof content === "string" ? content : null, typeof next.content === "string" ? next.content : null, JSON.stringify(next)]);
+  const seen = visibilitySql("payload", 5);
+  const r = await getPool().query(`UPDATE memory.memories_cold SET content = $3, payload = $4::jsonb WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text${seen.sql}`,
+    [id, typeof content === "string" ? content : null, typeof next.content === "string" ? next.content : null, JSON.stringify(next), ...seen.params]);
   return (r.rowCount ?? 0) > 0;
 }
 
-/** The texts of the rows that a rollback retired. Throws; a table that does not exist has none. */
-export async function retiredColdTexts(): Promise<string[]> {
+/**
+ * Give a row the new text of `memory`, whose copy it is, while it has the one that was read, is not retired, and nobody
+ * sees it who does not see the memory. The fields in `fields` change with it, the others stay as they are by then.
+ */
+export async function changeColdText(id: string, was: unknown, content: string, fields: Record<string, unknown>, memory: Record<string, unknown>): Promise<boolean> {
+  const within = withinSql("payload", 5, memory), seen = visibilitySql("payload", 5 + within.params.length);
+  const r = await getPool().query(`UPDATE memory.memories_cold SET content = $3, payload = payload || $4::jsonb WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text`
+    + ` AND payload->>'status' IS DISTINCT FROM 'retired' AND jsonb_typeof(payload->'retired_by_rollback') IS DISTINCT FROM 'string'${within.sql}${seen.sql}`,
+    [id, typeof was === "string" ? was : null, content, JSON.stringify({ ...fields, content }), ...within.params, ...seen.params]);
+  return (r.rowCount ?? 0) > 0;
+}
+
+/**
+ * The texts of the rows that a rollback retired, everybody's: each with its payload, by which the caller of this decides
+ * who may know of it. Throws; a table that does not exist has none.
+ */
+export async function retiredColdTexts(): Promise<Array<{ id: string; text: string; payload: Record<string, unknown> | null }>> {
   try {
-    const r = await getPool().query("SELECT content, payload->>'content' AS stored FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
-    return (r.rows as Array<{ content?: unknown; stored?: unknown }>).flatMap((row) => [row.content, row.stored]).filter((t): t is string => typeof t === "string");
+    const r = await getPool().query("SELECT qdrant_id AS id, content, payload->>'content' AS stored, payload FROM memory.memories_cold WHERE payload ? 'retired_by_rollback' OR payload->>'status' = 'retired'");
+    return (r.rows as Array<{ id: unknown; content?: unknown; stored?: unknown; payload?: Record<string, unknown> | null }>).flatMap((row) =>
+      [row.content, row.stored].filter((t): t is string => typeof t === "string").map((text) => ({ id: String(row.id), text, payload: row.payload ?? null })));
   } catch (err) {
     if (noTable(err)) return [];
     throw err;
   }
 }
 
-/** Up to 50,000 rows that are neither retired nor superseded. Throws; a table that does not exist has none. */
+/** Up to 50,000 rows that the caller sees and that are neither retired nor superseded. Throws; a table that does not exist has none. */
 export async function coldMemories(): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
+  const seen = visibilitySql("payload", 1);
   try {
-    const r = await getPool().query("SELECT qdrant_id AS id, payload, content FROM memory.memories_cold WHERE coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback') LIMIT 50000");
-    return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null; content?: unknown }>).map((row) => ({ id: String(row.id), payload: { ...row.payload, content: row.content ?? row.payload?.content } }));
+    const r = await getPool().query(`SELECT qdrant_id AS id, payload, content FROM memory.memories_cold WHERE coalesce(payload->>'status', '') NOT IN ('superseded', 'retired') AND NOT (payload ? 'retired_by_rollback')${seen.sql} LIMIT 50000`, seen.params);
+    return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null; content?: unknown }>).filter((row) => seesPayload(row.payload ?? {})).map((row) => ({ id: String(row.id), payload: { ...row.payload, content: row.content ?? row.payload?.content } }));
   } catch (err) {
     if (noTable(err)) return [];
     throw err;
   }
 }
 
-/** The rows with these ids, and those whose payload has one of `fields`. Throws. */
+/** For callers that read as the system and check the owner themselves: the rows with these ids, and those whose payload has one of `fields`. Throws. */
 export async function coldRowsLinked(ids: string[], fields: readonly string[]): Promise<Array<{ id: string; payload: Record<string, unknown> }>> {
-  const r = await getPool().query("SELECT qdrant_id AS id, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]", [ids, [...fields]]);
-  return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null }>).map((row) => ({ id: String(row.id), payload: row.payload ?? {} }));
+  try {
+    const r = await getPool().query("SELECT qdrant_id AS id, content, payload FROM memory.memories_cold WHERE qdrant_id = ANY($1::text[]) OR payload ?| $2::text[]", [ids, [...fields]]);
+    return (r.rows as StoredRow[]).map((row) => asPoint({ ...row, content: row.content ?? null }));
+  } catch (err) {
+    if (noTable(err)) return [];
+    throw err;
+  }
+}
+/** Set payload fields of a row while it is this owner's (null: nobody's) and, with `read`, while it has the text that was read. Throws. */
+export async function changeColdRow(id: string, fields: Record<string, unknown>, owner: string | null, read?: { content?: unknown }): Promise<void> {
+  const text = read ? " AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $4::text" : "";
+  await getPool().query(`UPDATE memory.memories_cold SET payload = payload || $2::jsonb WHERE qdrant_id = $1 AND payload->>'owner' IS NOT DISTINCT FROM $3::text${text}`,
+    [id, JSON.stringify(fields), owner, ...(read ? [typeof read.content === "string" ? read.content : null] : [])]);
 }
 
 // ---------- mirrorMemoryCold ----------

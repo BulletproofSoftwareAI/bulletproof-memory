@@ -7,6 +7,7 @@ from main's auth_middleware (every path starts with /api/).
 
 main wires its helpers in via bind() to avoid a circular import.
 """
+import json
 import logging
 import time
 
@@ -14,6 +15,8 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 import discovery
+import people
+import team
 from backend_errors import safe_backend_error
 
 log = logging.getLogger("memory-dashboard")
@@ -37,9 +40,10 @@ async def _collections_read() -> tuple[list[dict], bool]:
     """The live collections, and whether Qdrant answered with a listing. A failed or
     malformed answer gives ([], False) and is not cached, so a page never reports
     collections as missing because the store could not be read."""
-    now = time.time()
-    if _col_cache["data"] is not None and now - _col_cache["ts"] < _COL_TTL:
-        return _col_cache["data"], True
+    now, audience = time.time(), team.audience()
+    kept = team.cache("collections", _col_cache)
+    if kept["data"] is not None and audience and kept.get("audience") == audience and now - kept["ts"] < _COL_TTL:
+        return kept["data"], True
     cfg = _deps["get_config"]()
     try:
         res = await _deps["qdrant_request"]("GET", "/collections")
@@ -49,8 +53,8 @@ async def _collections_read() -> tuple[list[dict], bool]:
     if not discovery.is_collection_listing(res):
         return [], False
     data = await discovery.list_collections(_deps["qdrant_request"], cfg.get("categories", {}), listing=res)
-    _col_cache["data"] = data
-    _col_cache["ts"] = now
+    if audience:
+        kept.update(data=data, audience=audience, ts=now)
     return data, True
 
 
@@ -123,7 +127,7 @@ async def api_collection(
 
 @router.get("/api/pg2/tables")
 async def api_pg2_tables():
-    pool = await _deps["ensure_mempg_pool"]()
+    pool = None if team.rows_hidden() else await _deps["ensure_mempg_pool"]()
     if pool is None:
         return JSONResponse(
             {"error": "memory Postgres not connected", "tables": []},
@@ -141,7 +145,7 @@ async def api_pg2_table(
 ):
     if not (discovery.validate_pg_identifier(schema) and discovery.validate_pg_identifier(table)):
         return JSONResponse({"error": "Invalid identifier"}, status_code=400)
-    pool = await _deps["ensure_mempg_pool"]()
+    pool = None if team.rows_hidden() else await _deps["ensure_mempg_pool"]()
     if pool is None:
         return JSONResponse({"error": "memory Postgres not connected"}, status_code=503)
     if not await discovery.pg_table_exists(pool, schema, table):
@@ -246,6 +250,15 @@ async def api_governance():
     return await _summary(names)
 
 
+async def _own_transcripts() -> dict:
+    """The past sessions of the person who is signed in, as the memory server gives them."""
+    answer = await _deps["person_answer"]("/person/read", {"read": "sessions", "limit": 100})
+    rows = json.loads(answer.body).get("sessions") if answer.status_code == 200 else None
+    if not isinstance(rows, list):
+        return {"count": 0, "recent": [], "available": False, "error": "Your past sessions could not be read."}
+    return {"count": len(rows), "available": True, "recent": [{k: _coerce(v) for k, v in r.items()} for r in rows[:10] if isinstance(r, dict)]}
+
+
 @router.get("/api/sessions")
 async def api_sessions():
     cfg = _deps["get_config"]()
@@ -253,8 +266,11 @@ async def api_sessions():
     data = await _summary(names)
     # session_transcripts live in memory Postgres (memory schema)
     transcripts = {"count": 0, "recent": [], "available": False,
-                   "error": "memory Postgres not connected"}
-    pool = await _deps["ensure_mempg_pool"]()
+                   "error": team.NO_TRANSCRIPTS if team.known() else team.not_read() if team.on() else "memory Postgres not connected"}
+    if people.viewer() is not None:
+        data["transcripts"] = await _own_transcripts()
+        return data
+    pool = None if team.rows_hidden() else await _deps["ensure_mempg_pool"]()
     if pool is not None:
         try:
             async with pool.acquire() as conn:

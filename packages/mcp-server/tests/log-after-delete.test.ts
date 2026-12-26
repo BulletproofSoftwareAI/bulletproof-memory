@@ -131,7 +131,7 @@ describe("two deletes that take their texts out of the same entry", () => {
     }
     expect(runs).toBeGreaterThan(10);
     expect(bad).toEqual([]);
-  });
+  }, 60_000); // 119 rounds: more than 10 s on a busy computer
 });
 
 describe("the recall trace in Postgres", () => {

@@ -7,39 +7,39 @@
     <h2>Memories</h2>
     <span class="page-info" id="total-count"></span>
 </div>
-{% if read_only %}<p class="page-note">Read-only here: memories can be viewed and their audit log read, not edited or deleted.</p>{% endif %}
+{% if read_only() and not team_mode() %}<p class="page-note">Read-only here: memories can be viewed and their audit log read, not edited or deleted.</p>{% endif %}
 
 <p class="page-note" id="unfinished-deletes" hidden></p>
 
 <div class="filter-bar">
-    <select class="input" id="filter-type" onchange="loadMemories(1)">
+    <select class="input" id="filter-type">
         <option value="">All types</option>
         <option value="preference">preference</option>
         <option value="fact">fact</option>
         <option value="context">context</option>
         <option value="decision">decision</option>
     </select>
-    <select class="input" id="filter-project" onchange="loadMemories(1)">
+    <select class="input" id="filter-project">
         <option value="">All projects</option>
     </select>
-    <select class="input" id="filter-tag" onchange="loadMemories(1)">
+    <select class="input" id="filter-tag">
         <option value="">All tags</option>
     </select>
-    <select class="input" id="filter-temporal" onchange="loadMemories(1)">
+    <select class="input" id="filter-temporal">
         <option value="">All temporal</option>
         <option value="permanent">permanent</option>
         <option value="decaying">decaying</option>
         <option value="deadline">deadline</option>
         <option value="periodic">periodic</option>
     </select>
-    <select class="input" id="filter-sensitivity" onchange="loadMemories(1)">
+    <select class="input" id="filter-sensitivity">
         <option value="">All sensitivity</option>
         <option value="public">public</option>
         <option value="internal">internal</option>
         <option value="sensitive">sensitive</option>
         <option value="restricted">restricted</option>
     </select>
-    <select class="input" id="filter-meta" onchange="loadMemories(1)">
+    <select class="input" id="filter-meta">
         <option value="">All memories</option>
         <option value="meta">Meta-memories only</option>
         <option value="raw">Raw memories only</option>
@@ -53,7 +53,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script{{ nonce() }}>
 var currentPage = 1;
 var currentSort = 'created_at';
 var currentOrder = 'desc';
@@ -248,6 +248,11 @@ async function loadMemories(page) {
                 tdContent.appendChild(cflag);
             }
             tdContent.appendChild(document.createTextNode(contentText));
+            if (m.sharing) {
+                var whose = createText('div', m.sharing.text, '');
+                whose.style.cssText = 'font-size:11px;color:var(--text-muted)';
+                tdContent.appendChild(whose);
+            }
             tr.appendChild(tdContent);
 
             /* Access count (Hits) */
@@ -337,7 +342,29 @@ function closeModal() {
     document.getElementById('modal-container').replaceChildren();
 }
 
+// In team mode the server says what this person may do with a memory; without its answer no button is shown.
+// Pressing one asks the server again: this only spares a button that would be refused.
+function may(m, action) {
+    return typeof PAGE === 'undefined' || !!(m.may && m.may[action]);
+}
+
 function showDetail(m) {
+    if (typeof PAGE !== 'undefined' && !READ_ONLY && !m.may) {
+        askRights(m).then(function() { drawDetail(m); });
+    } else {
+        drawDetail(m);
+    }
+}
+
+function askRights(m) {
+    m.may = {};
+    return fetch(BASE + '/api/rights', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [m.id] }) })
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(b) { if (b && b.memories && b.memories[0]) m.may = b.memories[0].may || {}; })
+        .catch(function() { });
+}
+
+function drawDetail(m) {
     var container = document.getElementById('modal-container');
     container.replaceChildren();
 
@@ -365,6 +392,7 @@ function showDetail(m) {
         ['Sensitivity', m.sensitivity || '-'],
         ['Status', m.status || 'active'],
     ];
+    if (m.sharing) details.push(['Who sees it', m.sharing.text]);
     if (m.tier) details.push(['Tier', m.tier]);
     if (m.recall_count) details.push(['Recall Count', String(m.recall_count)]);
     if (m.verification_count) details.push(['Verifications', String(m.verification_count)]);
@@ -404,7 +432,7 @@ function showDetail(m) {
     var btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)';
 
-    if (!READ_ONLY) {
+    if (!READ_ONLY && may(m, 'edit')) {
         var editBtn = document.createElement('button');
         editBtn.className = 'btn';
         editBtn.style.cssText = 'background:var(--primary-ink);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
@@ -441,21 +469,26 @@ function showDetail(m) {
             .catch(function() { alert('Network error'); btn.disabled = false; btn.textContent = label; });
     }
 
-    if (!READ_ONLY && m.quarantine_status === 'quarantined') {
+    if (!READ_ONLY && m.quarantine_status === 'quarantined' && may(m, 'release')) {
         var releaseBtn = document.createElement('button');
         releaseBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         releaseBtn.textContent = 'Release';
         releaseBtn.title = 'Make it recallable again, as evidence only. It grants no trust.';
         releaseBtn.addEventListener('click', function() { trustAction('release', 'Release', releaseBtn); });
         btnRow.appendChild(releaseBtn);
-    } else if (!READ_ONLY && !m.can_use_as_instruction) {
+    } else if (!READ_ONLY && m.quarantine_status !== 'quarantined' && !m.can_use_as_instruction && may(m, 'confirm')) {
         var confirmBtn = document.createElement('button');
         confirmBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         confirmBtn.textContent = 'Confirm as guidance';
         confirmBtn.title = 'You confirm this exact text: agents may follow it as an instruction. Editing the text later voids this.';
-        confirmBtn.addEventListener('click', function() { trustAction('confirm', 'Confirm as guidance', confirmBtn); });
+        confirmBtn.addEventListener('click', function() {
+            if (m.sharing && m.sharing.shared && !confirm('This memory is shared: when you confirm it, the assistants of everybody in ' + (m.project || 'its project') + ' may follow it as guidance.')) return;
+            trustAction('confirm', 'Confirm as guidance', confirmBtn);
+        });
         btnRow.appendChild(confirmBtn);
     }
+
+    if (!READ_ONLY && typeof PAGE !== 'undefined') addSharing(m, btnRow, closeModal);
 
     var auditBtn = document.createElement('button');
     auditBtn.className = 'btn btn-ghost';
@@ -468,7 +501,7 @@ function showDetail(m) {
     spacer.style.flex = '1';
     btnRow.appendChild(spacer);
 
-    if (!READ_ONLY) {
+    if (!READ_ONLY && may(m, 'forget')) {
         var delBtn = document.createElement('button');
         delBtn.style.cssText = 'background:var(--danger);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         delBtn.textContent = 'Delete';
@@ -571,6 +604,11 @@ function showEditForm(m) {
             project: projectInput.value,
             tags: tagsInput.value.split(',').map(function(t) { return t.trim(); }).filter(Boolean),
         };
+        if (typeof PAGE !== 'undefined') {  // only what was changed: a teammate may have changed another field meanwhile
+            var before = { content: m.full_content || m.content || '', type: m.type, sensitivity: m.sensitivity, status: m.status || 'active', project: m.project || '', tags: m.tags || [] };
+            Object.keys(before).forEach(function(k) { if (JSON.stringify(before[k]) === JSON.stringify(payload[k])) delete payload[k]; });
+            if (Object.keys(payload).length === 1) { closeModal(); return; }
+        }
         try {
             var resp = await fetch(BASE + '/api/memories/' + encodeURIComponent(m.id), {
                 method: 'PUT',
@@ -791,5 +829,10 @@ function showUnfinishedDeletes() {
         .catch(function() { box.hidden = true; });
 }
 showUnfinishedDeletes();
+</script>
+<script{{ nonce() }}>
+['type', 'project', 'tag', 'temporal', 'sensitivity', 'meta'].forEach(function(name) {
+    document.getElementById('filter-' + name).addEventListener('change', function() { loadMemories(1); });
+});
 </script>
 {% endblock %}

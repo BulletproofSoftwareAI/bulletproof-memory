@@ -65,7 +65,7 @@ bash init/run-init.sh
 say "Importing memory workflows into n8n"
 # Give n8n a moment to finish first-boot migrations.
 sleep 15
-bash workflows/import-workflows.sh || echo "   (workflow import had issues — see n8n UI at the n8n port)"
+bash workflows/import-workflows.sh || die "The workflows were not imported and switched as they should be (see above). The rest of the stack runs. When the cause is fixed, run this script again."
 
 # 6b. Restart n8n so the imported webhook workflows register their endpoints,
 # then seed the DRM-canary fixture memories the weekly canary probes against.
@@ -110,6 +110,9 @@ cat <<EOF
     2. Connect Claude Code to the MCP server (nothing to build):
          claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
        Other MCP clients: see the README, "Using it with an MCP client".
+
+  Several people on this store: bash init/team-person.sh add NAME --projects PROJECT
+  (docs/TEAM-MEMORY.md). Not needed when you use it alone.
 
   Claude Code recall hooks: ${CLAUDE_HOOKS_NOTE}
 

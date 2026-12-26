@@ -40,7 +40,8 @@ function matches(payload: Record<string, unknown>, filter: any): boolean {
 }
 
 /** Fake Ollama (/api/embeddings) and Qdrant (/collections/<name>/points/search). */
-async function fakeStack(mine: string, other: string) {
+/** `health` is what the bridge answers to GET /governance/health; null: it has no such answer. */
+async function fakeStack(mine: string, other: string, more: Record<string, unknown> = {}, health: unknown = { ok: true, team: false }) {
   const points: Record<string, Record<string, unknown>[]> = {
     claude_memories: [
       { type: "fact", content: "MINE-MEMORY", project: mine },
@@ -49,8 +50,8 @@ async function fakeStack(mine: string, other: string) {
       { type: "fact", content: "UNSCOPED-MEMORY" },
     ],
     // One point each: the hook asks for limit 1, and must never be handed the other project's.
-    episodes: [{ task: "OTHER-EPISODE", status: "done", project: other }],
-    trajectories: [{ task_description: "OTHER-TRAJECTORY", execution_trace: ["step"], project: other }],
+    episodes: [{ task: "OTHER-EPISODE", status: "done", project: other, ...more }],
+    trajectories: [{ task_description: "OTHER-TRAJECTORY", execution_trace: ["step"], project: other, ...more }],
   };
   const searches: Search[] = [];
   server = createServer((req, res) => {
@@ -58,6 +59,7 @@ async function fakeStack(mine: string, other: string) {
     req.on("data", (c) => { raw += c; });
     req.on("end", () => {
       const send = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+      if (req.url === "/governance/health") return health === null ? send(500, { error: "no" }) : send(200, health);
       if (req.url === "/api/embeddings") return send(200, { embedding: [0.1, 0.2, 0.3] });
       if (req.url === "/tools/call" && req.method === "POST") {
         const call = JSON.parse(raw);
@@ -174,6 +176,37 @@ describe("prompt-memory-recall.sh project scope", () => {
     expect(context).toContain("OTHER-TRAJECTORY");
     expect(context).toContain("OTHER-MEMORY");
     expect(context).not.toContain("MINE-MEMORY");
+  });
+
+  // Team mode (docs/TEAM-MEMORY.md): a direct read does not pass the server's rule about whose memory it is.
+  it.each([[{ BPM_PERSON: "bob" }], [{ BPM_TEAM: "on" }], [{ BPM_TEAM: "misspelt" }]])("reads nothing from Qdrant itself with %j", async (env) => {
+    const { mine, other } = names();
+    const { url, searches } = await fakeStack(mine, other);
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } }, env);
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.collection)).toEqual(["memory_recall"]);
+    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("OTHER-MEMORY");
+  });
+
+  // A person may be named only in the server's access policy, which the hook does not read: the server says so.
+  it.each([["is in team mode", { ok: true, team: true }], ["does not say", { ok: true }], ["does not answer", null]])("reads nothing from Qdrant itself when the server %s", async (_name, health) => {
+    const { mine, other } = names();
+    const { url, searches } = await fakeStack(mine, other, {}, health);
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } });
+    expect(r.code, r.stderr).toBe(0);
+    expect(searches.map((s) => s.collection)).toEqual(["memory_recall"]);
+    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("OTHER-MEMORY");
+  });
+
+  it("does not show an episode or a trajectory that has an owner, where team mode is not set for the hook", async () => {
+    const { mine, other } = names();
+    const { url } = await fakeStack(mine, other, { owner: "alice", visibility: "private" });
+    const r = await runHook("prompt-memory-recall.sh", url, { cwd: `/srv/work/${other}`, message: { content: "how is the stack deployed" } });
+    expect(r.code, r.stderr).toBe(0);
+    const context: string = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    expect(context).toContain("OTHER-MEMORY");
+    expect(context).not.toContain("OTHER-EPISODE");
+    expect(context).not.toContain("OTHER-TRAJECTORY");
   });
 });
 

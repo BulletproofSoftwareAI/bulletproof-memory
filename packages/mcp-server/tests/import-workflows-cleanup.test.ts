@@ -104,7 +104,7 @@ describe("workflows/import-workflows.sh cleans up only what it wrote", () => {
 
   it("a failed import removes nothing and names the folder", async () => {
     const r = await importWith("fails");
-    expect(r.code).toBe(0);
+    expect(r.code).toBe(1);
     expect(removals(r.calls)).toEqual([]);
     expect(readdirSync(r.input).sort()).toEqual(EXPORTS);
     expect(r.out).toContain(`the prepared files are kept for inspection in ${r.input}`);

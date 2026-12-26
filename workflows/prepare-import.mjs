@@ -10,6 +10,9 @@
 //   { id, name, nodes, connections, settings }
 //     nodes/connections <- activeVersion.* when present, else the top-level copies
 //
+// In team mode (BPM_TEAM or BPM_PERSON is set for n8n, docs/TEAM-MEMORY.md) every workflow also
+// gets settings that keep no run, failed or not: a run holds memory text of several people.
+//
 // Usage (run inside the n8n container, where /workflows is the read-only bind mount):
 //   node /workflows/prepare-import.mjs /workflows [output-dir]
 //
@@ -33,6 +36,9 @@ if (outArg) {
   dst = mkdtempSync(join(tmpdir(), "bpm-workflows-import-"));
 }
 
+const team = !["", "off"].includes((process.env.BPM_TEAM ?? "").trim().toLowerCase()) || (process.env.BPM_PERSON ?? "").trim() !== "";
+const KEEP_NOTHING = { saveDataSuccessExecution: "none", saveDataErrorExecution: "none", saveManualExecutions: false, saveExecutionProgress: false };
+
 const written = [];
 for (const file of readdirSync(src).sort()) {
   if (!file.endsWith(".json") || file.startsWith("_")) continue;
@@ -47,7 +53,7 @@ for (const file of readdirSync(src).sort()) {
     name: wf.name,
     nodes: published ? published.nodes : wf.nodes ?? [],
     connections: published ? published.connections ?? {} : wf.connections ?? {},
-    settings: wf.settings ?? {},
+    settings: { ...wf.settings, ...(team ? KEEP_NOTHING : {}) },
   };
   if (!out.id || !out.name) {
     console.error(`skip ${file}: missing id or name`);

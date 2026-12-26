@@ -12,6 +12,8 @@ packages/*/dist/
 *.pem
 *.key
 keys/
+/team/
+.team-person-*
 
 # Local data
 data/*.sqlite

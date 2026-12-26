@@ -1,4 +1,4 @@
-// The whole server over its own MCP connection, on a fake store.
+// Two people on one fake store: a server per person, each over its own MCP connection.
 //
 // The fake store is qdrant-erasure-stub.ts, plus the requests it leaves out (a count, a read
 // of one point) and the filter of a search, all of which the real store has.
@@ -14,8 +14,8 @@ export const PROJECT = "alpha";
 export const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 const CLEARED = [
-  "BPM_ACCESS_POLICY", "BPM_ACCESS_DEFAULT", "BPM_PRINCIPAL", "BPM_AUTHZ",
-  "BPM_MEMORY_WRITE_RATE_PER_MIN", "GOVERNANCE_API_KEY", "RERANK_ENABLED",
+  "BPM_PERSON", "BPM_TEAM", "BPM_UNOWNED_OWNER", "BPM_ACCESS_POLICY", "BPM_ACCESS_DEFAULT", "BPM_PRINCIPAL", "BPM_AUTHZ",
+  "BPM_MEMORY_WRITE_RATE_PER_MIN", "GOVERNANCE_API_KEY", "BPM_WORKFLOW_KEY", "WEBHOOK_API_KEY", "QDRANT_API_KEY", "RERANK_ENABLED",
   "CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD", "CLAUDE_MEMORY_PG_HOST", "CLAUDE_MEMORY_PG_PORT",
   "STAGE_8_DUAL_WRITE", "STAGE_11_DUAL_WRITE", "STAGE_13_DUAL_WRITE",
 ];
@@ -94,7 +94,7 @@ const saved: Record<string, string | undefined> = {};
 export function cleanEnvironment(): void {
   for (const k of TOUCHED) { saved[k] = process.env[k]; delete process.env[k]; }
   Object.assign(process.env, SET);
-  process.env.HOME = mkdtempSync(join(tmpdir(), "one-server-"));
+  process.env.HOME = mkdtempSync(join(tmpdir(), "two-people-"));
 }
 export function restoreEnvironment(): void {
   for (const k of TOUCHED) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
@@ -103,7 +103,7 @@ export function restoreEnvironment(): void {
 /** A server with its own module graph, started with these settings. */
 export async function serve(env: Record<string, string>): Promise<Server> {
   vi.resetModules();
-  process.env.PROOF_STATE_DIR = mkdtempSync(join(tmpdir(), "one-server-proof-")); // a server signs with its own state
+  process.env.PROOF_STATE_DIR = mkdtempSync(join(tmpdir(), "two-people-proof-")); // a server signs with its own state
   const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
   Object.assign(process.env, env);
   let transport: unknown;
@@ -117,7 +117,7 @@ export async function serve(env: Record<string, string>): Promise<Server> {
   // The start of production, engines included, on this transport instead of stdin and stdout.
   transport = serverT;
   await idx.start();
-  const client = new Client({ name: "one-server", version: "0.0.0" });
+  const client = new Client({ name: "two-people", version: "0.0.0" });
   await client.connect(clientT);
   return {
     idx,

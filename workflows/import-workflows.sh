@@ -18,6 +18,50 @@ if [ -z "$N8N_CONTAINER" ]; then
   exit 1
 fi
 
+# Team memory (docs/TEAM-MEMORY.md): a workflow that refuses to run in team mode stays inactive.
+# The setting is the shell's, else the one in .env, as for compose. n8n has it only once its
+# container was made with it; until then every workflow in it would run as for one person.
+from_env_file() {
+  [ -f .env ] || return 0
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 |
+    sed -E -e "s/^\"([^\"]*)\".*/\1/" -e "s/^'([^']*)'.*/\1/" -e 's/(^|[[:space:]])#.*$//'
+}
+IN_TEAM='m=$(printf %s "${BPM_TEAM:-}" | tr -d "[:space:]" | tr "[:upper:]" "[:lower:]")
+  p=$(printf %s "${BPM_PERSON:-}" | tr -d "[:space:]")
+  case "$m" in ""|off) [ -z "$p" ] || echo team ;; *) echo team ;; esac'
+WANTED="$(BPM_TEAM="${BPM_TEAM-$(from_env_file BPM_TEAM)}" BPM_PERSON="${BPM_PERSON-$(from_env_file BPM_PERSON)}" sh -c "$IN_TEAM")"
+TEAM="$($DOCKER exec "$N8N_CONTAINER" sh -c "$IN_TEAM")"
+if [ -n "$WANTED" ] && [ -z "$TEAM" ]; then
+  echo "ERROR: team mode is set here (BPM_TEAM or BPM_PERSON), but the running n8n container does not have it yet. Nothing was changed. Run these, in this order:" >&2
+  echo "  bash init/ensure-secrets.sh" >&2
+  echo "  docker compose up -d" >&2
+  echo "  bash workflows/import-workflows.sh" >&2
+  echo "  docker compose restart n8n" >&2
+  exit 1
+fi
+# In team mode the workflows need their own key, and a kept run would hold everybody's memory
+# text. Only the names of what is missing leave the container.
+if [ -n "$TEAM" ]; then
+  MISSING="$($DOCKER exec "$N8N_CONTAINER" sh -c '
+    k="${BPM_WORKFLOW_KEY:-}"
+    { [ "${#k}" -ge 32 ] && [ "$k" != "${WEBHOOK_API_KEY:-}" ]; } || echo "BPM_WORKFLOW_KEY (32 or more characters, a key of its own)"
+    [ "${EXECUTIONS_DATA_SAVE_ON_SUCCESS:-}" = none ] || echo "EXECUTIONS_DATA_SAVE_ON_SUCCESS=none"
+    [ "${EXECUTIONS_DATA_SAVE_ON_ERROR:-}" = none ] || echo "EXECUTIONS_DATA_SAVE_ON_ERROR=none"
+    [ "${EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS:-}" = false ] || echo "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false"
+    [ "${EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL:-}" = 1 ] || echo "EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL=1"
+  ')"
+  if [ -n "$MISSING" ]; then
+    echo "ERROR: team mode is on, but the running n8n container lacks these settings. Nothing was changed." >&2
+    printf '%s\n' "$MISSING" | sed 's/^/  /' >&2
+    echo "The first command writes those that are empty in .env; change others there yourself. Then run the rest, in this order:" >&2
+    echo "  bash init/ensure-secrets.sh" >&2
+    echo "  docker compose up -d" >&2
+    echo "  bash workflows/import-workflows.sh" >&2
+    echo "  docker compose restart n8n" >&2
+    exit 1
+  fi
+fi
+
 # n8n (2.x) assigns imported workflows to a project. Discover the personal
 # project id from the n8n database so import doesn't hit a FK constraint.
 # Only this compose project's postgres is asked, never a container called "postgres".
@@ -58,18 +102,49 @@ IMPORT_OUT="$($DOCKER exec "$N8N_CONTAINER" n8n import:workflow --separate --inp
   || IMPORT_STATUS=$?
 printf '%s\n' "$IMPORT_OUT" | grep -vE 'Error tracking' || true
 if [ "$IMPORT_STATUS" -ne 0 ]; then
-  echo "WARNING: the import failed (exit $IMPORT_STATUS); the prepared files are kept for inspection in $IMPORT_DIR (container $N8N_CONTAINER)" >&2
+  echo "ERROR: the import failed (exit $IMPORT_STATUS), so no workflow is activated; the prepared files are kept for inspection in $IMPORT_DIR (container $N8N_CONTAINER)" >&2
 fi
 
-echo "==> Activating imported workflows"
-$DOCKER exec "$N8N_CONTAINER" sh -c '
-  for id in $(n8n list:workflow 2>/dev/null | grep -vE "Error tracking" | cut -d"|" -f1); do
-    n8n update:workflow --id="$id" --active=true >/dev/null 2>&1 || true
+id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' "$1"; }
+# Only these are switched on or off below, never another workflow in this n8n.
+IMPORTED=()
+for f in "$(dirname -- "$0")"/*.json; do IMPORTED+=("$(id_of "$f")"); done
+# After a failed import n8n may still have workflows from before team mode, whose dedup
+# removes a teammate's copy: in team mode all shipped ones are then switched off.
+INACTIVE=()
+if [ -n "$TEAM" ]; then
+  for f in "$(dirname -- "$0")"/*.json; do
+    [ "$IMPORT_STATUS" -ne 0 ] || grep -qF 'await refuseInTeamMode();' "$f" || continue
+    INACTIVE+=("$(id_of "$f")")
   done
-' || echo "   (activation had non-fatal errors — activate in the n8n UI if needed)"
+  if [ "$IMPORT_STATUS" -eq 0 ]; then
+    echo "==> Team mode: the shipped workflows keep no runs. Off, as it would compare the texts of several people: ${#INACTIVE[@]} workflow (docs/TEAM-MEMORY.md)"
+    INACTIVE+=("$(id_of "$(dirname -- "$0")/memory-drm-canary-weekly-mon-3am.json")")
+    echo "==> Team mode: the recall canary stays inactive until its fixtures are shared: MEMORY_PERSON_KEY=<a person's key> bash init/seed-canary-fixtures.sh"
+  else
+    echo "==> Team mode: all ${#INACTIVE[@]} shipped workflows are switched off until an import succeeds. Restart n8n to stop those that are loaded: docker compose restart n8n"
+  fi
+fi
 
-COUNT=$($DOCKER exec "$N8N_CONTAINER" sh -c 'n8n list:workflow 2>/dev/null | grep -vcE "Error tracking"' | tr -d ' ')
-echo "==> Done. Workflows present in n8n: $COUNT"
+[ "$IMPORT_STATUS" -ne 0 ] || echo "==> Activating imported workflows (also those you had switched off by hand)"
+NOT_SET="$($DOCKER exec "$N8N_CONTAINER" sh -c '
+  # n8n also writes lines of its log here; a workflow is a line "id|name".
+  for id in $(n8n list:workflow 2>/dev/null | grep -E "^[A-Za-z0-9_-]+[|]" | cut -d"|" -f1); do
+    case " $3 " in *" $id "*) ;; *) continue ;; esac
+    case " $1 " in *" $id "*) active=false ;; *) [ "$2" = 0 ] || continue; active=true ;; esac
+    n8n update:workflow --id="$id" --active="$active" >/dev/null 2>&1 || echo "$active $id"
+  done
+' sh "${INACTIVE[*]-}" "$IMPORT_STATUS" "${IMPORTED[*]}")" || echo "   (activation had non-fatal errors — activate in the n8n UI if needed)"
+STATE_STATUS=0
+while read -r active id; do
+  case "$active" in
+    true) echo "WARNING: workflow $id could not be activated; activate it in the n8n UI" >&2 ;;
+    false) echo "ERROR: workflow $id could not be switched off; switch it off in the n8n UI" >&2; STATE_STATUS=1 ;;
+  esac
+done <<< "$NOT_SET"
+
+COUNT=$($DOCKER exec "$N8N_CONTAINER" sh -c 'n8n list:workflow 2>/dev/null | grep -cE "^[A-Za-z0-9_-]+[|]" || true' | tr -d ' ')
+[ "$IMPORT_STATUS" -ne 0 ] || echo "==> Done. Workflows present in n8n: $COUNT"
 
 # After a successful import, remove the files prepare-import.mjs wrote, each by its own
 # name, then the directory with rmdir, which fails unless it is empty: nothing this script
@@ -89,3 +164,5 @@ if [ "$IMPORT_STATUS" -eq 0 ]; then
     *) echo "WARNING: prepare-import.mjs reported no output directory; nothing was removed" >&2 ;;
   esac
 fi
+
+[ "$IMPORT_STATUS" -eq 0 ] && [ "$STATE_STATUS" -eq 0 ]

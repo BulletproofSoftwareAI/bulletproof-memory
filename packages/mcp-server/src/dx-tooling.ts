@@ -35,6 +35,8 @@ export interface DxToolingDeps {
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   generateUUID: () => string;
+  /** The record id for an id that a caller chose (index.ts): in team mode one per person, so that it does not meet somebody else's record. */
+  recordIdFor?: (id: string) => string;
   ollamaGenerate: (prompt: string) => Promise<string | null>;
   /** Whether recall itself could return this memory with include_superseded (index.ts). */
   mayShow: (payload: Record<string, unknown>) => boolean;
@@ -1202,7 +1204,7 @@ export class FlowDebugger {
     const embeddingText = `workflow dag ${dag.name} ${nodes.map((n) => n.label).join(" ")}`;
     const embedding = await this.deps.generateEmbedding(embeddingText);
     if (embedding) {
-      await this.deps.storePoint(DX_COLLECTIONS.WORKFLOW_FLOWS, dagId, embedding, dag as unknown as Record<string, unknown>);
+      await this.deps.storePoint(DX_COLLECTIONS.WORKFLOW_FLOWS, this.deps.recordIdFor?.(dagId) ?? dagId, embedding, dag as unknown as Record<string, unknown>);
     }
 
     return dag;

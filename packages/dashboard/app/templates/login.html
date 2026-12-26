@@ -43,6 +43,7 @@
             font-size: 13px;
             margin-bottom: 24px;
         }
+        .operator { margin: 24px 0 16px; }
         label {
             display: block;
             font-size: 13px;
@@ -77,6 +78,7 @@
         button:hover {
             background: var(--primary-hover);
         }
+        input:disabled, button:disabled { opacity: 0.45; cursor: not-allowed; }
         .error {
             background: #fbe6e6;
             border: 1px solid #f3c4c4;
@@ -93,15 +95,31 @@
         <h1>Memory Dashboard</h1>
         <p class="subtitle">Sign in to continue</p>
         {% if error %}
-        <div class="error">Invalid username or password</div>
+        <div class="error">{{ error }}</div>
         {% endif %}
-        <form method="post" action="{{ base }}/login">
+        {% if with_key %}{% if may_sign_in %}<form method="post" action="{{ base }}/login/key">
+            <p class="subtitle" id="key-off">You cannot type your key here: this address is not encrypted, or your browser opened the page without scripts. Open the dashboard at its https address, or through an SSH tunnel at http://localhost. The operator can tell you how.</p>
+            <label for="key">Your sign-in key</label>
+            <input type="password" id="key" name="key" autocomplete="off" required disabled>
+            <button type="submit" id="key-send" disabled>Sign in with your key</button>
+        </form>
+        <script{{ nonce() }}>
+        // Only the browser knows whether what is typed here leaves it encrypted, or not at all.
+        if (window.isSecureContext) {
+            document.getElementById('key-off').remove();
+            document.getElementById('key').disabled = document.getElementById('key-send').disabled = false;
+            document.getElementById('key').focus();
+        }
+        </script>
+        {% else %}<p class="subtitle">You cannot type your key here, because this address is not encrypted. Open the dashboard at its https address, or through an SSH tunnel at http://localhost. The operator can tell you how.</p>
+        {% endif %}{% endif %}{% if with_password %}{% if with_key %}<p class="subtitle operator">Operator: the password shows shared memories only and changes nothing.</p>
+        {% endif %}<form method="post" action="{{ base }}/login">
             <label for="username">Username</label>
-            <input type="text" id="username" name="username" autocomplete="username" autofocus required>
+            <input type="text" id="username" name="username" autocomplete="username"{% if not with_key %} autofocus{% endif %} required>
             <label for="password">Password</label>
             <input type="password" id="password" name="password" autocomplete="current-password" required>
             <button type="submit">Sign In</button>
-        </form>
+        </form>{% endif %}
     </div>
 </body>
 </html>

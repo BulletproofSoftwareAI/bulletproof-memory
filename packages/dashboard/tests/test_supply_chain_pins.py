@@ -36,6 +36,10 @@ def _images():
     return re.findall(r"^\s*image:\s*(\S+)\s*$", text, flags=re.M)
 
 
+# Written here, not taken from elsewhere: reviewed with the rest of the code, so without a hash.
+OWN = {"team.js", "my-sessions.js"}
+
+
 def _script_tags():
     found = []
     for name in sorted(os.listdir(TEMPLATES)):
@@ -67,11 +71,13 @@ def test_templates_load_their_scripts_from_the_dashboard_itself():
     assert {name for name, _ in tags} >= {"layout.html", "graph.html"}, tags
     for name, tag in tags:
         src = re.search(r"\bsrc=[\"']([^\"']+)[\"']", tag).group(1)
-        assert re.fullmatch(r"\{\{ base \}\}/static/vendor/[A-Za-z0-9.-]+\.js", src), f"{name}: {src}"
+        assert re.fullmatch(r"\{\{ base \}\}/static/(vendor/[A-Za-z0-9.-]+\.js|" + "|".join(map(re.escape, sorted(OWN))) + ")", src), f"{name}: {src}"
 
 
 def test_every_script_a_template_loads_is_a_pinned_vendored_file():
     for name, tag in _script_tags():
+        if any(f"/static/{own}\"" in tag for own in OWN):
+            continue
         file = re.search(r"/static/vendor/([A-Za-z0-9.-]+\.js)", tag).group(1)
         assert file in VENDORED, f"{name}: {file} is not pinned in this test"
 

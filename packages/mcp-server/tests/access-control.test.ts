@@ -477,7 +477,7 @@ describe("every registered tool is classified", () => {
       if (!/AccessDenied: access policy unusable/.test(res.content?.[0]?.text ?? "")) notDenied.push(`${t.name}: ${(res.content?.[0]?.text ?? "").slice(0, 80)}`);
     }
     await client.close();
-    expect(tools.length).toBe(80);
+    expect(tools.length).toBe(81);
     expect(notDenied).toEqual([]);
     expect(memoryCalls()).toEqual([]);
   });

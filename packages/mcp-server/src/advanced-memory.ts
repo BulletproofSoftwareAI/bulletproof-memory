@@ -14,7 +14,8 @@
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
 import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
-import { COPIED_BY, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
+import { COPIED_BY, isOrLacks, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
+import { audienceOf, currentViewer, staysWithin } from "./visibility.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
 import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
@@ -70,7 +71,7 @@ export interface AdvancedMemoryDeps {
   /** Replace an audit entry only while it is as it was read (index.ts replaceAuditEntry). */
   replaceAuditEntry?: (id: string, embedding: number[] | null, read: Record<string, unknown>, entry: Record<string, unknown>) => Promise<boolean>;
   /** Change a stored memory's text, only while it is as it was read (index.ts rewriteStored). */
-  rewriteStored?: (collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]) => Promise<boolean | "held">;
+  rewriteStored?: (collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[], also?: Record<string, unknown>[]) => Promise<boolean | "held">;
   /**
    * Erasure of the recall-trace sink (recall-trace.ts stripRecallTraceQueries):
    * hash every audit.recall_trace query `matches` accepts. Absent: no sink.
@@ -631,26 +632,33 @@ export class FederationManager {
       if (!existingEmb) continue;
 
       // A retired memory is no target: its text is what an undo brings back.
-      const existing = (await this.deps.searchPoints(
+      const near = (await this.deps.searchPoints(
         collection,
         existingEmb,
-        1,
+        10,
         0.95,
         notRetiredFilter()
-      ) as any[]).filter((e) => !isRetired(e.payload));
+      ) as any[]).filter((e) => e.score > 0.95 && !isRetired(e.payload));
 
-      if (existing.length > 0 && existing[0].score > 0.95) {
+      if (near.length > 0) {
+        // One is written over the other only when the same people see both: a private text never lands in a shared
+        // record. In team mode both also belong to the same person: nobody loses their wording to a teammate's. The write
+        // looks again at the owner and the audience. Without such a record there is nothing to merge, and this memory is
+        // in the collection already.
+        const team = currentViewer().team;
+        const twin = near.find((r) => audienceOf(r.payload) === audienceOf(memPayload) && (!team || staysWithin(r.payload, memPayload)));
+        if (!twin) continue;
         // Conflict: use latest timestamp wins
-        const existingTs = existing[0].payload?.updated_at || existing[0].payload?.created_at || "";
+        const existingTs = twin.payload?.updated_at || twin.payload?.created_at || "";
         const localTs = memPayload.updated_at || memPayload.created_at || "";
         if (localTs > existingTs) {
           // The target point now holds this memory's text: it records the source.
-          const intoOther = normalizePointId(existing[0].id) !== normalizePointId(mem.id);
-          const read = existing[0].payload ?? {};
+          const intoOther = normalizePointId(twin.id) !== normalizePointId(mem.id);
+          const read = twin.payload ?? {};
           const wrote = this.deps.generateUUID();
           const next = { ...read, ...syncPayload, [COPIED_BY]: wrote, ...(intoOther ? copyOfLiving(memPayload, mem.id) : {}) };
-          if (await this.deps.rewriteStored!(collection, String(existing[0].id), read, next, existingEmb) === true) { // else edited meanwhile (the edit stays), or held in quarantine
-            if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: existing[0].id, wrote }, "over");
+          if (await this.deps.rewriteStored!(collection, String(twin.id), read, next, existingEmb, ["visibility", "owner", "owner_assurance", "project"].map((k) => isOrLacks(read, k))) === true) { // else edited or shared meanwhile (that stays), or held in quarantine
+            if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: twin.id, wrote }, "over");
             conflictsResolved++;
           }
         }
@@ -1088,6 +1096,8 @@ export interface CascadingDeleteResult {
   errors: Array<{ collection: string; id: string; error: string; memory_id: string }>;
   /** Earlier audit entries about an erased point whose text was stripped (erasure.ts stripAuditText). */
   audit_entries_stripped: number;
+  /** Results of the scheduled workflows made from an erased memory that were deleted with it (workflow-results.ts). */
+  workflow_results_deleted?: number;
   /** Set, with audit_note, when the audit entry of this delete could not be confirmed as written. */
   audit_entries_missing?: number;
   audit_note?: string;
@@ -1374,6 +1384,7 @@ export class DataSovereignty {
       still_present: stillPresent,
       errors,
       audit_entries_stripped: quotes.audit_entries_stripped,
+      ...(quotes.workflow_results_deleted > 0 ? { workflow_results_deleted: quotes.workflow_results_deleted } : {}),
       ...(quotes.conflict_reasons_stripped > 0 ? { conflict_reasons_stripped: quotes.conflict_reasons_stripped } : {}),
       ...(quotes.previews_stripped > 0 ? { previews_stripped: quotes.previews_stripped } : {}),
       ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),

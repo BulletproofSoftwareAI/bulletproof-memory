@@ -19,6 +19,7 @@ import { isUnfinished, settleCopy, storeDerived, storeNew, type StoreDeps } from
 import { isRetired } from "./rollback.js";
 import type { SupersessionDeps } from "./supersession.js";
 import { promptFence } from "./prompt-fence.js";
+import { currentViewer, oneAudience } from "./visibility.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -382,6 +383,16 @@ Respond with ONLY a JSON object like {"score": 0.8, "explanation": "brief reason
     loserId: string,
     collection: string = "claude_memories"
   ): Promise<ResolutionResult> {
+    // In team mode the two name each other from here on, so the same people must see both.
+    if (currentViewer().team) {
+      const read: unknown[] = [];
+      for (const id of [winnerId, loserId]) {
+        const point = await this.deps.getPoint(collection, id) as { payload?: Record<string, unknown> } | null;
+        if (!point) throw new Error(`Memory ${id} not found in ${collection}`);
+        read.push(point.payload);
+      }
+      if (!oneAudience(read)) throw new Error("a memory can replace only one that the same people see");
+    }
     // Mark loser as superseded
     const superseded = { status: "superseded", superseded_by: winnerId, superseded_at: new Date().toISOString() };
     await this.deps.updatePayload(collection, [loserId], superseded);

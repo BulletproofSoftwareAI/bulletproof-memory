@@ -179,3 +179,36 @@ def test_a_table_that_does_not_exist_has_no_rows(env, cold):  # noqa: F811
 def test_without_a_memory_postgres_it_is_not_asked(env):  # noqa: F811
     env["store"]["claude_memories"][X] = {"content": SECRET}
     assert env["delete"](X).status_code == 200
+
+
+def test_an_older_wording_in_the_row_is_searched_for_too(env, cold):  # noqa: F811
+    old = "the tangerine wording from before it was moved"
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    env["store"]["audit_log"] = {KEEP: {"action": "recall", "details": {"query": old}}}
+    cold.rows[X] = [None, {"content": old}]
+    r = env["delete"](X)
+    assert r.status_code == 200, r.text
+    assert cold.rows == {} and "tangerine" not in json.dumps(env["store"])
+
+
+def test_a_row_that_keeps_changing_is_reported(env, cold, monkeypatch):  # noqa: F811
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    cold.rows[X] = _row()
+    texts, execute = iter(range(10_000)), cold.execute
+
+    async def changed(sql, *p):
+        cold.rows[X] = _row(f"text {next(texts)}")
+        await execute(sql, *p)
+    monkeypatch.setattr(cold, "execute", changed)
+    r = env["delete"](X)
+    assert r.status_code == 500 and r.json()["status"] == "incomplete", r.text
+    assert "memory.memories_cold" in r.text
+
+
+def test_a_delete_that_removed_nothing_leaves_the_row(env, cold):  # noqa: F811
+    env["store"]["claude_memories"][X] = {"content": SECRET}
+    cold.rows[X] = _row()
+    env["state"]["failing"].add("open_deletes")
+    r = env["delete"](X)
+    assert r.status_code == 500 and r.json().get("not_started") is True, r.text
+    assert X in cold.rows and X in env["store"]["claude_memories"]
