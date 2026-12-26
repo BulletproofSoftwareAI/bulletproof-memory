@@ -2925,24 +2925,30 @@ def _section_splits(fmt, content: str, n: int):
         end = last[i] = body.rfind(lead(i), 0, end)
         if end < 0:
             return []
-    splits: list[list[str]] = []
 
-    def walk(i, start, acc):
-        if len(splits) > _MAX_SPLITS:
-            return
-        frm = start + len(lead(i))
+    def begins(i, start):
+        """Where section i + 1 can begin when section i begins at start."""
+        frm, nxt_lead = start + len(lead(i)), lead(i + 1)
+        while i < n and (nxt := body.find(nxt_lead, frm, last[i + 1] + len(nxt_lead))) >= 0:
+            yield nxt
+            frm = nxt + 1
+
+    # Without recursion: a memory can have more sources than Python allows calls. The texts are cut only when the number is known.
+    at, found = {1: 0}, []
+    open_ = [begins(1, 0)]
+    while open_:
+        i = len(open_)
         if i == n:
-            secs = acc + [body[frm:]]
-            if _build_sectioned(fmt, secs) == content:
-                splits.append(secs)
-            return
-        nxt = body.find(lead(i + 1), frm)
-        while 0 <= nxt <= last[i + 1] and len(splits) <= _MAX_SPLITS:
-            walk(i + 1, nxt, acc + [body[frm:nxt]])
-            nxt = body.find(lead(i + 1), nxt + 1)
-
-    walk(1, 0, [])
-    return None if len(splits) > _MAX_SPLITS else splits
+            found.append([at[k] for k in range(1, n + 1)])
+            if len(found) > _MAX_SPLITS:
+                return None
+            open_.pop()
+        elif (nxt := next(open_[-1], None)) is None:
+            open_.pop()
+        else:
+            at[i + 1] = nxt
+            open_.append(begins(i + 1, nxt))
+    return [[body[s + len(lead(k + 1)):e] for k, (s, e) in enumerate(zip(cut, [*cut[1:], len(body)]))] for cut in found]
 
 
 def _own_earlier_ids(payload: dict | None) -> list[str]:
@@ -3723,8 +3729,10 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     await index_derived()
     for pid in sorted(seen):
         await revise_all(pid, contents.get(pid, set()), None, frozenset())
-    # What a deleted memory was itself made from is no other memory: sources_not_deleted names it.
-    its_sources = {i for e in erased for i in (*_named_ids(e["payload"], DERIVED_LINK_FIELDS), *(k for _, ks in _lineage_of(e["payload"]) for k in ks))}
+    # The text of a deleted merged memory is that of its originals: they are no others. A summary has words of its own, and
+    # its sources can have theirs in the part next to it. So can those of a summary that was merged (made_from_several).
+    its_sources = {i for e in erased if (e["payload"] or {}).get("is_merged") is True
+                   for i in (*_named_ids(e["payload"], ["source_ids"]), *(k for s, ks in _lineage_of(e["payload"]) if s not in _made_sources(e["payload"]) for k in ks))}
     for pid in sorted({n for k in seen for n in source_names.get(k, ())} - seen):
         there, from_ = await exists(pid), [p for p in parts if p[2] == pid and seen.intersection(p[3])]
         if there is False:
@@ -4814,13 +4822,15 @@ async def _strip_tool_records(ids: set, texts) -> tuple[int, list, list]:
 def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     """erasure.ts deleteNotes: what the answer says beyond its lists, as fields and in words."""
     merged = [{"memory_id": res["root"], **x} for x in res["inseparable"]]
-    made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - {res["root"], *res["ids"]})
     lost = [{"memory_id": res["root"], **x} for x in res["also_removed"]]
+    not_these = {res["root"], *res["ids"], *(i for x in lost for i in x["of"])}  # of the last ones the text went: not "not deleted"
+    made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - not_these)
+    of_merge = any((p["payload"] or {}).get("is_merged") is True and set(_named_ids(p["payload"], DERIVED_LINK_FIELDS)) - not_these for p in res["erased"])
     left = [{"memory_id": res["root"], **x} for x in res["parts_left"]]
     said = [f"Text of other memories went too: the merged memory {x['id']} had it in one part with the deleted text, and did not show whose words were whose. What it had there of {', '.join(x['of'])} is gone. You have no memory with that id. If you still have the text elsewhere, store it again." for x in lost]
     said += [f"The merged memory {x['id']} keeps the part of {x['part_of']}, because {x['part_of']} is still a memory of its own. Delete {x['part_of']} too if that text should go." for x in left]
     said += [f"Not finished: {', '.join(x['id'] for x in merged)} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete."] if merged else []
-    said += [f"The memories it was made from were not deleted: {', '.join(made)}. A merge has already removed its own."] if made else []
+    said += [f"The memories it was made from were not deleted: {', '.join(made)}." + (" A merge removes its originals, so those of a merged memory may be gone already." if of_merge else "")] if made else []
     said += [f"Not completely deleted, perhaps: {len(maybe)} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log{'; only the first 50 are listed' if len(maybe) > 50 else ''}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words."] if maybe else []
     said += [f"Text of it is still kept internally for a delete that is not finished: {', '.join(kept)}. Repeat that delete, and it is gone."] if kept else []
     said += [f"Not looked for: what {', '.join(unread)} said before an edit in the dashboard. No copy of that wording is kept (the edit was made by an earlier version, or an earlier delete has used it already), or it could not be read. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory."] if unread else []

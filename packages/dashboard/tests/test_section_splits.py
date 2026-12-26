@@ -44,6 +44,15 @@ def test_a_part_is_taken_out_of_a_text_made_of_several(env, case):  # noqa: F811
         assert plan["payload"][fmt[1]] == ids[:i] + ids[i + 1:]
 
 
+def test_1100_sources_without_digests(env):  # noqa: F811
+    main, parts = env["main"], [f"note {i}" for i in range(1100)]
+    payload = {"is_merged": True, "source_ids": [_id(i) for i in range(1100)], "content": LINE.join(parts)}
+    plan = main._plan_derived(payload, _id(1), set(), None)
+    assert plan["kind"] == "rewrite" and plan["content"] == LINE.join(parts[:1] + parts[2:])
+    plan = main._plan_derived({**payload, "content": LINE.join(["a", *parts])}, _id(1), set(), None)
+    assert plan["kind"] == "delete" and plan["inseparable"] is True
+
+
 @pytest.mark.parametrize("n", [2, 10, 50])
 def test_the_largest_memories_full_of_separator_lines(env, n):  # noqa: F811
     main, parts = env["main"], [LINE * (20_000 // len(LINE))] * n

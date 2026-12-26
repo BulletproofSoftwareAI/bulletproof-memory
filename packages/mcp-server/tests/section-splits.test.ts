@@ -40,6 +40,11 @@ describe("a part is taken out of a text made of several", () => {
     }
   });
 
+  it("1100 sources without digests: a part goes where the text reads in one way only", () => {
+    const parts = Array.from({ length: 1100 }, (_, i) => `note ${i}`);
+    expect(planDerived(madeOf(MERGED_FORMAT, parts, { section_sha256: undefined }), idOf(1), new Set(), null)).toMatchObject({ kind: "rewrite", content: parts.filter((_, i) => i !== 1).join("\n\n---\n\n") });
+    expect(planDerived(madeOf(MERGED_FORMAT, ["a\n\n---\n\nb", ...parts], { [MERGED_FORMAT.field]: parts.map((_, i) => idOf(i)), section_sha256: undefined }), idOf(1), new Set(), null)).toMatchObject({ kind: "delete", inseparable: true });
+  });
   it("the largest memories, full of separator lines: a merge takes over each part, and a delete takes out one", () => {
     const line = "\n\n---\n\n";
     for (const n of [2, 10, 50]) {

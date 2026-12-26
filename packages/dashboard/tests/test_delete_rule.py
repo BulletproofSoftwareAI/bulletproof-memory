@@ -128,7 +128,7 @@ def test_deleting_only_the_merged_memory_names_what_it_was_made_from(env):  # no
     s[LT][M] = _merged([TX, TB], [X, B])
     r = asyncio.run(_delete(env["main"], M))
     assert r["status"] == "ok" and r["sources_not_deleted"] == {M: sorted([X, B])}
-    assert r["sources_note"] == f"The memories it was made from were not deleted: {', '.join(sorted([X, B]))}. A merge has already removed its own."
+    assert r["sources_note"] == f"The memories it was made from were not deleted: {', '.join(sorted([X, B]))}. A merge removes its originals, so those of a merged memory may be gone already."
 
 
 def test_the_server_says_it_in_the_same_words(env):  # noqa: F811
@@ -890,6 +890,70 @@ def test_what_the_deleted_memory_was_made_from_is_not_another_memory(env):  # no
     store[LT][D] = _merged([both, TC], [S, H], section_sha256=[_sha(both), _sha(TC)], source_lineage=[{"id": S, "original_ids": [M, B, X], "made_from_several": True}])
     body = _body(asyncio.run(_delete(env["main"], M)))
     assert store[LT][D]["content"] == TC and "other_text_removed" not in body and body["sources_not_deleted"] == {M: sorted([B, X])}
+
+
+SUMMARIES = [({"is_summary": True}, "summarized_from"), ({"is_cluster_summary": True}, "member_ids"), ({}, "source_ids")]
+
+
+def _summarized(env, marks, field):  # noqa: F811
+    """As a version before this one stored it: S was merged with its sources B and X, and that merge again. S still has a copy in the hot tier."""
+    store = _made(env)
+    for i in (B, S, X):
+        store[LT].pop(i, None)
+    part = "\n\n---\n\n".join(["both of them in short", OF_B, "with a line", TX])
+    store[LT][D] = _merged([part, TC], [M, H], section_sha256=[_sha(part), _sha(TC)], source_lineage=[{"id": M, "original_ids": [S, B, X], "made_from_several": True}])
+    store[HOT][S] = {"content": "both of them in short", "created_at": T, **marks, field: [B, X]}
+    return store
+
+
+@pytest.mark.parametrize("marks, field", SUMMARIES)
+def test_a_deleted_summary_names_its_sources_whose_text_went_too(env, marks, field):  # noqa: F811
+    store = _summarized(env, marks, field)
+    body = _body(asyncio.run(_delete(env["main"], S)))
+    assert store[LT][D]["content"] == TC and store[LT][D]["source_ids"] == [H]
+    assert [(x["id"], x["of"]) for x in body.get("other_text_removed", [])] == [(D, [B, X])], body
+    assert "sources_not_deleted" not in body and "were not deleted" not in body["sources_note"]
+
+
+@pytest.mark.parametrize("marks, field", SUMMARIES)
+def test_a_source_of_a_deleted_summary_that_is_still_there_is_not_named_as_gone(env, marks, field):  # noqa: F811
+    store = _summarized(env, marks, field)
+    store[LT][X] = {"content": TX, "created_at": T}
+    body = _body(asyncio.run(_delete(env["main"], S)))
+    assert [x["of"] for x in body["other_text_removed"]] == [[B]] and body["sources_not_deleted"] == {S: [X]}
+    assert body["sources_note"].endswith(f"The memories it was made from were not deleted: {X}.") and X in store[LT]
+
+
+@pytest.mark.parametrize("marks, field", SUMMARIES)
+def test_a_delete_of_a_summary_that_stopped_says_the_same_when_it_is_repeated(env, monkeypatch, marks, field):  # noqa: F811
+    class Stopped(BaseException):
+        pass
+
+    store, main = _summarized(env, marks, field), env["main"]
+    inner = main.qdrant_request
+
+    async def request(*a, **k):
+        if store[LT][D]["content"] == TC:
+            raise Stopped()
+        return await inner(*a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    with pytest.raises(Stopped):
+        asyncio.run(_delete(main, S))
+    monkeypatch.setattr(main, "qdrant_request", inner)
+    body = _body(asyncio.run(_delete(main, S)))
+    assert [(x["id"], x["of"]) for x in body.get("other_text_removed", [])] == [(D, [B, X])], body
+    assert "were not deleted" not in json.dumps(body) and not store[OPEN]
+
+
+def test_a_deleted_merge_with_a_summary_in_it_names_the_sources_of_the_summary(env):  # noqa: F811
+    store = _summarized(env, *SUMMARIES[0])
+    del store[HOT][S]
+    store[LT][D]["source_lineage"][0]["original_ids"] = [C, S, H, B, X]
+    store[HOT][C] = _merged(["both of them in short", TB], [S, H], source_lineage=[{"id": S, "original_ids": [B, X], "made_from_several": True}])
+    del store[LT][C]
+    store[LT][D]["source_ids"] = [M, cid(79)]
+    body = _body(asyncio.run(_delete(env["main"], C)))
+    assert [x["of"] for x in body.get("other_text_removed", [])] == [[B, X]] and body["sources_not_deleted"] == {C: sorted([S, H])}, body
 
 
 @pytest.mark.parametrize("there", [True, False])

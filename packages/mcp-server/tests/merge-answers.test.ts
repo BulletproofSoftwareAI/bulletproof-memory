@@ -84,19 +84,24 @@ describe("a merge of a merge whose original contains the separator", () => {
       source_lineage: [{ id: uuid(30), original_ids: [FOUR, FIVE, ...more], made_from_several: true }], ...marks,
     }));
   };
-  it("made by an earlier version: a delete that stopped after it took the part out names them when it is repeated", async () => {
-    const s = await start(), again = await start(), inner = globalThis.fetch;
-    earlier();
-    add(FIVE);
+  /** A delete of `id` that never goes on once the part is out of D. */
+  const stopped = async (s: Server, id: string): Promise<void> => {
+    const inner = globalThis.fetch;
     let dead = false, tell = (): void => {};
     const died = new Promise<void>((go) => { tell = go; });
     globalThis.fetch = (async (u: any, i?: any) => {
       if (!dead && lt(D)?.content === TEXT[SIX]) { dead = true; tell(); }
       return dead ? new Promise(() => {}) : inner(u, i);
     }) as typeof fetch;
-    void forget(s, FIVE).catch(() => {});
+    void forget(s, id).catch(() => {});
     await died;
     globalThis.fetch = inner;
+  };
+  it("made by an earlier version: a delete that stopped after it took the part out names them when it is repeated", async () => {
+    const s = await start(), again = await start();
+    earlier();
+    add(FIVE);
+    await stopped(s, FIVE);
     const records = [...store.col("open_deletes").values()].filter((p) => p.whole_parts);
     expect(records.map((p) => p.whole_parts)).toEqual([[{ collection: MAIN, id: D, part: uuid(30), of: [FOUR] }]]); // ids only
     const r = await forget(again, FIVE);
@@ -115,6 +120,63 @@ describe("a merge of a merge whose original contains the separator", () => {
       expect(lt(D)?.content).toBe(TEXT[SIX]);
       expect((r.json.other_text_removed ?? []).flatMap((x: Json) => x.of)).toEqual(more.slice(1));
     }
+  });
+  describe.each([
+    ["a summary", { is_summary: true }, "summarized_from"],
+    ["a cluster summary", { is_cluster_summary: true }, "member_ids"],
+    ["a text with source_ids that is no merge", {}, "source_ids"],
+  ])("made by an earlier version, from %s and its sources", (_name, marks, field) => {
+    const S = uuid(22), NOT_DELETED = "were not deleted";
+    /** S was merged with its sources FOUR and FIVE, and that merge again: one part. S still has a copy in the hot tier. */
+    const summarized = (names: string[] = [FOUR, FIVE]): void => {
+      const four = `deploy alpha four${SEP}and its second half`, own = "both of them in short", part = [own, four, TEXT[FIVE]].join(SEP);
+      put(store, MAIN, D, memory(`${part}${SEP}${TEXT[SIX]}`, {
+        is_merged: true, source_ids: [uuid(30), SIX], section_sha256: [sha(part), sha(TEXT[SIX]!)],
+        source_lineage: [{ id: uuid(30), original_ids: [S, FOUR, FIVE], made_from_several: true }],
+      }));
+      put(store, HOT, S, memory(own, { ...marks, [field]: names, tier: "hot" }));
+    };
+    it("a delete of it names the sources whose text went too, and does not say that they are left", async () => {
+      const s = await start();
+      summarized();
+      const r = await forget(s, S);
+      expect(lt(D)).toMatchObject({ content: TEXT[SIX], source_ids: [SIX] });
+      expect(r.json, r.text).toMatchObject({ success: true, deleted: [S], other_text_removed: [{ memory_id: S, collection: "long_term", id: D, of: [FOUR, FIVE] }] });
+      expect(r.json).not.toHaveProperty("sources_not_deleted");
+      expect(r.json.message).not.toContain(NOT_DELETED);
+    });
+    it("a source that is still a memory is not named as gone, and nothing is said of a merge", async () => {
+      const s = await start();
+      summarized();
+      add(FIVE);
+      const r = await forget(s, S);
+      expect(r.json, r.text).toMatchObject({ success: true, other_text_removed: [{ id: D, of: [FOUR] }], sources_not_deleted: { [S]: [FIVE] } });
+      expect(r.json.message).toContain(`The memories it was made from were not deleted: ${FIVE}.`);
+      expect(r.json.message).not.toContain("A merge ");
+      expect(lt(FIVE)?.content).toBe(TEXT[FIVE]);
+    });
+    it("a delete of it that stopped after it took the part out says the same when it is repeated", async () => {
+      const s = await start(), again = await start();
+      summarized();
+      await stopped(s, S);
+      const r = await forget(again, S);
+      expect(r.json, r.text).toMatchObject({ success: true, other_text_removed: [{ memory_id: S, id: D, of: [FOUR, FIVE] }] });
+      expect(r.json.message).not.toContain(NOT_DELETED);
+      expect(store.col("open_deletes").size).toBe(0);
+    });
+    it("a delete of a merge that has it in it names its sources, and not the originals of the merge", async () => {
+      const s = await start(), M1 = uuid(23);
+      summarized();
+      store.col(HOT).delete(S);
+      const d = lt(D)!;
+      put(store, MAIN, D, { ...d, source_lineage: [{ ...d.source_lineage[0], original_ids: [M1, S, uuid(24), FOUR, FIVE] }] });
+      put(store, HOT, M1, memory(`both of them in short${SEP}another`, {
+        is_merged: true, source_ids: [S, uuid(24)], section_sha256: [sha("both of them in short"), sha("another")],
+        source_lineage: [{ id: S, original_ids: [FOUR, FIVE], made_from_several: true }],
+      }));
+      const r = await forget(s, M1);
+      expect(r.json, r.text).toMatchObject({ success: true, deleted: [M1], other_text_removed: [{ id: D, of: [FOUR, FIVE] }], sources_not_deleted: { [M1]: [S, uuid(24)] } });
+    });
   });
   it("in a team the answer is the same whether a teammate has a private memory with that id or not", async () => {
     const bob = await start({ BPM_PERSON: "bob" }), said: string[] = [];

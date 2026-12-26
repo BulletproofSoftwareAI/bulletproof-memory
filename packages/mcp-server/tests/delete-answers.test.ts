@@ -167,7 +167,7 @@ describe("a memory whose text is only in a merged one", () => {
     q.col(LT).set(M, { ...base, content: buildSectioned(MERGED_FORMAT, [TA, TB]), is_merged: true, source_ids: [A, B] });
     const r = await forget(M);
     expect(r).toMatchObject({ success: true, sources_not_deleted: { [M]: [A, B] } });
-    expect(r.message).toContain(`The memories it was made from were not deleted: ${A}, ${B}.`);
+    expect(r.message).toContain(`The memories it was made from were not deleted: ${A}, ${B}. A merge removes its originals, so those of a merged memory may be gone already.`);
     q.col(LT).set(M, { ...base, content: buildSectioned(MERGED_FORMAT, [TA, TB]), is_merged: true, source_ids: [A, B] });
     expect((await forget([M, A])).sources_not_deleted).toEqual({ [M]: [B] }); // asked for too
   });

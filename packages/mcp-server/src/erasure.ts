@@ -1132,8 +1132,9 @@ export async function eraseMemory(
 
   await indexDerived();
   for (const key of seen) await reviseAll(key, contents.get(key) ?? new Set<string>(), null, new Set());
-  // What a deleted memory was itself made from is no other memory: sources_not_deleted names it.
-  const itsSources = new Set(erased.flatMap((e) => [...namedIds(e.payload, DERIVED_LINK_FIELDS), ...lineageOf(e.payload).flatMap((r) => r.original_ids)]));
+  // The text of a deleted merged memory is that of its originals: they are no others. A summary has words of its own, and
+  // its sources can have theirs in the part next to it. So can those of a summary that was merged (made_from_several).
+  const itsSources = new Set(erased.filter((e) => e.payload?.[MERGED_FORMAT.flag] === true).flatMap((e) => [...namedIds(e.payload, [MERGED_FORMAT.field]), ...lineageOf(e.payload).flatMap((r) => (r.made_from_several ? [] : r.original_ids))]));
   for (const key of new Set([...seen].flatMap((k) => [...(sourceNames.get(k) ?? [])]))) {
     if (seen.has(key)) continue;
     const there = await exists(key), from = parts.filter((p) => p.id === key && p.original_ids.some((k) => seen.has(k)));
@@ -2253,13 +2254,16 @@ const MAY_QUOTE_SHOWN = 50;
 export function deleteNotes(results: readonly ErasureResult[], { may_quote: maybe, kept_for: kept, earlier_unread: unread }: Pick<FinishResult, "may_quote" | "kept_for" | "earlier_unread"> = { may_quote: [], kept_for: [], earlier_unread: [] }): { fields: Record<string, unknown>; text: string } {
   const asked = new Set(results.map((r) => r.root_id));
   const merged = results.flatMap((r) => r.inseparable.map((x) => ({ memory_id: r.root_id, ...x })));
-  const sources: Record<string, string[]> = {};
+  const lost = results.flatMap((r) => r.also_removed.map((x) => ({ memory_id: r.root_id, ...x, of: x.of.filter((id) => !asked.has(id)) }))).filter((x) => x.of.length > 0);
+  const sources: Record<string, string[]> = {}, gone = new Set(lost.flatMap((x) => x.of)); // of those the text went: not "not deleted"
+  let ofMerge = false;
   for (const r of results) {
-    const ids = new Set(r.erased.flatMap((p) => namedIds(p.payload, DERIVED_LINK_FIELDS)).filter((id) => !asked.has(id) && !r.ids.includes(id)));
+    const named = (p: { payload?: Record<string, unknown> }): string[] => namedIds(p.payload, DERIVED_LINK_FIELDS).filter((id) => !asked.has(id) && !r.ids.includes(id) && !gone.has(id));
+    const ids = new Set(r.erased.flatMap(named));
     if (ids.size > 0) sources[r.root_id] = [...ids];
+    ofMerge ||= r.erased.some((p) => p.payload?.[MERGED_FORMAT.flag] === true && named(p).length > 0);
   }
   const made = Object.values(sources).flat();
-  const lost = results.flatMap((r) => r.also_removed.map((x) => ({ memory_id: r.root_id, ...x, of: x.of.filter((id) => !asked.has(id)) }))).filter((x) => x.of.length > 0);
   const left = results.flatMap((r) => r.parts_left.filter((x) => !asked.has(x.part_of)).map((x) => ({ memory_id: r.root_id, ...x })));
   return {
     fields: { ...(lost.length > 0 ? { other_text_removed: lost } : {}), ...(left.length > 0 ? { parts_left: left } : {}), ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}), ...(unread.length > 0 ? { earlier_wording_not_checked: unread } : {}) },
@@ -2267,7 +2271,7 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
       ...lost.map((x) => `Text of other memories went too: the merged memory ${x.id} had it in one part with the deleted text, and did not show whose words were whose. What it had there of ${x.of.join(", ")} is gone. You have no memory with that id. If you still have the text elsewhere, store it again.`),
       ...left.map((x) => `The merged memory ${x.id} keeps the part of ${x.part_of}, because ${x.part_of} is still a memory of its own. Delete ${x.part_of} too if that text should go.`),
       ...(merged.length > 0 ? [`Not finished: ${merged.map((x) => x.id).join(", ")} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete.`] : []),
-      ...(made.length > 0 ? [`The memories it was made from were not deleted: ${made.join(", ")}. A merge has already removed its own.`] : []),
+      ...(made.length > 0 ? [`The memories it was made from were not deleted: ${made.join(", ")}.${ofMerge ? " A merge removes its originals, so those of a merged memory may be gone already." : ""}`] : []),
       ...(maybe.length > 0 ? [`Not completely deleted, perhaps: ${maybe.length} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log${maybe.length > MAY_QUOTE_SHOWN ? `; only the first ${MAY_QUOTE_SHOWN} are listed` : ""}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words.`] : []),
       ...(kept.length > 0 ? [`Text of it is still kept internally for a delete that is not finished: ${kept.join(", ")}. Repeat that delete, and it is gone.`] : []),
       ...(unread.length > 0 ? [`Not looked for: what ${unread.join(", ")} said before an edit in the dashboard. No copy of that wording is kept (the edit was made by an earlier version, or an earlier delete has used it already), or it could not be read. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory.`] : []),
