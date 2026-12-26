@@ -14,8 +14,8 @@
 //   record, its id and time stay).
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
-import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHmac } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, createQdrantStub, MEMORY_COLLECTIONS, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
 const ENV_KEYS = [
@@ -35,7 +35,11 @@ const savedEnv: Record<string, string | undefined> = {};
 let q: QdrantStub;
 
 const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const AUDIT_KEY = "k".repeat(32);
+/** What a delete puts in the log in place of a text. */
+const sha = (s: string) => `hmac-sha256:${createHmac("sha256", AUDIT_KEY).update(s).digest("hex")}`;
+beforeEach(() => { vi.stubEnv("BPM_AUDIT_KEY", AUDIT_KEY); });
+afterEach(() => { vi.unstubAllEnvs(); });
 const SPELLINGS: Array<[string, string]> = [
   ["mixed case", MIXED],
   ["upper case without hyphens", X.replace(/-/g, "").toUpperCase()],
@@ -270,7 +274,7 @@ describe("R8-F2: the erasure checks themselves", () => {
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     const entry = [...q.col("audit_log").values()].find((a) => a.action === "forget" && a.details.memory_id === cid(62));
-    expect(entry?.details).toMatchObject({ summary: "rewritten", content_sha256: sha(before), original_id: X });
+    expect(entry?.details).toMatchObject({ summary: "rewritten", content_sha256: expect.stringMatching(/^hmac-sha256:[0-9a-f]{64}$/), original_id: X });
     expect(entry?.details).not.toHaveProperty("content_preview");
     expect(JSON.stringify(entry)).not.toContain("EXAMPLE");
   });

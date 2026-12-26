@@ -46,6 +46,7 @@ All configuration is environment-driven via `.env` (from
 | `N8N_ENCRYPTION_KEY` | Encrypts n8n's stored credentials | `openssl rand -hex 24` |
 | `GOVERNANCE_API_KEY` | Guards the MCP governance HTTP endpoint (`:5681`) | `openssl rand -hex 32` |
 | `WEBHOOK_API_KEY` | Guards the Claude Memory Gateway webhook (`x-api-key`) | `openssl rand -hex 32` |
+| `BPM_AUDIT_KEY` | Makes the audit log's fingerprints of texts; the server and the dashboard need the same value. The stack starts without it too: then each process makes its own at its start | `openssl rand -hex 32` |
 | `BPM_WORKFLOW_KEY` | Team mode only: opens the workflows' calls on the memory server for every person's records. Only `mcp-server` and `n8n` get it ([Team memory](TEAM-MEMORY.md#the-workflows-key)) | `bash init/ensure-secrets.sh` |
 | `DASHBOARD_PASS_HASH` | Dashboard login (salted PBKDF2-HMAC-SHA256, 600k iterations) | see [INSTALL](INSTALL.md) for the generator. Only `pbkdf2_sha256$...` is accepted; a bare SHA-256 digest refuses every login |
 | `SESSION_SECRET` | Dashboard session signing. Required: compose refuses an empty value and the dashboard refuses one shorter than 32 characters | `bash init/ensure-session-secret.sh` (install.sh runs it), or `python3 -c "import secrets;print(secrets.token_hex(32))"` |
@@ -156,7 +157,12 @@ gunzip -c backups/postgres-YYYY-MM-DD.sql.gz \
   | docker compose exec -T postgres psql -U "${MEMPG_USER:-memory}" "${MEMPG_DB:-memory}"
 ```
 
-**After restoring Qdrant:** a backup made before a delete brings the memory back. If the record of
+A backup of Qdrant holds all memory text, also in two internal collections that no page or tool shows:
+`open_deletes` (what an unfinished delete still needs) and `earlier_wordings` (what memories said before an
+edit, as long as the memory exists). Restore them together with the others: without `earlier_wordings` a
+delete cannot find quotes of an earlier wording, and says so.
+
+**After restoring Qdrant:** a backup made before a delete brings the memory back, with its earlier wordings. If the record of
 the delete (`delete_started` in `audit_log`) is still there, a memory older than that delete, or one
 without `created_at`, still counts as being deleted: recall finds it, but it is not moved, copied or
 put into a summary. To remove it, delete it again. To keep it, store its text as a new memory and
@@ -233,7 +239,7 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
   private memories are private again, and those without an owner belong to `BPM_UNOWNED_OWNER`. With several
   people on the store, do not go back; if you must, take the dashboard and the bridge out of reach first.
 - **Back up first** (above) before any major version bump of Qdrant or Postgres.
-- **Qdrant 1.16 or later is required** (the shipped compose file has 1.20.0). The server makes and changes copies under a condition that older versions do not check. With an older version, or while the version cannot be read, it does not copy or move a memory under its own id and refuses a quarantine release; the memory stays where it is. A version that could not be read is asked again on the next try. The log line starts with `[store]`, and `moves` in `GET /governance/health` says what to do. The key the server and the dashboard use must be allowed to create collections: `open_deletes`, `memory_quarantine` and `audit_log` are made when they are first needed. Without that right a delete answers `not_started`, unless `open_deletes` was made beforehand (vector size 4, distance `Dot`).
+- **Qdrant 1.16 or later is required** (the shipped compose file has 1.20.0). The server makes and changes copies under a condition that older versions do not check. With an older version, or while the version cannot be read, it does not copy or move a memory under its own id and refuses a quarantine release; the memory stays where it is. A version that could not be read is asked again on the next try. The log line starts with `[store]`, and `moves` in `GET /governance/health` says what to do. The key the server and the dashboard use must be allowed to create collections: `open_deletes`, `earlier_wordings`, `memory_quarantine` and `audit_log` are made when they are first needed. Without that right a delete answers `not_started` and an edit in the dashboard is not saved, unless `open_deletes` and `earlier_wordings` were made beforehand (vector size 4, distance `Dot`).
 - **While a delete is at work, no move and no copy of a memory is started.** One that has started already goes on, and compares its copy with the memory once more after writing it. A tool answers "a delete is running", a scheduled job takes the memory at its next run, a recall answers as usual but does not promote, and preload and federation leave the memory out. Summaries, merges and releases look only at the memories they use. A delete that takes long says once a minute that it is still at work; one that has not done so for ten minutes was broken off and holds up nothing (a repeat starts the ten minutes again). Repeat it to finish it. One limit: a new note that is added to a memory in the few milliseconds between the last look at it and its removal from the old place can be lost. And do not merge memories with `memory_organize` while they are being deleted: see "Known limits" of 3.1.0 in the changelog.
 - **Deleting a summary or a merged memory does not delete the memories it was made from.** Their texts can still be in other summaries and notes. The answer names them (`sources_not_deleted`); delete them by id to remove those texts too. A merge removes its originals, so they may be gone already, but an id it lists can still be deleted: its part goes from the merged memory and from what quotes it. If you want to delete both, delete the originals first: after the merged memory is gone nothing says any more what an original said.
 - **Held texts are compared with the record of finished deletes** at the start of the server, once an hour and before each `memory_forget` delete. One that belongs to a deleted memory is removed; a held summary loses only that part. A held text whose parts cannot be told apart is named in the log (`[store]`, "reject it") and stays until it is rejected. A delete in the dashboard and `cascading_delete` do not start this look; it follows within the hour. In the same step the notes in several copies of one memory are compared: where a delete has replaced a note by its digest in one copy, it is replaced in the others too.
@@ -241,6 +247,65 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
 - **A delete can say that a text is no longer available.** It was started before, stopped before it had read the text, and by now neither the memory nor its text is there. Quotes in other records cannot be looked for then. Search for words from it and delete what you find. The answer says this once, and the delete is closed; it is not in the list of unfinished ones any more.
 - **A delete can name notes of other memories that may quote the deleted one** (`may_quote`: memory and field, for a place in the audit log also `entry_id`; not the text). The list can also hold audit entries: the entry of an edit of another memory, and an entry in which a UUID from the deleted text stands under an id key. A note belongs to its own memory, so it changes only for a clear quote; everything else stays. A quote of a text that was made from several memories (a summary, a merge, also in the wording it had before an edit) stays as well: the words can be those of a memory you still have. Look at the notes that are named, and delete or change the memory they belong to if the words should go. A quote of fewer than 20 characters in a row can stay without being named. `may_quote_count` is the full count; the list shows the first 50.
 - **A delete can name another delete that is not finished and still keeps text of the memory** (`kept_for_unfinished`). Repeat that one.
+- **A delete can say that it did not look for an earlier wording** (`earlier_wording_not_checked`). The memory was edited in the dashboard, and what it said before was not kept (an edit by an earlier version of which the log has no text any more, or one that an earlier delete has used already), or `earlier_wordings` could not be read. In the last case the delete is not finished: repeat it. Else, if another memory may quote that wording, search for it and delete or change that memory.
+
+### Cleaning old audit entries
+
+New audit entries and recall records hold fingerprints instead of memory text. Entries that earlier
+versions wrote stay as they are until you clean them. An upgrade never does that by itself. First count:
+
+```bash
+docker compose exec mcp-server node dist/audit-clean-cli.js
+```
+
+It prints how many entries were read, how many hold text (by action) and how many recall records do, how
+many hold a plain `sha256` of a text (a delete of an earlier version left those), and ends with
+`Nothing was changed.` To clean them, with `BPM_AUDIT_KEY` set (`init/ensure-secrets.sh` makes one):
+
+```bash
+docker compose exec mcp-server node dist/audit-clean-cli.js --apply --backup /tmp/audit-backup.jsonl
+docker compose exec -T mcp-server cat /tmp/audit-backup.jsonl > audit-backup.jsonl
+docker compose exec mcp-server rm /tmp/audit-backup.jsonl
+```
+
+- The backup is written and read again before the first change. It must be a new file.
+- **The backup holds the old text.** Keep it where only you can read it, and delete it when you no longer
+  need it: a later `memory_forget` does not reach it. It has the entries but not their vectors, and there
+  is no command that puts it back.
+- **Plain digests get the key put over them:** `sha256` becomes `hmac-sha256` of that digest, in the audit entries and in
+  the recall records. Nobody can check a guessed text against them without the key any more. Two old entries about the same
+  text still match each other, but not a new entry about it. Digests of the program's own data (a version, a configuration) stay.
+- Entries that an unfinished delete still needs, and entries that changed meanwhile, are left and counted.
+  Run the command again later for those.
+- **The tables `operational.audit_log`, `audit.security_events` and `memory.journal` in Postgres are not cleaned.** They are
+  append-only and refuse every change, so their older rows stay as they are, plain digests included.
+  In `operational.audit_log` texts in older rows are plain `sha256:` digests, and rows that versions before 3.1.0 wrote with
+  `STAGE_8_DUAL_WRITE=true` can hold the full text. New rows have keyed fingerprints, also for typed reasons.
+- **The proof database is not cleaned either** (SQLite under `PROOF_STATE_DIR`). For a governed action it has `args_hash`, a plain
+  SHA-256 of the details of the audit entry. In proofs from before 3.3.0 these details had readable text, so a guess of all of
+  them can be checked; in newer ones they have fingerprints. The proofs are signed, so changing a hash would break them.
+- **Links are not cleaned.** What older automatic links in `memory_links` hold is in MCP-TOOLS ("What a delete does not erase").
+- In team mode the command cleans everybody's entries. The backup then has the old text of everybody, private memories included.
+- Actions, times, ids, names and the typed reasons of the actions listed in
+  [MCP-TOOLS](../packages/mcp-server/docs/MCP-TOOLS.md) ("Entries hold fingerprints, not text") stay. Undoing a rollback does not need the old text.
+- What a memory said before an edit moves from its audit entry to the internal collection `earlier_wordings`, so
+  a later delete still finds quotes of it. It goes with the memory.
+
+### Going back to 3.2.0
+
+3.2.0 starts on the same data and needs no change to it, but it does not know the `hmac-sha256:` fingerprints. Go back
+with the server and the dashboard together. For 3.1.2 the same holds, and the warning about private memories above.
+
+- It writes new audit entries and recall records with their text again. After the next update, count and clean once more.
+- It takes a fingerprint for an ordinary text. A delete may replace one by a `sha256:` digest and count that entry as
+  changed (`audit_entries_stripped`, `recall_traces_stripped`). No memory is affected.
+- It does not know the collection `earlier_wordings`. After an edit that was made with the newer version, a delete does
+  not find quotes of the earlier wording and does not say so, nothing removes the kept wordings, and the dashboard lists
+  the collection like any other. In team mode a kept wording is then still shown only to the owner of the memory. If you stay
+  on the older version, delete that collection.
+- In team mode, 3.2.0 cannot compare the fingerprint in the entry of a delete. A private copy that a teammate's delete did
+  not reach can then be shared again, when the memory was not shared at the time of that delete.
+- Cleaned entries stay cleaned. The workflows of 3.3.0 work with 3.2.0 too.
 
 ---
 
@@ -258,8 +323,8 @@ Each credential below can be read from a file named by `<NAME>_FILE` instead of 
 
 | Process | Names |
 |---------|-------|
-| MCP / governance server, `bulletproof-memory-init` | `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, and the connection parts `CLAUDE_MEMORY_PG_USER`, `CLAUDE_MEMORY_PG_DB` |
-| Dashboard | `DASHBOARD_PASS_HASH`, `SESSION_SECRET`, `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `DASHBOARD_READ_TOKEN` (file only, see below), and the connection parts `DASHBOARD_USER`, `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB` |
+| MCP / governance server, `bulletproof-memory-init` | `QDRANT_API_KEY`, `GOVERNANCE_API_KEY`, `CLAUDE_MEMORY_PG_PASSWORD`, `A2A_GATEWAY_API_KEY`, `BPM_AUDIT_KEY`, and the connection parts `CLAUDE_MEMORY_PG_USER`, `CLAUDE_MEMORY_PG_DB` |
+| Dashboard | `DASHBOARD_PASS_HASH`, `SESSION_SECRET`, `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `DECISIONS_PG_PASSWORD`, `BPM_AUDIT_KEY`, `DASHBOARD_READ_TOKEN` (file only, see below), and the connection parts `DASHBOARD_USER`, `MEMPG_USER`, `MEMPG_DB`, `DECISIONS_PG_USER`, `DECISIONS_PG_DB` |
 
 - The value is the file's content with trailing CR/LF removed.
 - An empty `<NAME>_FILE` counts as unset.

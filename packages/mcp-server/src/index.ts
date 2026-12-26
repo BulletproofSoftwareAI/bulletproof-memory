@@ -12,7 +12,7 @@ import { ProvenanceStatus, deriveProvenance, type ProvenanceStatusT } from "./pr
 import {
   applyWriteGuard, capCallerProvenance, isQuarantined, maskCredentials, positiveIntEnv, recallUse,
   trustCallerProvenance, WriteRateLimiter, DEFAULT_MAX_MEMORY_CHARS, DEFAULT_WRITE_RATE_PER_MIN,
-  RECALL_TRUST_NOTICE, GUARDED_COLLECTIONS, contentSha256, currentGuardPolicy, guardMode,
+  RECALL_TRUST_NOTICE, GUARDED_COLLECTIONS, currentGuardPolicy, guardMode,
   type GuardRecord, type GuardTraceEntry,
 } from "./memory-guard.js";
 import { strongest, type GuardAction } from "./guard-policy.js";
@@ -297,7 +297,9 @@ import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partI
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { coldFailed, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, contentDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
+import { auditDetails, auditVectorText, fingerprint, textFingerprint } from "./audit-text.js";
+import { CONTENT_FREE, coldFailed, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
@@ -1514,7 +1516,7 @@ function reportGuardDecision(screened: ReturnType<typeof applyWriteGuard>, ctx: 
     writer: ctx.writer ?? "store_point", collection, point_id: String(id),
     ...(landedIn ? { landed_in: landedIn } : {}),
     action: strongest(trace.map((t) => t.action)), outcome: g.outcome, applied, mode: g.mode,
-    policy: g.policy, trace, content_sha256: contentSha256(screened.payload.content),
+    policy: g.policy, trace, content_sha256: textFingerprint(screened.payload.content),
   });
 }
 
@@ -2317,7 +2319,7 @@ async function replaceAuditEntry(id: string, embedding: number[] | null, read: R
   await (embedding ? put(embedding).catch(async (err: unknown) => { if (!(err instanceof Error && err.message.startsWith("Qdrant error: 400 "))) throw err; await put(await neutral()); }) : put(await neutral()));
   return true;
 }
-const settleDeps = { getPoint, deletePoints, createCollection, scrollPoints: (c: string, f?: any, l?: number, o?: any) => scrollPoints(c, f, l, o), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changePayload };
+export const settleDeps = { getPoint, deletePoints, createCollection, scrollPoints: (c: string, f?: any, l?: number, o?: any) => scrollPoints(c, f, l, o), generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changePayload };
 
 /**
  * `read`: the memories whose text the caller had when it made `details`, as far as `details` does not name them.
@@ -2332,15 +2334,16 @@ export async function logAudit(
   more: Record<string, unknown> = {},
 ): Promise<string | null> {
   try {
-    const contentPreview = typeof details.content_preview === "string"
-      ? details.content_preview : "";
-    const text = `${action} ${project} ${sensitivity} ${contentPreview}`;
-    const embedding = await generateEmbedding(text);
-
     const id = generateUUID();
     const ts = new Date().toISOString();
-    const about = textOf(action, details, read);
-    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, ...more, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
+    // What a memory said before an edit is kept for its delete. When that fails, there is no entry: an edit without one is not saved.
+    const edited = namedIds(details, ["memory_id"])[0], wording = wordingOf(action, details, ts, read.find((r) => normalizePointId(r.id) === edited)?.payload);
+    if (wording) await asSystem(() => keepWording({ storePoint, createCollection }, id, wording));
+    details = auditDetails(action, details); // no memory text from here on (audit-text.ts)
+    const embedding = await generateEmbedding(auditVectorText(action));
+
+    const about = [...new Set([...textOf(action, details, read), ...(wording && edited ? [edited] : [])])]; // only when a typed reason is left in it, or a wording was kept
+    const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, [CONTENT_FREE]: true, ...more, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
     await storeAuditEntry(id, embedding, entry);
     if (about.length > 0) await settleEntry(settleDeps, id, entry, read)
       .catch((err: unknown) => console.error("An audit entry could not be compared with the deletes at work; it is looked at again within the hour:", err instanceof Error ? err.message : err));
@@ -2671,11 +2674,6 @@ async function createCausalEdgesAsync(
       const edgeType = inferCausalEdgeType(newContent, candidate.payload?.content || "", candidate.score);
       if (!edgeType) continue;
 
-      const evidence = createHash("sha256")
-        .update(candidate.payload?.content || "")
-        .digest("hex")
-        .slice(0, 16);
-
       const edgeId = generateUUID();
       const linkText = `${newMemoryId} ${edgeType} ${candidate.id}`;
       const linkEmbedding = await generateEmbedding(linkText);
@@ -2689,7 +2687,6 @@ async function createCausalEdgesAsync(
         confidence: candidate.score,
         strength: candidate.score,
         timestamp: new Date().toISOString(),
-        evidence,
         auto_generated: true,
         // Inferred from a similarity score, not derivation: cascading_delete
         // never follows this link (erasure.ts isSimilarityLink).
@@ -3474,7 +3471,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       emitGuardDecision({
         writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: screened.guard.outcome,
         applied: "rejected", mode: screened.guard.mode, policy: screened.guard.policy, trace: screened.guard.trace,
-        content_sha256: contentSha256(screened.payload.content),
+        content_sha256: textFingerprint(screened.payload.content),
       });
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
@@ -3559,7 +3556,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       emitGuardDecision({
         writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: guard?.outcome ?? "allow",
         applied: "rejected", mode: guardMode(), policy: { name: provenancePolicy.name, sha256: provenancePolicy.sha256 },
-        reason: "provenance", trace: [...provenanceTrace, ...(guard?.trace ?? [])], content_sha256: contentSha256(args.content),
+        reason: "provenance", trace: [...provenanceTrace, ...(guard?.trace ?? [])], content_sha256: textFingerprint(args.content),
       });
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
@@ -5326,8 +5323,6 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
                  : (typeof r.score === "number" ? r.score : null),
           tier: r.tier ?? null,
         })),
-        deleted: async () => (await Promise.all((finalResults as any[]).map((r) => isBeingDeleted({ getPoint }, r.id, r.payload)))).includes(true),
-        digest: textDigest,
       }));
 
       // `degraded` is omitted only when NOTHING is degraded AND every configured component
@@ -7429,7 +7424,7 @@ server.tool(
 
 server.tool(
   "memory_forget",
-  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. To remove a memory everywhere, delete it without `collection` from the start: after a delete with it has taken the last copy, no later one can find the notes of other memories that quote it. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a value in the form of a UUID under an id key of an entry stays, and the entry is named in may_quote when the erased text holds the same characters; the entry is re-embedded without the text. The entry of a dashboard edit of another memory that does not name the erased one goes by the rule for other notes, below. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. Other notes of other memories change only for a clear quote (the id, 40 characters in whole words, or the whole of a text of 20 to 39 characters); a note that may be a quote, or that quotes what only a text made from several memories (a summary, a merge) said, stays and is named in may_quote (memory and field, and the entry in the audit log), a match under 20 characters is not named. An edit in the dashboard keeps the old wording in the audit log until the edited memory is deleted. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
+  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. To remove a memory everywhere, delete it without `collection` from the start: after a delete with it has taken the last copy, no later one can find the notes of other memories that quote it. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a value in the form of a UUID under an id key of an entry stays, and the entry is named in may_quote when the erased text holds the same characters; the entry is re-embedded without the text. The entry of a dashboard edit of another memory that does not name the erased one goes by the rule for other notes, below. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. Other notes of other memories change only for a clear quote (the id, 40 characters in whole words, or the whole of a text of 20 to 39 characters); a note that may be a quote, or that quotes what only a text made from several memories (a summary, a merge) said, stays and is named in may_quote (memory and field, and the entry in the audit log), a match under 20 characters is not named. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
   MemoryForgetSchema.shape,
   async (args) => {
     try {
@@ -7558,7 +7553,7 @@ server.tool(
                 memory_id: p.id,
                 ...(p.via === "original_id" ? { original_id: memId } : {}),
                 collection: p.collection,
-                content_sha256: contentDigest(p.payload),
+                content_sha256: textFingerprint(p.payload?.content),
                 sensitivity: p.payload?.sensitivity || "unclassified",
                 reason: args.query ? "search-confirmed deletion" : "manual deletion",
               }, (p.payload?.sensitivity as string) || "internal");
@@ -7572,7 +7567,7 @@ server.tool(
                 original_id: memId,
                 collection: d.collection,
                 summary: d.action,
-                content_sha256: contentDigest({ content: d.old_content }),
+                content_sha256: textFingerprint(d.old_content),
                 reason: d.reason,
               });
               if (!entry) unaudited++;
@@ -13088,7 +13083,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
           emitGuardDecision({
             writer: "guard_screen", collection: params.collection, action: g.action, outcome: g.outcome,
             applied: screened.blocked ? "rejected" : g.mode === "monitor" ? "monitored" : "answered",
-            mode: g.mode, policy: g.policy, trace: g.trace, content_sha256: contentSha256(screened.payload.content),
+            mode: g.mode, policy: g.policy, trace: g.trace, content_sha256: textFingerprint(screened.payload.content),
           });
         }
         // AMG P2 item 11: a write the policy blocks gets no payload to store. A 422
@@ -13908,8 +13903,10 @@ const tidyHeld = (): Promise<void> => asSystem(async () => {
 const tidyWritten = (): Promise<void> => asSystem(async () => {
   await settleEntries(settleDeps)
     .catch((err: unknown) => console.error("Audit entries whose writer ended early could not be looked at:", err instanceof Error ? err.message : err));
-  await deleteTimes({ scrollPoints }).then((times) => settleRecallTraces(times, textDigest))
+  await deleteTimes({ scrollPoints }).then((times) => settleRecallTraces(times, fingerprint))
     .catch((err: unknown) => console.error("Recall traces could not be compared with the deletes:", err instanceof Error ? err.message : err));
+  await tidyWordings({ getPoint, scrollPoints, deletePoints }, ALL_ERASURE_COLLECTIONS.map((c) => c.name), coldTierConfigured() ? (ids) => coldRowsLinked(ids, KEEPS_WORDING) : null)
+    .catch((err: unknown) => console.error("The earlier wordings of memories that are gone could not be looked for:", err instanceof Error ? err.message : err));
 });
 export const _tidyHeldForTests = async (): Promise<void> => { await tidyHeld(); await tidyWritten(); };
 

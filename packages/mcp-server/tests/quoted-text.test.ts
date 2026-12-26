@@ -241,7 +241,7 @@ describe("a word of a deleted memory", () => {
   const NOT_COVERED: Record<string, string[]> = {};
   // Where the word is before the delete, besides the memory itself: so that no line above is green because nothing happened.
   const QUOTED: Record<string, string[]> = {
-    "memory_recall": ["audit_log: details.query"], "a prune": ["memories_cold: content"],
+    "a prune": ["memories_cold: content"],
     "facts, principles and heuristics": ["heuristics: content"], "a consolidation cycle": ["episodes: content", "memories_hot: content", "memories_warm: content"],
     "a transfer": ["memories_warm: content"], "a preload": ["working_memory: content"],
     "a self assessment": ["learnings: content"], "a decision that is examined": ["causal_analysis: divergence_assessment"],
@@ -298,22 +298,20 @@ describe("a word of a deleted memory", () => {
       await releaseQuarantined(quarantineDeps(), { id: A, actor: "operator:a", via: "test", content_sha256: createHash("sha256").update(SAID).digest("hex") });
     },
   };
-  // What the caller typed: a search made after the delete may hold the same words, and so may one that is noted then.
-  const TYPED = new Set(["memory_recall: audit_log: details.query"]);
   // Places the runs above do not reach with a text of the memory, each with the reason. A new place is reached, or is named here, or this fails.
   const CALLER = "a new entry with what the caller gives it", LINK = "a link: ids and a type", ERASER = "the delete itself: open-delete.test.ts";
   const NOT_REACHED: Record<string, string> = {
     "workflow-groups.ts w.to": "takes the record back when a source was deleted meanwhile: workflow-groups.test.ts", "index.ts collection": "storePoint for the line above",
-    "advanced-memory.ts c": ERASER, "erasure.ts c.name": "only without rewriteStored, which the server always gives", "erasure.ts c": "only without rewriteStored, which the server always gives", "erasure.ts collection": ERASER, "open-delete.ts OPEN_DELETES": ERASER,
+    "advanced-memory.ts c": ERASER, "erasure.ts c.name": "only without rewriteStored, which the server always gives", "erasure.ts c": "only without rewriteStored, which the server always gives", "erasure.ts collection": ERASER, "open-delete.ts OPEN_DELETES": ERASER, "earlier-wordings.ts EARLIER_WORDINGS": "an edit in the dashboard: earlier-wordings.test.ts deletes before each write",
     "index.ts COLLECTIONS.LONG_TERM": CALLER, "index.ts COLLECTIONS.WORKING": CALLER, "index.ts COLLECTIONS.EPISODES": CALLER, "index.ts COLLECTIONS.LEARNINGS": CALLER,
     "index.ts COLLECTIONS.BENCHMARKS": CALLER, "index.ts COLLECTIONS.PROCEDURES": CALLER, "index.ts COLLECTIONS.TRAJECTORIES": CALLER,
     "index.ts c": "guard.hold: the held runs above go through it (checked below), but it answers with .then, so its line is not in the stack",
     "index.ts COLLECTIONS.LINKS": LINK, "memgraph-link-import.ts raw PUT links": LINK,
     "memory-handover.ts raw PUT AUDIT": "only the operator's command writes it: two names and counts, no text",
-    "index.ts COLLECTIONS.AUDIT_LOG": "the same audit entry again, with the neutral vector", "stored-text.ts collection": "storeOver without a mark: nothing in src calls it so",
+    "index.ts COLLECTIONS.AUDIT_LOG": "an audit entry holds no text of a memory (audit-without-text.test.ts); and the same entry again, with the neutral vector", "stored-text.ts collection": "storeOver without a mark: nothing in src calls it so",
   };
   /** How many places of one name may be missed: a second one under the same name is new. */
-  const MISSED: Record<string, number> = { "advanced-memory.ts c": 2, "index.ts COLLECTIONS.LINKS": 4, "workflow-groups.ts w.to": 2 };
+  const MISSED: Record<string, number> = { "advanced-memory.ts c": 2, "index.ts COLLECTIONS.LINKS": 4, "index.ts COLLECTIONS.AUDIT_LOG": 2, "workflow-groups.ts w.to": 2 };
   it("is nowhere when the memory is deleted right before any write that carries it", async () => {
     const limit = Error.stackTraceLimit, bad: string[] = [];
     Error.stackTraceLimit = 60;
@@ -335,7 +333,7 @@ describe("a word of a deleted memory", () => {
           break;
         }
         if (!done?.success) bad.push(`${name} #${nth}: the delete said ${JSON.stringify(done?.errors ?? done).slice(0, 160)} | ${where}`);
-        else if (left().some((x) => !TYPED.has(`${name}: ${x}`))) bad.push(`${name} #${nth}: ${left().join(", ")} | before ${where}`);
+        else if (left().length > 0) bad.push(`${name} #${nth}: ${left().join(", ")} | before ${where}`);
       }
       if (name in MORE) expect(nth, `${name} writes nothing that carries the word`).toBeGreaterThan(1);
     }

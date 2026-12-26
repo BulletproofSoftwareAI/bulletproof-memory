@@ -714,6 +714,14 @@ function sendDelete(id) {
         .catch(function() { alert('Network error'); });
 }
 
+// The audit log keeps a fingerprint in place of a text; a delete leaves only from_sha256 and to_sha256.
+function isFingerprint(v) {
+    return Array.isArray(v) ? v.some(isFingerprint) : /^(hmac-)?sha256:[0-9a-f]{64}$/.test(v);
+}
+function textNotKept(change) {
+    return isFingerprint(change.from) || isFingerprint(change.to) || 'from_sha256' in change || 'to_sha256' in change;
+}
+
 function showAuditLog(memoryId) {
     var container = document.getElementById('modal-container');
     container.replaceChildren();
@@ -743,6 +751,15 @@ function showAuditLog(memoryId) {
                 modal.appendChild(createText('p', 'No audit entries for this memory.', ''));
                 return;
             }
+            var hidden = data.entries.some(function(e) {
+                var changes = e.details.changes || {};
+                return Object.keys(changes).some(function(key) { return textNotKept(changes[key]); });
+            });
+            if (hidden) {
+                var hint = createText('p', 'The audit log keeps that a text changed, not the words.', '');
+                hint.style.cssText = 'font-size:12px;color:var(--text-muted);margin-bottom:8px';
+                modal.appendChild(hint);
+            }
             var list = document.createElement('div');
             list.style.cssText = 'display:flex;flex-direction:column;gap:8px;max-height:400px;overflow-y:auto';
             data.entries.forEach(function(e) {
@@ -765,12 +782,12 @@ function showAuditLog(memoryId) {
                         line.style.cssText = 'font-size:12px;color:var(--text-muted);margin-top:2px';
                         var fromStr = typeof c.from === 'object' ? JSON.stringify(c.from) : String(c.from || '');
                         var toStr = typeof c.to === 'object' ? JSON.stringify(c.to) : String(c.to || '');
-                        line.textContent = key + ': ' + fromStr.slice(0, 60) + ' → ' + toStr.slice(0, 60);
+                        line.textContent = key + ': ' + (textNotKept(c) ? 'changed' : fromStr.slice(0, 60) + ' → ' + toStr.slice(0, 60));
                         entry.appendChild(line);
                     });
                 }
 
-                if (e.details.content_preview) {
+                if (e.details.content_preview && !isFingerprint(e.details.content_preview)) {
                     var preview = createText('div', e.details.content_preview.slice(0, 120), '');
                     preview.style.cssText = 'font-size:12px;color:var(--text-muted);margin-top:4px;font-style:italic';
                     entry.appendChild(preview);

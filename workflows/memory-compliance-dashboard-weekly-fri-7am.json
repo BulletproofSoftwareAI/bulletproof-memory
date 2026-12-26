@@ -174,7 +174,7 @@
         "id": "parse_result",
         "name": "Combine Results",
         "parameters": {
-          "jsCode": "const overallRaw = $('Call Compliance Overall').first().json;\nconst gapsRaw = $input.first().json;\nconst overall = overallRaw.content || overallRaw.result || overallRaw;\nconst gaps = gapsRaw.content || gapsRaw.result || gapsRaw;\nconst overallStr = typeof overall === 'string' ? overall : JSON.stringify(overall).substring(0, 300);\nconst gapsStr = typeof gaps === 'string' ? gaps : JSON.stringify(gaps).substring(0, 300);\n\nreturn [{ json: {\n  action: 'COMPLIANCE_DASHBOARD',\n  tool: 'compliance_dashboard',\n  overall_summary: overallStr,\n  gaps_summary: gapsStr,\n  summary: 'Overall: ' + overallStr.substring(0, 200) + ' | Gaps: ' + gapsStr.substring(0, 200),\n  timestamp: new Date().toISOString(),\n  source: 'n8n_scheduled'\n}}];",
+          "jsCode": "// The entry says that the check ran. The answer is not in it: it can quote memories.\nreturn [{ json: {\n  action: 'COMPLIANCE_DASHBOARD',\n  tool: 'compliance_dashboard',\n  timestamp: new Date().toISOString(),\n  source: 'n8n_scheduled'\n}}];",
           "mode": "runOnceForAllItems"
         },
         "position": [
@@ -189,7 +189,7 @@
         "name": "Embed Audit",
         "parameters": {
           "contentType": "json",
-          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: 'compliance dashboard overall gaps ' + $json.summary.substring(0, 200)}) }}",
+          "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.action}) }}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -207,7 +207,7 @@
         "id": "build_audit",
         "name": "Build Audit Point",
         "parameters": {
-          "jsCode": "const embedding = $json.embedding;\nconst parsed = $('Combine Results').first().json;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: parsed.action,\n        tool: parsed.tool,\n        overall_summary: parsed.overall_summary,\n        gaps_summary: parsed.gaps_summary,\n        timestamp: parsed.timestamp,\n        source: parsed.source\n      }\n    }\n  }\n};",
+          "jsCode": "const embedding = $json.embedding;\nconst parsed = $('Combine Results').first().json;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: parsed.action,\n        tool: parsed.tool,\n        timestamp: parsed.timestamp,\n        source: parsed.source,\n        content_free: true\n      }\n    }\n  }\n};",
           "mode": "runOnceForEachItem"
         },
         "position": [
@@ -431,7 +431,7 @@
       "id": "parse_result",
       "name": "Combine Results",
       "parameters": {
-        "jsCode": "const overallRaw = $('Call Compliance Overall').first().json;\nconst gapsRaw = $input.first().json;\nconst overall = overallRaw.content || overallRaw.result || overallRaw;\nconst gaps = gapsRaw.content || gapsRaw.result || gapsRaw;\nconst overallStr = typeof overall === 'string' ? overall : JSON.stringify(overall).substring(0, 300);\nconst gapsStr = typeof gaps === 'string' ? gaps : JSON.stringify(gaps).substring(0, 300);\n\nreturn [{ json: {\n  action: 'COMPLIANCE_DASHBOARD',\n  tool: 'compliance_dashboard',\n  overall_summary: overallStr,\n  gaps_summary: gapsStr,\n  summary: 'Overall: ' + overallStr.substring(0, 200) + ' | Gaps: ' + gapsStr.substring(0, 200),\n  timestamp: new Date().toISOString(),\n  source: 'n8n_scheduled'\n}}];",
+        "jsCode": "// The entry says that the check ran. The answer is not in it: it can quote memories.\nreturn [{ json: {\n  action: 'COMPLIANCE_DASHBOARD',\n  tool: 'compliance_dashboard',\n  timestamp: new Date().toISOString(),\n  source: 'n8n_scheduled'\n}}];",
         "mode": "runOnceForAllItems"
       },
       "position": [
@@ -446,7 +446,7 @@
       "name": "Embed Audit",
       "parameters": {
         "contentType": "json",
-        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: 'compliance dashboard overall gaps ' + $json.summary.substring(0, 200)}) }}",
+        "jsonBody": "={{ JSON.stringify({model:$env.EMBED_MODEL || 'nomic-embed-text', prompt: $json.action}) }}",
         "method": "POST",
         "options": {},
         "sendBody": true,
@@ -464,7 +464,7 @@
       "id": "build_audit",
       "name": "Build Audit Point",
       "parameters": {
-        "jsCode": "const embedding = $json.embedding;\nconst parsed = $('Combine Results').first().json;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: parsed.action,\n        tool: parsed.tool,\n        overall_summary: parsed.overall_summary,\n        gaps_summary: parsed.gaps_summary,\n        timestamp: parsed.timestamp,\n        source: parsed.source\n      }\n    }\n  }\n};",
+        "jsCode": "const embedding = $json.embedding;\nconst parsed = $('Combine Results').first().json;\nif (!embedding) return { json: { error: 'no embedding' } };\n\nconst uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {\n  const r = Math.random() * 16 | 0;\n  return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);\n});\n\nreturn {\n  json: {\n    point: {\n      id: uuid,\n      vector: embedding,\n      payload: {\n        action: parsed.action,\n        tool: parsed.tool,\n        timestamp: parsed.timestamp,\n        source: parsed.source,\n        content_free: true\n      }\n    }\n  }\n};",
         "mode": "runOnceForEachItem"
       },
       "position": [

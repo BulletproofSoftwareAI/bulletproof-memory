@@ -7,6 +7,31 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 3.3.0 — 2026-12-26 The audit log without memory text
+
+### Before you update
+
+- **Update the MCP server and the dashboard together,** and give both the same `BPM_AUDIT_KEY` (`bash init/ensure-secrets.sh` makes one). Nothing is migrated: older entries stay as they are until you run `audit:clean`.
+- **Import the workflows again:** `bash workflows/import-workflows.sh`. Thirteen changed what they write to the audit log: memory-organize-clusters, formal-verify, semantic-diff, red-team-scan, self-assessment-report, compliance-dashboard and contradiction-check no longer write the answer of a tool; daily-conflict-resolver, active-pruning, memory-verify-sweep, permission-review, compliance-report and benchmark-regression never wrote memory text, and now mark their entries so that `audit:clean` leaves them readable. In 8 others only the version they report changed. The update of the server does not change workflows that are already imported.
+- **Going back to 3.2.0** needs no change to the data. 3.2.0 writes memory text into new audit entries again, does not look for the wordings in `earlier_wordings` when it deletes, and never removes them. "Going back to 3.2.0" in `docs/ADMINISTRATOR.md` has the details. Going back to 3.1.x still shows private memories (see 3.2.0 below).
+- **`docker-compose.yml` in this version still names the images of an earlier release.** The compose files follow after the release, when the 3.3.0 images are published.
+
+### Changed
+
+- **The audit log holds fingerprints instead of memory text.** An entry of the server, the dashboard or a scheduled workflow says what was done, when, to which memory and by whom. Where it had a text, a preview or a query, it now has a keyed fingerprint (`hmac-sha256:...`), or in the workflows nothing. The entry of a delete or of a quarantine decision has the keyed fingerprint of the content in `content_sha256`, no longer a plain SHA-256, and so has every place where a delete takes a text out of an earlier entry or recall record. The reason that a person types for a rollback, for the rejection of a quarantined memory, or for revoking, escalating, de-escalating, reactivating or ending an agent identity stays readable, and so do the names of those who acted and the server's own reasons for a refusal. The reason of a boost and the notes of a verification stay readable on the memory; the log has their fingerprint, because they can quote a memory. The recall record in Postgres keeps a fingerprint of the query, and the vector of an entry is made from the name of the action only.
+- **New setting `BPM_AUDIT_KEY`,** the key of these fingerprints, the same for the server and the dashboard. `init/ensure-secrets.sh` makes one, also for an existing install. The stack starts without it; then fingerprints match only within one run of a process.
+- **The audit window of a memory in the dashboard** says that the content was changed, and no longer shows the words. Entries of earlier versions are shown as before.
+- **What a memory said before an edit is kept in the new internal collection `earlier_wordings`,** no longer in the audit log. Only a delete reads it: it takes quotes of that wording out of other records, and then removes it. When a memory goes away in another way, the server removes its earlier wordings within the hour. No tool, page or workflow shows the collection. It is made when it is first needed.
+- **In team mode an earlier wording belongs to the owner of the memory and is private to them,** also when the memory is shared and a teammate edited it. No route shows it. Whoever may delete the memory removes it with the delete, also after a hand-over or when team mode was switched off. `audit:clean` cleans everybody's entries and keeps their wordings for the same owner.
+- **The entries of a team's own actions have no memory text and no plain digest either:** share and take back, confirm, release, edit, hand-over, federation sync, and the calls of the workflows. Who did it, the owner, the project and the direction of a share stay readable.
+- **A link that `memory_store` makes by itself no longer has a digest of the other memory** (`evidence`). Links from earlier versions keep theirs; `docs/ADMINISTRATOR.md` names what the cleaning does not reach.
+- **A delete says when it could not look for an earlier wording** (`earlier_wording_not_checked`): one that was not kept, or that could not be read.
+- **The security event of a decision of the write screen** has the keyed fingerprint of the content in `content_sha256` too. Older events keep their plain SHA-256.
+
+### Added
+
+- **A command that cleans the entries of earlier versions once** (`audit:clean`). It only counts unless you ask for more, writes a backup before it changes anything, and never runs by itself. It also puts the key over the plain SHA-256 digests that earlier versions left; append-only tables stay as they are. See "Cleaning old audit entries" in `docs/ADMINISTRATOR.md`.
+
 ## 3.2.0 — 2026-12-25 Team memory
 
 ### Before you update

@@ -32,6 +32,7 @@ from starlette.datastructures import FormData
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
+import audit_text
 import backend_errors
 import discovery
 import credential_hosts
@@ -2753,6 +2754,11 @@ def _sha(v) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+def _print_of(v) -> str:
+    """The keyed fingerprint of a string, or of the compact JSON of any other value (audit-text.ts valueFingerprint)."""
+    return audit_text.fingerprint(v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), ensure_ascii=False))
+
+
 async def _still_at_work() -> None:
     if _AT_WORK.get() is not None:
         await _AT_WORK.get().renew()
@@ -3021,6 +3027,7 @@ async def _unfinished_deletes() -> list[dict]:
 
 
 OPEN_DELETES, _OPEN_DELETES_SIZE = "open_deletes", 4  # open-delete.ts
+EARLIER_WORDINGS, _EARLIER_WORDINGS_SIZE = "earlier_wordings", 4  # earlier-wordings.ts
 # erasure.ts NOTHING_REMOVED, SEARCH_UNFINISHED
 _MAY_STILL_QUOTE = "If it was deleted before with `collection`, or with a memory it was merged into, notes of other memories, and the log entries of their edits, may still quote it."
 _NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary"
@@ -3715,7 +3722,7 @@ def _quotes_any_id(text: str, ids: set) -> bool:
 
 
 def _strip_text(v, ctx=None):
-    """v with every text-bearing string replaced by its sha256 (the key becomes
+    """v with every text-bearing string replaced by its keyed fingerprint (the key becomes
     <key>_sha256); a change's from/to are hashed whatever their type, except a change to a metadata field (project, type, status, sensitivity), whose values stay; ids, numbers,
     booleans and metadata are kept (erasure.ts stripText)."""
     if isinstance(v, list):
@@ -3724,16 +3731,16 @@ def _strip_text(v, ctx=None):
         return v
     out = {}
     for k, x in v.items():
-        if k in ("from", "to"):
-            out[f"{k}_sha256"] = _sha(x)
+        if audit_text.all_digests(x):
+            out[k] = x
+        elif k in ("from", "to"):
+            out[f"{k}_sha256"] = _print_of(x)
         elif ctx and _is_audit_id_key(k):  # in an entry that a delete goes through (ctx: ids, matcher, tags, kept): an id stays, words there are text
             out[k] = _keep_ids(x, *ctx, k)
         elif _is_audit_id_key(k) or _is_audit_meta_key(k) or x is None or isinstance(x, (bool, int, float)):
             out[k] = x
-        elif isinstance(x, str):
-            out[f"{k}_sha256"] = _sha(x)
-        elif isinstance(x, list) and not all(isinstance(e, dict) for e in x):
-            out[f"{k}_sha256"] = _sha(x)
+        elif isinstance(x, str) or (isinstance(x, list) and not all(isinstance(e, dict) for e in x)):
+            out[f"{k}_sha256"] = _print_of(x)
         else:
             out[k] = _strip_text(x, ctx)
     return out
@@ -3938,18 +3945,19 @@ def _text_about(s: str, ids: set, m: "_ContentMatcher", tags: set) -> bool:
     return _quotes_any_id(s, ids) or m.holds_content(s) or (bool(tags) and _norm_text(s) in tags)
 
 
-def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None):
+def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None, free=False):
     """v with the text stripped from every object, at any depth, that names an
     erased id (and from everything under it), and every other string about an
     erased memory (it quotes the id, holds the text, or is one of its tags in an
-    entry naming it) hashed; other text is kept (erasure.ts stripNaming)."""
+    entry naming it) hashed; other text is kept (erasure.ts stripNaming). free: the entry was written without memory
+    text, so what is readable in it goes only when it quotes the memory."""
     if isinstance(v, str):
-        return f"sha256:{_sha(v)}" if _text_about(v, ids, m, tags) else v
+        return _print_of(v) if _text_about(v, ids, m, tags) else v
     if isinstance(v, list):
-        return [_strip_naming(e, ids, m, tags, kept) for e in v]
+        return [_strip_naming(e, ids, m, tags, kept, free) for e in v]
     if not isinstance(v, dict):
         return v
-    if _names_any_id(v, ids):
+    if not free and _names_any_id(v, ids):
         return _strip_text(v, (ids, m, tags, kept))
     out = {}
     for k, x in v.items():
@@ -3957,11 +3965,11 @@ def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None):
             # Metadata is never memory text: only a quoted id hashes it.
             about = _quotes_any_id(x, ids) if _is_audit_meta_key(k) else _text_about(x, ids, m, tags)
             if about:
-                out[f"{k}_sha256"] = _sha(x)
+                out[f"{k}_sha256"] = _print_of(x)
             else:
                 out[k] = x
         else:
-            out[k] = _keep_ids(x, ids, m, tags, kept, k) if _is_audit_id_key(k) else _strip_naming(x, ids, m, tags, kept)
+            out[k] = _keep_ids(x, ids, m, tags, kept, k) if _is_audit_id_key(k) else _strip_naming(x, ids, m, tags, kept, free)
     return out
 
 
@@ -4036,16 +4044,18 @@ def _own_words(read, texts=()) -> set:
     return own - made
 
 
-async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None = None) -> tuple[list, str | None]:
+async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None = None, unread: set | None = None, kept: dict | None = None) -> tuple[list, str | None]:
     """erasure.ts preEditTexts: an edit entry (dashboard_edit) naming an erased id
     keeps changes.<field>.from, the text before the edit; each is returned as an
-    erased text. (texts, scan error). With entry, of that one only."""
+    erased text. (texts, scan error). With entry, of that one only. A newer entry has a fingerprint there, and the text
+    is kept beside the log under the id of the entry: kept gets those records (id: memory). unread gets the ids with an
+    edit whose text could not be read."""
     ids = {_normalize_id(i) for i in ids}
     audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
     pts, err = ([{"payload": entry}], None) if entry is not None else await _scan_all(audit_collection, None, True)
     if err:
         return [], err
-    texts = []
+    texts, edits = [], {}
 
     def visit(v):
         if isinstance(v, list):
@@ -4056,7 +4066,7 @@ async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None =
             return
         ch = v.get("changes")
         if isinstance(ch, dict) and _names_any_id(v, ids):
-            before = {k: c.get("from") for k, c in ch.items() if isinstance(c, dict) and "from" in c}
+            before = {k: c.get("from") for k, c in ch.items() if isinstance(c, dict) and "from" in c and not audit_text.all_digests(c["from"])}
             for i in _named_ids_in({k: x for k, x in v.items() if _is_audit_id_key(k)}, ids):
                 text = {k: x for k, x in _payload_text(i, before).items() if k != "own"}
                 head = 0 if i in own or text["content"] is None else _head_of(None, text["content"])
@@ -4069,6 +4079,21 @@ async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None =
         if payload.get("action") in _ERASURE_AUDIT_ACTIONS:
             continue
         visit(payload)
+        details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
+        content = details["changes"].get("content") if isinstance(details.get("changes"), dict) else None
+        if isinstance(content, dict) and isinstance(content.get("from"), str) and audit_text.all_digests(content["from"]):
+            edits[_normalize_id(p.get("id"))] = ids.intersection(_named_ids(details, ("memory_id",)))
+    # Read after the log: the text is stored before its entry. An error leaves the edits unread, and the strip reports it.
+    pts, err = ([], None) if entry is not None else await _scan_all(EARLIER_WORDINGS, None, True)
+    for p in [] if err else pts or []:
+        payload, had = p.get("payload") or {}, len(texts)
+        visit(payload)
+        for memory in ids.intersection(_named_ids(payload.get("details"), ("memory_id",))) if kept is not None else ():
+            kept[p["id"]] = memory
+        if any(t.get("content") for t in texts[had:]):
+            edits.pop(_normalize_id(p["id"]), None)
+    if unread is not None:
+        unread.update(*edits.values())
     return texts, None
 
 
@@ -4097,7 +4122,7 @@ async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
                     q = r["query"]
                     if isinstance(q, str) and (_quotes_any_id(q, ids) or m.holds_content(q)):
                         await conn.execute("UPDATE audit.recall_trace SET query = $2 WHERE trace_id = $1::uuid",
-                                           r["trace_id"], f"sha256:{_sha(q)}")
+                                           r["trace_id"], _print_of(q))
                         stripped += 1
                 if len(rows) < 500:
                     break
@@ -4130,7 +4155,7 @@ async def _replace_entry(collection: str, pid: str, read: dict, rewrite) -> tupl
             if nxt is None:
                 return False, None
             await _still_at_work()
-            vector = await embed_text(_stripped_audit_embedding_text(nxt))
+            vector = None if collection == EARLIER_WORDINGS else await embed_text(_stripped_audit_embedding_text(nxt))
             entry = {**nxt, "text_erased_at": datetime.now(timezone.utc).isoformat()}
             fields = {k: entry.get(k) for k in {**read, **entry} if read.get(k) != entry.get(k)}
             err = _qdrant_error(await qdrant_request("POST", f"{points}/payload?wait=true", {
@@ -4184,20 +4209,25 @@ def _text_of(details: dict) -> list:
     return sorted(ids)
 
 
-async def _settle_entry(collection: str, pid: str, entry: dict, root: str, read: dict) -> None:
+async def _settle_entry(collection: str, pid: str, entry: dict, root: str, read: dict, words: dict) -> None:
     """erasure.ts settleEntry: whoever writes text of a memory after a pause looks for the delete note AFTER writing.
     The entry loses its text when one of its memories is being deleted, or was; else only the field goes. `read` is the
-    memory `root` as the caller read it: one made again under an id that was deleted before is a new one."""
+    memory `root` as the caller read it: one made again under an id that was deleted before is a new one. `words` are
+    the details with the text that the entry does not have: a delete that has not read the memory yet gets the earlier
+    wording from them."""
     for x in entry[_UNSETTLED]:
         theirs = await _delete_note(x)
         began = _time_of(theirs.get("started_at"))
         made = _time_of(read.get("created_at")) if x == root else None
         if began is None or (made is not None and made > began):
             continue
-        # The edit may be saved before that delete reads the memory: then this entry is the only place with the earlier wording.
-        had = [] if theirs.get("finished_at") or theirs.get("text_read") else (await _pre_edit_texts({x}, _own_words([(x, read)] if x == root else []), entry))[0]
+        # The edit may be saved before that delete reads the memory: then only this caller still has the earlier wording.
+        had = [] if theirs.get("finished_at") or theirs.get("text_read") else (await _pre_edit_texts({x}, _own_words([(x, read)] if x == root else []), {**entry, "details": words}))[0]
         if had:
             await _leave_for(x, theirs, had, [])
+        err = await _drop_wordings([pid])
+        if err:
+            raise StoreReadError(err)
         _, err = await _replace_entry(collection, pid, entry, lambda p: None if p.get(_UNSETTLED) is None else {
             **{k: v for k, v in p.items() if k != _UNSETTLED}, "details": _strip_text(p.get("details"))})
         if err:
@@ -4340,7 +4370,7 @@ class _TheseStrings:
         return s in self.strings
 
 
-async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None = None) -> tuple[int, list, list]:
+async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None = None, gone: set | None = None) -> tuple[int, list, list]:
     """Strip text, keep records (erasure.ts stripAuditText): every audit entry is
     read and its payload walked at any depth, by id and by text. By id: an
     object naming an erased id (in any spelling, in any id key: memory_id,
@@ -4357,7 +4387,8 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
     Ids, numbers, booleans and metadata stay; the entry is re-embedded from the
     stripped entry only, or gets the neutral vector when there is no embedding.
     An erasure's own entries are left as they are. An entry whose write fails, a
-    page either pass cannot read, and an entry still holding the text on the read-back are reported. Returns (entries
+    page either pass cannot read, and an entry still holding the text on the read-back are reported. With `gone` it does
+    this in the kept wordings of the memories that stay; the delete removes those of `gone` itself. Returns (entries
     stripped, the named ones, errors)."""
     ids = {_normalize_id(i) for i in ids}
     all_, quotes, maybe, same, as_id = _ContentMatcher(texts), _note_matcher(ids, texts), {}, {}, {}
@@ -4371,7 +4402,8 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
         later["other"] += other
         later["ids"] += for_id
         return first
-    audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
+    audit_collection = config.get("collections", {}).get("audit_log", "audit_log") if gone is None else EARLIER_WORDINGS
+    flt = None if gone is None else {"must_not": [{"key": "details.memory_id", "match": {"any": sorted(gone)}}]}
 
     async def rewrite(payload: dict, pid: str):
         if payload.get("action") in _ERASURE_AUDIT_ACTIONS:
@@ -4399,10 +4431,10 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
                     (alike if how == "other" else stay).append({**({"memory_id": edited[0]} if edited else {}), "collection": audit_collection, "entry_id": pid, "field": field.removeprefix("details."), _LENGTH: quotes.longest})
             nxt = _strip_naming(body, ids, _TheseStrings(gone), set(), kept)
         else:
-            nxt = _strip_naming(body, ids, all_, all_.tags_of(named), kept)
+            nxt = _strip_naming(body, ids, all_, all_.tags_of(named), kept, body.get(audit_text.CONTENT_FREE) is True)
         return None if nxt == body else nxt
 
-    pts, err = await _scan_all(audit_collection, None, True)
+    pts, err = await _scan_all(audit_collection, flt, True)
     if err:
         return 0, [], [{"collection": audit_collection, "id": "*", "error": err}]
     stripped, errors = 0, []
@@ -4417,7 +4449,7 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
 
     # Read back: an entry still holding the text is an error, not a success.
     failed = {e["id"] for e in errors}
-    pts, err = await _scan_all(audit_collection, None, True)
+    pts, err = await _scan_all(audit_collection, flt, True)
     if err:
         errors.append({"collection": audit_collection, "id": "*", "error": err})
         return stripped, named_(), errors
@@ -4491,14 +4523,16 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
     """erasure.ts finishErasure: take what the erased memory left out of the records that quote it, look once more for
     what was written meanwhile, and then remove the internal record (_OpenDelete). Any error makes the delete
     incomplete; then the internal record stays, and a repeat goes on with it."""
-    root, open_, errors = res["root"], res["open"], []
+    root, open_, errors, used = res["root"], res["open"], [], set()
     audit = config.get("collections", {}).get("audit_log", "audit_log")
     # A collection the erasure already failed on is reported once, not scanned again.
     readable = [c for c in collections if c not in {e["collection"] for e in res["errors"]}]
     for look in range(6):
         ids = {root, *res["ids"], *(p["id"] for p in res["erased"]), *(d["id"] for d in res["derived"]), *open_.related}
         own = _own_words([(p["id"], p.get("payload") or {}) for p in res["erased"]], open_.texts.values())
-        pre_edit, err = await _pre_edit_texts(ids, own)
+        unread, wordings = set(), {}
+        pre_edit, err = await _pre_edit_texts(ids, own, unread=unread, kept=wordings)
+        quotes["earlier_unread"] = sorted({*quotes["earlier_unread"], *(unread - used)})
         if err:
             errors.append({"collection": audit, "id": "*", "error": err})
             break
@@ -4521,6 +4555,10 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
         n, in_log, errs = await _strip_audit_text(ids, texts, say_now, later)
         quotes["audit"] += n
         errors += errs
+        # What the deleted memory said before is removed at the end, when it was looked for; one that is still somewhere keeps its own.
+        gone = set() if res["still_present"] or res["inseparable"] else {root, *res["ids"], *(p["id"] for p in res["erased"])}
+        _, in_kept, errs = await _strip_audit_text(ids, texts, say_now, later, gone)
+        errors += errs
         n, errs = await _strip_previews(ids, readable)
         quotes["previews"] += n
         errors += errs
@@ -4533,7 +4571,7 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
         n, reasons, in_notes, same_notes, errs = await _strip_notes(ids - rewritten, texts, readable, say_now)
         # The answer lists 50. So: first what matches a main text, then what matches only another field, then the entries
         # named for an id alone; and inside the first two groups the longest match first.
-        quotes["may_quote"] = [{k: v for k, v in m.items() if k != _LENGTH} for m in (*_by_length([*in_notes, *in_log]), *_by_length([*same_notes, *later["other"]]), *later["ids"])]
+        quotes["may_quote"] = [{k: v for k, v in m.items() if k != _LENGTH} for m in (*_by_length([*in_notes, *in_log, *in_kept]), *_by_length([*same_notes, *later["other"]]), *later["ids"])]
         quotes["records"] += n
         quotes["reasons"] += reasons
         errors += errs
@@ -4542,6 +4580,13 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
         quotes["traces"] += n
         if err:
             errors.append({"collection": "audit.recall_trace", "id": "*", "error": err})
+        # Their text is on the record of the delete until that is closed, so a repeat can go on without them.
+        done = {i: m for i, m in wordings.items() if m in gone} if look > 0 and not errors else {}
+        if done:
+            if err := await _drop_wordings(list(done)):
+                errors.append({"collection": EARLIER_WORDINGS, "id": "*", "error": err})
+            else:
+                used.update(done.values())
         if errors or (look > 0 and await res["finish"]() != "again"):
             break
     else:
@@ -4689,16 +4734,18 @@ async def _strip_tool_records(ids: set, texts) -> tuple[int, list, list]:
     return stripped, to_check, errors
 
 
-def _delete_notes(res: dict, maybe=(), kept=()) -> tuple[dict, str]:
+def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     """erasure.ts deleteNotes: what the answer says beyond its lists, as fields and in words."""
     merged = [{"memory_id": res["root"], **x} for x in res["inseparable"]]
     made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - {res["root"], *res["ids"]})
     said = [f"Not finished: {', '.join(x['id'] for x in merged)} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete."] if merged else []
     said += [f"The memories it was made from were not deleted: {', '.join(made)}. A merge has already removed its own."] if made else []
-    said += [f"Not completely deleted, perhaps: {len(maybe)} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log{'; only the first 50 are listed' if len(maybe) > 50 else ''}). Look at them, and delete or change the memory they belong to if the words should go. An edit in the dashboard keeps the old wording in the audit log until the edited memory is deleted."] if maybe else []
+    said += [f"Not completely deleted, perhaps: {len(maybe)} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log{'; only the first 50 are listed' if len(maybe) > 50 else ''}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words."] if maybe else []
     said += [f"Text of it is still kept internally for a delete that is not finished: {', '.join(kept)}. Repeat that delete, and it is gone."] if kept else []
+    said += [f"Not looked for: what {', '.join(unread)} said before an edit in the dashboard. No copy of that wording is kept (the edit was made by an earlier version, or an earlier delete has used it already), or it could not be read. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory."] if unread else []
     return {**({"merged_to_check": merged} if merged else {}), **({"sources_not_deleted": {res["root"]: made}} if made else {}),
-            **({"may_quote": maybe[:50], "may_quote_count": len(maybe)} if maybe else {}), **({"kept_for_unfinished": kept} if kept else {})}, " ".join(said)
+            **({"may_quote": maybe[:50], "may_quote_count": len(maybe)} if maybe else {}), **({"kept_for_unfinished": kept} if kept else {}),
+            **({"earlier_wording_not_checked": unread} if unread else {})}, " ".join(said)
 
 
 @app.delete("/api/memories/{memory_id}")
@@ -4722,11 +4769,11 @@ async def api_delete_memory(memory_id: str, request: Request = None):
     # never the text.
     written = [await _log_audit("delete", p["id"], p["collection"], p["payload"], None) for p in res["erased"]]
     written += [await _log_audit("delete", d["id"], d["collection"], {"content": d["old_content"]}, None) for d in res["derived"]]
-    quotes = {"audit": 0, "reasons": 0, "previews": 0, "records": 0, "traces": 0, "traced": False, "to_check": [], "may_quote": [], "kept_for": []}
+    quotes = {"audit": 0, "reasons": 0, "previews": 0, "records": 0, "traces": 0, "traced": False, "to_check": [], "may_quote": [], "kept_for": [], "earlier_unread": []}
     if not res.get("not_started"):  # nothing was removed: its quotes stay too
         await _finish_erasure(res, collections, quotes)
 
-    more, said = _delete_notes(res, quotes["may_quote"], quotes["kept_for"])
+    more, said = _delete_notes(res, quotes["may_quote"], quotes["kept_for"], quotes["earlier_unread"])
     body = {
         **more,
         **({"sources_note": said} if said and "merged_to_check" not in more else {}),
@@ -4851,12 +4898,10 @@ async def _log_audit(
         "collection": collection,
     }
     if action == "delete":
-        # An erasure audit entry keeps the id, collection, time and a sha256 of
-        # the content, never the text.
+        # An erasure audit entry keeps the id, collection, time and a fingerprint
+        # of the content, never the text.
         content = old_payload.get("content")
-        details["content_sha256"] = hashlib.sha256(content.encode()).hexdigest() if isinstance(content, str) else None
-    else:
-        details["content_preview"] = (old_payload.get("content", "") or "")[:200]
+        details["content_sha256"] = audit_text.fingerprint(content) if isinstance(content, str) else None
     details.update(extra or {})
 
     if action == "edit" and new_payload:
@@ -4868,13 +4913,15 @@ async def _log_audit(
             if old_val != new_val:
                 details["changes"][key] = {"from": old_val, "to": new_val}
 
+    # The log keeps no memory text: fingerprints stand for it, and the vector is made from the action alone.
+    words, details = details, audit_text.audit_details(details)
+    vector = await embed_text(f"dashboard_{action}")
 
-    # Embed the audit text for searchability
-    audit_text = f"dashboard_{action} {memory_id} {details.get('content_preview', '')[:100]}"
-    vector = await embed_text(audit_text)
-
-    payload = {"action": f"dashboard_{action}", "timestamp": now, "session_id": "dashboard", "details": details}
-    point_id, about = point_id or str(uuid.uuid4()), _text_of(details)
+    payload = {"action": f"dashboard_{action}", "timestamp": now, "session_id": "dashboard", "details": details, audit_text.CONTENT_FREE: True}
+    point_id, about = point_id or str(uuid.uuid4()), _text_of(words)
+    if err := await _keep_wording(point_id, payload, words, old_payload):
+        log.warning("The earlier wording of %s could not be kept: %s", _lg(memory_id), err)
+        return False
     if about:
         payload[_UNSETTLED] = about
     err = await _put_audit_entry(audit_collection, point_id, vector, payload, "" if action == "delete" else "?wait=true")
@@ -4882,10 +4929,45 @@ async def _log_audit(
         log.warning("Audit entry for %s/%s: %s", _lg(action), _lg(memory_id), err)
     elif about:
         try:
-            await _settle_entry(audit_collection, point_id, payload, _normalize_id(memory_id), old_payload)
+            await _settle_entry(audit_collection, point_id, payload, _normalize_id(memory_id), old_payload, words)
         except Exception as e:  # the field stays: the MCP server looks at the entry when it starts and every hour
             log.warning("An audit entry could not be compared with the deletes at work: %s", safe_backend_error(e, "Qdrant", "audit entry"))
     return not err
+
+
+async def _keep_wording(point_id: str, entry: dict, words: dict, memory: dict) -> str | None:
+    """earlier-wordings.ts wordingOf, keepWording: what the entry of an edit loses of the text from before it is kept for
+    the delete of the memory, under the id of the entry and before that is written. The first one makes the collection.
+    The error, None when nothing is missing."""
+    free, changes = entry["details"].get("changes") or {}, words.get("changes") or {}
+    kept = {k: {"from": c["from"]} for k, c in changes.items() if c["from"] is not None and c["from"] != free[k]["from"]}
+    if not kept:
+        return None
+    # It belongs to the owner of the memory, and stays private to them when that is shared.
+    owner = {k: memory[k] for k in ("owner", "owner_assurance", "project", "sensitivity") if memory.get(k) is not None}
+    if "owner" in owner:
+        owner["visibility"] = "private"
+    wording = {"action": entry["action"], "timestamp": entry["timestamp"], "details": {"memory_id": words["memory_id"], "changes": kept}, **owner}
+
+    async def put():
+        return _qdrant_error(await qdrant_request("PUT", f"/collections/{EARLIER_WORDINGS}/points?wait=true", {
+            "points": [{"id": point_id, "vector": [1.0] + [0.0] * (_EARLIER_WORDINGS_SIZE - 1), "payload": wording}]}))
+    try:
+        err = await put()
+        if err == "missing":  # another program may just have made it
+            await qdrant_request("PUT", f"/collections/{EARLIER_WORDINGS}", {"vectors": {"size": _EARLIER_WORDINGS_SIZE, "distance": "Dot"}})
+            err = await put()
+        return err
+    except Exception as e:  # noqa: BLE001 - the edit is then not saved
+        return safe_backend_error(e, "Qdrant", EARLIER_WORDINGS)
+
+
+async def _drop_wordings(ids: list) -> str | None:
+    try:
+        err = _qdrant_error(await qdrant_request("POST", f"/collections/{EARLIER_WORDINGS}/points/delete?wait=true", {"points": ids}))
+        return None if err == "missing" else err
+    except Exception as e:  # noqa: BLE001 - reported by the caller
+        return safe_backend_error(e, "Qdrant", EARLIER_WORDINGS)
 
 
 async def _close_edit_entry(point_id: str, stored: bool) -> None:
@@ -4895,6 +4977,7 @@ async def _close_edit_entry(point_id: str, stored: bool) -> None:
     try:
         if not stored:
             err = _qdrant_error(await qdrant_request("POST", f"/collections/{collection}/points/delete?wait=true", {"filter": {"must": [{"has_id": [point_id]}]}}))
+            err = err or await _drop_wordings([point_id])
         else:
             entry = await _stored(collection, point_id)
             if entry is None:

@@ -44,8 +44,8 @@ export interface GuardDecisionInput {
   mode: string;
   policy: { name: string; sha256: string } | null;
   trace: readonly GuardTraceEntry[];
-  /** sha256 of the content as screened (masked), so two events about one write can be joined. */
-  content_sha256?: string;
+  /** Keyed fingerprint (audit-text.ts) of the content as screened (masked), so two events about one write can be joined. */
+  content_sha256?: string | null;
   /** Why a reject happened outside the screen (rate_limit, provenance). */
   reason?: string;
 }

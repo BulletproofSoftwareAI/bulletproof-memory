@@ -152,7 +152,7 @@ def test_words_under_an_id_key_of_an_entry_are_text_and_so_is_a_list_there(env, 
     assert env["delete"]().status_code == 200
     details = store["audit_log"][cid(86)]["details"]
     assert details["memory_id"] == B and details["run_ids"][0] == B
-    assert details["session_id"].startswith("sha256:") and details["run_ids"][1].startswith("sha256:")
+    assert details["session_id"].startswith("hmac-sha256:") and details["run_ids"][1].startswith("hmac-sha256:")
 
 
 def test_the_note_of_another_memory_that_is_a_digest_somebody_wrote_down_in_both_is_named(env, store):  # noqa: F811
@@ -225,7 +225,7 @@ def test_words_under_an_id_key_beside_the_deleted_id_go_too_and_a_key_of_the_tex
     body = env["delete"]().json()
     assert body["may_quote"] == [{"collection": "audit_log", "entry_id": cid(87), "field": "trace_id"}]
     now = store["audit_log"][cid(87)]["details"]
-    assert now["request_id"].startswith("sha256:") and {k: v for k, v in now.items() if k != "request_id"} == {"memory_ids": [X], "session_id": "session_1797994065380_ba2924a8", "trace_id": session}
+    assert now["request_id"].startswith("hmac-sha256:") and {k: v for k, v in now.items() if k != "request_id"} == {"memory_ids": [X], "session_id": "session_1797994065380_ba2924a8", "trace_id": session}
 
 
 @pytest.mark.parametrize("name, text, piece, named", PIECES, ids=[r[0] for r in PIECES])
@@ -270,7 +270,7 @@ def test_the_list_has_three_groups_the_main_text_another_field_an_id_alone(env, 
     body = env["delete"]().json()
     assert (body["may_quote_count"], [(m.get("entry_id") or m["memory_id"], m["field"]) for m in body["may_quote"][:4]]) == (
         63, [(cid(9000), "changes.content.from"), (C, "release_note"), (cid(9000), "changes.content.to"), (cid(3000), "session_id")])
-    assert store["audit_log"][cid(9000)]["details"]["session_id"].startswith("sha256:")  # words under an id key of the entry of an edit: a clear quote goes
+    assert store["audit_log"][cid(9000)]["details"]["session_id"].startswith("hmac-sha256:")  # words under an id key of the entry of an edit: a clear quote goes
 
 
 def test_a_piece_cut_out_of_another_field_of_the_memory_is_named_too(env, store):  # noqa: F811

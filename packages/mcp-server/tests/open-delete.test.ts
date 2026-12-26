@@ -120,7 +120,7 @@ describe("a cascading delete", () => {
 });
 
 describe("a collection that does not exist", () => {
-  const OTHERS = ["audit_log", "causal_analysis", "self_assessments", "memory_links", "sovereignty_zones", "memory_quarantine", OPEN_DELETES];
+  const OTHERS = ["audit_log", "causal_analysis", "self_assessments", "memory_links", "sovereignty_zones", "memory_quarantine", OPEN_DELETES, "earlier_wordings"];
   const NAMES = [...new Set([...ALL_ERASURE_COLLECTIONS.map((c) => c.name), ...OTHERS])];
   /** As the server runs it: with its own way to write an audit entry. */
   const cascade = async () => {
@@ -157,6 +157,7 @@ describe("a collection that does not exist", () => {
     for (const c of OTHERS.filter((x) => _n === "cascading_delete" || !["memory_links", "sovereignty_zones"].includes(x))) {
       without([]);
       q.missing.delete(OPEN_DELETES);
+      q.missing.delete(c);
       q.failing.add(c);
       expect((await run()).success, c).not.toBe(true);
       expect([...q.calls].filter((x) => x === `PUT /collections/${c}`), c).toEqual([]);

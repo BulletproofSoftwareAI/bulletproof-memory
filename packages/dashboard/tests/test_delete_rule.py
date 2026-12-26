@@ -405,10 +405,11 @@ def test_an_edit_whose_memory_a_merge_took_right_after_it_was_stored_stays_on_re
     assert r.status_code == 404 and new in store[LT][M]["content"]
     assert b"Nothing was saved" not in r.body and b"look for your edit in the merged memory" in r.body
     entry, = [p for p in store["audit_log"].values() if p["action"] == "dashboard_edit"]
-    assert entry["details"]["changes"]["content"]["from"] == TX and entry["details"]["outcome"] == "unknown"
+    assert entry["details"]["changes"]["content"]["from"].startswith("hmac-sha256:") and entry["details"]["outcome"] == "unknown"
     monkeypatch.setattr(main, "qdrant_request", inner)
-    assert _done(asyncio.run(_delete(main, X)))  # knows the earlier wording from the log
-    assert _where(env, TX) == [] and new not in json.dumps(store[LT]) and store[LT][M]["content"] == TB
+    r = asyncio.run(_delete(main, X))
+    assert _done(r) and "earlier_wording_not_checked" not in r and _where(env, TX) == []
+    assert new not in json.dumps(store[LT]) and store[LT][M]["content"] == TB
 
 
 def test_both_sides_have_the_same_note_fields_and_words(env):  # noqa: F811
@@ -503,7 +504,8 @@ def test_a_delete_after_an_edit_that_broke_off_still_knows_the_earlier_text(env,
         except Ended:
             ended = True
         monkeypatch.setattr(main, "qdrant_request", inner)
-        if ended and _done(await _delete(main, X)) and _where(env, TX):
+        said = await _delete(main, X) if ended else {}
+        if ended and _done(said) and _where(env, TX):
             bad.append(f"{n}: left in {_where(env, TX)}")
         return ended
     for n in range(1, 60):

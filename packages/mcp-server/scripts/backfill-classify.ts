@@ -235,12 +235,11 @@ async function logAuditEntry(
   collection: string,
   level: SensitivityLevel,
   classifier: Classifier,
-  contentPreview: string,
   expiresAt: string | null
 ): Promise<void> {
   try {
-    const text = `backfill_classify global ${level} ${contentPreview.slice(0, 200)}`;
-    const embedding = await generateEmbedding(text);
+    // The audit log keeps no memory text, in the entry or in its vector (src/audit-text.ts).
+    const embedding = await generateEmbedding("backfill_classify");
     if (!embedding) return;
 
     const id = crypto.randomUUID();
@@ -257,9 +256,9 @@ async function logAuditEntry(
             collection,
             assigned_level: level,
             classifier,
-            content_preview: contentPreview.slice(0, 200),
             expires_at: expiresAt,
           },
+          content_free: true,
         },
       }],
     });
@@ -598,7 +597,6 @@ async function main(): Promise<void> {
                 collection,
                 entry.level,
                 entry.classifier as Classifier,
-                entry.contentPreview,
                 entry.expiresAt
               );
             }

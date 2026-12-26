@@ -133,7 +133,7 @@ describe("what counts as the text of a memory", () => {
     q.col(LT).set(A, mem(`${FIRST} ${SESSION}`)); q.col("audit_log").set(id(977), { action: "rollback", timestamp: T, project: "p", details: { memory_ids: [A], request_id: `at ${FIRST}`, session_id: "session_1797994065380_ba2924a8", trace_id: SESSION } });
     const r = await forget();
     expect([r.success, r.may_quote], r.message).toEqual([true, [{ collection: "audit_log", entry_id: id(977), field: "trace_id" }]]);
-    expect(q.col("audit_log").get(id(977))!.details).toEqual({ memory_ids: [A], request_id: expect.stringMatching(/^sha256:/), session_id: "session_1797994065380_ba2924a8", trace_id: SESSION });
+    expect(q.col("audit_log").get(id(977))!.details).toEqual({ memory_ids: [A], request_id: expect.stringMatching(/^hmac-sha256:/), session_id: "session_1797994065380_ba2924a8", trace_id: SESSION });
   });
   it.each(PIECES.rows)("a piece cut out of the text: %s", async (_n, text, piece, named) => {
     q.col(LT).set(A, mem(text)).set(C, mem("a note of somebody else", { release_note: piece }));
@@ -183,7 +183,7 @@ describe("what counts as the text of a memory", () => {
     const r = await forget();
     expect([r.success, r.may_quote_count, r.may_quote.slice(0, 4).map((m: Json) => [m.entry_id ?? m.memory_id, m.field])], r.message)
       .toEqual([true, 63, [[id(9000), "changes.content.from"], [C, "release_note"], [id(9000), "changes.content.to"], [id(3000), "session_id"]]]);
-    expect(q.col("audit_log").get(id(9000))!.details.session_id).toMatch(/^sha256:/); // words under an id key of the entry of an edit: a clear quote goes
+    expect(q.col("audit_log").get(id(9000))!.details.session_id).toMatch(/^hmac-sha256:/); // words under an id key of the entry of an edit: a clear quote goes
   });
   it("leaves a key of the text that stands as an id in an entry, and names that entry", async () => {
     const SESSION = "7c9e6679-7425-40de-944b-e07fc1f90ae7", details = { memory_id: B, session_id: SESSION, note_ids: [SESSION, C] };
@@ -214,7 +214,7 @@ describe("what counts as the text of a memory", () => {
   it("but words under an id key of an entry are text, and so is a list there", async () => {
     q.col(LT).set(A, mem(FIRST)); q.col("audit_log").set(id(975), { action: "store", timestamp: T, project: "p", details: { memory_id: B, session_id: `at ${FIRST}`, run_ids: [B, FIRST] } });
     expect((await forget()).success).toBe(true);
-    expect(q.col("audit_log").get(id(975))!.details).toEqual({ memory_id: B, session_id: expect.stringMatching(/^sha256:/), run_ids: [B, expect.stringMatching(/^sha256:/)] });
+    expect(q.col("audit_log").get(id(975))!.details).toEqual({ memory_id: B, session_id: expect.stringMatching(/^hmac-sha256:/), run_ids: [B, expect.stringMatching(/^hmac-sha256:/)] });
   });
   it("names the note of another memory that is a digest somebody wrote down in both, and does not replace it", async () => {
     const digest = `sha256:${"ab".repeat(32)}`;

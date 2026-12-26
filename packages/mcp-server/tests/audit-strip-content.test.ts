@@ -16,11 +16,11 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
 // The workflows' Code nodes are run from the published (activeVersion) JSON.
+import { createHash, createHmac } from "node:crypto";
 import { earlierTag } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, createQdrantStub, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
@@ -40,7 +40,12 @@ const savedEnv: Record<string, string | undefined> = {};
 let q: QdrantStub;
 
 const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const AUDIT_KEY = "k".repeat(32);
+/** What a delete puts in the log in place of a text. */
+const sha = (s: string) => `hmac-sha256:${createHmac("sha256", AUDIT_KEY).update(s).digest("hex")}`;
+beforeEach(() => { vi.stubEnv("BPM_AUDIT_KEY", AUDIT_KEY); });
+/** What it puts in place of a note of another memory. */
+const plain = (s: string) => createHash("sha256").update(s).digest("hex");
 const auditHolding = (needle = "EXAMPLE") => [...q.col("audit_log")].filter(([, p]) => JSON.stringify(p).includes(needle)).map(([id]) => id);
 const forget = (ids: string[]) => callTool("memory_forget", { mode: "delete", memory_ids: ids, confirm: true });
 
@@ -106,9 +111,16 @@ describe("R13-F1: audit entries that hold an erased memory's text lose it, named
     const collected = (await runNode("memory-contradiction-check-daily-100am", "Collect Results", { result: { content: [{ text: toolText }] } }, {})).json;
     const summary = (await runNode("memory-contradiction-check-daily-100am", "Summarize", {}, { "Collect Results": [collected] }))[0].json;
     const point = (await runNode("memory-contradiction-check-daily-100am", "Build Audit", { embedding: [0.1] }, { Summarize: [summary] })).json.point;
+    // As the workflow files of earlier versions stored it, with the texts (workflow-audit-without-text.test.ts has the new form).
+    delete point.payload.content_free;
+    point.payload.details.details = collected.contradictions.slice(0, 10);
     q.col("audit_log").set(point.id, point.payload);
     const check = [...q.col("audit_log")].find(([, p]) => p.action === "contradiction_check")!;
-    expect(check[1].details.content_preview).toContain("EXAMPLE private phrase");
+    // The server's own entry never had the words; the workflow's entry below did in earlier versions.
+    expect(JSON.stringify(check[1])).not.toContain("EXAMPLE private phrase");
+    // As an earlier version wrote the first of them.
+    const { content_free: _new, ...old } = check[1];
+    q.col("audit_log").set(check[0], { ...old, details: { ...check[1].details, content_preview: content.slice(0, 80) } });
     const keepEl = point.payload.details.details.find((d: Json) => d.existing_memory_id === KEEP);
     expect(keepEl.entity).toBe("EXAMPLE private phrase: the deploy");
 
@@ -138,6 +150,11 @@ describe("R13-F1: audit entries that hold an erased memory's text lose it, named
     const combined = (await runNode("memory-memory-organize-clusters-weekly-sun-230am", "Combine Results", prune,
       { "Call Organize Cluster": [{ content: [{ type: "text", text: cluster.text }] }] }))[0].json;
     const point = (await runNode("memory-memory-organize-clusters-weekly-sun-230am", "Build Audit Point", { embedding: [0.1] }, { "Combine Results": [combined] })).json.point;
+    // As the workflow files of earlier versions stored it, with the start of the answer.
+    delete point.payload.content_free;
+    combined.cluster_summary = JSON.stringify([{ type: "text", text: cluster.text }]).substring(0, 300);
+    combined.prune_summary = JSON.stringify(prune.content);
+    Object.assign(point.payload, { cluster_summary: combined.cluster_summary, prune_summary: combined.prune_summary });
     q.col("audit_log").set(point.id, point.payload);
     expect(point.payload.cluster_summary).toContain("EXAMPLE");
 
@@ -158,7 +175,10 @@ describe("R13-F1: audit entries that hold an erased memory's text lose it, named
     const id = s.json?.id;
     expect(id, s.text).toBeTruthy();
     const store = [...q.col("audit_log")].find(([, p]) => p.action === "store")!;
-    expect(store[1].details.tags).toEqual(["EXAMPLE-tag-alpha", "proj-x"]);
+    expect(store[1].details.tags).toEqual([expect.stringMatching(/^hmac-sha256:/), expect.stringMatching(/^hmac-sha256:/)]);
+    // As an earlier version wrote it.
+    const { content_free: _new, ...old } = store[1];
+    q.col("audit_log").set(store[0], { ...old, details: { ...store[1].details, content_preview: ERASED, tags: ["EXAMPLE-tag-alpha", "proj-x"] } });
     const r = await forget([id]);
     expect(r.json?.success, r.text).toBe(true);
     const details = q.col("audit_log").get(store[0])!.details;
@@ -284,7 +304,7 @@ describe("R13-F2: the walker mutants the round-9 re-verify showed unpinned", () 
     const line = `EXAMPLE moved {${X.toUpperCase()}} to the archive`;
     q.col("audit_log").set(cid(23), { action: "log", details: { lines: [line] } });
     await forget([X]);
-    expect(q.col("audit_log").get(cid(23))!.details).toEqual({ lines: [`sha256:${sha(line)}`] });
+    expect(q.col("audit_log").get(cid(23))!.details).toEqual({ lines: [sha(line)] });
   });
 });
 
@@ -306,7 +326,7 @@ describe("R13 gaps", () => {
     expect(r.json.conflict_reasons_stripped).toBe(1);
     expect(q.col("claude_memories").get(KEEP)).toMatchObject({
       content: "keep: the deploy key is correct", conflict_status: "tag_conflict", conflict_related_id: X,
-      conflict_reason: `sha256:${sha(`contradicts "${ERASED}"`)}`,
+      conflict_reason: `sha256:${plain(`contradicts "${ERASED}"`)}`,
     });
     // A reason that neither quotes the id nor holds the text is kept (documented).
     expect(q.col("claude_memories").get(Y)).toMatchObject({ conflict_reason: "same wording as the other note" });

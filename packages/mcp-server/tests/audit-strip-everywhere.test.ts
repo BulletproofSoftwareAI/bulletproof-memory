@@ -16,12 +16,12 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
 // The workflow's Code nodes are run from the published (activeVersion) JSON.
+import { createHmac } from "node:crypto";
 import { earlierSummary } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, createQdrantStub, MEMORY_COLLECTIONS, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
 const ENV_KEYS = [
@@ -40,7 +40,11 @@ const savedEnv: Record<string, string | undefined> = {};
 let q: QdrantStub;
 
 const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const AUDIT_KEY = "k".repeat(32);
+/** What a delete puts in the log in place of a text. */
+const sha = (s: string) => `hmac-sha256:${createHmac("sha256", AUDIT_KEY).update(s).digest("hex")}`;
+beforeEach(() => { vi.stubEnv("BPM_AUDIT_KEY", AUDIT_KEY); });
+afterEach(() => { vi.unstubAllEnvs(); });
 const auditHolding = () => [...q.col("audit_log")].filter(([, p]) => JSON.stringify(p).includes("EXAMPLE")).map(([id]) => id);
 const prompts = () => q.ollamaBodies.map((b) => String(b.prompt ?? ""));
 const forget = (ids: string[]) => callTool("memory_forget", { mode: "delete", memory_ids: ids, confirm: true });
@@ -101,6 +105,9 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
     const collected = (await runNode("memory-contradiction-check-daily-100am", "Collect Results", { result: { content: [{ text: toolText }] } }, {})).json;
     const summary = (await runNode("memory-contradiction-check-daily-100am", "Summarize", {}, { "Collect Results": [collected] }))[0].json;
     const point = (await runNode("memory-contradiction-check-daily-100am", "Build Audit", { embedding: [0.1] }, { Summarize: [summary] })).json.point;
+    // As the workflow files of earlier versions stored it, with the texts (workflow-audit-without-text.test.ts has the new form).
+    delete point.payload.content_free;
+    point.payload.details.details = collected.contradictions.slice(0, 10);
     q.col("audit_log").set(point.id, point.payload);
     expect(JSON.stringify(point.payload)).toContain(ERASED);
 
@@ -145,7 +152,11 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
     q.col("claude_memories").set(X, { content: ERASED });
     const v = await callTool("memory_verify", { memory_id: X, notes: `still true: ${ERASED}` });
     expect(v.isError, v.text).toBeFalsy();
-    const id = [...q.col("audit_log")].find(([, p]) => p.action === "verify")![0];
+    const [id, entry] = [...q.col("audit_log")].find(([, p]) => p.action === "verify")!;
+    expect(entry.details.notes).toMatch(/^hmac-sha256:/);
+    // As an earlier version wrote it.
+    const { content_free: _new, ...old } = entry;
+    q.col("audit_log").set(id, { ...old, details: { ...entry.details, notes: `still true: ${ERASED}` } });
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     expect(q.col("audit_log").get(id)?.details).toMatchObject({ memory_id: X, notes_sha256: sha(`still true: ${ERASED}`) });
@@ -164,7 +175,7 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     const details = q.col("audit_log").get(point.id)!.details;
-    expect(details.details).toEqual([`sha256:${sha(`tag_conflict: says ${ERASED} [${X}]`)}`, `tag_duplicate: a duplicate of the kept note [${KEEP}]`]);
+    expect(details.details).toEqual([sha(`tag_conflict: says ${ERASED} [${X}]`), `tag_duplicate: a duplicate of the kept note [${KEEP}]`]);
     expect(details).toMatchObject({ status: "resolved", conflicts_found: 1, duplicates_found: 1 });
     expect(auditHolding()).toEqual([]);
   });

@@ -15,8 +15,10 @@ import { type ErasedText, isMissingCollection, normalizePointId } from "./erasur
 import { asSystem } from "./visibility.js";
 
 export const OPEN_DELETES = "open_deletes";
+/** What memories said before an edit (earlier-wordings.ts). */
+export const EARLIER_WORDINGS = "earlier_wordings";
 /** Collections no tool may name and no list shows. The dashboard has the same list (discovery.py INTERNAL_COLLECTIONS). */
-export const INTERNAL_COLLECTIONS: readonly string[] = ["memory_quarantine", OPEN_DELETES];
+export const INTERNAL_COLLECTIONS: readonly string[] = ["memory_quarantine", OPEN_DELETES, EARLIER_WORDINGS];
 /** Another size than any embedding has: a search cannot reach the collection by accident. */
 export const OPEN_DELETES_SIZE = 4;
 

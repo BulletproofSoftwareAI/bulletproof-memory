@@ -10,8 +10,8 @@ plus every point that names it as the source of a copy (original_id,
 original_ids, source_memory_id), and that copy's own id, pinned or not; it
 rewrites the summaries built from it without its section (or deletes them); a
 collection that does not exist is skipped, any other Qdrant error is reported
-and the response is not 200. Its audit entries hold a sha256 of the content,
-never the text.
+and the response is not 200. Its audit entries hold a keyed fingerprint of the
+content, never the text.
 
 Qdrant is a stateful fake of qdrant_request that answers like the real REST
 API (dashboard qdrant_request returns the JSON body even on an error status):
@@ -19,6 +19,7 @@ point ids are normalised (upper case or no hyphens name the same point), a
 payload match is exact, and a match on an array field holds for any element.
 """
 import hashlib
+import hmac
 import importlib
 import json
 import re
@@ -353,7 +354,7 @@ def test_delete_audit_entries_hold_a_digest_not_the_text(env):
     assert sorted(e["details"]["memory_id"] for e in entries) == sorted([X, C1])
     for e in entries:
         assert SECRET not in json.dumps(e)
-        assert e["details"]["content_sha256"] == hashlib.sha256(SECRET.encode()).hexdigest()
+        assert e["details"]["content_sha256"] == env["main"].audit_text.fingerprint(SECRET)
         assert "content_preview" not in e["details"]
         assert e["timestamp"] and e["details"]["collection"]
 
@@ -515,7 +516,7 @@ def test_od2_a_summary_audit_entry_holds_a_digest_not_the_text(env):
     assert r.status_code == 200, r.text
     entry = next(e for e in store["audit_log"].values() if e["details"]["memory_id"] == cid(15))
     assert entry["action"] == "dashboard_delete"
-    assert entry["details"]["content_sha256"] == hashlib.sha256(before.encode()).hexdigest()
+    assert entry["details"]["content_sha256"] == env["main"].audit_text.fingerprint(before)
     assert "content_preview" not in entry["details"]
     assert _audit_holding_secret(store) == []
 
@@ -557,10 +558,10 @@ def test_g2_earlier_audit_entries_about_the_memory_lose_their_text(env):
     assert _audit_holding_secret(store) == []
     e = store["audit_log"][cid(900)]
     assert e["action"] == "dashboard_edit" and e["timestamp"] == "2026-01-02T00:00:00+00:00" and e["text_erased_at"]
-    assert e["details"]["content_preview_sha256"] == hashlib.sha256(SECRET.encode()).hexdigest()
+    assert e["details"]["content_preview_sha256"] == _keyed(SECRET)
     assert e["details"]["changes"] == {
-        "content": {"from_sha256": hashlib.sha256(SECRET.encode()).hexdigest(), "to_sha256": hashlib.sha256((SECRET + "!").encode()).hexdigest()},
-        "tags": {"from_sha256": hashlib.sha256(b"null").hexdigest(), "to_sha256": hashlib.sha256(b'["a"]').hexdigest()},
+        "content": {"from_sha256": _keyed(SECRET), "to_sha256": _keyed(SECRET + "!")},
+        "tags": {"from_sha256": _keyed("null"), "to_sha256": _keyed('["a"]')},
     }
     assert store["audit_log"][cid(902)]["details"]["content_preview"] == "keep"
 
@@ -611,6 +612,19 @@ def test_r11_a_heuristic_derived_from_the_erased_principle_is_deleted(env):
     assert _holding_secret(store) == []
 
 
+AUDIT_KEY = "k" * 32
+
+
+def _keyed(s):
+    """What a delete puts in the audit log and in the recall record in place of a text."""
+    return "hmac-sha256:" + hmac.new(AUDIT_KEY.encode(), s.encode(), hashlib.sha256).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def _audit_key(monkeypatch):
+    monkeypatch.setenv("BPM_AUDIT_KEY", AUDIT_KEY)
+
+
 def _h(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
@@ -628,7 +642,7 @@ def test_r12_b8_a_pruned_entry_naming_original_id_and_cold_id_is_stripped(env):
     assert r.json()["audit_entries_stripped"] == 1
     d = store["audit_log"][cid(30)]["details"]
     assert d == {"original_id": X, "original_collection": "claude_memories", "cold_id": C1, "cold_collection": "memories_cold",
-                 "prune_explanation_sha256": _h(f"stale: {SECRET}"), "content_preview_sha256": _h(SECRET[:80])}
+                 "prune_explanation_sha256": _keyed(f"stale: {SECRET}"), "content_preview_sha256": _keyed(SECRET[:80])}
 
 
 def test_r12_b12_a_stripped_entry_is_re_embedded_without_the_text(env):
@@ -654,8 +668,8 @@ def test_r12_a_contradiction_cycle_entry_loses_only_the_erased_memorys_element(e
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     mine, other = store["audit_log"][cid(32)]["details"]["details"]
-    assert mine == {"existing_memory_id": X, "existing_content_preview_sha256": _h(SECRET), "similarity": 0.9,
-                    "entity_sha256": _h("key"), "explanation_sha256": _h("LLM")}
+    assert mine == {"existing_memory_id": X, "existing_content_preview_sha256": _keyed(SECRET), "similarity": 0.9,
+                    "entity_sha256": _keyed("key"), "explanation_sha256": _keyed("LLM")}
     assert other == {"existing_memory_id": KEEP, "existing_content_preview": "keep text", "similarity": 0.8}
     assert _audit_holding_secret(store) == []
 
@@ -670,8 +684,8 @@ def test_r12_free_text_quoting_the_id_and_verify_notes_are_hashed(env):
     }
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(33)]["details"]["details"] == [f"sha256:{_h(line)}", f"tag_duplicate: dup [{KEEP}]"]
-    assert store["audit_log"][cid(34)]["details"] == {"memory_id": X, "collection": "claude_memories", "notes_sha256": _h(f"still true: {SECRET}")}
+    assert store["audit_log"][cid(33)]["details"]["details"] == [_keyed(line), f"tag_duplicate: dup [{KEEP}]"]
+    assert store["audit_log"][cid(34)]["details"] == {"memory_id": X, "collection": "claude_memories", "notes_sha256": _keyed(f"still true: {SECRET}")}
     assert r.json()["audit_entries_stripped"] == 2
 
 
@@ -704,10 +718,10 @@ def test_r13_contradiction_check_preview_and_entity_are_stripped_by_content(env)
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert r.json()["audit_entries_stripped"] == 2
-    assert store["audit_log"][cid(40)]["details"] == {"content_preview_sha256": _h(batch[:80]), "contradictions_found": 1, "has_contradiction": True}
+    assert store["audit_log"][cid(40)]["details"] == {"content_preview_sha256": _keyed(batch[:80]), "contradictions_found": 1, "has_contradiction": True}
     assert store["audit_log"][cid(41)]["details"]["details"] == [
         {"existing_memory_id": KEEP, "existing_content_preview": "keep note: rotation is weekly",
-         "entity_sha256": _h("personal data phrase: the deploy"), "similarity": 0.9}]
+         "entity_sha256": _keyed("personal data phrase: the deploy"), "similarity": 0.9}]
     assert _audit_holding_secret(store) == []
 
 
@@ -721,7 +735,7 @@ def test_r13_d6_organize_top_level_cluster_summary_is_hashed_and_stays_hashed(en
     assert r.status_code == 200, r.text
     e = store["audit_log"][cid(42)]
     assert {k: v for k, v in e.items() if k != "text_erased_at"} == {
-        "action": "MEMORY_ORGANIZE", "tool": "memory_organize", "cluster_summary_sha256": _h(summary),
+        "action": "MEMORY_ORGANIZE", "tool": "memory_organize", "cluster_summary_sha256": _keyed(summary),
         "prune_summary": '{"success":true}', "timestamp": "t", "source": "n8n_scheduled"}
 
 
@@ -735,8 +749,8 @@ def test_r13_d4_store_entry_tags_are_hashed_and_a_tag_named_elsewhere_too(env):
     }
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(43)]["details"] == {"memory_id": X, "tags_sha256": env["main"]._sha(["Proj-Zeta", "personal data tag"])}
-    assert store["audit_log"][cid(44)]["extra"] == {"topic_sha256": _h("proj-zeta"), "other": "kept text"}
+    assert store["audit_log"][cid(43)]["details"] == {"memory_id": X, "tags_sha256": _keyed('["Proj-Zeta","personal data tag"]')}
+    assert store["audit_log"][cid(44)]["extra"] == {"topic_sha256": _keyed("proj-zeta"), "other": "kept text"}
     assert store["audit_log"][cid(45)]["extra"] == {"topic": "proj-zeta"}
 
 
@@ -751,10 +765,10 @@ def test_r13_content_rules_prefix_fragment_joined_and_short_whole_words(env):
     }
     assert env["delete"](X).status_code == 200
     assert env["delete"](Y).status_code == 200
-    assert store["audit_log"][cid(46)]["details"] == {"query_sha256": _h("what is the PERSONAL  data\tphrase: the deploy key")}
-    assert store["audit_log"][cid(47)]["details"] == {"results": [{"preview_sha256": _h("…phrase: the deploy key is not")}]}
+    assert store["audit_log"][cid(46)]["details"] == {"query_sha256": _keyed("what is the PERSONAL  data\tphrase: the deploy key")}
+    assert store["audit_log"][cid(47)]["details"] == {"results": [{"preview_sha256": _keyed("…phrase: the deploy key is not")}]}
     assert store["audit_log"][cid(48)]["project"] == "ok"
-    assert store["audit_log"][cid(48)]["details"] == {"a": "token count", "b_sha256": _h("is it ok?")}
+    assert store["audit_log"][cid(48)]["details"] == {"a": "token count", "b_sha256": _keyed("is it ok?")}
 
 
 def test_r13_the_detectors_first_5_words_entity_of_a_short_worded_memory_is_hashed(env):
@@ -763,7 +777,7 @@ def test_r13_the_detectors_first_5_words_entity_of_a_short_worded_memory_is_hash
     store["audit_log"] = {cid(55): {"action": "CONTRADICTION_CHECK_CYCLE", "details": {"details": [{"existing_memory_id": KEEP, "entity": "I a b c d"}]}}}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(55)]["details"]["details"] == [{"existing_memory_id": KEEP, "entity_sha256": _h("I a b c d")}]
+    assert store["audit_log"][cid(55)]["details"]["details"] == [{"existing_memory_id": KEEP, "entity_sha256": _keyed("I a b c d")}]
 
 
 def test_r13_the_delete_is_not_ok_while_an_audit_entry_still_holds_the_text(env):
@@ -782,7 +796,7 @@ def test_r13_d3_an_integer_id_as_a_json_number_names_the_memory(env):
     store["audit_log"] = {cid(50): {"action": "CONTRADICTION_CHECK_CYCLE", "details": {"details": [{"existing_memory_id": 4242, "explanation": NOTE13}]}}}
     r = env["delete"]("4242")
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(50)]["details"]["details"] == [{"existing_memory_id": 4242, "explanation_sha256": _h(NOTE13)}]
+    assert store["audit_log"][cid(50)]["details"]["details"] == [{"existing_memory_id": 4242, "explanation_sha256": _keyed(NOTE13)}]
 
 
 def test_r13_d5_an_entry_stripped_once_loses_a_second_memorys_text_later(env):
@@ -796,7 +810,7 @@ def test_r13_d5_an_entry_stripped_once_loses_a_second_memorys_text_later(env):
     r = env["delete"](Y)
     assert r.status_code == 200, r.text
     assert r.json()["audit_entries_stripped"] == 1
-    assert store["audit_log"][cid(51)]["details"]["b"] == {"memory_id": Y, "notes_sha256": _h("personal data second")}
+    assert store["audit_log"][cid(51)]["details"]["b"] == {"memory_id": Y, "notes_sha256": _keyed("personal data second")}
     assert _audit_holding_secret(store) == []
 
 
@@ -809,8 +823,8 @@ def test_r13_d2_d7_plural_ids_key_and_upper_case_quoted_id(env):
         cid(53): {"action": "log", "details": {"lines": [line]}},
     }
     assert env["delete"](X).status_code == 200
-    assert store["audit_log"][cid(52)]["details"] == {"related_ids": [KEEP, X], "notes_sha256": _h(NOTE13)}
-    assert store["audit_log"][cid(53)]["details"] == {"lines": [f"sha256:{_h(line)}"]}
+    assert store["audit_log"][cid(52)]["details"] == {"related_ids": [KEEP, X], "notes_sha256": _keyed(NOTE13)}
+    assert store["audit_log"][cid(53)]["details"] == {"lines": [_keyed(line)]}
     assert _audit_holding_secret(store) == []
 
 
@@ -908,7 +922,7 @@ def test_r14_rv10d_1a_a_middle_passage_in_a_list_string_and_a_conflict_reason_is
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert r.json()["conflict_reasons_stripped"] == 1
-    assert store["audit_log"][cid(81)]["details"]["details"] == [f"sha256:{_h(line)}"]
+    assert store["audit_log"][cid(81)]["details"]["details"] == [_keyed(line)]
     assert store["claude_memories"][KEEP]["conflict_reason"] == f"sha256:{_h(reason)}"
     assert store["claude_memories"][KEEP]["content"] == "keep"
 
@@ -924,8 +938,8 @@ def test_r14_d2_a_memory_that_is_not_first_in_its_batch_and_the_quote_stripped_e
     }
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(82)]["details"] == {"content_preview_sha256": _h(batch[:80]), "contradictions_found": 0}
-    assert store["audit_log"][cid(83)]["details"]["details"] == [{"existing_memory_id": KEEP, "entity_sha256": _h("Danas prod vault password")}]
+    assert store["audit_log"][cid(82)]["details"] == {"content_preview_sha256": _keyed(batch[:80]), "contradictions_found": 0}
+    assert store["audit_log"][cid(83)]["details"]["details"] == [{"existing_memory_id": KEEP, "entity_sha256": _keyed("Danas prod vault password")}]
 
 
 def test_r14_nfd_and_full_width_queries_and_a_1_mb_string(env):
@@ -946,8 +960,8 @@ def test_r14_nfd_and_full_width_queries_and_a_1_mb_string(env):
     r = env["delete"](X)
     assert _time.monotonic() - t0 < 20
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(84)]["details"] == {"query_sha256": _h(_ud.normalize("NFD", t))}
-    assert store["audit_log"][cid(85)]["details"] == {"query_sha256": _h("ｔｈｅ ｆａçａｄｅ ａｌａｒｍ ｃｏｄｅ")}
+    assert store["audit_log"][cid(84)]["details"] == {"query_sha256": _keyed(_ud.normalize("NFD", t))}
+    assert store["audit_log"][cid(85)]["details"] == {"query_sha256": _keyed("ｔｈｅ ｆａçａｄｅ ａｌａｒｍ ｃｏｄｅ")}
     assert "text_sha256" in store["audit_log"][cid(86)]["details"]
     assert store["audit_log"][cid(87)]["details"]["text"] == big
     assert store["audit_log"][cid(88)]["details"] == {"query": "alarm code"}
@@ -991,9 +1005,9 @@ def test_r14_rd8_dw1_whitespace_collapsed_and_quote_marks_removed_on_the_erased_
                           cid(102): {"action": "log", "details": {"note": q3}}}
     assert env["delete"](X).status_code == 200
     assert env["delete"](Y).status_code == 200
-    assert store["audit_log"][cid(100)]["details"] == {"query_sha256": _h(q1)}
-    assert store["audit_log"][cid(101)]["details"] == {"text_sha256": _h(q2)}
-    assert store["audit_log"][cid(102)]["details"] == {"note_sha256": _h(q3)}
+    assert store["audit_log"][cid(100)]["details"] == {"query_sha256": _keyed(q1)}
+    assert store["audit_log"][cid(101)]["details"] == {"text_sha256": _keyed(q2)}
+    assert store["audit_log"][cid(102)]["details"] == {"note_sha256": _keyed(q3)}
 
 
 def test_r14_dw5_a_point_holding_several_main_text_fields_has_each_one_read(env):
@@ -1013,7 +1027,7 @@ def test_r14_dt17_a_copys_tags_count_for_the_root_id_an_entry_names(env):
     store["audit_log"] = {cid(105): {"action": "tagger", "details": {"memory_id": X}, "extra": {"topic": "proj-kappa", "other": "kept text"}}}
     assert env["delete"](X).status_code == 200
     assert C1 not in store["memories_warm"]
-    assert store["audit_log"][cid(105)]["extra"] == {"topic_sha256": _h("proj-kappa"), "other": "kept text"}
+    assert store["audit_log"][cid(105)]["extra"] == {"topic_sha256": _keyed("proj-kappa"), "other": "kept text"}
 
 
 def test_r14_rv10d_2_a_dashboard_edit_then_the_contradiction_check_then_delete(env):
@@ -1027,7 +1041,9 @@ def test_r14_rv10d_2_a_dashboard_edit_then_the_contradiction_check_then_delete(e
                           cid(101): {"action": "recall", "details": {"query": "customer IBAN DE89 3704 0044 0532 0130 00"}}}
     old_payload = dict(store["claude_memories"][X])
     store["claude_memories"][X].update({"content": new})
-    asyncio.run(env["main"]._log_audit("edit", X, "claude_memories", old_payload, {"content": new, "updated_at": "t"}))
+    # As an earlier version logged the edit, with the wording. A new entry has a fingerprint (test_audit_without_text.py).
+    store["audit_log"][cid(102)] = {"action": "dashboard_edit", "timestamp": "2026-01-01T00:00:00Z", "session_id": "dashboard", "details": {
+        "memory_id": X, "collection": "claude_memories", "content_preview": old[:200], "changes": {"content": {"from": old_payload["content"], "to": new}}}}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert [i for i, e in store["audit_log"].items() if "DE89 3704" in json.dumps(e) or "0532 0130" in json.dumps(e)] == []
@@ -1079,8 +1095,8 @@ def test_r14_recall_trace_queries_are_hashed_and_an_unreachable_sink_is_an_error
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert r.json()["recall_traces_stripped"] == 2
-    assert rows[cid(1999)] == f"sha256:{_h('is the vault passphrase is orange-kettle-41 valid?')}"
-    assert rows[cid(2800)] == f"sha256:{_h('again: the vault passphrase is orange-kettle-41')}"
+    assert rows[cid(1999)] == _keyed('is the vault passphrase is orange-kettle-41 valid?')
+    assert rows[cid(2800)] == _keyed('again: the vault passphrase is orange-kettle-41')
     assert rows[cid(2000)] == "unrelated 0"
 
     _setup14(env)
@@ -1177,7 +1193,7 @@ def test_r15_a_short_main_text_without_a_content_keeps_the_whole_word_rule(env, 
                           cid(152): {"action": "recall", "details": {"query": "drain-dbx and fix-vpnx are other words"}}}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(150)]["details"] == {"query_sha256": _h(query)}
+    assert store["audit_log"][cid(150)]["details"] == {"query_sha256": _keyed(query)}
     assert store["audit_log"][cid(152)]["details"] == {"query": "drain-dbx and fix-vpnx are other words"}
 
 
@@ -1187,7 +1203,7 @@ def test_r15_m16_the_quote_stripped_entity_of_a_short_content_is_hashed(env):
     store["audit_log"] = {cid(160): {"action": "CONTRADICTION_CHECK_CYCLE", "details": {"details": [{"entity": "Al is ok"}]}}}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(160)]["details"] == {"details": [{"entity_sha256": _h("Al is ok")}]}
+    assert store["audit_log"][cid(160)]["details"] == {"details": [{"entity_sha256": _keyed("Al is ok")}]}
 
 
 def test_r15_m14_m15_an_audit_string_ending_in_the_last_12_characters_is_hashed(env):
@@ -1197,8 +1213,8 @@ def test_r15_m14_m15_an_audit_string_ending_in_the_last_12_characters_is_hashed(
                           cid(141): {"action": "recall", "details": {"query": "rd flowerpot"}}}
     r = env["delete"](X)
     assert r.status_code == 200, r.text
-    assert store["audit_log"][cid(140)]["details"] == {"query_sha256": _h("found: rd flowerpot")}
-    assert store["audit_log"][cid(141)]["details"] == {"query_sha256": _h("rd flowerpot")}
+    assert store["audit_log"][cid(140)]["details"] == {"query_sha256": _keyed("found: rd flowerpot")}
+    assert store["audit_log"][cid(141)]["details"] == {"query_sha256": _keyed("rd flowerpot")}
 
 
 def test_r15_m17_a_recall_trace_query_quoting_the_erased_id_is_hashed(env, monkeypatch):
@@ -1216,7 +1232,7 @@ def test_r15_m17_a_recall_trace_query_quoting_the_erased_id_is_hashed(env, monke
     r = env["delete"](X)
     assert r.status_code == 200, r.text
     assert r.json()["recall_traces_stripped"] == 1
-    assert rows[cid(3000)] == f"sha256:{_h(q1)}"
+    assert rows[cid(3000)] == _keyed(q1)
     assert rows[cid(3001)] == q2
 
 

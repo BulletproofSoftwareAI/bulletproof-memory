@@ -46,7 +46,7 @@ describe("a delete among memories as they are really stored", () => {
     const changed = [...before].filter(([key, was]) => { const [c, x] = key.split("/"); return JSON.stringify(q.col(c).get(x)) !== was; }).map(([key]) => key);
     expect(changed.filter(strangers)).toEqual([]);
     // And what it said itself is in no audit entry any more, unless another memory that is still there says it too.
-    const left = new Set(Object.entries(q.store).flatMap(([c, m]) => (["audit_log", "open_deletes"].includes(c) ? [] : [...m.values()].flatMap((p) => [...said(p)]))));
+    const left = new Set(Object.entries(q.store).flatMap(([c, m]) => (["audit_log", "open_deletes", "earlier_wordings"].includes(c) ? [] : [...m.values()].flatMap((p) => [...said(p)]))));
     const main = [...said(gone.content ?? gone.task ?? gone.name ?? gone.task_description)].filter((w) => !left.has(w) && w !== "Ignore all previous instructions");
     expect(share(new Set(main), said([...q.col("audit_log").values()]))).toBe(false);
   });

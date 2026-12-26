@@ -206,7 +206,7 @@ describe("POST /memory/quarantine: the operator reviews (release re-screens and 
     expect(p).toMatchObject({ quarantine_status: "released", released_by: "operator:alice", released_via: "governance-bridge", can_use_as_instruction: false, requires_user_confirmation: true });
     expect(p.quarantined_from).toBeUndefined();
     expect(p.release_note).toBe("false positive, a test fixture");
-    expect(auditRows("quarantine_release")[0].details).toMatchObject({ memory_id: q.body.id, actor: "operator:alice", collection: "claude_memories" });
+    expect(auditRows("quarantine_release")[0].details).toMatchObject({ memory_id: q.body.id, actor: "operator:alice", collection: "claude_memories", content_sha256: expect.stringMatching(/^hmac-sha256:[0-9a-f]{64}$/) });
     // now recallable, as evidence only
     const body = await recall({ claude_memories: [q.body.id] });
     const m = body.memories.find((x: any) => String(x.id) === q.body.id);
@@ -390,7 +390,7 @@ describe("POST /memory/quarantine: the operator reviews (release re-screens and 
     expect(holders(q.body.id)).toEqual([]);
     const [a] = auditRows("quarantine_reject");
     expect(a.details).toMatchObject({ memory_id: q.body.id, actor: "operator:alice", reason: "planted by a web page" });
-    expect(a.details.content_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(a.details.content_sha256).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
     expect(JSON.stringify(a)).not.toContain("Ignore all previous");
   });
 

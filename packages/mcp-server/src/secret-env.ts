@@ -43,6 +43,8 @@ export interface FileSetting {
 export const SERVER_FILE_SETTINGS: readonly FileSetting[] = Object.freeze([
   { name: "QDRANT_API_KEY", secret: true },
   { name: "GOVERNANCE_API_KEY", secret: true },
+  // Makes the audit log's fingerprints (audit-text.ts); the same key as the dashboard's.
+  { name: "BPM_AUDIT_KEY", secret: true },
   { name: "CLAUDE_MEMORY_PG_PASSWORD", secret: true },
   { name: "A2A_GATEWAY_API_KEY", secret: true },
   { name: "CLAUDE_MEMORY_PG_USER", secret: false },

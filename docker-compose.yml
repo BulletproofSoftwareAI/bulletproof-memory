@@ -161,6 +161,9 @@ services:
       CLAUDE_MEMORY_PG_DB: ${MEMPG_DB:-memory}
       GOVERNANCE_HTTP_PORT: "5681"
       GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # Makes the audit log's fingerprints of texts. Same value in the dashboard and the server.
+      # Empty: each process makes its own at its start, and fingerprints match only inside one run.
+      BPM_AUDIT_KEY: ${BPM_AUDIT_KEY:-}
       # The server binds loopback by default; inside the compose network it must listen
       # on all interfaces so n8n can reach it. The host publish below stays loopback-only.
       GOVERNANCE_BIND_ADDR: "0.0.0.0"
@@ -318,6 +321,9 @@ services:
       # (POST /guard/screen) and refuses the edit when it cannot. Same key as mcp-server.
       GOVERNANCE_URL: http://mcp-server:5681
       GOVERNANCE_API_KEY: ${GOVERNANCE_API_KEY:?GOVERNANCE_API_KEY is empty - run bash init/ensure-secrets.sh or set a random value in .env}
+      # Makes the audit log's fingerprints of texts. Same value in the dashboard and the server.
+      # Empty: each process makes its own at its start, and fingerprints match only inside one run.
+      BPM_AUDIT_KEY: ${BPM_AUDIT_KEY:-}
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${DASHBOARD_PORT:-8092}:8092"
     depends_on:

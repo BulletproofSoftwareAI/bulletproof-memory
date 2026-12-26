@@ -98,7 +98,8 @@ describe("a team", () => {
     const entries = audits("dashboard_edit");
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ owner: "alice", visibility: "private", outcome: "stored", project: PROJECT, details: { memory_id: uuid(1), by: "bob" } });
-    expect(entries[0].details.changes.content).toEqual({ from: "text of alice, project", to: "wording by bob" });
+    expect(entries[0].details.changes.content).toEqual({ from: expect.stringMatching(/^hmac-sha256:/), to: expect.stringMatching(/^hmac-sha256:/) });
+    expect([...b.store.col("earlier_wordings").values()]).toMatchObject([{ owner: "alice", visibility: "private", details: { changes: { content: { from: "text of alice, project" } } } }]);
     const seen = await b.ask("bob-dashboard", "/person/read", { read: "scroll", collection: AUDIT, limit: 100, with_payload: true });
     expect(seen.text).not.toContain("text of alice, project");
   });

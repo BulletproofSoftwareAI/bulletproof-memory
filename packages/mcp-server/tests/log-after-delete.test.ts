@@ -10,6 +10,8 @@ const LT = "claude_memories", LOG = "audit_log", T = "2026-12-01T00:00:00.000Z";
 const TA = "the greenhouse key hangs behind the blue door", TB = "the harbour gate is shut at nine";
 const base = { project: "p", type: "fact", created_at: T };
 let q: QdrantStub, step: (() => Promise<void>) | null = null;
+// Many deletes in one test: more than the usual limit when the whole suite runs beside it.
+vi.setConfig({ testTimeout: 60_000 });
 beforeEach(() => {
   for (const k of ["USER", "DB", "PASSWORD", "HOST", "PORT"]) vi.stubEnv(`CLAUDE_MEMORY_PG_${k}`, undefined);
   vi.stubEnv("QDRANT_URL", QDRANT_URL);
@@ -69,11 +71,12 @@ describe("a delete that runs completely while a tool is at work", () => {
     expect(bad).toEqual([]);
   });
 
-  it("the log keeps the text while nothing is deleted, and says nothing of having looked", async () => {
+  it("the log keeps a typed reason while nothing is deleted, and says nothing of having looked", async () => {
     fill();
-    await WRITERS["a verification with notes"]!();
-    const [entry] = [...q.col(LOG).values()].filter((p) => p.action === "verify");
-    expect(entry).toMatchObject({ details: { memory_id: A, notes: `checked: ${TA}` } });
+    const { logAudit } = await import("../src/index.js");
+    await logAudit("quarantine_reject", { memory_id: A, reason: `it says ${TA}` });
+    const [entry] = [...q.col(LOG).values()].filter((p) => p.action === "quarantine_reject");
+    expect(entry).toMatchObject({ details: { memory_id: A, reason: `it says ${TA}` } });
     expect(entry).not.toHaveProperty("unsettled_ids");
   });
 });
@@ -84,9 +87,9 @@ describe("an entry about memories it does not name", () => {
     fill();
     let gone = false;
     q.onEmbed = () => { if (gone) return; gone = true; q.col(LT).delete(A); q.col(LOG).set(noteId(A), noteEntry(A, [A], new Date().toISOString(), new Date().toISOString())); };
-    await logAudit("contradiction_check", { content_preview: TA, contradictions_found: 1 }, "internal", "p", [{ id: A, payload: { ...base, content: TA } }, { id: B, payload: { ...base, content: TB } }]);
-    const [entry] = [...q.col(LOG).values()].filter((p) => p.action === "contradiction_check");
-    expect(entry).toMatchObject({ details: { contradictions_found: 1, content_preview_sha256: expect.any(String) } });
+    await logAudit("rollback_retire", { reason: TA, count: 1 }, "internal", "p", [{ id: A, payload: { ...base, content: TA } }, { id: B, payload: { ...base, content: TB } }]);
+    const [entry] = [...q.col(LOG).values()].filter((p) => p.action === "rollback_retire");
+    expect(entry).toMatchObject({ details: { count: 1, reason_sha256: expect.any(String) } });
     expect(log()).not.toContain(TA);
   });
 });
@@ -144,16 +147,13 @@ describe("the recall trace in Postgres", () => {
   };
   beforeEach(() => { rows.clear(); asked.length = 0; });
 
-  it("a recall looks for the delete note after its row is stored, and not before", async () => {
+  it("a recall's row has a fingerprint of the question: nothing in it for a delete to take", async () => {
     const trace = await import("../src/recall-trace.js");
     trace.setPoolForTests({ query, connect: async () => ({ query, release: () => {} }) } as any);
     try {
-      const input = { trace_id: id(1), query: TA, project: "p", strategy: "vector-first", results: [{ memory_id: A, rank: 1, score: 1, tier: "long_term" }], digest: () => "sha256:x" };
-      let stored = false;
-      await trace.writeRecallTrace({ ...input, deleted: async () => { stored = asked.at(-1)?.[0] === "COMMIT"; return true; } });
-      expect([stored, rows.get(id(1))]).toEqual([true, "sha256:x"]);
-      await trace.writeRecallTrace({ ...input, trace_id: id(2), deleted: async () => false });
-      expect(rows.get(id(2))).toBe(TA);
+      await trace.writeRecallTrace({ trace_id: id(1), query: TA, project: "p", strategy: "vector-first", results: [{ memory_id: A, rank: 1, score: 1, tier: "long_term" }] });
+      expect(rows.get(id(1))).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
+      expect(JSON.stringify(asked)).not.toContain(TA);
     } finally { trace.setPoolForTests(null); }
   });
 
@@ -173,10 +173,12 @@ describe("the recall trace in Postgres", () => {
 
 it("the wording an edit replaced goes to a delete that began before and has not read the memory yet", async () => {
   fill();
-  const { logAudit } = await import("../src/index.js"), quote = `because ${TA}`;
+  const { _tidyHeldForTests: tidy } = await import("../src/index.js"), quote = `because ${TA}`;
   q.col(LT).set(N, { ...base, content: "a memory of its own", release_note: quote });
   q.col(LOG).set(noteId(A), noteEntry(A, [A], "2026-12-20T00:00:00.000Z"));
-  await logAudit("dashboard_edit", { memory_id: A, changes: { content: { from: TA, to: "it is in the drawer" } } });
+  // An entry of an earlier version, whose writer had not looked yet.
+  q.col(LOG).set(id(1), { action: "dashboard_edit", timestamp: T, unsettled_ids: [A], details: { memory_id: A, changes: { content: { from: TA, to: "it is in the drawer" } } } });
+  await tidy();
   expect(log()).not.toContain(TA);
   q.col(LT).set(A, { ...base, content: "it is in the drawer" }); // saved after its entry
   expect((await forget(A)).success).toBe(true);
@@ -185,10 +187,12 @@ it("the wording an edit replaced goes to a delete that began before and has not 
 });
 it("the same when the memory is a summary: what quotes the wording it had before stays and is named", async () => {
   fill();
-  const { logAudit } = await import("../src/index.js"), quote = `because ${TA}`;
+  const { _tidyHeldForTests: tidy } = await import("../src/index.js"), quote = `because ${TA}`;
   q.col(LT).set(N, { ...base, content: "a memory of its own", release_note: quote });
   q.col(LOG).set(noteId(A), noteEntry(A, [A], "2026-12-20T00:00:00.000Z"));
-  await logAudit("dashboard_edit", { memory_id: A, changes: { content: { from: TA, to: "it is in the drawer" } } });
+  // An entry of an earlier version, whose writer had not looked yet.
+  q.col(LOG).set(id(1), { action: "dashboard_edit", timestamp: T, unsettled_ids: [A], details: { memory_id: A, changes: { content: { from: TA, to: "it is in the drawer" } } } });
+  await tidy();
   q.col(LT).set(A, { ...base, content: "it is in the drawer", is_compacted: true });
   const r = await forget(A);
   expect([r.success, q.col(LT).get(N)?.release_note, r.may_quote]).toEqual([true, quote, [expect.objectContaining({ memory_id: N, field: "release_note" })]]);

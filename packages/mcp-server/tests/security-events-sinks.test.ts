@@ -79,8 +79,8 @@ describe("S1 the audit mirror", () => {
     expect(stored.details.created_at).toBe("2026-12-20");
     expect(stored.details.guard_rules).toEqual(["injection.override"]);
     expect(stored.details.classifier).toBe("ollama");
-    expect(stored.details.content_preview).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(stored.details.tags.every((t: string) => /^sha256:/.test(t))).toBe(true);
+    expect(stored.details.content_preview).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
+    expect(stored.details.tags.every((t: string) => /^hmac-sha256:/.test(t))).toBe(true);
     expect(JSON.stringify(ins.params)).not.toContain("vault path");
   });
 
@@ -94,10 +94,10 @@ describe("S1 the audit mirror", () => {
   });
 
   it("a metadata-shaped key keeps only a label-shaped value; prose under it is hashed", async () => {
-    const m = await import("../src/postgres-mirror.js");
+    const m = await import("../src/audit-text.js");
     const out = m.contentFree({ details: { note_at: "the deploy notes live in vault path x", via: "memory_store",
       polarity_source: "regex", fallback_reason: "mode_regex", created_at: "2026-12-20T00:00:00.000Z" } }) as any;
-    expect(out.details.note_at).toMatch(/^sha256:/);
+    expect(out.details.note_at).toMatch(/^hmac-sha256:/);
     expect(out.details.via).toBe("memory_store");
     expect(out.details.polarity_source).toBe("regex");
     expect(out.details.fallback_reason).toBe("mode_regex");

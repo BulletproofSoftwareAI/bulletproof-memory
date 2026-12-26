@@ -14,6 +14,8 @@
 // without disturbing the cold-search pool. Duplication is intentional and small.
 
 import { Pool, type PoolConfig } from "pg";
+import { fingerprint } from "./audit-text.js";
+import { IS_DIGEST } from "./erasure.js";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
 
@@ -94,15 +96,13 @@ export interface TraceResultInput {
 
 export interface WriteTraceInput {
   trace_id: string;          // caller-generated uuid (response can include it BEFORE the write completes)
+  /** What was asked. The row gets its fingerprint (audit-text.ts), never the words. */
   query: string;
   project: string | null;
   strategy: string | null;
   session_id?: string | null;
   agent_id?: string | null;
   results: TraceResultInput[];
-  /** Whether a memory among the results is being deleted, or was: asked after the row is stored. */
-  deleted?: () => Promise<boolean>;
-  digest?: (text: string) => string;
 }
 
 /**
@@ -129,7 +129,7 @@ export async function writeRecallTrace(input: WriteTraceInput): Promise<void> {
              (trace_id, query, project, strategy, result_count, session_id, agent_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7)
            ON CONFLICT (trace_id) DO NOTHING`,
-          [input.trace_id, input.query, input.project, input.strategy,
+          [input.trace_id, fingerprint(input.query), input.project, input.strategy,
            input.results.length, input.session_id ?? null, input.agent_id ?? null]
         );
         for (const r of input.results.slice(0, 50)) {
@@ -142,8 +142,6 @@ export async function writeRecallTrace(input: WriteTraceInput): Promise<void> {
           );
         }
         await client.query("COMMIT");
-        // A delete that began before may have searched the table before this row was in it.
-        if (input.digest && await input.deleted?.()) await client.query("UPDATE audit.recall_trace SET query = $2 WHERE trace_id = $1::uuid", [input.trace_id, input.digest(input.query)]);
       } catch (e) {
         try { await client.query("ROLLBACK"); } catch { /* ignore */ }
         throw e; // caught by the outer catch -> swallowed
@@ -243,9 +241,7 @@ export async function stripRecallTraceQueries(
   matches: (text: string) => boolean,
   digest: (text: string) => string,
 ): Promise<TraceStripResult> {
-  const configured = pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"]
-    .every((k) => !!configValue(k));
-  if (!configured) return { configured: false, stripped: 0 };
+  if (!traceStoreConfigured()) return { configured: false, stripped: 0 };
   let stripped = 0;
   try {
     const client = await pgClient(getPool());
@@ -277,6 +273,46 @@ export async function stripRecallTraceQueries(
   }
 }
 
+export interface ReadableTrace { trace_id: string; query: string }
+const traceStoreConfigured = (): boolean => pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"].every((k) => !!configValue(k));
+
+/** The recall records whose query is not a keyed fingerprint: readable, or a plain digest from an earlier delete (audit-clean.ts); null when Postgres is not configured. */
+export function readableTraces(): AsyncIterable<ReadableTrace> | null {
+  if (!traceStoreConfigured()) return null;
+  return (async function* () {
+    let after: string | null = null;
+    for (;;) {
+      let rows: ReadableTrace[];
+      const client = await pgClient(getPool());
+      try {
+        rows = (await client.query(
+          `SELECT trace_id::text AS trace_id, query FROM audit.recall_trace
+            WHERE ($1::uuid IS NULL OR trace_id > $1::uuid)
+            ORDER BY trace_id LIMIT ${TRACE_PAGE}`,
+          [after],
+        )).rows;
+      } catch (err) {
+        if ((err as { code?: string }).code === "42P01") return; // no audit.recall_trace table
+        throw new Error(`audit.recall_trace: ${safeBackendError(err)}`);
+      } finally {
+        client.release();
+      }
+      for (const row of rows) if (typeof row.query === "string" && row.query !== "" && !(row.query.startsWith("hmac-") && IS_DIGEST.test(row.query))) yield row;
+      if (rows.length < TRACE_PAGE) return;
+      after = rows[rows.length - 1].trace_id;
+    }
+  })();
+}
+/** Replaces the query of one record while it is as it was read. */
+export async function replaceTraceQuery(trace: ReadableTrace, query: string): Promise<boolean> {
+  const client = await pgClient(getPool());
+  try {
+    return ((await client.query("UPDATE audit.recall_trace SET query = $3 WHERE trace_id = $1::uuid AND query = $2", [trace.trace_id, trace.query, query])).rowCount ?? 0) > 0;
+  } finally {
+    client.release();
+  }
+}
+
 /** How long after a delete was finished a row may still have been written by a recall that had begun before. */
 const TRACE_LATE = "10 minutes";
 /**
@@ -292,7 +328,7 @@ export async function settleRecallTraces(times: ReadonlyArray<{ ids: string[]; f
       `SELECT DISTINCT t.trace_id::text AS trace_id, t.query FROM audit.recall_trace t
          JOIN audit.recall_trace_result r ON r.trace_id = t.trace_id
          JOIN unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS d(id, began, ended) ON r.memory_id = d.id
-        WHERE t.query NOT LIKE 'sha256:%' AND t.created_at >= d.began - interval '1 minute'
+        WHERE t.query NOT LIKE 'sha256:%' AND t.query NOT LIKE 'hmac-sha256:%' AND t.created_at >= d.began - interval '1 minute'
           AND (d.ended IS NULL OR t.created_at <= d.ended + interval '${TRACE_LATE}')`,
       [rows.map((r) => r[0]), rows.map((r) => r[1]), rows.map((r) => r[2])],
     );

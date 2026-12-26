@@ -163,6 +163,7 @@ start while one is empty, and `install.sh` generates each one that is missing.
 | `N8N_ENCRYPTION_KEY` | *(empty; generated)* | Required. Encrypts stored n8n credentials; keep it with the n8n data. |
 | `WEBHOOK_API_KEY` | *(empty; generated)* | Required. The Claude Memory Gateway webhook rejects requests without it. |
 | `GOVERNANCE_API_KEY` | *(empty; generated)* | Required. Guards the MCP governance HTTP endpoint (`:5681`). |
+| `BPM_AUDIT_KEY` | *(empty; generated)* | Recommended. Key of the fingerprints that stand for texts in the audit log. Same value for the server and the dashboard. Empty: fingerprints match only inside one run of a process. |
 | `DASHBOARD_PASS_HASH` | *(empty)* | **Yes** — salted pbkdf2 hash of your dashboard password (see post-install step 2). |
 | `SESSION_SECRET` | *(empty in `.env.example`)* | Signs dashboard session cookies. `install.sh` writes a random 64-hex value when it is empty; `docker compose` refuses to start while it is empty, and the dashboard refuses a value shorter than 32 characters. |
 | `DASHBOARD_USER` | `admin` | Optional — dashboard login username. |

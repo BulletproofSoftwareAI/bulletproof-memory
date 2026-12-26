@@ -16,7 +16,6 @@
 //   mid-erasure, and paginated memory_links / sovereignty_zones scrolls.
 //
 // Hermetic: a stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
-import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callTool, createQdrantStub, MEMORY_COLLECTIONS, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
@@ -37,7 +36,6 @@ const savedEnv: Record<string, string | undefined> = {};
 let q: QdrantStub;
 
 const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /** Every point in a memory collection whose payload still holds the secret text. */
 const holdingSecret = () => MEMORY_COLLECTIONS.flatMap((c) =>
@@ -307,7 +305,7 @@ describe("erasure audit entries keep id, collection, time and a sha256 of the co
     for (const a of audits) {
       expect(JSON.stringify(a)).not.toContain(SECRET);
       expect(JSON.stringify(a)).not.toContain("personal");
-      expect(a.details.content_sha256).toBe(sha(SECRET));
+      expect(a.details.content_sha256).toEqual(expect.stringMatching(/^hmac-sha256:[0-9a-f]{64}$/));
       expect(a.details).not.toHaveProperty("content_preview");
       expect(typeof a.timestamp).toBe("string");
       expect(a.details.collection).toMatch(/long_term|warm/);

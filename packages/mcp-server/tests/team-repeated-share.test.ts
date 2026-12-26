@@ -20,6 +20,7 @@ beforeEach(async () => {
   bob = await serve({ BPM_PERSON: "bob" });
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const s of [alice, bob]) await s.close();
   store.restore();
   vi.doUnmock("pg");
@@ -71,6 +72,19 @@ describe("a repeated share", () => {
     expect(a.json, a.text).toMatchObject({ success: false });
   });
 
+  it("without a key it says that a delete it cannot compare began meanwhile, not that this memory was deleted", async () => {
+    vi.stubEnv("BPM_AUDIT_KEY", "");
+    put(store, HOT, ID, mem("private"));
+    pg.rows.set(ID, { content: TEXT, payload: mem("private") });
+    const entry = { action: "forget", timestamp: "2026-02-01T00:00:00.000Z", details: { memory_id: ID, content_sha256: `hmac-sha256:${"0".repeat(64)}` } };
+    pg.before = (sql) => { if (/^\s*UPDATE/.test(sql)) store.col(AUDIT).set(uuid(50), entry); };
+    const a = await share();
+    expect(row(ID).visibility).toBe("private");
+    expect(a.json, a.text).toMatchObject({ success: false });
+    expect(a.text).toMatch(/cannot be checked.*BPM_AUDIT_KEY.*store the text as a new memory/s);
+    expect(a.text).not.toMatch(/it was deleted at the same time|This memory was deleted/);
+  });
+
   it("control: a memory made after the delete of its id is shared", async () => {
     put(store, MAIN, ID, mem("private"));
     pg.rows.set(ID, { content: TEXT, payload: mem("private") });
@@ -80,6 +94,7 @@ describe("a repeated share", () => {
   });
 
   it("control: a teammate's delete of their own memory with the same id does not stop it", async () => {
+    vi.stubEnv("BPM_AUDIT_KEY", "k".repeat(32)); // without it nobody can tell whose text the delete was about, and the memory stays private
     pg.rows.set(ID, { content: TEXT, payload: mem("private") });
     put(store, MAIN, ID, { ...mem("private"), owner: "bob", content: "words of bob" });
     const gone = await bob.call("memory_forget", { mode: "delete", memory_ids: [ID], confirm: true });

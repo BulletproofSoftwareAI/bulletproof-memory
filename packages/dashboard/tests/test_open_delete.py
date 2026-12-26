@@ -137,8 +137,8 @@ def test_it_finishes_a_delete_that_the_server_began(env):  # noqa: F811
 
 def test_the_internal_collections_are_the_same_on_both_sides_and_in_no_list(env):  # noqa: F811
     import discovery
-    named = re.search(r'INTERNAL_COLLECTIONS: readonly string\[\] = \["([a-z_]+)", OPEN_DELETES\]', (SERVER / "src/open-delete.ts").read_text())
-    assert discovery.INTERNAL_COLLECTIONS == (named[1], OPEN) and env["main"].OPEN_DELETES == OPEN
+    named = re.search(r'INTERNAL_COLLECTIONS: readonly string\[\] = \["([a-z_]+)", OPEN_DELETES, EARLIER_WORDINGS\]', (SERVER / "src/open-delete.ts").read_text())
+    assert discovery.INTERNAL_COLLECTIONS == (named[1], OPEN, env["main"].EARLIER_WORDINGS) and env["main"].OPEN_DELETES == OPEN
 
     async def qreq(method, path, body=None):
         return {"status": "ok", "result": {"collections": [{"name": c} for c in ("claude_memories", *discovery.INTERNAL_COLLECTIONS)], "count": 1}}
@@ -153,7 +153,7 @@ def test_every_collection_this_side_names_is_known_as_readable_or_internal(env):
     named = set(env["main"].ERASURE_COLLECTIONS)
     for f in ("main.py", "routes_extended.py", "discovery.py"):
         src = (app / f).read_text()
-        named |= set(re.findall(r'(?:COLLECTION|COLLECTIONS|OPEN_DELETES)\b[^=\n]*= "([a-z0-9_]+)"', src)) | set(re.findall(r'/collections/([a-z0-9_]+)', src))
+        named |= set(re.findall(r'(?:COLLECTION|COLLECTIONS|OPEN_DELETES|EARLIER_WORDINGS)\b[^=\n]*= "([a-z0-9_]+)"', src)) | set(re.findall(r'/collections/([a-z0-9_]+)', src))
         named |= {m for m in re.findall(r'get\("collections", \{\}\)\.get\("[a-z_]+", "([a-z0-9_]+)"\)', src)}
         named |= {m for block in re.findall(r'_collections", \[(.*?)\]', src, re.S) for m in re.findall(r'"([a-z0-9_]+)"', block)}
     # Kept by the n8n workflows and other tools, shown on this page.
