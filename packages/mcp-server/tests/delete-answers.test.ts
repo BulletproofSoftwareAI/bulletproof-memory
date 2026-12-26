@@ -113,7 +113,7 @@ describe("a delete from one collection", () => {
       else if (everything().includes(TA)) { quiet++; expect([r.success, r.message], `request ${n}`).toEqual([true, expect.stringContaining(MAY_STILL_QUOTE)]); }
     }
     expect([said > 0, quiet > 0]).toEqual([true, true]);
-  }, 30_000); // one full delete per request of a full delete: near 10 s on a busy machine
+  }, 120_000); // one full delete per request of a full delete: 9 s on an idle machine, over 30 s on a busy one
   it("says what it searched, what it did not, and how to delete completely", async () => {
     q.col(LT).set(A, { ...base, content: TA });
     q.col(HOT).set(A, { ...base, content: TA });
@@ -614,7 +614,7 @@ it("a delete that is asked for again and fails at any read is finished by one re
     if (seen <= n) { expect(n).toBeGreaterThan(10); break; }
     expect((await forget(A)).success, `there: ${there}, request ${n}`).toBe(true);
   }
-}, 60_000);
+}, 120_000); // up to 60 deletes, twice: 30 s on a busy machine
 
 it("names another delete that is not finished and keeps text of the memory on its record", async () => {
   q.col("audit_log").set(noteId(M), { action: "delete_started", timestamp: T, details: { memory_id: M, memory_ids: [M] }, started_at: T });
