@@ -10,7 +10,7 @@ One clone, one command, and it runs.
 
 > 📊 A [system-overview slide deck](media/system-overview-deck.pdf) and
 > [explainer video](media/system-overview.mp4) are in [`media/`](media/) (both describe
-> release 3.1.0; what 3.1.1 changed is in the [changelog](CHANGELOG.md)); full
+> release 3.1.0; what later releases changed is in the [changelog](CHANGELOG.md)); full
 > documentation (install, admin, how-to, SBOM, signed scan report) is in [`docs/`](docs/).
 
 ## What's in here
