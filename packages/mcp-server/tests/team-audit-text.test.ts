@@ -154,7 +154,11 @@ describe("the audit entries of a person's changes", () => {
     put(b.store, AUDIT, uuid(23), { content: undefined, action: "forget", timestamp: "2026-02-01T00:00:00.000Z", details: { memory_id: uuid(13), content_sha256: keyed } });
     const share = (): Promise<Reply> => change("alice-dashboard", { action: "share", id: uuid(13), content_sha256: sha(NOW) });
     vi.stubEnv("BPM_AUDIT_KEY", "");
-    expect((await share()).text).toContain("was deleted while it was shared");
+    const no = await share();
+    expect(no.text).toMatch(/cannot be checked.*BPM_AUDIT_KEY.*store the text as a new memory/s);
+    expect(no.text).not.toContain("was deleted while it was shared");
+    // The plain digest in an older entry needs no key: this one was deleted.
+    expect((await change("alice-dashboard", { action: "share", id: uuid(10), content_sha256: sha(OLD) })).text).toContain("was deleted while it was shared");
     vi.stubEnv("BPM_AUDIT_KEY", KEY);
     expect((await share()).status).toBe(200);
   });

@@ -385,6 +385,8 @@ through it: it keeps counts for up to a minute (names of projects for five), and
   memory of a teammate can learn from the answer that this memory was retired or superseded, but not what it says.
 - **Metrics and logs are the server's.** `/metrics` and the security log count all calls.
 - **Copies.** A delete does not reach what a teammate quoted in a private memory of their own.
+  Nor does it reach a quote in the wording that a memory of another person had before an edit: that wording is private to its
+  owner, and stays in `earlier_wordings` until that memory is deleted.
   If a delete could not finish, the person who started it has to repeat it.
 - **A take-back during a federation sync.** A sync merges two very similar memories only when the same people see both and
   both belong to the same person. When the owner takes one back between the sync listing it and writing it, the other,
@@ -395,7 +397,7 @@ through it: it keeps counts for up to a minute (names of projects for five), and
   them, but whoever can read these tables can check whether a guessed text was the deleted one.
 - **Set `BPM_AUDIT_KEY`, and keep it.** `memory_share` compares the fingerprint in the entry of a delete, so that a private copy
   the delete did not reach is not shared again. Without the key it cannot, and refuses to share a memory whose id has such an
-  entry; after a change of the key it can miss one.
+  entry. The answer says so: set the key and restart the server, or store the text as a new memory. After a change of the key it can miss one.
 - **The session-end hook sends text to the model provider.** If you install it, it sends a digest
   of the session (your messages and the assistant's text) through `claude -p` when a session ends.
   Keys, tokens, passwords, e-mail addresses and similar patterns are masked first; everything else

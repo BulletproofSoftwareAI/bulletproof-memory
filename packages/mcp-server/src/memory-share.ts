@@ -129,22 +129,26 @@ const withoutQuotes = (p: Payload, ids?: ReadonlySet<string>): Payload => ({ pre
 
 /**
  * Whether the digest in the entry of a delete is that of `content`: plain in an older entry, else a fingerprint, or one
- * over the plain digest (audit-clean.ts). Without a configured key a fingerprint of another run cannot be compared: then yes.
+ * over the plain digest (audit-clean.ts). Without a configured key a fingerprint of another run cannot be compared: "unknown".
  */
-function isDigestOf(digest: unknown, content: unknown): boolean {
+function isDigestOf(digest: unknown, content: unknown): boolean | "unknown" {
   if (typeof digest !== "string") return false;
   const plain = contentSha256(content);
   if (digest === plain) return true;
-  return digest.startsWith("hmac-") && (!auditKeyConfigured() || digest === textFingerprint(content) || digest === fingerprintOfDigest(`sha256:${plain}`));
+  if (!digest.startsWith("hmac-")) return false;
+  return digest === textFingerprint(content) || digest === fingerprintOfDigest(`sha256:${plain}`) || (!auditKeyConfigured() && "unknown");
 }
+const NOT_CHECKED = "a delete is recorded for this id, and without BPM_AUDIT_KEY it cannot be checked whether it was about this text, so the memory stays private. "
+  + "Set BPM_AUDIT_KEY (bash init/ensure-secrets.sh) and restart the server, or store the text as a new memory";
 
 /**
  * The records among `mine` that a delete was meant for and did not reach. Its note says so, except for a delete by
  * somebody who did not see all of the memory: that one leaves no note (erasure.ts mayNote). Its entries in the audit
  * log then count when they are later than the record, and either for the same text or from while the memory was shared.
+ * "unknown": there is only an entry that cannot be compared.
  */
-async function deletedAmong(deps: ShareDeps, viewer: Viewer, mine: Rec[]): Promise<Set<Rec>> {
-  const out = new Set<Rec>(), namesOf = (r: Rec): string[] => [r.id, ...namedIds(r.payload, COPY_LINK_FIELDS)];
+async function deletedAmong(deps: ShareDeps, viewer: Viewer, mine: Rec[]): Promise<Map<Rec, true | "unknown">> {
+  const out = new Map<Rec, true | "unknown">(), namesOf = (r: Rec): string[] => [r.id, ...namedIds(r.payload, COPY_LINK_FIELDS)];
   const about = [...new Set(mine.flatMap(namesOf))];
   if (about.length === 0) return out;
   const entries = (await everyPoint(deps, NOTE_COLLECTION, { must: [{ key: "action", match: { any: ["forget", "visibility_change"] } }, { key: "details.memory_id", match: { any: about } }] }))
@@ -152,9 +156,10 @@ async function deletedAmong(deps: ShareDeps, viewer: Viewer, mine: Rec[]): Promi
   const switches = entries.filter(({ p }) => p.action === "visibility_change" && isOwner(viewer, p)).sort((a, b) => a.at - b.at);
   for (const r of mine) {
     const names = namesOf(r), made = Date.parse(String(r.payload.created_at));
-    const reached = entries.some(({ p, at, d }) => p.action === "forget" && d.summary !== "rewritten" && names.includes(String(d.memory_id)) && !(made > at)
-      && (isDigestOf(d.content_sha256, r.payload.content) || switches.filter((s) => s.at <= at && names.includes(String(s.d.memory_id))).at(-1)?.d.to === "project"));
-    if (reached || await isBeingDeleted(deps, r.id, r.payload)) out.add(r);
+    const reached = entries.filter(({ p, at, d }) => p.action === "forget" && d.summary !== "rewritten" && names.includes(String(d.memory_id)) && !(made > at))
+      .map(({ at, d }) => switches.filter((s) => s.at <= at && names.includes(String(s.d.memory_id))).at(-1)?.d.to === "project" || isDigestOf(d.content_sha256, r.payload.content));
+    if (reached.includes(true) || await isBeingDeleted(deps, r.id, r.payload)) out.set(r, true);
+    else if (reached.includes("unknown")) out.set(r, "unknown");
   }
   return out;
 }
@@ -169,7 +174,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
     const { family: { root, copies, derived, quoting }, errors } = await familyOf(deps, viewer, id);
     const mine = (r: Rec): boolean => isOwner(viewer, r.payload);
     // What a delete did not reach, because it was private then, is not shown again by a share.
-    let deleted = new Set<Rec>(), known = true;
+    let deleted = new Map<Rec, true | "unknown">(), known = true;
     if (to === "project") {
       try { deleted = await deletedAmong(deps, viewer, copies.filter(mine)); } catch (err) {
         if (!from) throw err;
@@ -187,6 +192,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
       if (to === "project") {
         if (project === "") return nothing("this memory has no project, so there is nobody to share it with");
         if (isQuarantined(root.payload) || isUnfinished(root.payload)) return nothing("this memory is held for review or still being stored, and cannot be shared yet");
+        if (deleted.get(root) === "unknown") return nothing(NOT_CHECKED);
         if (deleted.has(root)) return nothing("this memory was deleted while it was shared; what is left of it is private to you, and you can delete it too");
         if (!(await deps.mayWrite(project))) return nothing(`your access does not allow writing in project ${project}`);
       }
@@ -202,7 +208,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
         } });
       }
       // The delete began after this call had looked: it did not see what the call then showed.
-      for (const rec of deleted) if (changed.has(keyOf(rec)) && visibilityOf(rec.payload) === "project") todo.push({ rec, fields: { visibility: "private" } });
+      for (const rec of deleted.keys()) if (changed.has(keyOf(rec)) && visibilityOf(rec.payload) === "project") todo.push({ rec, fields: { visibility: "private" } });
     } else {
       const ids = new Set([id, ...[...copies, ...derived].map((r) => r.id), ...(root ? ownEarlierIds(root.payload) : [])]);
       for (const rec of [...copies, ...derived]) if (mine(rec) && visibilityOf(rec.payload) === "project") todo.push({ rec, fields: { visibility: "private" } });
@@ -212,7 +218,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
     for (const { rec } of todo) changed.delete(keyOf(rec)); // written in an earlier pass, and not there now
     if (todo.length === 0 || pass === MAX_PASSES) {
       const incomplete = [...errors, ...todo.map(({ rec }) => failures.get(keyOf(rec)) ?? { ...refOf(rec), error: "it was changed at the same time" })];
-      if (root && deleted.has(root)) incomplete.push({ ...refOf(root), error: "it was deleted at the same time; what is left of it is private" });
+      if (root && deleted.has(root)) incomplete.push({ ...refOf(root), error: deleted.get(root) === "unknown" ? NOT_CHECKED : "it was deleted at the same time; what is left of it is private" });
       // Last, when the sources are private: a workflow that stores a result now sees that itself, and takes it back.
       const results = to === "private" ? await dropWorkflowResults(deps, new Set([id, ...[...copies, ...derived].filter(mine).map((r) => r.id), ...(root ? ownEarlierIds(root.payload) : [])])) : { deleted: 0, errors: [] };
       incomplete.push(...results.errors);
@@ -229,7 +235,8 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
         ...(incomplete.length > 0 ? { incomplete } : {}),
         note: [
           ...(incomplete.length > 0 && !(root && deleted.has(root)) ? ["Not finished: repeat the call to finish it."] : []),
-          root && deleted.has(root) ? "This memory was deleted while it was being shared. You can delete what is left of it."
+          root && deleted.get(root) === "unknown" ? "This memory is private again: a delete was recorded for its id at the same time."
+            : root && deleted.has(root) ? "This memory was deleted while it was being shared. You can delete what is left of it."
             : to === "project"
             ? `Everyone who may read project ${project} sees this memory, and may change or delete it if their grants allow. Summaries and other texts made from it stay as they are.`
             : `${PRIVATE_MEANS} Teammates may have read it. Copies that teammates made of it stay with them.`,
