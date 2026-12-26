@@ -7,7 +7,15 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
+
+### Before you update
+
+- The stores are not changed by the update, and no workflow has to be imported again: only the version number in the files is new.
+
+### Not tested
+
+- A real Qdrant server and a real gateway: the tests for this change use stand-ins for both.
 
 ### Added
 
