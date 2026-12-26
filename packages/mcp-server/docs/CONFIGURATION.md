@@ -190,6 +190,21 @@ or off, because `operational.audit_log` is append-only (`BPM_AUDIT_MIRROR`, belo
 | `GOVERNANCE_HTTP_PORT` | `5681` | `0` does not disable the bridge (Node binds a random port). To turn the bridge off, leave `GOVERNANCE_API_KEY` empty. |
 | `GOVERNANCE_BIND_ADDR` | `127.0.0.1` | Loopback by default. The compose stack sets `0.0.0.0` inside the container network and publishes the port on host loopback only. |
 | `GOVERNANCE_API_KEY` | *(empty)* | Required `x-api-key` for every request; empty means the bridge does not start. Deliberately not shared with `QDRANT_API_KEY` (no fallback). |
+| `BPM_A2A_OVER_HTTP` | *(unset)* | Exactly `true` lets the bridge call `a2a_protocol`, for sending a task to another agent through the A2A gateway. Any other value leaves it off. See below. |
+
+**`BPM_A2A_OVER_HTTP=true`** allows two operations on `POST /tools/call`, nothing else of the tool:
+
+- `delegate` sends `payload` to an agent that the gateway's own registry lists (`agent_id` as `<plugin>:<agent>`), then waits for the result, up to about 6 minutes. Give the caller a longer timeout. After that the answer is `accepted`, with a `task_id`.
+- `poll` asks for the result of such a `task_id`.
+
+The address is always `A2A_GATEWAY_URL`; a request cannot name one, and an unknown field is refused. `task_type` has to be
+a name without spaces, because it goes into the audit log. The payload does not, but it is stored with the task in the
+`a2a_tasks` collection. Both operations need the `admin` grant, which `GOVERNANCE_API_KEY` has. Looking up, creating or
+changing agents and receiving tasks stay off the bridge.
+
+In team mode the setting has no effect: the gateway would see this server and not the person, and a stored result has no
+owner. The server's log says at the start whether the tool is on. The compose file of this repository runs no gateway and
+does not pass the setting on.
 
 Health check: `curl -H "x-api-key: $GOVERNANCE_API_KEY" http://127.0.0.1:5681/governance/health`. `moves.ok` is false when memories cannot be copied or moved, and `moves.detail` says what to do. `team` says whether team mode is on.
 On an empty Qdrant the first start creates several dozen collections before the bridge listens

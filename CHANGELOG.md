@@ -7,6 +7,15 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **Sending a task to another agent over the HTTP bridge, off by default.** With `BPM_A2A_OVER_HTTP=true` the bridge
+  accepts `a2a_protocol` with the operations `delegate` and `poll`. The task goes only to the gateway in
+  `A2A_GATEWAY_URL` and only to an agent in its registry; the caller needs the `admin` grant. In team mode it stays off.
+  Without the setting nothing changes. See `packages/mcp-server/docs/CONFIGURATION.md`.
+
 ## 3.3.1 — 2026-12-26 A delete and a merge at the same moment
 
 ### Before you update
