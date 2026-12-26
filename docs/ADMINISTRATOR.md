@@ -250,8 +250,9 @@ versions wrote stay as they are until you clean them. An upgrade never does that
 docker compose exec mcp-server node dist/audit-clean-cli.js
 ```
 
-It prints how many entries were read, how many hold text (by action) and how many recall records do, and
-ends with `Nothing was changed.` To clean them, with `BPM_AUDIT_KEY` set (`init/ensure-secrets.sh` makes one):
+It prints how many entries were read, how many hold text (by action) and how many recall records do, how
+many hold a plain `sha256` of a text (a delete of an earlier version left those), and ends with
+`Nothing was changed.` To clean them, with `BPM_AUDIT_KEY` set (`init/ensure-secrets.sh` makes one):
 
 ```bash
 docker compose exec mcp-server node dist/audit-clean-cli.js --apply --backup /tmp/audit-backup.jsonl
@@ -263,10 +264,14 @@ docker compose exec mcp-server rm /tmp/audit-backup.jsonl
 - **The backup holds the old text.** Keep it where only you can read it, and delete it when you no longer
   need it: a later `memory_forget` does not reach it. It has the entries but not their vectors, and there
   is no command that puts it back.
+- **Plain digests get the key put over them:** `sha256` becomes `hmac-sha256` of that digest, in the audit entries and in
+  the recall records. Nobody can check a guessed text against them without the key any more. Two old entries about the same
+  text still match each other, but not a new entry about it. Digests of the program's own data (a version, a configuration) stay.
 - Entries that an unfinished delete still needs, and entries that changed meanwhile, are left and counted.
   Run the command again later for those.
-- **The table `operational.audit_log` in Postgres is not cleaned.** It is append-only and refuses every change, so
-  its older rows stay as they are: texts in them are plain `sha256:` digests, and rows that versions before 3.1.0 wrote with
+- **The tables `operational.audit_log`, `audit.security_events` and `memory.journal` in Postgres are not cleaned.** They are
+  append-only and refuse every change, so their older rows stay as they are, plain digests included.
+  In `operational.audit_log` texts in older rows are plain `sha256:` digests, and rows that versions before 3.1.0 wrote with
   `STAGE_8_DUAL_WRITE=true` can hold the full text. New rows have keyed fingerprints, also for typed reasons.
 - Actions, times, ids, names and the typed reasons of the actions listed in
   [MCP-TOOLS](../packages/mcp-server/docs/MCP-TOOLS.md) ("Entries hold fingerprints, not text") stay. Undoing a rollback does not need the old text.

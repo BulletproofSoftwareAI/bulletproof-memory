@@ -276,7 +276,7 @@ export async function stripRecallTraceQueries(
 export interface ReadableTrace { trace_id: string; query: string }
 const traceStoreConfigured = (): boolean => pool !== null || ["CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD"].every((k) => !!configValue(k));
 
-/** The recall records of earlier versions, whose query is readable (audit-clean.ts); null when Postgres is not configured. */
+/** The recall records whose query is not a keyed fingerprint: readable, or a plain digest from an earlier delete (audit-clean.ts); null when Postgres is not configured. */
 export function readableTraces(): AsyncIterable<ReadableTrace> | null {
   if (!traceStoreConfigured()) return null;
   return (async function* () {
@@ -297,7 +297,7 @@ export function readableTraces(): AsyncIterable<ReadableTrace> | null {
       } finally {
         client.release();
       }
-      for (const row of rows) if (typeof row.query === "string" && row.query !== "" && !IS_DIGEST.test(row.query)) yield row;
+      for (const row of rows) if (typeof row.query === "string" && row.query !== "" && !(row.query.startsWith("hmac-") && IS_DIGEST.test(row.query))) yield row;
       if (rows.length < TRACE_PAGE) return;
       after = rows[rows.length - 1].trace_id;
     }

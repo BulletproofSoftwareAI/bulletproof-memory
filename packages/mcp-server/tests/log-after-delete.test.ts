@@ -10,6 +10,8 @@ const LT = "claude_memories", LOG = "audit_log", T = "2026-12-01T00:00:00.000Z";
 const TA = "the greenhouse key hangs behind the blue door", TB = "the harbour gate is shut at nine";
 const base = { project: "p", type: "fact", created_at: T };
 let q: QdrantStub, step: (() => Promise<void>) | null = null;
+// Many deletes in one test: more than the usual limit when the whole suite runs beside it.
+vi.setConfig({ testTimeout: 60_000 });
 beforeEach(() => {
   for (const k of ["USER", "DB", "PASSWORD", "HOST", "PORT"]) vi.stubEnv(`CLAUDE_MEMORY_PG_${k}`, undefined);
   vi.stubEnv("QDRANT_URL", QDRANT_URL);

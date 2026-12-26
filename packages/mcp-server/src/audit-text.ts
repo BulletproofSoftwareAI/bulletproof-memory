@@ -19,6 +19,15 @@ export const auditKeyConfigured = (): boolean => typeof auditKey() === "string";
 export const fingerprint = (text: string): string =>
   IS_DIGEST.test(text) ? text : `hmac-sha256:${createHmac("sha256", auditKey()).update(text).digest("hex")}`;
 
+/** The fingerprint of a string, or of the JSON of any other value. */
+export const valueFingerprint = (v: unknown): string => fingerprint(typeof v === "string" ? v : JSON.stringify(v ?? null));
+
+/**
+ * The key put over a plain `sha256:<hex>` whose text is not there any more (audit-clean.ts). Two of them about the same
+ * text still match each other; they do not match a fingerprint made from the text.
+ */
+export const fingerprintOfDigest = (digest: string): string => `hmac-sha256:${createHmac("sha256", auditKey()).update(digest).digest("hex")}`;
+
 /** The fingerprint of a memory's content for the entry of a delete or a quarantine decision; null when it has none. */
 export const textFingerprint = (content: unknown): string | null => (typeof content === "string" ? fingerprint(content) : null);
 

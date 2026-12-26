@@ -18,6 +18,7 @@ beforeEach(() => {
   vi.stubEnv("OLLAMA_URL", OLLAMA_URL);
   vi.stubEnv("RERANK_ENABLED", "false");
   vi.stubEnv("CLAUDE_PROJECT", "p");
+  vi.stubEnv("BPM_AUDIT_KEY", "k".repeat(32)); // each call loads the server anew
   vi.spyOn(console, "error").mockImplementation(() => {});
   q = createQdrantStub();
   q.install();

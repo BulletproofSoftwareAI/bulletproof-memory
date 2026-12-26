@@ -16,11 +16,11 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
 // The workflows' Code nodes are run from the published (activeVersion) JSON.
+import { createHash, createHmac } from "node:crypto";
 import { earlierTag } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, createQdrantStub, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
@@ -40,7 +40,12 @@ const savedEnv: Record<string, string | undefined> = {};
 let q: QdrantStub;
 
 const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const AUDIT_KEY = "k".repeat(32);
+/** What a delete puts in the log in place of a text. */
+const sha = (s: string) => `hmac-sha256:${createHmac("sha256", AUDIT_KEY).update(s).digest("hex")}`;
+beforeEach(() => { vi.stubEnv("BPM_AUDIT_KEY", AUDIT_KEY); });
+/** What it puts in place of a note of another memory. */
+const plain = (s: string) => createHash("sha256").update(s).digest("hex");
 const auditHolding = (needle = "EXAMPLE") => [...q.col("audit_log")].filter(([, p]) => JSON.stringify(p).includes(needle)).map(([id]) => id);
 const forget = (ids: string[]) => callTool("memory_forget", { mode: "delete", memory_ids: ids, confirm: true });
 
@@ -299,7 +304,7 @@ describe("R13-F2: the walker mutants the round-9 re-verify showed unpinned", () 
     const line = `EXAMPLE moved {${X.toUpperCase()}} to the archive`;
     q.col("audit_log").set(cid(23), { action: "log", details: { lines: [line] } });
     await forget([X]);
-    expect(q.col("audit_log").get(cid(23))!.details).toEqual({ lines: [`sha256:${sha(line)}`] });
+    expect(q.col("audit_log").get(cid(23))!.details).toEqual({ lines: [sha(line)] });
   });
 });
 
@@ -321,7 +326,7 @@ describe("R13 gaps", () => {
     expect(r.json.conflict_reasons_stripped).toBe(1);
     expect(q.col("claude_memories").get(KEEP)).toMatchObject({
       content: "keep: the deploy key is correct", conflict_status: "tag_conflict", conflict_related_id: X,
-      conflict_reason: `sha256:${sha(`contradicts "${ERASED}"`)}`,
+      conflict_reason: `sha256:${plain(`contradicts "${ERASED}"`)}`,
     });
     // A reason that neither quotes the id nor holds the text is kept (documented).
     expect(q.col("claude_memories").get(Y)).toMatchObject({ conflict_reason: "same wording as the other note" });

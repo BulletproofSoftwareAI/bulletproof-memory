@@ -1,11 +1,13 @@
 // `node dist/audit-clean-cli.js` (npm run audit:clean): counts the audit entries and recall records that earlier versions
-// wrote with readable text, and with --apply --backup <file> replaces the text with fingerprints. Never run by the server.
+// wrote with readable text or a plain digest of it, and with --apply --backup <file> replaces both with fingerprints.
+// Never run by the server.
 import { AuditCleanRefused, cleanAudit, type AuditCleanDeps, type AuditCleanResult } from "./audit-clean.js";
 
 export const HELP = `Usage: node dist/audit-clean-cli.js [--apply --backup <file>] [--json]
 
 Without --apply it only counts. With --apply it first writes every entry it is going to change to
-<file> (a new file, readable by you only), then replaces the text in them with fingerprints.
+<file> (a new file, readable by you only), then replaces the text in them, and plain digests of
+texts, with fingerprints made with BPM_AUDIT_KEY.
 The backup holds the old text: delete it when you no longer need it.`;
 
 export function parseArgs(argv: string[]): { apply: boolean; json: boolean; help: boolean; backup?: string } | { error: string } {
@@ -33,9 +35,10 @@ export function report(r: AuditCleanResult): string {
     ...Object.entries(r.to_clean).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([action, n]) => `  ${n}  ${action}`),
     r.recall_queries === null ? "Recall records: not looked at, Postgres is not configured" : `Recall records with a readable query: ${r.recall_queries}`,
   ];
+  if (r.with_digest + r.recall_digests > 0) lines.push(`With a plain digest of a text: ${r.with_digest} audit entries, ${r.recall_digests} recall records`);
   if (r.in_use > 0) lines.push(`Left out, because a delete is still comparing them: ${r.in_use}. Run this again in an hour.`);
   const done = r.applied;
-  if (!done) lines.push(total + (r.recall_queries ?? 0) > 0 ? "Nothing was changed. To clean them: --apply --backup <file>" : "There is nothing to clean.");
+  if (!done) lines.push(total + (r.recall_queries ?? 0) + r.with_digest + r.recall_digests > 0 ? "Nothing was changed. To clean them: --apply --backup <file>" : "There is nothing to clean.");
   else {
     lines.push(`Cleaned: ${done.entries} audit entries, ${done.recall_queries} recall records`);
     if (done.changed_since > 0) lines.push(`Changed or removed by somebody else meanwhile, so left alone: ${done.changed_since}. Run this again.`);

@@ -6,7 +6,7 @@
 // still as it was read.
 import { closeSync, createReadStream, fsyncSync, openSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { auditDetails, auditKeyConfigured, auditVectorText, contentFree, fingerprint } from "./audit-text.js";
+import { auditDetails, auditKeyConfigured, auditVectorText, contentFree, fingerprint, fingerprintOfDigest } from "./audit-text.js";
 import { NOTE_ACTION } from "./deletion-note.js";
 import { keepWording, wordingOf } from "./earlier-wordings.js";
 import { CONTENT_FREE, UNSETTLED } from "./erasure.js";
@@ -26,7 +26,7 @@ export interface AuditCleanDeps extends Pick<OpenDeleteDeps, "storePoint" | "cre
   generateEmbedding: (text: string) => Promise<number[] | null>;
   /** Replaces an entry only while it is as it was `read` (index.ts replaceAuditEntry). */
   replaceAuditEntry: (id: string, embedding: number[] | null, read: Payload, entry: Payload) => Promise<boolean>;
-  /** The recall records that hold a readable query, page by page; null when Postgres is not configured. */
+  /** The recall records that hold a readable query or a plain digest, page by page; null when Postgres is not configured. */
   readableTraces: () => AsyncIterable<ReadableTrace> | null;
   replaceTraceQuery: (trace: ReadableTrace, query: string) => Promise<boolean>;
 }
@@ -36,8 +36,11 @@ export interface AuditCleanResult {
   to_clean: Record<string, number>;
   /** Those of them that hold text; the others get a new vector and the mark only. */
   with_text: number;
+  /** Entries with a plain digest of a text, which a delete of an earlier version left there. */
+  with_digest: number;
   /** Null: Postgres is not configured, so nothing was looked at. */
   recall_queries: number | null;
+  recall_digests: number;
   /** Entries whose writer is still comparing them with a running delete. */
   in_use: number;
   applied: null | { backup: string; entries: number; recall_queries: number; changed_since: number; errors: string[] };
@@ -48,9 +51,28 @@ export class AuditCleanRefused extends Error {}
 /** What the log uses to find and count entries. The writers never put memory text there. */
 const KEPT = new Set(["action", "timestamp", "session_id", "project", "sensitivity", "tool", "source"]);
 
+const PLAIN_DIGEST = /^sha256:[0-9a-f]{64}$/, HEX = /^[0-9a-f]{64}$/;
+/** Digests of the program's own files and versions: compared with those files, and no memory text. */
+const PROGRAM_DIGEST = /^(?:manifest|snapshot|config|fixture|input_schema)_sha256$|(?:^|_)(?:version|digest)$/;
+/** `v` with the key put over each plain digest of a text: `sha256:<hex>`, and the bare digits under `<field>_sha256`. */
+function keyDigests(v: unknown, key = ""): unknown {
+  if (typeof v === "string") {
+    if (PROGRAM_DIGEST.test(key)) return v;
+    return PLAIN_DIGEST.test(v) ? fingerprintOfDigest(v) : key.endsWith("_sha256") && HEX.test(v) ? fingerprintOfDigest(`sha256:${v}`) : v;
+  }
+  if (Array.isArray(v)) return v.map((e) => keyDigests(e, key));
+  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, keyDigests(x, k)])) : v;
+}
+const hasDigest = (payload: Payload): boolean => JSON.stringify(keyDigests(payload)) !== JSON.stringify(payload);
+
 /** The entry as this version would have written it, or null when there is nothing to do. */
 export function cleanEntry(payload: Payload): Payload | null {
-  if (payload[CONTENT_FREE] === true || payload.action === NOTE_ACTION) return null; // a delete note has ids and times only
+  if (payload.action === NOTE_ACTION) return null; // a delete note has ids and times only
+  const clean = withoutText(payload);
+  return clean || hasDigest(payload) ? keyDigests(clean ?? payload) as Payload : null;
+}
+function withoutText(payload: Payload): Payload | null {
+  if (payload[CONTENT_FREE] === true) return null;
   const out: Payload = {};
   for (const [k, v] of Object.entries(payload)) out[k] = k === "details" ? (v && typeof v === "object" && !Array.isArray(v) ? auditDetails(payload.action, v) : contentFree(v)) : KEPT.has(k) ? v : contentFree(v, k);
   return { ...out, [CONTENT_FREE]: true };
@@ -70,7 +92,7 @@ async function* auditEntries(deps: Pick<AuditCleanDeps, "scrollPoints">): AsyncG
 const say = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 export async function cleanAudit(deps: AuditCleanDeps, options: { apply: boolean; backup?: string }): Promise<AuditCleanResult> {
-  const out: AuditCleanResult = { entries_read: 0, to_clean: {}, with_text: 0, recall_queries: null, in_use: 0, applied: null };
+  const out: AuditCleanResult = { entries_read: 0, to_clean: {}, with_text: 0, with_digest: 0, recall_queries: null, recall_digests: 0, in_use: 0, applied: null };
   let file: number | null = null;
   if (options.apply) {
     if (!options.backup) throw new AuditCleanRefused("--apply needs --backup <file>: the entries are written there before the first change");
@@ -91,19 +113,19 @@ export async function cleanAudit(deps: AuditCleanDeps, options: { apply: boolean
   try {
     for await (const { id, payload } of auditEntries(deps)) {
       out.entries_read++;
-      const clean = cleanEntry(payload);
-      if (!clean) continue;
+      if (!cleanEntry(payload)) continue;
       if (payload[UNSETTLED] !== undefined) { out.in_use++; continue; }
-      const action = typeof payload.action === "string" ? payload.action : "(no action)";
-      out.to_clean[action] = (out.to_clean[action] ?? 0) + 1;
-      if (JSON.stringify({ ...payload, [CONTENT_FREE]: true }) !== JSON.stringify(clean)) out.with_text++;
+      const clean = withoutText(payload), action = typeof payload.action === "string" ? payload.action : "(no action)";
+      if (clean) out.to_clean[action] = (out.to_clean[action] ?? 0) + 1;
+      if (clean && JSON.stringify({ ...payload, [CONTENT_FREE]: true }) !== JSON.stringify(clean)) out.with_text++;
+      if (hasDigest(payload)) out.with_digest++;
       keep({ collection: AUDIT_LOG, id, payload });
     }
     const traces = deps.readableTraces();
     if (traces) {
       out.recall_queries = 0;
       for await (const trace of traces) {
-        out.recall_queries++;
+        if (PLAIN_DIGEST.test(trace.query)) out.recall_digests++; else out.recall_queries++;
         keep({ collection: RECALL_TRACE, id: trace.trace_id, payload: { query: trace.query } });
       }
     }
@@ -123,7 +145,7 @@ export async function cleanAudit(deps: AuditCleanDeps, options: { apply: boolean
     try {
       if (collection === RECALL_TRACE) {
         const query = String(payload.query);
-        if (await deps.replaceTraceQuery({ trace_id: String(id), query }, fingerprint(query))) applied.recall_queries++; else applied.changed_since++;
+        if (await deps.replaceTraceQuery({ trace_id: String(id), query }, PLAIN_DIGEST.test(query) ? fingerprintOfDigest(query) : fingerprint(query))) applied.recall_queries++; else applied.changed_since++;
         continue;
       }
       const text = auditVectorText(payload.action);

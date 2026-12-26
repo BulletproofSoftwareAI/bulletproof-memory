@@ -50,6 +50,7 @@ import { EARLIER_WORDINGS, OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from 
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
 import { coldPoint, coldPointsWith, coldTierConfigured, deleteColdPoint, rewriteColdPoint } from "./postgres-cold.js";
 import { createHash } from "node:crypto";
+import { fingerprint, valueFingerprint } from "./audit-text.js";
 import { MAX_TRIES, asRead, removeAsRead, sameEntry, type StoreDeps } from "./stored-text.js";
 
 /** label -> Qdrant collection: every collection memory_forget searches and deletes from. */
@@ -1163,7 +1164,7 @@ function namesAnyId(obj: Record<string, unknown>, ids: ReadonlySet<string>): boo
   return false;
 }
 
-/** `v` with every text-bearing string replaced by its sha256 (keys become `<key>_sha256`); ids and metadata kept. */
+/** `v` with every text-bearing string replaced by its keyed fingerprint (audit-text.ts; keys become `<key>_sha256`); ids and metadata kept. */
 function stripText(v: unknown, ctx?: StripCtx): unknown {
   if (Array.isArray(v)) return v.map((e) => stripText(e, ctx));
   if (!v || typeof v !== "object") return v;
@@ -1171,11 +1172,11 @@ function stripText(v: unknown, ctx?: StripCtx): unknown {
   for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
     // A recorded change's values are hashed whatever their type, except a change to a metadata field (project, type, status, sensitivity), whose values stay (a dashboard edit's changes.<field>.from/to).
     if (allDigests(x)) out[k] = x;
-    else if (k === "from" || k === "to") out[`${k}_sha256`] = sha256(x);
+    else if (k === "from" || k === "to") out[`${k}_sha256`] = valueFingerprint(x);
     else if (ctx && isAuditIdKey(k)) out[k] = keepIds(x, ctx, k); // in an entry that a delete goes through: an id stays, words there are text
     else if (isAuditIdKey(k) || isAuditMetaKey(k) || x === null || typeof x === "number" || typeof x === "boolean") out[k] = x;
-    else if (typeof x === "string") out[`${k}_sha256`] = sha256(x);
-    else if (Array.isArray(x) && !x.every((e) => e && typeof e === "object" && !Array.isArray(e))) out[`${k}_sha256`] = sha256(x);
+    else if (typeof x === "string") out[`${k}_sha256`] = valueFingerprint(x);
+    else if (Array.isArray(x) && !x.every((e) => e && typeof e === "object" && !Array.isArray(e))) out[`${k}_sha256`] = valueFingerprint(x);
     else out[k] = stripText(x, ctx);
   }
   return out;
@@ -1341,7 +1342,7 @@ function textAbout(s: string, ctx: StripCtx): boolean {
 function stripNaming(v: unknown, ctx: StripCtx): unknown {
   // A free-text string that quotes an erased id (a conflict resolver's
   // "tag_conflict: <reason> [<id>]") or holds an erased text is hashed.
-  if (typeof v === "string") return textAbout(v, ctx) ? `sha256:${sha256(v)}` : v;
+  if (typeof v === "string") return textAbout(v, ctx) ? fingerprint(v) : v;
   if (Array.isArray(v)) return v.map((e) => stripNaming(e, ctx));
   if (!v || typeof v !== "object") return v;
   const obj = v as Record<string, unknown>;
@@ -1351,7 +1352,7 @@ function stripNaming(v: unknown, ctx: StripCtx): unknown {
     if (typeof x === "string" && !isAuditIdKey(k)) {
       // Metadata (action, project, type …) is never memory text: only a quoted id hashes it.
       const about = isAuditMetaKey(k) ? quotesAnyId(x, ctx.ids) : textAbout(x, ctx);
-      if (about) out[`${k}_sha256`] = sha256(x);
+      if (about) out[`${k}_sha256`] = fingerprint(x);
       else out[k] = x;
     } else out[k] = isAuditIdKey(k) ? keepIds(x, ctx, k) : stripNaming(x, ctx);
   }
@@ -1565,7 +1566,10 @@ const wordingDeps = (deps: FinishDeps, gone: ReadonlySet<string>): AuditStripDep
   },
 });
 
-/** `sha256:<digest>` of a string: what a hashed free-text value becomes. */
+/**
+ * `sha256:<digest>` of a string, without a key: for a section of a summary and for a note of another memory. Both are
+ * compared later (settleNotes), also after a restart without a configured key. The audit log gets a fingerprint().
+ */
 export const textDigest = (s: string) => `sha256:${sha256(s)}`;
 /** A text that is a digest already: of an erasure, or a fingerprint of the audit log (audit-text.ts). It holds no words. */
 export const IS_DIGEST = /^(?:hmac-)?sha256:[0-9a-f]{64}$/;
@@ -2247,7 +2251,7 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
     // field, then the entries named for an id alone; and inside the first two groups the longest match first.
     out.may_quote = [...byLength([...notes.maybe, ...audit.maybe, ...kept.maybe]), ...byLength([...notes.other, ...later.other]), ...later.ids];
     // The recall-trace sink (audit.recall_trace in Postgres) keeps every recall's query.
-    const traces = await deps.stripRecallTrace?.(erasedTextMatcher(pointIds, texts), textDigest);
+    const traces = await deps.stripRecallTrace?.(erasedTextMatcher(pointIds, texts), fingerprint);
     out.audit_entries_stripped += audit.stripped;
     out.previews_stripped += previews.stripped;
     out.tool_records_stripped += records.stripped + notes.stripped;

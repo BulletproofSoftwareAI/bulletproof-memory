@@ -87,7 +87,7 @@ The server exposes **80 tools**, but everyday use is two of them:
 The rest build on those: `pin_memory` (no automatic path deletes a pinned memory; the explicit erasures
 `memory_forget` and `data_sovereignty` `cascading_delete` delete every copy in the memory collections
 and rewrite the summaries built from it; in the audit log an earlier audit entry keeps its record (ids,
-collection, time, sha256s) but loses the erased memory's text: an entry that names the memory's id (in
+collection, time, fingerprints) but loses the erased memory's text: an entry that names the memory's id (in
 any id field at any depth, or quoted in free text) loses the text of the object that names it, and any
 string in it equal to one of the memory's tags; and in every entry, named or not, a string at any depth
 (in lists too) is hashed when it holds any 12 consecutive characters of the memory's text (every string

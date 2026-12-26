@@ -44,11 +44,10 @@ async function run(argv: string[], change: (deps: any) => any = (d) => d): Promi
   vi.resetModules();
   const { runCli } = await import("../src/audit-clean-cli.js");
   const { settleDeps } = await import("../src/index.js");
-  const { IS_DIGEST } = await import("../src/erasure.js");
   const said: string[] = [], wrong: string[] = [];
   const deps = {
     ...settleDeps,
-    readableTraces: () => (async function* () { for (const [trace_id, query] of [...traces]) if (!IS_DIGEST.test(query)) yield { trace_id, query }; })(),
+    readableTraces: () => (async function* () { for (const [trace_id, query] of [...traces]) if (!PRINT.test(query)) yield { trace_id, query }; })(),
     replaceTraceQuery: async (t: any, query: string) => traces.get(t.trace_id) === t.query && !!traces.set(t.trace_id, query),
   };
   const code = await runCli(argv, async () => change(deps), (l) => said.push(l), (l) => wrong.push(l));
@@ -73,7 +72,7 @@ it("cleans what it has backed up: no text is left, and what the log is used for 
   const backup = join(dir, "old.jsonl"), before = all();
   const r = await run(["--apply", "--backup", backup]);
   expect(r, r.err + r.out).toMatchObject({ code: 0 });
-  expect(r.out).toContain("Cleaned: 5 audit entries, 1 recall records");
+  expect(r.out).toContain("Cleaned: 5 audit entries, 2 recall records");
   expect(JSON.stringify(all()) + JSON.stringify([...traces])).not.toContain(MARK);
 
   const after = all();
@@ -91,7 +90,7 @@ it("cleans what it has backed up: no text is left, and what the log is used for 
   // The backup has every changed record as it was, and only its owner can read it.
   const lines = readFileSync(backup, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(Object.fromEntries(lines.filter((l) => l.collection === LOG).map((l) => [l.id, l.payload]))).toEqual(OLD);
-  expect(lines.filter((l) => l.collection !== LOG)).toEqual([{ collection: "audit.recall_trace", id: id(801), payload: { query: `where is the ${MARK}` } }]);
+  expect(lines.filter((l) => l.collection !== LOG)).toEqual([{ collection: "audit.recall_trace", id: id(801), payload: { query: `where is the ${MARK}` } }, { collection: "audit.recall_trace", id: id(802), payload: { query: `sha256:${"a".repeat(64)}` } }]);
   expect(statSync(backup).mode & 0o777).toBe(0o600);
 
   // A second run finds nothing.
@@ -141,4 +140,28 @@ it("a delete works with cleaned entries, and knows the earlier wording that the 
   expect(r.json.earlier_wording_not_checked).toBeUndefined();
   expect(q.col("earlier_wordings").size).toBe(0);
   expect(q.col("claude_memories").has(A)).toBe(false);
+});
+
+it("puts the key over plain digests of texts, which an earlier delete left, and leaves the program's own digests", async () => {
+  const hex = (c: string) => c.repeat(64), backup = join(dir, "d.jsonl");
+  const old: Record<string, Json> = {
+    [id(20)]: { action: "dashboard_edit", timestamp: T, details: { memory_id: A, changes: { content: { from_sha256: hex("1"), to_sha256: hex("2") } }, lines: [`sha256:${hex("1")}`] } },
+    [id(21)]: { action: "quarantine_reject", timestamp: T, content_free: true, details: { memory_id: A, reason_sha256: hex("1") } },
+    [id(22)]: { action: "polarity_write", timestamp: T, content_free: true, details: { run_id: "r", manifest_sha256: hex("3"), snapshot_sha256: hex("4"), config_sha256: hex("5"), policy: { name: "x", sha256: hex("6") }, version: `sha256:${hex("7")}` } },
+  };
+  for (const [k, v] of Object.entries(old)) q.col(LOG).set(k, structuredClone(v));
+  const counted = await run([]);
+  expect(counted.out).toContain("With a plain digest of a text: 2 audit entries, 1 recall records");
+  expect(q.col(LOG).get(id(21))).toEqual(old[id(21)]);
+
+  const r = await run(["--apply", "--backup", backup]);
+  expect(r, r.err + r.out).toMatchObject({ code: 0 });
+  const edit = q.col(LOG).get(id(20))!.details, { reason_sha256 } = q.col(LOG).get(id(21))!.details;
+  expect(edit).toEqual({ memory_id: A, changes: { content: { from_sha256: expect.stringMatching(PRINT), to_sha256: expect.stringMatching(PRINT) } }, lines: [expect.stringMatching(PRINT)] });
+  expect(new Set([edit.changes.content.from_sha256, edit.lines[0], reason_sha256]).size).toBe(1); // the same text is still the same text
+  expect(edit.changes.content.to_sha256).not.toBe(reason_sha256);
+  expect(q.col(LOG).get(id(22))).toEqual(old[id(22)]);
+  expect(traces.get(id(802))).toMatch(PRINT);
+  expect(readFileSync(backup, "utf8")).toContain(hex("1"));
+  expect((await run([])).out).toContain("There is nothing to clean.");
 });

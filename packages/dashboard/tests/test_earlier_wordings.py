@@ -2,6 +2,7 @@
 words from an internal collection (packages/mcp-server/tests/earlier-wordings.test.ts, src/earlier-wordings.ts)."""
 import asyncio
 import hashlib
+import hmac
 import json
 
 import pytest
@@ -175,3 +176,31 @@ def test_no_page_shows_it(q):
     assert EW in discovery.INTERNAL_COLLECTIONS
     _edited(q)
     assert "lantern" not in json.dumps(asyncio.run(q["main"].api_audit(memory_id=None, action=None, limit=50)))
+
+
+def test_a_delete_puts_the_keyed_fingerprint_in_the_log(q, monkeypatch):
+    """A plain sha256 would let anybody who reads the log try out texts against it (keyed-digests.test.ts)."""
+    monkeypatch.setenv("BPM_AUDIT_KEY", "k" * 32)
+    store, reason, line = q["store"], f"not wanted: {NOW}", f"tag_conflict: says {NOW}"
+
+    def keyed(text):
+        return "hmac-sha256:" + hmac.new(b"k" * 32, text.encode(), hashlib.sha256).hexdigest()
+    store[LT][A] = {"content": NOW, "type": "fact", "project": "p", "created_at": "2026-01-01T00:00:00Z"}
+    store[LT][N] = {"content": "a memory of its own", "type": "fact", "project": "p", "release_note": f"because {NOW}"}
+    store[LOG] = {
+        cid(1): {"action": "dashboard_edit", "details": {"memory_id": A, "changes": {"content": {"from": OLD, "to": NOW}, "tags": {"from": ["harbour"], "to": None}}}},
+        cid(2): {"action": "quarantine_reject", "content_free": True, "details": {"memory_id": B, "reason": reason}},
+        cid(3): {"action": "conflict", "details": {"details": [line, "another line"]}},
+        cid(4): {"action": "dashboard_edit", "details": {"memory_id": A, "changes": {"content": {"from_sha256": "ab" * 32, "to_sha256": keyed("x")}}}},
+    }
+    status, _ = _delete(q)
+    assert status == 200
+    assert store[LOG][cid(1)]["details"]["changes"] == {
+        "content": {"from_sha256": keyed(OLD), "to_sha256": keyed(NOW)}, "tags": {"from_sha256": keyed('["harbour"]'), "to_sha256": keyed("null")}}
+    assert store[LOG][cid(2)]["details"] == {"memory_id": B, "reason_sha256": keyed(reason)}
+    assert store[LOG][cid(3)]["details"]["details"] == [keyed(line), "another line"]
+    assert store[LOG][cid(4)]["details"]["changes"]["content"] == {"from_sha256": "ab" * 32, "to_sha256": keyed("x")}
+    log = json.dumps(store[LOG])
+    assert not [t for t in (OLD, NOW, reason, line) if hashlib.sha256(t.encode()).hexdigest() in log]
+    # A note of another memory is compared with a copy of that memory later, so its digest has no key.
+    assert store[LT][N]["release_note"] == "sha256:" + hashlib.sha256(f"because {NOW}".encode()).hexdigest()

@@ -13,12 +13,12 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts)
 // and a fake pg Pool. The workflows' Code nodes run from the published JSON.
+import { createHash, createHmac } from "node:crypto";
 import { earlierSummary, earlierTag } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, createQdrantStub, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
 const ENV_KEYS = [
@@ -37,7 +37,13 @@ const savedEnv: Record<string, string | undefined> = {};
 let q: QdrantStub;
 
 const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const AUDIT_KEY = "k".repeat(32);
+/** What a delete puts in the log in place of a text. */
+const sha = (s: string) => `hmac-sha256:${createHmac("sha256", AUDIT_KEY).update(s).digest("hex")}`;
+beforeEach(() => { vi.stubEnv("BPM_AUDIT_KEY", AUDIT_KEY); });
+afterEach(() => { vi.unstubAllEnvs(); });
+/** What it puts in place of a note of another memory. */
+const plain = (s: string) => createHash("sha256").update(s).digest("hex");
 const holding = (needle: string, col = "audit_log") =>
   [...q.col(col)].filter(([, p]) => JSON.stringify(p).toLowerCase().includes(needle.toLowerCase())).map(([id]) => id);
 const forget = (ids: string[]) => callTool("memory_forget", { mode: "delete", memory_ids: ids, confirm: true });
@@ -198,20 +204,20 @@ describe("R14 audit.recall_trace (the default-on Postgres sink)", () => {
     const rt = await import("../src/recall-trace.js");
     const er = await import("../src/erasure.js");
     const match = er.erasedTextMatcher(new Set([X]), [{ id: X, content: XT }]);
-    expect(await rt.stripRecallTraceQueries(match, er.textDigest)).toEqual({ configured: false, stripped: 0 });
+    expect(await rt.stripRecallTraceQueries(match, sha)).toEqual({ configured: false, stripped: 0 });
     const rows = new Map<string, string>();
     for (let i = 0; i < 1200; i++) rows.set(cid(5000 + i), `unrelated query ${i}`);
     rows.set(cid(4000), "what is the vault passphrase is orange-kettle-41?");
     rows.set(cid(7000), `about ${X.toUpperCase()}`);
     rt.setPoolForTests(fakeTracePool(rows));
-    expect(await rt.stripRecallTraceQueries(match, er.textDigest)).toEqual({ configured: true, stripped: 2 });
-    expect(rows.get(cid(4000))).toBe(`sha256:${sha("what is the vault passphrase is orange-kettle-41?")}`);
-    expect(rows.get(cid(7000))).toBe(`sha256:${sha(`about ${X.toUpperCase()}`)}`);
+    expect(await rt.stripRecallTraceQueries(match, sha)).toEqual({ configured: true, stripped: 2 });
+    expect(rows.get(cid(4000))).toBe(sha("what is the vault passphrase is orange-kettle-41?"));
+    expect(rows.get(cid(7000))).toBe(sha(`about ${X.toUpperCase()}`));
     expect(rows.get(cid(5000))).toBe("unrelated query 0");
     rt.setPoolForTests(fakeTracePool(rows, { failOn: /^SELECT/ }));
-    expect(await rt.stripRecallTraceQueries(match, er.textDigest)).toEqual({ configured: true, stripped: 0, error: expect.stringMatching(/^audit\.recall_trace: postgres query failed \((SQLSTATE 57014|error)\)$/) });
+    expect(await rt.stripRecallTraceQueries(match, sha)).toEqual({ configured: true, stripped: 0, error: expect.stringMatching(/^audit\.recall_trace: postgres query failed \((SQLSTATE 57014|error)\)$/) });
     rt.setPoolForTests(fakeTracePool(rows, { missingTable: true }));
-    expect(await rt.stripRecallTraceQueries(match, er.textDigest)).toEqual({ configured: true, stripped: 0 });
+    expect(await rt.stripRecallTraceQueries(match, sha)).toEqual({ configured: true, stripped: 0 });
   });
 
   it("cascading_delete strips the sink with the erased texts", async () => {
@@ -237,8 +243,8 @@ describe("R14 the window rule", () => {
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     expect(r.json.conflict_reasons_stripped).toBe(1);
-    expect(q.col("audit_log").get(point.id)!.details.details).toEqual([`sha256:${sha(line)}`]);
-    expect(q.col("claude_memories").get(A)).toMatchObject({ content: "keep: rotation is weekly", conflict_reason: `sha256:${sha(reason)}` });
+    expect(q.col("audit_log").get(point.id)!.details.details).toEqual([sha(line)]);
+    expect(q.col("claude_memories").get(A)).toMatchObject({ content: "keep: rotation is weekly", conflict_reason: `sha256:${plain(reason)}` });
     expect(holding("orange-kettle-41")).toEqual([]);
   });
 

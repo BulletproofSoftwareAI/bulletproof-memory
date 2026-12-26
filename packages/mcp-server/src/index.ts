@@ -296,9 +296,9 @@ import { deleteTimes, isBeingDeleted, partIsGoing, unfinishedDeletes } from "./d
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
-import { keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
-import { auditDetails, auditVectorText, textFingerprint } from "./audit-text.js";
-import { CONTENT_FREE, coldFailed, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
+import { auditDetails, auditVectorText, fingerprint, textFingerprint } from "./audit-text.js";
+import { CONTENT_FREE, coldFailed, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
 // The single sanitiser for anything published in a recall's `degraded[]` detail.
 import { BackendError, httpError, pathTemplate, readJsonAnswer, readQdrantAnswer, safeBackendError } from "./backend-error.js";
@@ -13642,9 +13642,9 @@ async function tidyHeld(): Promise<void> {
 async function tidyWritten(): Promise<void> {
   await settleEntries(settleDeps)
     .catch((err: unknown) => console.error("Audit entries whose writer ended early could not be looked at:", err instanceof Error ? err.message : err));
-  await deleteTimes({ scrollPoints }).then((times) => settleRecallTraces(times, textDigest))
+  await deleteTimes({ scrollPoints }).then((times) => settleRecallTraces(times, fingerprint))
     .catch((err: unknown) => console.error("Recall traces could not be compared with the deletes:", err instanceof Error ? err.message : err));
-  await tidyWordings({ getPoint, scrollPoints, deletePoints }, ALL_ERASURE_COLLECTIONS.map((c) => c.name), coldTierConfigured() ? (ids) => coldRowsLinked(ids, [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS]) : null)
+  await tidyWordings({ getPoint, scrollPoints, deletePoints }, ALL_ERASURE_COLLECTIONS.map((c) => c.name), coldTierConfigured() ? (ids) => coldRowsLinked(ids, KEEPS_WORDING) : null)
     .catch((err: unknown) => console.error("The earlier wordings of memories that are gone could not be looked for:", err instanceof Error ? err.message : err));
 }
 export const _tidyHeldForTests = async (): Promise<void> => { await tidyHeld(); await tidyWritten(); };

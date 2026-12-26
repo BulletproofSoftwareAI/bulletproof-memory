@@ -8,9 +8,9 @@
  * purge, a merge, a rejected write, a workflow) the tidy at the start and once an hour removes what is left of it.
  */
 import { auditDetails } from "./audit-text.js";
-import { copiesOf, type CopyReader } from "./copies.js";
-import { everyPoint, unfinishedDelete } from "./deletion-note.js";
-import { DERIVED_LINK_FIELDS, anyFieldSet, isMissingCollection, namedIds, normalizePointId } from "./erasure.js";
+import type { CopyReader } from "./copies.js";
+import { everyPoint, unfinishedDeletes } from "./deletion-note.js";
+import { COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, SOURCE_LINEAGE, anyFieldSet, isMissingCollection, isPointId, lineageOf, namedIds, normalizePointId, qdrantPointId } from "./erasure.js";
 import { EARLIER_WORDINGS, type OpenDeleteDeps } from "./open-delete.js";
 
 type Payload = Record<string, unknown>;
@@ -25,7 +25,7 @@ export function wordingOf(action: string, details: Payload, timestamp: string, m
   const kept = Object.entries(changes as Record<string, { from?: unknown } | null>)
     .flatMap(([field, change]) => (change?.from !== undefined && JSON.stringify(change.from) !== JSON.stringify(free?.[field]?.from) ? [[field, { from: change.from }]] : []));
   if (kept.length === 0) return null;
-  return { action, timestamp, details: { memory_id: details.memory_id, changes: Object.fromEntries(kept) }, ...Object.fromEntries(OWNER_FIELDS.filter((k) => memory[k] !== undefined).map((k) => [k, memory[k]])) };
+  return { action, timestamp, details: { memory_id: normalizePointId(details.memory_id), changes: Object.fromEntries(kept) }, ...Object.fromEntries(OWNER_FIELDS.filter((k) => memory[k] !== undefined).map((k) => [k, memory[k]])) };
 }
 
 /** The first one makes the collection; another program may be doing the same. */
@@ -38,6 +38,14 @@ export async function keepWording(deps: Pick<OpenDeleteDeps, "storePoint" | "cre
   });
 }
 
+/** A memory that names another one in these fields is a copy of it, or has its text as a part. */
+export const KEEPS_WORDING: readonly string[] = [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS, SOURCE_LINEAGE];
+const textsIn = (payload: Payload | undefined): string[] =>
+  [...namedIds(payload, [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS]), ...lineageOf(payload).flatMap((r) => [r.id, ...r.original_ids])];
+/** How many ids go into one request. */
+const AT_ONCE = 500;
+const batches = <T>(all: T[]): T[][] => Array.from({ length: Math.ceil(all.length / AT_ONCE) }, (_, i) => all.slice(i * AT_ONCE, (i + 1) * AT_ONCE));
+
 /**
  * Remove the wordings of memories that exist nowhere any more: under their id, as a copy, or as a part of a merged text.
  * A memory whose delete is not finished keeps its own. It looks twice, because a move may store the copy behind the
@@ -46,12 +54,14 @@ export async function keepWording(deps: Pick<OpenDeleteDeps, "storePoint" | "cre
 export async function tidyWordings(deps: Pick<OpenDeleteDeps, "getPoint" | "scrollPoints" | "deletePoints">, collections: readonly string[], cold: CopyReader["cold"]): Promise<void> {
   const of = new Map<string, Array<string | number>>();
   for (const { id, payload } of await everyPoint(deps, EARLIER_WORDINGS)) for (const x of namedIds(payload?.details as Payload | undefined, ["memory_id"])) of.set(x, [...(of.get(x) ?? []), id]);
-  const reader: CopyReader = { collections, every: (c, filter) => everyPoint(deps, c, filter), cold };
   for (let look = 0; look < 2 && of.size > 0; look++) {
-    const parts = new Set<string>();
-    for (const c of collections) for (const { payload } of await everyPoint(deps, c, anyFieldSet(DERIVED_LINK_FIELDS))) for (const x of namedIds(payload, DERIVED_LINK_FIELDS)) parts.add(x);
-    for (const { payload } of await cold?.([...of.keys()]) ?? []) for (const x of namedIds(payload, DERIVED_LINK_FIELDS)) parts.add(x);
-    for (const id of [...of.keys()]) if (parts.has(id) || (await copiesOf(reader, [id])).length > 0 || await unfinishedDelete(deps, id)) of.delete(id);
+    const there = (id: unknown, payload?: Payload) => { for (const x of [normalizePointId(id), ...textsIn(payload)]) of.delete(x); };
+    for (const c of collections) {
+      for (const p of await everyPoint(deps, c, anyFieldSet(KEEPS_WORDING))) there(p.id, p.payload);
+      for (const ids of batches([...of.keys()].filter(isPointId))) for (const p of await everyPoint(deps, c, { must: [{ has_id: ids.map(qdrantPointId) }] })) there(p.id);
+    }
+    if (of.size > 0) for (const p of await cold?.([...of.keys()]) ?? []) there(p.id, p.payload);
+    if (of.size > 0) for (const { id } of await unfinishedDeletes(deps)) there(id);
   }
-  for (const [memory, ids] of of) await deps.deletePoints(EARLIER_WORDINGS, ids, { must: [{ key: "details.memory_id", match: { value: memory } }] });
+  for (const some of batches([...of])) await deps.deletePoints(EARLIER_WORDINGS, some.flatMap(([, ids]) => ids), { must: [{ key: "details.memory_id", match: { any: some.map(([memory]) => memory) } }] });
 }

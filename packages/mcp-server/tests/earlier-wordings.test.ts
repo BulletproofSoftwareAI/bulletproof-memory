@@ -200,6 +200,7 @@ describe("a memory that goes away in another way", () => {
     "a move under a new id": () => { q.col("memories_warm").set(NEW_ID, { ...q.col(LT).get(A), original_id: A }); q.col(LT).delete(A); },
     "a hold in quarantine": () => { q.col("memory_quarantine").set(A, q.col(LT).get(A)); q.col(LT).delete(A); },
     "a merge, whose text names it as a source": () => { q.col(LT).set(NEW_ID, { content: `${NOW} and more`, source_ids: [A, B] }); q.col(LT).delete(A); },
+    "a move, and a merge of what was moved": () => { q.col(LT).set(NEW_ID, { content: `${NOW} and more`, source_ids: [B], source_lineage: [{ id: B, original_ids: [A] }] }); q.col(LT).delete(A); },
   };
   it.each(Object.keys(LIVES))("%s keeps the wording while the text exists there, and then it goes", async (way) => {
     await edited();
@@ -211,13 +212,46 @@ describe("a memory that goes away in another way", () => {
     await tidy();
     expect(q.col(EW).size).toBe(0);
   });
+  it("after a move and a merge, a delete under the first id still knows the earlier wording, and names who quotes it", async () => {
+    await edited();
+    LIVES["a move, and a merge of what was moved"]!();
+    await tidy();
+    const r = await forget();
+    expect([r.success, r.earlier_wording_not_checked]).toEqual([true, undefined]);
+    expect(r.may_quote).toEqual([expect.objectContaining({ memory_id: N, field: "release_note" })]);
+    expect(q.col(EW).size).toBe(0);
+  });
+  it.each([["a number", 4711], ["a number as text", "4711"], ["without hyphens", A.replaceAll("-", "")], ["in upper case", A.toUpperCase()]])("the wording goes too when the id is written as %s", async (_, written) => {
+    await edit(written as string);
+    expect(q.col(EW).size).toBe(1);
+    await tidy();
+    expect(q.col(EW).size).toBe(0);
+  });
+  it("the tidy asks as often for many edited memories as for one", async () => {
+    const { tidyWordings } = await import("../src/earlier-wordings.js");
+    const cost = async (n: number) => {
+      q.col(EW).clear(); q.col(LT).clear();
+      for (let i = 0; i < n; i++) {
+        const x = `00000000-0000-4000-8000-${String(1000 + i).padStart(12, "0")}`;
+        if (i % 2 === 0) q.col(LT).set(x, { content: `now ${i}` });
+        await edit(x, `the earlier text of memory number ${i}`);
+      }
+      const deps = q.deps(), asked: string[] = [];
+      for (const k of ["getPoint", "scrollPoints", "deletePoints"]) { const real = deps[k]; deps[k] = (...a: any[]) => { asked.push(k); return real(...a); }; }
+      await tidyWordings(deps, [LT, "memories_warm"], async () => { asked.push("cold"); return []; });
+      expect(q.col(EW).size).toBe(Math.ceil(n / 2)); // the memories that are still there keep theirs
+      return asked.length;
+    };
+    const few = await cost(2);
+    expect(await cost(60)).toBe(few);
+  });
   it("a row in the cold tier of Postgres keeps the wording; one that cannot be read keeps it too", async () => {
     const { tidyWordings } = await import("../src/earlier-wordings.js");
     await edited();
     q.col(LT).delete(A);
     // The query returns every row that names a source, also one of other memories.
     const other = { id: NEW_ID, payload: { source_ids: [B] } };
-    for (const row of [{ id: A, payload: { content: NOW } }, { id: NEW_ID, payload: { source_ids: [A, B] } }]) {
+    for (const row of [{ id: A, payload: { content: NOW } }, { id: NEW_ID, payload: { source_ids: [A, B] } }, { id: NEW_ID, payload: { source_ids: [B], source_lineage: [{ id: B, original_ids: [A] }] } }]) {
       await tidyWordings(q.deps(), [LT], async () => [other, row]);
       expect(q.col(EW).size).toBe(1);
     }

@@ -2388,6 +2388,11 @@ def _sha(v) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+def _print_of(v) -> str:
+    """The keyed fingerprint of a string, or of the compact JSON of any other value (audit-text.ts valueFingerprint)."""
+    return audit_text.fingerprint(v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), ensure_ascii=False))
+
+
 async def _still_at_work() -> None:
     if _AT_WORK.get() is not None:
         await _AT_WORK.get().renew()
@@ -3351,7 +3356,7 @@ def _quotes_any_id(text: str, ids: set) -> bool:
 
 
 def _strip_text(v, ctx=None):
-    """v with every text-bearing string replaced by its sha256 (the key becomes
+    """v with every text-bearing string replaced by its keyed fingerprint (the key becomes
     <key>_sha256); a change's from/to are hashed whatever their type, except a change to a metadata field (project, type, status, sensitivity), whose values stay; ids, numbers,
     booleans and metadata are kept (erasure.ts stripText)."""
     if isinstance(v, list):
@@ -3363,15 +3368,13 @@ def _strip_text(v, ctx=None):
         if audit_text.all_digests(x):
             out[k] = x
         elif k in ("from", "to"):
-            out[f"{k}_sha256"] = _sha(x)
+            out[f"{k}_sha256"] = _print_of(x)
         elif ctx and _is_audit_id_key(k):  # in an entry that a delete goes through (ctx: ids, matcher, tags, kept): an id stays, words there are text
             out[k] = _keep_ids(x, *ctx, k)
         elif _is_audit_id_key(k) or _is_audit_meta_key(k) or x is None or isinstance(x, (bool, int, float)):
             out[k] = x
-        elif isinstance(x, str):
-            out[f"{k}_sha256"] = _sha(x)
-        elif isinstance(x, list) and not all(isinstance(e, dict) for e in x):
-            out[f"{k}_sha256"] = _sha(x)
+        elif isinstance(x, str) or (isinstance(x, list) and not all(isinstance(e, dict) for e in x)):
+            out[f"{k}_sha256"] = _print_of(x)
         else:
             out[k] = _strip_text(x, ctx)
     return out
@@ -3583,7 +3586,7 @@ def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None, free=
     entry naming it) hashed; other text is kept (erasure.ts stripNaming). free: the entry was written without memory
     text, so what is readable in it goes only when it quotes the memory."""
     if isinstance(v, str):
-        return f"sha256:{_sha(v)}" if _text_about(v, ids, m, tags) else v
+        return _print_of(v) if _text_about(v, ids, m, tags) else v
     if isinstance(v, list):
         return [_strip_naming(e, ids, m, tags, kept, free) for e in v]
     if not isinstance(v, dict):
@@ -3596,7 +3599,7 @@ def _strip_naming(v, ids: set, m: "_ContentMatcher", tags: set, kept=None, free=
             # Metadata is never memory text: only a quoted id hashes it.
             about = _quotes_any_id(x, ids) if _is_audit_meta_key(k) else _text_about(x, ids, m, tags)
             if about:
-                out[f"{k}_sha256"] = _sha(x)
+                out[f"{k}_sha256"] = _print_of(x)
             else:
                 out[k] = x
         else:
@@ -3753,7 +3756,7 @@ async def _strip_recall_traces(ids: set, texts) -> tuple[bool, int, str | None]:
                     q = r["query"]
                     if isinstance(q, str) and (_quotes_any_id(q, ids) or m.holds_content(q)):
                         await conn.execute("UPDATE audit.recall_trace SET query = $2 WHERE trace_id = $1::uuid",
-                                           r["trace_id"], f"sha256:{_sha(q)}")
+                                           r["trace_id"], _print_of(q))
                         stripped += 1
                 if len(rows) < 500:
                     break

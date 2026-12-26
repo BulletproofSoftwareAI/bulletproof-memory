@@ -16,12 +16,12 @@
 //
 // Hermetic: the stateful Qdrant fetch stub (tests/helpers/qdrant-erasure-stub.ts).
 // The workflow's Code nodes are run from the published (activeVersion) JSON.
+import { createHmac } from "node:crypto";
 import { earlierSummary } from "./helpers/earlier-resolver.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callTool, createQdrantStub, MEMORY_COLLECTIONS, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
 const ENV_KEYS = [
@@ -40,7 +40,11 @@ const savedEnv: Record<string, string | undefined> = {};
 let q: QdrantStub;
 
 const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const AUDIT_KEY = "k".repeat(32);
+/** What a delete puts in the log in place of a text. */
+const sha = (s: string) => `hmac-sha256:${createHmac("sha256", AUDIT_KEY).update(s).digest("hex")}`;
+beforeEach(() => { vi.stubEnv("BPM_AUDIT_KEY", AUDIT_KEY); });
+afterEach(() => { vi.unstubAllEnvs(); });
 const auditHolding = () => [...q.col("audit_log")].filter(([, p]) => JSON.stringify(p).includes("EXAMPLE")).map(([id]) => id);
 const prompts = () => q.ollamaBodies.map((b) => String(b.prompt ?? ""));
 const forget = (ids: string[]) => callTool("memory_forget", { mode: "delete", memory_ids: ids, confirm: true });
@@ -171,7 +175,7 @@ describe("R12-F1: every audit entry holding the erased memory's text loses it", 
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     const details = q.col("audit_log").get(point.id)!.details;
-    expect(details.details).toEqual([`sha256:${sha(`tag_conflict: says ${ERASED} [${X}]`)}`, `tag_duplicate: a duplicate of the kept note [${KEEP}]`]);
+    expect(details.details).toEqual([sha(`tag_conflict: says ${ERASED} [${X}]`), `tag_duplicate: a duplicate of the kept note [${KEEP}]`]);
     expect(details).toMatchObject({ status: "resolved", conflicts_found: 1, duplicates_found: 1 });
     expect(auditHolding()).toEqual([]);
   });
