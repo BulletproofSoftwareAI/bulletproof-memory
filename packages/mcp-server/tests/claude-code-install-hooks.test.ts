@@ -782,6 +782,7 @@ describe("recall hooks", () => {
         if (hang(req.url ?? "")) return; // never answer
         res.writeHead(200, { "content-type": "application/json" }); // no length: chunked
         if (req.url === "/api/embeddings") return res.end(JSON.stringify({ embedding: [0.1, 0.2] }));
+        if (req.url === "/governance/health") return res.end(JSON.stringify({ ok: true, team: false }));
         if (req.url === "/tools/call") {
           calls.push(JSON.parse(raw));
           const memories = [{ id: "1", use: "evidence", payload: { type: "fact", content: "DEPLOY-ON-TUESDAYS", project: "demo" } }];
@@ -827,7 +828,7 @@ describe("recall hooks", () => {
       expect(s.stdout).toContain("DEPLOY-ON-TUESDAYS");
       expect(calls).toHaveLength(2);
       expect(proxied).toBe(0);
-      expect(agents.length).toBe(5);
+      expect(agents.length).toBe(6);
       expect(agents.filter((a) => a.includes("CURLRC-WAS-READ"))).toEqual([]);
     } finally {
       await new Promise<void>((r) => { proxy.closeAllConnections(); proxy.close(() => r()); });
@@ -861,8 +862,8 @@ describe("recall hooks", () => {
     const s = await run("bash", [SESSION_HOOK], env, join(dir, "in.json"));
     expect(s.code, s.stderr).toBe(0);
     const argvLog = readFileSync(log, "utf8");
-    // Every network call went through the recorder: bridge x2, embeddings, two searches.
-    expect(argvLog.split("\n").filter((l) => l.startsWith("curl ")).length).toBe(5);
+    // Every network call went through the recorder: bridge x2, its health answer, embeddings, two searches.
+    expect(argvLog.split("\n").filter((l) => l.startsWith("curl ")).length).toBe(6);
     for (const secret of [`PROMPT-SECRET-${tag}`, govKey, qKey, "EPISODE-TEXT-FROM-MEMORY", "DEPLOY-ON-TUESDAYS"]) {
       expect(argvLog).not.toContain(secret);
     }

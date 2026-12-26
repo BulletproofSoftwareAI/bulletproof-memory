@@ -60,7 +60,7 @@ describe("compaction: both node copies identical (finding 9)", () => {
     expect(a.id).toBe(nodeId);
   });
   it("no node of the workflow stores or removes a memory itself", () => {
-    for (const nodes of [wf.nodes, wf.activeVersion.nodes] as Json[][]) expect(nodes.filter((n) => /collections\//.test(JSON.stringify(n.parameters))).map((n) => n.name)).toEqual(["Get All Memories"]);
+    for (const nodes of [wf.nodes, wf.activeVersion.nodes] as Json[][]) expect(nodes.filter((n) => /collections\//.test(JSON.stringify(n.parameters))).map((n) => n.name)).toEqual(["Get All Memories", "Team Mode Check"]);
   });
 });
 

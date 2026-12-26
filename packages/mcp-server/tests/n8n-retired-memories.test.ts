@@ -72,6 +72,12 @@ describe.each(copies(TTL))("the TTL sweep leaves a retired memory alone, %s", (_
     const points = [{ id: A, payload: { content: "one", ...old } }, { id: B, payload: { content: "two", ...old, ...RETIRED } }];
     expect((await run(nodes, "Filter Expired", { result: { points } }, { "Each Collection": each }))[0].point_ids).toEqual([A]);
   });
+  it("whoever owns them: expired ones go, retired ones stay, and one given to somebody else meanwhile stays", async () => {
+    const of = (owner: string): Json => ({ owner, owner_assurance: "verified", visibility: "private" });
+    q.col(LT).set(A, { content: "one", ...old, ...of("ann") }).set(B, { content: "two", ...old, ...of("ben"), ...RETIRED }).set(C, { content: "three", ...old, ...of("ben") });
+    await sweep(() => Object.assign(q.col(LT).get(C)!, of("ann")));
+    expect([...q.col(LT).keys()]).toEqual([B, C]);
+  });
   it("one retired between the read and the delete stays", async () => {
     q.col(LT).set(A, { content: "one", ...old }).set(B, { content: "two", ...old });
     await sweep(() => Object.assign(q.col(LT).get(B)!, RETIRED));
@@ -133,6 +139,12 @@ describe.each(copies(DEDUP))("the exact dedup, %s", (_copy, nodes) => {
     await run(nodes, "Dedup Cycle", {});
     expect([done, [...q.col(LT).keys()]]).toEqual([true, [A, B]]);
   });
+  it.each<[string, Json]>([...SHAPES, ["by its status only", { status: "retired" }]])("%s: a retired memory of the same owner is no duplicate, and an active one of the same owner is", async (_shape, marks) => {
+    const ann = { owner: "ann", owner_assurance: "verified", visibility: "private" };
+    q.col(LT).set(A, { ...SAME, ...ann, tags: ["x", "y"] }).set(B, { ...SAME, ...ann, ...marks }).set(C, { ...SAME, ...ann, owner: "ben" }).set(id(904), { ...SAME, ...ann });
+    await run(nodes, "Dedup Cycle", {});
+    expect([...q.col(LT).keys()]).toEqual([A, B, C]);
+  });
 });
 
 describe("every request of a workflow that deletes points", () => {
@@ -144,6 +156,7 @@ describe("every request of a workflow that deletes points", () => {
       `${DEDUP} | Dedup Cycle`,
       "memory-stigmergy-decay-daily-4am.json | Delete Evaporated", // pheromone_trails: strengths of paths, not memories
       `${TRANSFER} | Delete Expired`,
+      `${TRANSFER} | Team Mode Check`, // team-workflows
       `${TTL} | Delete Expired`,
     ]);
   });

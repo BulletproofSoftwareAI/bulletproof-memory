@@ -12,6 +12,7 @@
 // (never the raw driver message, which goes to stderr only).
 
 import { inColdReadOnlyTransaction } from "../postgres-cold.js";
+import { ownRows, ownRowsSql } from "../visibility.js";
 import { classifyFailure, rawErrorMessage } from "../degradation-detail.js";
 import { maskText } from "./mask.js";
 import type { Hide } from "./retired.js";
@@ -92,16 +93,24 @@ export function hasScope(scope: ScopeOpts): boolean {
   return scope.include_all_projects === true || (typeof scope.project === "string" && scope.project.length > 0);
 }
 
+/** The clause that keeps a query to the caller's own sessions, and the columns to check them by. */
+export function ownSessions(owner: string, assurance: string, params: unknown[]): { where: string[]; columns: string } {
+  const own = ownRowsSql(owner, assurance, params.length + 1);
+  params.push(...own.params);
+  return own.sql === "" ? { where: [], columns: "" } : { where: [own.sql], columns: `, ${owner} AS owner, ${assurance} AS owner_assurance` };
+}
+
 export const NO_SCOPE_STATUS: SourceStatus = {
   status: "unavailable",
   reason: "project or include_all_projects required",
 };
 
-/** A source failure as a remote-safe status. 42P01 is reported as `table missing`. */
+const COLUMN_MISSING = "a column is missing: run bulletproof-memory-init to bring the tables up to date";
+/** A source failure as a remote-safe status. 42P01 is reported as `table missing`, 42703 as a missing column. */
 export function failureStatus(err: unknown, where: string): SourceStatus {
   process.stderr.write(`[past-sessions][${where}] ${rawErrorMessage(err)}\n`);
   const code = err !== null && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
-  return { status: "unavailable", reason: code === "42P01" ? "table missing" : classifyFailure(err) };
+  return { status: "unavailable", reason: code === "42P01" ? "table missing" : code === "42703" ? COLUMN_MISSING : classifyFailure(err) };
 }
 
 // ---------- summaries ----------
@@ -142,18 +151,19 @@ export async function searchSummaries(
   if (query.trim() === "") return { hits: [], status: { status: "searched" } };
 
   const params: unknown[] = [query];
-  const where = ["scr_tsv @@ websearch_to_tsquery('english', $1)", ...summaryFilters(scope, params)];
+  const own = ownSessions("owner", "owner_assurance", params);
+  const where = ["scr_tsv @@ websearch_to_tsquery('english', $1)", ...summaryFilters(scope, params), ...own.where];
   params.push(clamp(limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX));
   const sql =
     `SELECT session_id, project, created_at, scr, ` +
-    `ts_rank(scr_tsv, websearch_to_tsquery('english', $1)) AS score ` +
+    `ts_rank(scr_tsv, websearch_to_tsquery('english', $1)) AS score${own.columns} ` +
     `FROM memory.session_concepts ` +
     `WHERE ${where.join(" AND ")} ` +
     `ORDER BY score DESC, created_at DESC ` +
     `LIMIT $${params.length}`;
 
   try {
-    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => (await q(sql, params)).rows);
+    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => ownRows((await q(sql, params)).rows));
     const terms = queryTerms(query);
     const hits: SessionHit[] = rows.map((row) => ({
       session_id: String(row.session_id),
@@ -177,17 +187,18 @@ export async function listSummarySessions(
   if (!hasScope(scope)) return { rows: [], status: { ...NO_SCOPE_STATUS } };
 
   const params: unknown[] = [];
-  const where = summaryFilters(scope, params);
+  const own = ownSessions("owner", "owner_assurance", params);
+  const where = [...summaryFilters(scope, params), ...own.where];
   params.push(clamp(limit, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX));
   const sql =
-    `SELECT session_id, project, created_at ` +
+    `SELECT session_id, project, created_at${own.columns} ` +
     `FROM memory.session_concepts ` +
     `WHERE ${where.join(" AND ")} ` +
     `ORDER BY created_at DESC ` +
     `LIMIT $${params.length}`;
 
   try {
-    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => (await q(sql, params)).rows);
+    const rows = await inColdReadOnlyTransaction(PG_TIMEOUT_MS, async (q) => ownRows((await q(sql, params)).rows));
     return {
       rows: rows.map((row) => ({
         session_id: String(row.session_id),

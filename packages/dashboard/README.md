@@ -105,6 +105,21 @@ variable the app reads.
   `DASHBOARD_READ_ONLY=true` refuses `PUT`, `PATCH` and `DELETE` with 403 before any
   route runs, and the Memories page shows no Edit or Delete. Any other value than
   `true`, `false` or empty refuses to start, as does a bad prefix.
+- **Team mode** (off by default). Set `BPM_TEAM=on` here as on every server of a store that
+  several people use ([Team memory](../../docs/TEAM-MEMORY.md)); the shipped `docker-compose.yml`
+  passes it from `.env`. Each person signs in with a key of their own, sees their own memories,
+  the shared ones and their own past sessions, and changes what the memory server lets them
+  change. Whoever signs in with the password is no person: they see and count project memories
+  only and are refused every edit, delete, confirm and release. Private memories and memories
+  without an owner are left out for them; `BPM_UNOWNED_OWNER` changes nothing there. The
+  database tables are shown to nobody, because their rows may not say whose they are. The
+  password's view has no past sessions. A shared link still names the ids of the memories it links, also of one
+  that is not shown. `BPM_PERSON` or an unknown value of `BPM_TEAM` also turns team mode on,
+  and never makes the viewer that person. The rule is in `app/team.py`; a route without an
+  entry there is refused. Private means hidden from teammates: memories are not encrypted
+  per person, and whoever runs the server, or holds the store's keys or a backup, can read
+  them. Without the setting the dashboard asks the store at every request whether a record has
+  an owner. If one has, the same rule applies; if the store cannot be read, nothing is changed.
 - **Sign-in at a front door** (off by default). `DASHBOARD_TRUSTED_HEADER_FILE` names a
   file, owned by root in root-owned directories, not writable by group or others,
   holding one header name (`^[A-Za-z0-9-]{1,64}$`); `DASHBOARD_USER` must then be set

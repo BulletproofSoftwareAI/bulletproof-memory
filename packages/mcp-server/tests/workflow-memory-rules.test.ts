@@ -77,7 +77,7 @@ describe("ttl sweep", () => {
   it("says which version ran, once per workflow, also when nobody has yet", async () => {
     q.missing.add("workflow_runs");
     for (let i = 0; i < 2; i++) await run(wf, "List Collections", {});
-    expect([...q.col("workflow_runs").values()]).toEqual([{ workflow: wf.name, version: "3.1.2", ran_at: expect.any(String) }]);
+    expect([...q.col("workflow_runs").values()]).toEqual([{ workflow: wf.name, version: "3.2.0", ran_at: expect.any(String) }]);
   });
 });
 
@@ -208,6 +208,6 @@ describe("the shared block", () => {
         used.push(f);
       }
     }
-    expect([...new Set(used)]).toEqual(["memory-daily-conflict-resolver-130am.json", "memory-exact-dedup-daily-2am.json", "memory-ttl-sweep-daily-0300-utc.json"]);
+    expect([...new Set(used)]).toEqual(["memory-benchmark-auto-record-weekly-sun-6am.json", "memory-compliance-report.json", "memory-daily-conflict-resolver-130am.json", "memory-exact-dedup-daily-2am.json", "memory-tier-transfer-daily-330am.json", "memory-ttl-sweep-daily-0300-utc.json"]);
   });
 });

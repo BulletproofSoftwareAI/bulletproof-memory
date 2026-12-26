@@ -73,6 +73,15 @@ it("a copy that was updated earlier than its source gets the source's text and a
   expect([await storeOver(q.deps(), HOT, A, V, { content: TEXT, updated_at: "2998-01-01" }), q.col(HOT).get(A)?.content]).toEqual([false, OTHER]);
 });
 
+it.each([["shared", { visibility: "project" }], ["moved to another project", { project: "beta" }], ["given to somebody else", { owner: "bob" }], ["marked as stored without the key", { owner_assurance: "self-declared" }]])(
+  "a copy that is %s while its source's newer text is on the way does not get that text", async (_n, now) => {
+    const there = { content: TEXT, updated_at: OLD, owner: "alice", owner_assurance: "verified", project: "alpha", visibility: "private" };
+    q.col(HOT).set(A, there);
+    before(HOT, "payload", () => q.col(HOT).set(A, { ...there, ...now }));
+    expect(await storeOver(q.deps(), HOT, A, V, { ...there, content: EDIT, updated_at: new Date().toISOString() })).toBe(false);
+    expect(q.col(HOT).get(A)).toEqual({ ...there, ...now });
+  });
+
 describe("an older copy", () => {
   const LATER = new Date().toISOString();
   const put = (there: Json, payload: Json = { content: EDIT, updated_at: LATER }) => { q.col(HOT).set(A, there); return storeOver(q.deps(), HOT, A, V, payload); };

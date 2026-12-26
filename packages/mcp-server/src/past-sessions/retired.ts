@@ -172,41 +172,46 @@ export function hideRetired(retired: Iterable<string>, { keep, found }: { keep?:
  * The texts of the retired memories, kept for the time when a store does not answer. The parts are the stores; each
  * throws when it cannot be read. While one does, everything known since the last complete read counts, whichever store
  * it was in: a memory may have moved since. So a retirement that was undone may hide its text for a while longer, and
- * none that this process has seen is forgotten.
+ * none that this process has seen is forgotten. `key` says which entries are the same: the one read last counts.
  */
-export class RetiredList {
-  private known = new Set<string>();
+export class RetiredList<T = string> {
+  private known = new Map<string, T>();
   private complete = false;
   private turn = 0;
   private newest = 0;
-  private readonly running = new Set<string[]>();
-  constructor(private readonly parts: () => Array<() => Promise<string[]>>, private readonly failed: (err: unknown) => void) {}
+  private readonly running = new Set<T[]>();
+  constructor(
+    private readonly parts: () => Array<() => Promise<T[]>>, private readonly failed: (err: unknown) => void,
+    private readonly key: (entry: T) => string = String,
+  ) {}
+
+  private learn(entries: Iterable<T>): void { for (const t of entries) this.known.set(this.key(t), t); }
 
   /**
    * This server is about to retire memories with these texts. Until the returned function is called, when the retire
    * has ended, no read drops them: it may have been made before the write.
    */
-  note(texts: Iterable<string>): () => void {
+  note(texts: Iterable<T>): () => void {
     const batch = [...texts];
-    for (const t of batch) this.known.add(t);
+    this.learn(batch);
     this.running.add(batch);
     this.newest = ++this.turn;
     return () => { if (this.running.delete(batch)) this.newest = ++this.turn; };
   }
 
   /** Throws only when no complete read has succeeded since the start. */
-  async read(): Promise<{ texts: string[]; outdated: boolean }> {
-    const turn = ++this.turn, now: string[] = [];
+  async read(): Promise<{ texts: T[]; outdated: boolean }> {
+    const turn = ++this.turn, now: T[] = [];
     let error: unknown, outdated = false;
     for (const part of this.parts()) {
       try { now.push(...await part()); } catch (err) { this.failed(err); error ??= err; outdated = true; }
     }
     // A read that began before something newer was learned adds to the list and does not replace it.
-    if (!outdated && turn > this.newest) this.known = new Set([...this.running].flat());
-    for (const t of now) this.known.add(t);
+    if (!outdated && turn > this.newest) { this.known = new Map(); this.learn([...this.running].flat()); }
+    this.learn(now);
     this.newest = Math.max(this.newest, turn);
     this.complete ||= !outdated;
     if (!this.complete) throw error;
-    return { texts: [...this.known], outdated };
+    return { texts: [...this.known.values()], outdated };
   }
 }

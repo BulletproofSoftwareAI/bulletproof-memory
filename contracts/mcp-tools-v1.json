@@ -1,6 +1,6 @@
 {
   "contract": "bulletproof-memory/mcp-tools",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "server": "bulletproof-memory",
   "generated_by": "packages/mcp-server/scripts/mcp-tools-manifest.ts",
   "input_schema_hash": "sha256 of the tool's tools/list inputSchema as canonical JSON: object keys sorted, no whitespace, the top-level $schema key dropped, and every \"required\" array sorted",
@@ -178,8 +178,12 @@
       "input_schema_sha256": "e39d327aa8ce017af74be4c2a377e8c65a47304de1756058bedf002134eb4af7"
     },
     {
+      "name": "memory_share",
+      "input_schema_sha256": "e21aef08f59099b7d77c0b7c6ee28f18c870084fd23cad40a70ab016891edf95"
+    },
+    {
       "name": "memory_store",
-      "input_schema_sha256": "81888445667a08666359e0997488a60efa751fb12912872cb704c93bbc5dd4af"
+      "input_schema_sha256": "d9afc2b85b30f785a728c28e027ba358a90ed9992c812474c445b9bdce9e73af"
     },
     {
       "name": "memory_summarize",

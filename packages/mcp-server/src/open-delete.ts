@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { everyPoint } from "./deletion-note.js";
 import { type ErasedText, isMissingCollection, normalizePointId } from "./erasure.js";
+import { asSystem } from "./visibility.js";
 
 export const OPEN_DELETES = "open_deletes";
 /** What memories said before an edit (earlier-wordings.ts). */
@@ -45,7 +46,7 @@ export const notStartedYet = (err: unknown): false => { if (err instanceof Delet
 /** Whether a delete is at work. Throws when that cannot be read: then a mover must not go on. */
 export async function deleteIsRunning(deps: Pick<OpenDeleteDeps, "scrollPoints">): Promise<boolean> {
   const since = Date.now() - RUNNING_MS;
-  return (await everyPoint(deps, OPEN_DELETES)).some(({ payload: p }) => Date.parse(String(p?.renewed_at ?? p?.started_at)) > since);
+  return (await asSystem(() => everyPoint(deps, OPEN_DELETES))).some(({ payload: p }) => Date.parse(String(p?.renewed_at ?? p?.started_at)) > since);
 }
 
 const PAGE = 100;

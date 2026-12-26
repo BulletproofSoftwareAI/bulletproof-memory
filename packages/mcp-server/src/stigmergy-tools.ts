@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { configValue } from './secret-env.js';
 import { checkOllamaPin } from './model-pin.js';
+import { guardedQdrant } from './visibility.js';
 import { httpError, pathTemplate, readJsonAnswer, readQdrantAnswer } from './backend-error.js';
 
 const QDRANT_URL = process.env.QDRANT_URL || 'http://localhost:6333';
@@ -10,7 +11,14 @@ const QDRANT_TIMEOUT_MS = 30_000;
 // Upper bound on one Ollama embeddings request; a stalled Ollama fails like an unreachable one.
 const OLLAMA_EMBED_TIMEOUT_MS = 60_000;
 
+/** Every Qdrant request of this module: as the caller sees the store (src/visibility.ts). */
 async function qdrantFetch(path: string, opts: RequestInit = {}): Promise<Record<string, unknown>> {
+  const body = typeof opts.body === 'string' ? JSON.parse(opts.body) as unknown : undefined;
+  return await guardedQdrant(opts.method ?? 'GET', path, body, (method, to, b) =>
+    sendQdrant(to, { ...opts, method, ...(b === undefined ? {} : { body: JSON.stringify(b) }) })) as Record<string, unknown>;
+}
+
+async function sendQdrant(path: string, opts: RequestInit): Promise<Record<string, unknown>> {
   const headers = new Headers(opts.headers || {});
   // Read per call (QDRANT_API_KEY or QDRANT_API_KEY_FILE, src/secret-env.ts): this module
   // loads before index.ts validates the *_FILE settings, so it must not read them at import.

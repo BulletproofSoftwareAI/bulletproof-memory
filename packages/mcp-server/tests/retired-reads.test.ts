@@ -50,6 +50,7 @@ const PLACES: Entry[] = [
   { file: "index.ts", read: "getPoint(c, id),", why: HANDED },
   { file: "index.ts", read: "getPoint(c, x)", why: HANDED },
   { file: "index.ts", read: "getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload; if (!now ||", why: "a conditional write reads back what it wrote" },
+  { file: "memory-enhancements.ts", read: "getPoint(collection, id) as { payload?: Record<string, unknown> } | null; if (!point)", why: "team mode: only who sees the two; no text" },
   { file: "index.ts", read: "getPoint(collection, id); } catch { continue; }", why: "a supersession sets or removes its own fields; only whether the memory is there" },
   { file: "index.ts", read: "getPoint(collection, qdrantPointId(id))", why: "the operator rejected it: a deliberate delete" },
   { file: "index.ts", read: "getPoint(collection, id) as Pt", why: "the operator's quarantine review" },

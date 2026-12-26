@@ -10,14 +10,14 @@ One clone, one command, and it runs.
 
 > 📊 A [system-overview slide deck](media/system-overview-deck.pdf) and
 > [explainer video](media/system-overview.mp4) are in [`media/`](media/) (both describe
-> release 3.1.0; what 3.1.1 changed is in the [changelog](CHANGELOG.md)); full
+> release 3.1.0; what later releases changed is in the [changelog](CHANGELOG.md)); full
 > documentation (install, admin, how-to, SBOM, signed scan report) is in [`docs/`](docs/).
 
 ## What's in here
 
 | Path | What it is |
 |------|------------|
-| [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (package `@bulletproofsoftware/memory-mcp`, not on npm) — `memory_store` / `memory_recall` among 80 tools over Qdrant + Postgres |
+| [`packages/mcp-server/`](packages/mcp-server/) | The MCP server (package `@bulletproofsoftware/memory-mcp`, not on npm) — `memory_store` / `memory_recall` among 81 tools over Qdrant + Postgres |
 | [`packages/mcp-server/db/`](packages/mcp-server/db/) | Postgres schema (audit / memory / operational), applied on first start |
 | [`packages/dashboard/`](packages/dashboard/) | FastAPI web dashboard to browse, search, and visualize memory |
 | [`workflows/`](workflows/) | 33 n8n workflows, 31 of them scheduled (consolidation, decay, tier-transfer, DRM canary, dedup, …) |
@@ -29,10 +29,10 @@ One clone, one command, and it runs.
 ## Quickstart
 
 ```bash
-git clone --branch v3.1.2 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
+git clone --branch v3.2.0 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 # The compose file the release attaches, pinned to that release's signed images:
-base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.1.2
+base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.2.0
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
 # Moves the file in only if its checksum matches (macOS: shasum -a 256 -c …):
@@ -50,7 +50,7 @@ compose file pinned to that release's images, with its SHA-256 in
 verifying both images' signatures and checking that the MCP server it starts reports the
 release's version. `install.sh` and `integrations/claude-code/mcp-stdio.sh` read
 `docker-compose.yml` in the checkout, so the downloaded file goes there. To install another
-release, replace `v3.1.2` in both places. This leaves a tag checkout with a changed tracked
+release, replace `v3.2.0` in both places. This leaves a tag checkout with a changed tracked
 file, so `git pull` does not upgrade it: follow [Upgrades](docs/ADMINISTRATOR.md#upgrades).
 
 `install.sh` brings up **Qdrant + Postgres + Ollama + n8n + the MCP server + the
@@ -100,7 +100,7 @@ Each package has its own README with standalone setup:
 
 - **[MCP server](packages/mcp-server/README.md)** — wire it into any MCP client
   (Claude Desktop, Claude Code). Getting started focuses on `memory_store` /
-  `memory_recall`; see its `docs/MCP-TOOLS.md` for the core tools (the server lists all 80 at runtime via `tools/list`).
+  `memory_recall`; see its `docs/MCP-TOOLS.md` for the core tools (the server lists all 81 at runtime via `tools/list`).
 - **[Dashboard](packages/dashboard/README.md)** — the web UI over the same backends.
 
 ## Using it with an MCP client
@@ -141,6 +141,14 @@ is started in `/`, the launcher scopes memories to `global`, where an `agent` se
 write; start it in a project directory or set `CLAUDE_PROJECT`. The default stays
 `admin` in this release line; changing it is tracked in
 [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
+
+**Several people on one store (optional).** With a person set for each caller (`BPM_PERSON`, or
+`person` in the access policy), a memory is private to the person who stored it, and
+`memory_store` with `visibility: "project"` shares it with the people of its project. Its owner can
+switch it later with `memory_share`. Private means
+hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's
+keys or a backup, can read it. Without these settings nothing changes. [Team memory](docs/TEAM-MEMORY.md) says how to set it up, what
+happens to the memories you already have, and what it does not guarantee.
 
 `./install.sh` also registers the recall hooks (prompt-time recall and project-memory loading) in
 Claude Code's user `settings.json` when Claude Code is installed; `BPM_CLAUDE_HOOKS=0` skips that.
@@ -198,7 +206,7 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
 
 - `components.lock` pins this repo at tag `v1.1.27`, commit
   `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-24; `main` has since
-  moved to `v3.1.2`), for its `workspace`,
+  moved to `v3.2.0`), for its `workspace`,
   `node-services` and `python-services` images.
 - Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),

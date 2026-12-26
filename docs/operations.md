@@ -6,8 +6,9 @@ webhook-only helpers. All run inside the n8n
 container, so scheduling is cross-platform — there is no host cron or launchd.
 
 After install, they appear in the n8n UI (http://localhost:5679) and are activated by
-`workflows/import-workflows.sh`. You can pause/edit any of them there. Times below are in
-the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC).
+`workflows/import-workflows.sh`, except `memory-semantic-diff` in
+[team mode](TEAM-MEMORY.md#the-n8n-workflows-in-a-team), where the others work on one group of records at a time. You can pause/edit any
+of them there. Times below are in the n8n container's timezone, `GENERIC_TIMEZONE` = the stack's `TZ` (default UTC).
 
 ## Daily
 
@@ -83,7 +84,10 @@ from `.env`):
 - `OLLAMA_URL` / `EMBED_MODEL` — the Ollama endpoint and embedding model (defaults
   `http://ollama:11434`, `nomic-embed-text`), the same values the MCP server uses.
 - `MEMORY_LLM_MODEL` — the local Ollama model the conflict resolver calls (`/api/chat`).
-- `WEBHOOK_API_KEY` — validated by the Claude Memory Gateway webhook.
+- `WEBHOOK_API_KEY` — validated by the Claude Memory Gateway webhook. In team mode by the
+  seven workflows with a web address instead; the gateway and the formatter then take the caller's own bridge key.
+- `BPM_WORKFLOW_KEY` — team mode only: the key for the memory server's group calls. n8n then also keeps
+  no runs (`EXECUTIONS_DATA_…`); see [Team memory](TEAM-MEMORY.md#no-run-history).
 
 No cloud LLM API key is used anywhere. If a workflow errors on run, check that the
 Qdrant collection it targets exists (created by `init/run-init.sh`) and that the

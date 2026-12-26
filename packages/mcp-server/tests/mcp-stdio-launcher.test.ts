@@ -56,6 +56,12 @@ describe("integrations/claude-code/mcp-stdio.sh", () => {
     expect(r.args).toContain("CLAUDE_PROJECT=chosen");
   });
 
+  it("passes the person of the client on: without it the server would write as the container's person", async () => {
+    const r = await launch("/", { BPM_PERSON: "alice" });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.args.slice(r.args.indexOf("-T") + 1)).toEqual(["-e", "CLAUDE_PROJECT=global", "-e", "BPM_PERSON=alice", "mcp-server", "node", "dist/index.js"]);
+  });
+
   it("uses global from the filesystem root, as the server does", async () => {
     const r = await launch("/");
     expect(r.code, r.stderr).toBe(0);

@@ -7,7 +7,7 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.3.0 — 2026-12-26 The audit log without memory text
 
 ### Changed
 
@@ -22,6 +22,76 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **A command that cleans the entries of earlier versions once** (`audit:clean`). It only counts unless you ask for more, writes a backup before it changes anything, and never runs by itself. It also puts the key over the plain SHA-256 digests that earlier versions left; append-only tables stay as they are. See "Cleaning old audit entries" in `docs/ADMINISTRATOR.md`.
+
+## 3.2.0 — 2026-12-25 Team memory
+
+### Before you update
+
+- **One-person use needs no new setting.** Team mode stays off until you name a person or set `BPM_TEAM=on`.
+- **Do not go back to 3.1.x once private memories are stored.** An earlier version does not know the owner of a memory: it shows everybody's private memories to everyone who uses the store. Before going back, remove the private memories or make sure that only one person can reach the store.
+- **Import the workflows again:** `bash workflows/import-workflows.sh`. 31 of the 33 files changed; only `memory-drm-canary-weekly-mon-3am.json` and `memory-stigmergy-decay-daily-4am.json` are as in 3.1.2. The update of the server does not change workflows that are already imported, and an older version of them does not know who may see what.
+- **Before team mode:** update every server, hook, the dashboard and n8n on the store and set all of them to team mode; run `bulletproof-memory-init` once (it adds the columns of `011_session_owner.sql` and the index on `owner`); set `BPM_UNOWNED_OWNER` to the owner of the memories stored so far. `docs/TEAM-MEMORY.md` has the steps.
+- **`docker-compose.yml` in this version still names the 3.1.2 images.** The compose files follow after the release, when the 3.2.0 images are published.
+- **Private means hidden from teammates, not encrypted.** The operator, whoever holds the store's keys, and whoever has a backup can read it.
+
+### Not tested
+
+- The real n8n program with these workflows. 12 of the 33 were run against real stores outside n8n; the other 21 only in the offline tests.
+- Real embedding and language models, Memgraph, large stores.
+- Signing in over TLS or behind a trusted header, and the hand-over command (`memory-handover-cli`), on a running system.
+- The last fixes of this version (the kept dashboard answers, the copies after an edit, the repeated share) on running stores; they came after that test and ran in the automated tests.
+- Container images built from this version. The new conditions for owner and visibility in the cold-tier expiry, and the change of a Postgres row by an edit, ran only against a stand-in for Postgres.
+- The migration tests (`tests/memory-migration`) as a whole: they need databases of their own, and CI runs only a part of them.
+
+### Known limits
+
+- A delete while others work on the same memory can answer "incomplete" (HTTP 500). Repeat it: that finishes it.
+- An edit in one-person use changes the long-term memory only; copies in other tiers keep the earlier text, as before.
+- An edit does not change summaries and other texts that were made from the memory.
+- A memory that a rollback retired can still be edited by its id, as in 3.1.2. An undo then brings back the edited text.
+- When the owner takes a shared memory back while a federation sync runs, between the sync listing it and writing it, a very similar shared memory of the same owner can still get its text, which was already shared. Repeat the take-back after the sync: that makes this other memory private too.
+
+### Added
+
+- **Team memory: shared per project, hidden from teammates by default.** Several people can use one store. In team mode a memory is private to the person who stored it, and `memory_store` with `visibility: "project"` shares it with everyone who may read its project. Private means hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's keys or a backup, can read it. The person comes from `person` in the access policy (`verified` when they use their own bridge key) or from `BPM_PERSON` (`self-declared`). Without these settings nothing is migrated and nothing changes but one thing: a record that has an `owner` field and is not shared, also one that an outside tool wrote, is left out of the answers. `docs/TEAM-MEMORY.md` has the rule, the set-up and what it does not guarantee.
+  - The rule is applied in one place to every request to Qdrant, and to every read of the Postgres cold tier. A memory that a person may not see is answered like one that does not exist, also by forget, supersede, boost and verify.
+  - New tool `memory_share` (81 tools): the owner switches a stored memory between private and shared. Private means hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's keys or a backup, can read it. Taking back also covers its copies in every tier and the owner's texts made from it, and the answer says what teammates still have. For everybody else the memory is not found. Without team mode it changes nothing and says so.
+  - A merge, a consolidation or a supersede never replaces a private memory by a shared one, or the other way round.
+  - Without team mode `memory_store` refuses a call with `visibility` and stores nothing, so a misspelt setting name does not go unnoticed.
+  - Memories without an owner are shown to nobody in team mode until `BPM_UNOWNED_OWNER` names their owner.
+  - A caller without a person sees project memories only and cannot write. `memory_journal` and `POST /memory/rollback` are refused in team mode; past sessions and tools that keep their state in the server's process work over stdio only. `sessions_search`, `sessions_list` and `sessions_read` then read the server's own session files and, in Postgres, the person's own transcripts and summaries. A row without an owner stays hidden until `BPM_UNOWNED_OWNER` names one. `db/init/011_session_owner.sql` adds the nullable columns `owner` and `owner_assurance` to `memory.session_concepts`; run `bulletproof-memory-init` before team mode reads summaries. A program of yours that writes transcripts or summaries has to name the owner (docs/TEAM-MEMORY.md, "Past sessions").
+  - New bridge routes for a program that acts for one signed-in person: `GET /person`, `POST /person/read`, `POST /person/rights` and `POST /memory/change` (edit, confirm, release, share, take back, forget). They need a key that belongs to a person. `POST /person/read` also lists, searches and reads the person's own past sessions in Postgres. `"sign_in": true` in an access-policy entry marks the key a person signs in with. A shared memory keeps its project: its owner takes it back first to change that.
+  - The operator commands read the store directly and do not apply the rule. Every server and hook on a shared store must be set to team mode.
+  - In the dashboard, each person signs in with a key of their own (`"sign_in": true` in the access policy). They see their private memories, the shared ones and their own past sessions, and can edit, confirm, delete, share and take back. Outside localhost this needs `DASHBOARD_PUBLIC_URL` with an `https://` address. The dashboard password shows and counts project memories only in team mode and refuses every change, because it does not say who is looking. In team mode the browser runs only the scripts of the dashboard itself (Content-Security-Policy). A route without an entry in `app/team.py` is refused. It does the same when no setting reaches it but the store has a record with an owner; for this it asks the store at every request, and it changes nothing when the store cannot be read.
+  - 32 of the 33 workflows work in team mode, one group of the same owner, project and visibility at a time; five of them only count. `memory-semantic-diff` stays off. They use new bridge calls (`/workflow/groups`, `/workflow/read`, `/workflow/write`, `/workflow/system`) with a key of their own, `BPM_WORKFLOW_KEY`. Anyone who can edit an n8n workflow can use this key and act in a person's name. What a workflow made from a memory is deleted when its owner takes the memory back or deletes it. Reads and changes are in the audit log; a tool call is logged after it ran, and its answer is withheld without the entry. A summary replaces its originals only while it is still the text the workflow sent.
+  - The memory gateway takes the caller's own bridge key in team mode and answers with that person's rights. The formatter takes it too. The seven workflows with a web address need `WEBHOOK_API_KEY`.
+  - n8n keeps no runs in team mode, also no failed ones: `workflows/import-workflows.sh` writes this into every workflow, and `init/ensure-secrets.sh` sets the default. `docker-compose.yml` has the new settings `EXECUTIONS_DATA_SAVE_ON_SUCCESS`, `EXECUTIONS_DATA_SAVE_ON_ERROR`, `EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS`, `EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL` and `N8N_RUNNERS_TASK_TIMEOUT`, with n8n's own values as defaults. n8n still holds a finished gateway call, with its text and the caller's key, until its next clean-up: in team mode every minute instead of every 15.
+  - The exact dedup treats only copies of the same owner and visibility as duplicates, and reads both again before it deletes one. Without team mode the results of the workflows are unchanged; most of them first ask the store whether a record has an owner. Import the workflows again to get all this.
+  - `workflows/import-workflows.sh` switches on only the workflows it imported. Before, it switched on every workflow in that n8n, also your own that were off.
+  - `POST /tools/call` accepts `rag_search`, also in one-person use, for every key whose access policy allows the tool. The memory gateway needs it.
+  - `docker-compose.yml` passes `BPM_TEAM` and `BPM_PERSON` to the dashboard and n8n as well.
+  - New settings `BPM_ACCESS_POLICY_FILE` and `BPM_PEOPLE_KEYS_FILE`: `docker-compose.yml` mounts the access policy read-only into `mcp-server` and gives it, and no other service, the keys of the people the policy names. Empty = no policy, as before.
+  - The set-up creates a payload index on `owner` in every Qdrant collection. On an existing store, run `bash init/run-init.sh` again (or `bulletproof-memory-init`); until then the latter's `--check` names the missing indexes. Nothing else depends on it. A collection that the memory server makes itself on first use gets the index when it is made, and the ones it looks for when it starts get a missing one then.
+
+### Fixed
+
+- **After a change no page of the dashboard shows the earlier text to anybody.** An edit, a delete, a share or a take-back drops every kept answer, not only those of the person who made it. In team mode the dashboard keeps no memory text at all, because it does not see the changes that tools and workflows make.
+- **An edit in team mode also reaches the copies that the person who edits may see.** The owner's copies in other tiers and in Postgres that had the same text get the new one, pinned ones too. The answer lists them, and names a copy that keeps its text. A copy that more can see than the memory (still shared after a take-back that did not finish, or shared with another project) never gets the new text, and a retired copy keeps the one an undo brings back. A private copy that is hidden from the person who edits keeps the earlier text and is not mentioned; it stays hidden from teammates.
+- **A copy that is shared, or gets another project, owner or key status (`owner_assurance`), while a memory moves between tiers does not get the memory's newer text.** That copy is left as it is.
+- **A repeated share does not show again what a teammate deleted** after a share that did not finish. What is left of it stays private to the owner.
+- **The retirement by a rollback (3.1.2) and the rule for owners hold together** in the workflows, the federation sync and the expiry in the cold tier.
+- **The dashboard no longer keeps a page's numbers for somebody else.** Statistics, the project graph and the collection counts were kept for one to five minutes. When the first record with an owner arrived in that time, they still showed what one person had seen. And when the store could not say who uses it, an answer with zeros was kept.
+- **One command adds a person to a shared store.** `bash init/team-person.sh add alex --projects website` writes the access policy entries and the keys, names them in `.env` and turns team mode on; `new-key` and `remove` do the rest. No key is printed. Two runs at once wait for each other.
+- **The operator can hand over the memories of somebody who left.** `memory-handover-cli` on the server counts first, changes only with `--confirm` and that count, takes private memories and past sessions only with `--include-private`, refuses a receiver who is not in the access policy, and writes to the audit log before and after, with the number of records it really handed over.
+- **The operator's password check on the dashboard no longer holds up other requests.** One password is checked at a time, beside them. A sign-in form on another origin's page is refused. At most 20 passwords wait to be checked; one more is answered "Too many sign-ins at the moment", so a flood of wrong ones no longer keeps the right one waiting after it has ended. While it lasts, the right one can get that answer too. A password over 1024 characters is refused unchecked: if yours is longer, set a shorter one before the update. All of this applies to one-person use as well.
+- **The dashboard also notices team mode by an owner that only Postgres has.** Before, it asked Qdrant alone, and without `BPM_TEAM` it could show past sessions whose rows name an owner. When Postgres does not answer the question, its rows are not shown.
+- **A short error of one collection no longer stops an edit or a delete on the dashboard.** Before a change the dashboard asks every collection whether a record has an owner. A question that fails is now asked once more, and a refusal names the collection that did not answer.
+- **A federation sync merges two similar memories only when the same people see both, and in team mode only when both belong to the same person.** Before, the newer text was written over the older record in any case, also over one that is shared.
+- **No summary, merge or consolidated text is kept from a retired memory.** This applies to one-person use as well, and is new there in one case: when only an older copy of the memory in another tier is retired, `memory_summarize`, `memory_organize`, `memory_consolidate` and the consolidation cycle now leave the memory out. When no source is left, the answer says "every source is retired or being deleted".
+- **The memory journal no longer records a private memory in the Postgres cold tier as gone.** Its service has no team settings and did not see such rows, so its sweep also raised no alert about them. It now reads every row, whoever runs it; `docker-compose.yml` needs no new setting for it.
+- **`graph_store` answers the same whether or not a teammate has made the same link.** In team mode the id of a link is per person; ids in one-person use stay as they are.
+- **The prompt hook reads Qdrant itself only when the server says that team mode is off.** Before, it did not notice team mode that comes from the access policy alone. `GET /governance/health` has the new field `team` for this. With an older server the hook shows no pointers to past episodes and trajectories.
+- **The optional `remember` step at session end does not run in team mode unless the person is named** (`BPM_PERSON` in the hook's environment or in the `env` of the server's entry). The log then says `remember=person-unknown`. The memory server that the step starts is asked for the mode, so in one-person use the step runs as before, also with an older server or while the bridge does not answer. `mcp-stdio.sh` passes `BPM_PERSON` on to the server in the container.
 
 ## 3.1.2 — 2026-12-25 Rolled-back memories stay until the undo
 

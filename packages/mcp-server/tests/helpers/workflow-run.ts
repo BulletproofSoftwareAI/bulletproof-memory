@@ -42,7 +42,7 @@ async function send(o: Json, opts: Options): Promise<any> {
     return new Promise((resolve, reject) => {
       const r = httpRequest({ host: u.hostname, port: u.port, path: u.pathname, method: o.method, headers: o.headers }, (res) => {
         let text = ""; res.on("data", (d) => { text += d; }); res.on("end", () => {
-          opts.asked?.push({ path: u.pathname, body: JSON.parse(body), status: res.statusCode! });
+          opts.asked?.push({ path: u.pathname, body: body ? JSON.parse(body) : null, status: res.statusCode! });
           if (res.statusCode! >= 400) reject(failWith(res.statusCode!)); else resolve(JSON.parse(text));
         });
       });
@@ -77,4 +77,11 @@ export async function runWorkflow(name: string, bridge: Bridge, opts: Options = 
   };
   await step(wf.nodes.find((n: Json) => String(n.type).endsWith("scheduleTrigger")), [{ json: {} }]);
   return out;
+}
+
+/** Runs one Code node of a published workflow on its own, with `json` as its input. */
+export async function runNode(name: string, node: string, json: Json, bridge: Bridge, opts: Options = {}): Promise<Json[]> {
+  const n = loadWorkflow(name).activeVersion.nodes.find((x: Json) => x.name === node), input = [{ json }];
+  const $env = { QDRANT_API_KEY: "k", GOVERNANCE_API_KEY: bridge.key, MEMORY_SERVER_URL: bridge.url, ...opts.env };
+  return items(await vm.runInNewContext(`(async () => {${n.parameters.jsCode}\n})()`, { $env, $input: { first: () => input[0], all: () => input }, helpers: { httpRequest: (o: Json) => send(o, opts) }, console }));
 }

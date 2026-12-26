@@ -156,6 +156,8 @@ export const QDRANT_INDEXES: readonly QdrantIndex[] = Object.freeze([
   // init-session-transcripts.sh
   { collection: "session_transcripts", field: "processed", schema: "bool" },
   { collection: "session_transcripts", field: "expires_at", schema: "keyword" },
+  // init-evo-indexes.sh: whose a record is (team memory)
+  ...QDRANT_COLLECTIONS.map((collection) => ({ collection, field: "owner", schema: "keyword" as const })),
 ]);
 
 // init-collections-v3.sh's body; the other scripts create with defaults for the rest.

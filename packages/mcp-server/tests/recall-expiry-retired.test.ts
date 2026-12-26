@@ -2,7 +2,7 @@
 // may pin it, or its date may move: then it stays. The same holds in the Qdrant tiers and for the row in Postgres.
 // No real Postgres: the fake table evaluates the conditions of a DELETE one by one and refuses one it does not know.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/one-server.js";
+import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/two-people.js";
 
 type Json = Record<string, any>;
 const X = uuid(1), PAST = "2025-02-01T00:00:00.000Z", FUTURE = "2999-01-01T00:00:00.000Z";

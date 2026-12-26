@@ -8,7 +8,7 @@ import { copiesOf } from "../src/copies.js";
 import { coldPoint, coldPointsWith, deleteColdPoint, rewriteColdPoint, setPoolForTests } from "../src/postgres-cold.js";
 import { PG_SETTINGS, fakePostgres, type FakePostgres } from "./helpers/fake-postgres.js";
 import { QDRANT_URL } from "./helpers/qdrant-erasure-stub.js";
-import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/one-server.js";
+import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/two-people.js";
 
 type Json = Record<string, any>;
 const MAIN = "claude_memories", WORK = "working_memory", KEY = "made-up-operator-key";

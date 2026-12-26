@@ -9,13 +9,15 @@
 <p class="page-note" id="stores-line"></p>
 <div class="card-grid" id="cards"></div>
 <div class="chart-container">
-    <h3>Session Transcripts (memory Postgres)</h3>
-    <div class="table-wrap"><table id="tx"><thead></thead><tbody></tbody></table></div>
-</div>
+    <h3>{% if person() %}Your past sessions{% else %}Session Transcripts (memory Postgres){% endif %}</h3>
+{% if person() %}    <div class="filter-bar"><input class="input" id="session-query" type="search" placeholder="Words in your sessions"><button class="btn btn-primary" id="session-search">Search</button></div>
+    <div id="my-sessions"></div>
+{% else %}    <div class="table-wrap"><table id="tx"><thead></thead><tbody></tbody></table></div>
+{% endif %}</div>
 <div id="sections"></div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script{{ nonce() }}>
 // Stored rows are untrusted (a memory can hold any text). Tables are built with
 // createElement + textContent, never innerHTML: nothing from a row is parsed as HTML.
 function esc(s) { return (s == null ? '' : String(s)); }
@@ -66,7 +68,8 @@ async function load() {
             cg.appendChild(card);
         });
 
-        // transcripts table
+        // transcripts table; a person's own sessions are shown by my-sessions.js
+        if (document.getElementById('tx')) {
         var tx = d.transcripts || { recent: [] };
         var rows = tx.recent || [];
         var thead = document.querySelector('#tx thead');
@@ -75,7 +78,8 @@ async function load() {
         setRows(thead, [textRow(cols.map(function(c) { return { th: true, text: c }; }))]);
         setRows(tbody, rows.length
             ? rows.map(function(r) { return textRow(cols.map(function(c) { return { text: esc(r[c]).slice(0, 120) }; })); })
-            : [textRow([{ text: tx.available ? 'No transcripts' : 'memory Postgres unavailable' }])]);
+            : [textRow([{ text: tx.available ? 'No transcripts' : (typeof PAGE !== 'undefined' && tx.error) || 'memory Postgres unavailable' }])]);
+        }
 
         // qdrant session sections
         var sc = document.getElementById('sections');
@@ -109,4 +113,5 @@ async function load() {
 }
 load();
 </script>
-{% endblock %}
+{% if person() %}<script src="{{ base }}/static/my-sessions.js"></script>
+{% endif %}{% endblock %}

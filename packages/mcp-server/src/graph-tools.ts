@@ -76,6 +76,8 @@ export interface LinkFilter {
 export interface GraphDeps {
   /** Up to `limit` memory_links points matching `filter`. */
   scrollLinks(filter: LinkFilter, limit: number): Promise<GraphLink[]>;
+  /** The id to store a link under, from the one that its ends and relationship give. Absent: that one. */
+  linkId?: (id: string) => string;
   /** Write one memory_links point. */
   upsertLink(id: string, vector: number[], payload: Record<string, unknown>): Promise<void>;
   /** The embedding of `text`, or null when the embedder failed. */
@@ -475,7 +477,7 @@ export async function graphStore(args: GraphStoreArgs, deps: GraphDeps, now: () 
       continue;
     }
 
-    const linkId = uuid5Id(source!, relationship, target);
+    const natural = uuid5Id(source!, relationship, target), linkId = deps.linkId?.(natural) ?? natural;
     let vector: number[] | null;
     try {
       vector = await deps.embed(linkEmbeddingText(source!, relationship, target));

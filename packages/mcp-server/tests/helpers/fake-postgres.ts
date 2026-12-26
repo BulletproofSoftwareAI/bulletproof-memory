@@ -34,7 +34,44 @@ const CONDITIONS: Array<[RegExp, Condition]> = [
   [/^NOT \(payload \? '(\w+)'\)$/, (m, _id, r) => !(m[1] in r.payload)],
   [/^coalesce\(payload->>'status', ''\) NOT IN \('superseded', 'retired'\)$/, (_m, _id, r) => !["superseded", "retired"].includes(r.payload.status)],
   [/^coalesce\(content, payload->>'content'\) IS NOT DISTINCT FROM \$(\d+)::text$/, (m, _id, r, p) => text(r) === p[+m[1] - 1]],
+  [/^payload->'pinned' IS DISTINCT FROM 'true'::jsonb$/, (_m, _id, r) => r.payload.pinned !== true],
+  [/^jsonb_typeof\(payload->'(\w+)'\) IS DISTINCT FROM 'string'$/, (m, _id, r) => typeof r.payload[m[1]] !== "string"],
+  // The two halves of the CASE in deleteColdRow, which has an AND inside.
+  [/^CASE WHEN payload->>'(\w+)' ~ '\^\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}'$/, (m, _id, r) => /^\d{4}-\d{2}-\d{2}/.test(String(r.payload[m[1]] ?? ""))],
+  [/^pg_input_is_valid\(payload->>'(\w+)', 'timestamptz'\)\s+THEN \(payload->>'\1'\)::timestamptz < now\(\) ELSE false END$/, (m, _id, r) => Date.parse(r.payload[m[1]]) < Date.now()],
+  // Who sees a row (visibilitySql in src/visibility.ts).
+  [/^payload->>'(\w+)' = \$(\d+)::text$/, (m, _id, r, p) => r.payload[m[1]] === p[+m[2] - 1]],
+  [/^payload->>'(\w+)' = ANY\(\$(\d+)::text\[\]\)$/, (m, _id, r, p) => p[+m[2] - 1].includes(r.payload[m[1]])],
+  [/^EXISTS \(SELECT 1 FROM unnest\(\$(\d+)::text\[\]\) AS s\(p\) WHERE starts_with\(payload->>'(\w+)', s\.p\)\)$/, (m, _id, r, p) => p[+m[1] - 1].some((x: string) => String(r.payload[m[2]] ?? "").startsWith(x))],
+  [/^payload->>'(\w+)' IS NOT DISTINCT FROM \$(\d+)::text$/, (m, _id, r, p) => (r.payload[m[1]] ?? null) === p[+m[2] - 1]],
+  [/^payload->>'(\w+)' IS NULL$/, (m, _id, r) => r.payload[m[1]] == null],
+  [/^payload->>'(\w+)' IS NOT NULL$/, (m, _id, r) => r.payload[m[1]] != null],
+  [/^payload->>'(\w+)' IS DISTINCT FROM '(\w+)'$/, (m, _id, r) => r.payload[m[1]] !== m[2]],
+  [/^payload->>'(\w+)' <> ''$/, (m, _id, r) => r.payload[m[1]] != null && r.payload[m[1]] !== ""],
+  [/^false$/, () => false],
 ];
+/** The parts of a condition between this word, without those inside brackets. */
+function parts(where: string, word: string): string[] {
+  const out: string[] = []; let depth = 0, from = 0;
+  for (let i = 0; i < where.length; i++) {
+    if (where[i] === "(") depth++; else if (where[i] === ")") depth--;
+    else if (depth === 0 && where.startsWith(word, i)) { out.push(where.slice(from, i)); from = i + word.length; i = from - 1; }
+  }
+  return [...out, where.slice(from)].map((x) => x.trim());
+}
+type Check = (id: string, r: Row, p: any[]) => boolean;
+/** The check a condition makes; null when a part of it is not known here. */
+function checkOf(where: string): Check | null {
+  for (const [word, all] of [[" OR ", false], [" AND ", true]] as const) {
+    const of = parts(where, word);
+    if (of.length === 1) continue;
+    const checks = of.map(checkOf);
+    if (checks.includes(null)) return null;
+    return (id, r, p) => (all ? checks.every((c) => c!(id, r, p)) : checks.some((c) => c!(id, r, p)));
+  }
+  for (const [re, test] of CONDITIONS) { const m = re.exec(where); if (m) return (id, r, p) => test(m, id, r, p); }
+  return where.startsWith("(") && where.endsWith(")") ? checkOf(where.slice(1, -1).trim()) : null;
+}
 
 export function fakePostgres(): FakePostgres {
   const rows = new Map<string, Row>();
@@ -48,12 +85,9 @@ export function fakePostgres(): FakePostgres {
       const write = /^\s*(UPDATE|DELETE FROM) memory\.memories_cold/.exec(sql)?.[1];
       if (!write && !/^\s*SELECT [^]*FROM memory\.memories_cold/.test(sql)) return answer(pg.other?.(sql, params) ?? []);
       const where = /\bWHERE ([^]*?)(?= RETURNING| ORDER BY| LIMIT|$)/.exec(sql)?.[1].trim() ?? "";
-      const known = where.split(" OR ").map((any) => any.split(" AND ").map((c) => {
-        for (const [re, test] of CONDITIONS) { const m = re.exec(c.trim()); if (m) return (id: string, r: Row) => test(m, id, r, params); }
-        return null;
-      }));
-      if (known.flat().includes(null)) { if (write) throw new Error(`fake Postgres: unknown condition in ${where}`); return answer([]); }
-      const hit = [...rows].filter(([id, r]) => known.some((all) => all.every((c) => c!(id, r)))).sort(([a], [b]) => (a < b ? -1 : 1));
+      const check = checkOf(where);
+      if (!check) { if (write) throw new Error(`fake Postgres: unknown condition in ${where}`); return answer([]); }
+      const hit = [...rows].filter(([id, r]) => check(id, r, params)).sort(([a], [b]) => (a < b ? -1 : 1));
       if (write === "DELETE FROM") for (const [id] of hit) rows.delete(id);
       if (write === "UPDATE") {
         const removed = /SET payload = payload - \$(\d)::text\[\]/.exec(sql);
@@ -61,6 +95,7 @@ export function fakePostgres(): FakePostgres {
           if (/SET payload = payload \|\| \$2::jsonb/.test(sql)) r.payload = { ...r.payload, ...JSON.parse(params[1]) };
           else if (removed) r.payload = without(r.payload, params[+removed[1] - 1]);
           else if (/SET payload = \(\(CASE/.test(sql)) r.payload = { ...without(r.payload, [...params[1], ...(r.payload.status === "retired" ? ["status"] : [])]), ...JSON.parse(params[2]) };
+          else if (/SET content = \$3, payload = payload \|\| \$4::jsonb/.test(sql)) { r.content = params[2]; r.payload = { ...r.payload, ...JSON.parse(params[3]) }; }
           else if (/SET content = \$3, payload = \$4::jsonb/.test(sql)) { r.content = params[2]; r.payload = JSON.parse(params[3]); }
           else throw new Error(`fake Postgres: unknown update ${sql}`);
         }

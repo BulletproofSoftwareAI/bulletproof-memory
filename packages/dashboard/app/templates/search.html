@@ -9,15 +9,15 @@
 
 <div style="margin-bottom: 24px;">
     <div style="display: flex; gap: 12px; margin-bottom: 12px;">
-        <input type="text" class="input" id="search-query" placeholder="Search your memories..." style="flex: 1;" onkeydown="if(event.key==='Enter') doSearch()">
+        <input type="text" class="input" id="search-query" placeholder="Search your memories..." style="flex: 1;">
         <select class="input" id="search-collection" style="width: 220px;">
             <option value="claude_memories">Memories</option>
         </select>
-        <button class="btn btn-primary" onclick="doSearch()">Search</button>
+        <button class="btn btn-primary" id="search-btn">Search</button>
     </div>
     <div style="display: flex; gap: 12px; align-items: center;">
         <label style="font-size: 13px; color: var(--text-muted);">Threshold:</label>
-        <input type="range" id="search-threshold" min="0.3" max="0.95" step="0.05" value="0.5" oninput="document.getElementById('threshold-val').textContent = this.value">
+        <input type="range" id="search-threshold" min="0.3" max="0.95" step="0.05" value="0.5">
         <span id="threshold-val" style="font-size: 13px; color: var(--text-muted); min-width: 30px;">0.5</span>
         <label style="font-size: 13px; color: var(--text-muted); margin-left: 16px;">Limit:</label>
         <input type="number" class="input" id="search-limit" value="20" min="1" max="100" style="width: 80px;">
@@ -30,7 +30,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script{{ nonce() }}>
 function createText(tag, text, className) {
     var el = document.createElement(tag);
     el.textContent = text || '';
@@ -179,5 +179,10 @@ async function checkOllama() {
 checkOllama();
 loadCollections();
 document.getElementById('search-query').focus();
+</script>
+<script{{ nonce() }}>
+document.getElementById('search-query').addEventListener('keydown', function(event) { if (event.key === 'Enter') doSearch(); });
+document.getElementById('search-btn').addEventListener('click', function() { doSearch(); });
+document.getElementById('search-threshold').addEventListener('input', function() { document.getElementById('threshold-val').textContent = this.value; });
 </script>
 {% endblock %}

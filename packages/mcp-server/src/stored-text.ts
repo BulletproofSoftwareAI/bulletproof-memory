@@ -5,12 +5,13 @@
  * workflows. A read followed by a write by id loses whatever somebody saved in between. Here
  * the store itself checks, as it applies the write, that the point is still as it was read.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { canonicalizeIdFields, isMissingCollection, leaveTexts, normalizePointId, replacedBy, withoutPreview } from "./erasure.js";
 import { isBeingDeleted } from "./deletion-note.js";
 import { DeleteRunning, deleteIsRunning } from "./open-delete.js";
 import { applyWriteGuard, isQuarantined, type GuardedPayload } from "./memory-guard.js";
 import { isRetired } from "./rollback.js";
+import { asSystem, currentViewer, ownerOf, sharedAudience, withoutOwner } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
 type PointId = string | number;
@@ -27,6 +28,8 @@ export interface StoreDeps {
   /** Replaces the vector while the point matches `only`. Needs Qdrant 1.16. */
   changeVector?: (collection: string, id: any, vector: number[], only: Payload) => Promise<void>;
   generateEmbedding?: (text: string) => Promise<number[] | null>;
+  /** Every record with one of these ids, in whatever tier. The caller runs it as the system. */
+  readAll?: (ids: string[]) => Promise<Array<{ id: string; payload: Payload }>>;
   /** For the record of a delete (open-delete.ts), which a store may not have yet. */
   createCollection?: (name: string, size: number, distance: string) => Promise<void>;
   /** To see whether a delete is at work: then no copy is started. */
@@ -92,6 +95,8 @@ const compared = (p: Payload): Array<[string, unknown]> => Object.entries(p)
 /** Keys in one order at every depth: another writer may have stored them in another. */
 const inOrder = (v: unknown): unknown => (Array.isArray(v) ? v.map(inOrder)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, inOrder(x)])) : v);
+/** The same comparison as a value: a caller that hands it back later names what it read. */
+export const entryDigest = (p: Payload): string => createHash("sha256").update(JSON.stringify(inOrder(compared(p)))).digest("hex");
 /** Whether two reads show the same entry: every field, its notes and lists too, except MAY_DIFFER. */
 export const sameEntry = (a: Payload, b: Payload): boolean => JSON.stringify(inOrder(compared(a))) === JSON.stringify(inOrder(compared(b)));
 
@@ -145,6 +150,8 @@ export async function changeStored(deps: StoreDeps, collection: string, id: Poin
   for (const k of new Set([...Object.keys(read), ...Object.keys(text)])) {
     if (JSON.stringify(read[k]) !== JSON.stringify(text[k])) fields[k] = text[k] ?? null; // null removes the field
   }
+  // Another text goes only to those who saw the point when it was read: `fields` leaves out what is the same.
+  if (vectors) also = [...also, ...["visibility", "owner", "owner_assurance", "project"].map((k) => isOrLacks(read, k))];
   await deps.changePayload(collection, id, fields, also.length ? { must: [asRead(read), ...also] } : asRead(read));
   const after = (await deps.getPoint(collection, id) as { payload?: Payload } | null)?.payload;
   if (!after || JSON.stringify(asRead(after)) !== JSON.stringify(asRead(text))) return false;
@@ -242,6 +249,8 @@ export async function storeOver(deps: StoreDeps, collection: string, id: PointId
 export async function storeNew(deps: StoreDeps, from: { id: PointId; read: Payload }, to: { collection: string; id: PointId; mine: string }, vector: number[], payload: Payload): Promise<boolean> {
   if (await isBeingDeleted(deps, from.id, from.read)) return false;
   await noDeleteAtWork(deps);
+  // A copy is for the same people as its source.
+  if (currentViewer().team) payload = { ...withoutOwner(payload), ...(from.read.project === undefined ? {} : { project: from.read.project }), ...ownerOf(from.read) };
   await deps.storePoint(to.collection, to.id, vector, { ...await withoutDeletedPreviews(deps, payload), [COPIED_BY]: to.mine, [UNFINISHED]: unfinishedUntil() });
   return true;
 }
@@ -249,16 +258,23 @@ export async function storeNew(deps: StoreDeps, from: { id: PointId; read: Paylo
 /**
  * Store a text built from memories (a summary, a merge, an extracted fact) under a new id. Every such text goes through
  * here. It is UNFINISHED, so shown to nobody, until the notes of all its sources have been looked at again: a delete
- * that began before has its note there, and one that begins later finds this point.
+ * that began before has its note there, and one that begins later finds this point. The sources themselves are read
+ * again too: one that was retired meanwhile counts as deleted, and when one is no longer shared the text is not either.
  *
- * Returns the ids of the sources that are being deleted: then nothing is kept, and the caller builds it from the
+ * Returns the ids of the sources that are retired or being deleted: then nothing is kept, and the caller builds it from the
  * others or says that it was held back. [] when it is stored. Throws when a note or the point cannot be read
  * back; then nothing is kept either.
  */
 export async function storeDerived(deps: StoreDeps, to: { collection: string; id: PointId }, vector: number[], payload: Payload, sources: ReadonlyArray<{ id: PointId; read: Payload | undefined }>): Promise<string[]> {
-  const deleted = async () => {
+  // In team mode a text made from memories is shared only when all of them are shared with the same
+  // project. In every other case it belongs to the caller alone, whatever `payload` copied.
+  const project = currentViewer().team ? sharedAudience(sources.map((s) => s.read)) : null;
+  if (currentViewer().team) {
+    payload = { ...withoutOwner(payload), ...(project === null ? {} : { project, visibility: "project" }) };
+  }
+  const deleted = async (now: ReadonlyArray<{ id: string; payload: Payload }> = []) => {
     const out: string[] = [];
-    for (const s of sources) if (isRetired(s.read) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
+    for (const s of sources) if (isRetired(s.read) || now.some((r) => r.id === normalizePointId(s.id) && isRetired(r.payload)) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
     return out;
   };
   const before = await deleted();
@@ -267,7 +283,14 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
   await deps.storePoint(to.collection, to.id, vector, { ...payload, [COPIED_BY]: mine.match.value, [UNFINISHED]: unfinishedUntil() });
   const places = [to.collection, QUARANTINED]; // the write screen may have held it
   try {
-    const after = await deleted();
+    const ids = [...new Set(sources.map((s) => normalizePointId(s.id)))];
+    const team = currentViewer().team;
+    // One person: nothing can be shown to a teammate, so a store that does not answer here does not stop the text.
+    const now = deps.readAll && ids.length > 0 ? await asSystem(() => deps.readAll!(ids)).catch((err: unknown) => { if (team) throw err; return []; }) : [];
+    const after = await deleted(now);
+    // Who takes a source back after this read finds the text, and takes it back too (memory-share.ts).
+    const shared = project !== null && ids.every((id) => now.some((r) => r.id === id)) && sharedAudience(now.map((r) => r.payload)) === project;
+    const release = (at: string) => { const change = () => deps.changePayload!(at, to.id, { [UNFINISHED]: null, ...(project !== null && !shared ? { visibility: "private" } : {}) }, { must: [mine] }); return project !== null && !shared ? asSystem(change) : change(); };
     for (const collection of places) {
       const at = async () => (await deps.getPoint(collection, to.id).catch(noQuarantine(collection)) as { payload?: Payload } | null)?.payload;
       if ((await at())?.[COPIED_BY] !== mine.match.value) continue;
@@ -276,9 +299,9 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
         if ((await at())?.[COPIED_BY] === mine.match.value) throw new Error(`${collection}/${normalizePointId(to.id)} could not be removed: it may have the text of a deleted memory`);
         return after;
       }
-      await deps.changePayload!(collection, to.id, { [UNFINISHED]: null }, { must: [mine] });
-      const now = await at();
-      if (now && !isUnfinished(now)) return [];
+      await release(collection);
+      const stored = await at();
+      if (stored && !isUnfinished(stored)) return [];
     }
     if (after.length > 0) return after;
     throw new Error(`${to.collection}/${normalizePointId(to.id)} was removed by another job while it was stored`);

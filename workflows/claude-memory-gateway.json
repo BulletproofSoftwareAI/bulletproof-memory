@@ -105,16 +105,16 @@
         "main": [
           [
             {
-              "index": 0,
-              "node": "Route Action",
-              "type": "main"
+              "node": "Team Mode Check",
+              "type": "main",
+              "index": 0
             }
           ],
           [
             {
-              "index": 0,
-              "node": "Unauthorized Response",
-              "type": "main"
+              "node": "Call With Own Key",
+              "type": "main",
+              "index": 0
             }
           ]
         ]
@@ -135,6 +135,46 @@
           [
             {
               "node": "Store Success Response",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Team Mode Check": {
+        "main": [
+          [
+            {
+              "node": "May Run",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "May Run": {
+        "main": [
+          [
+            {
+              "node": "Route Action",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Refused Response",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Call With Own Key": {
+        "main": [
+          [
+            {
+              "node": "Own Key Response",
               "type": "main",
               "index": 0
             }
@@ -204,31 +244,6 @@
         ],
         "type": "n8n-nodes-base.if",
         "typeVersion": 2
-      },
-      {
-        "id": "unauthorized-response",
-        "name": "Unauthorized Response",
-        "parameters": {
-          "options": {
-            "responseCode": 401,
-            "responseHeaders": {
-              "entries": [
-                {
-                  "name": "Content-Type",
-                  "value": "application/json"
-                }
-              ]
-            }
-          },
-          "respondWith": "json",
-          "responseBody": "={{ JSON.stringify({ error: 'Unauthorized', message: 'Invalid or missing API key' }) }}"
-        },
-        "position": [
-          650,
-          500
-        ],
-        "type": "n8n-nodes-base.respondToWebhook",
-        "typeVersion": 1.1
       },
       {
         "id": "action-router",
@@ -542,6 +557,115 @@
         ],
         "type": "n8n-nodes-base.respondToWebhook",
         "typeVersion": 1.1
+      },
+      {
+        "parameters": {
+          "jsCode": "// >>> team mode\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nfunction teamSetting() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  return !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n}\nasync function teamMode() {\n  if (teamSetting()) return true;\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  for (const name of collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) return true;\n  }\n  return false;\n}\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\nasync function refuseInTeamMode() {\n  if (await teamMode()) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\n// The key every workflow of n8n has says nothing about who asks. The caller waits for an answer, so a refusal goes to\n// \"Refused Response\". Do not use the node's own error output for it: when the node fails as a whole, n8n passes its input\n// on there as a success.\ntry {\n  if (await teamMode()) return [{ json: { refused: 'The shared webhook key does not work in team mode: send your own key as x-api-key, the one that your entry in the access policy names (docs/TEAM-MEMORY.md).' } }];\n} catch (e) {\n  return [{ json: { refused: e.message } }];\n}\nreturn $input.all();\n"
+        },
+        "id": "team-mode-check",
+        "name": "Team Mode Check",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          560,
+          170
+        ]
+      },
+      {
+        "id": "team-may-run",
+        "name": "May Run",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2,
+        "position": [
+          670,
+          330
+        ],
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict"
+            },
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "not-refused",
+                "leftValue": "={{ $json.refused ?? '' }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "string",
+                  "operation": "empty",
+                  "singleValue": true
+                }
+              }
+            ]
+          },
+          "options": {}
+        }
+      },
+      {
+        "id": "team-refused-response",
+        "name": "Refused Response",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          890,
+          490
+        ],
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ error: 'Refused', message: $json.refused }) }}",
+          "options": {
+            "responseCode": "={{ $json.refused.includes('in team mode') ? 403 : 503 }}",
+            "responseHeaders": {
+              "entries": [
+                {
+                  "name": "Content-Type",
+                  "value": "application/json"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "team-own-key",
+        "name": "Call With Own Key",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          670,
+          500
+        ],
+        "parameters": {
+          "jsCode": "// >>> team mode\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nfunction teamSetting() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  return !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n}\nasync function teamMode() {\n  if (teamSetting()) return true;\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  for (const name of collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) return true;\n  }\n  return false;\n}\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\nasync function refuseInTeamMode() {\n  if (await teamMode()) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\n// >>> own key\n// Gives { status, json }. 401: no key, or none the server knows. 403: a key of n8n itself, or one that may not do this. 502: no answer.\nasync function askWithOwnKey(key, method, path, body) {\n  if (typeof key !== 'string' || !/^[\\x21-\\x7e]{1,512}$/.test(key)) return { status: 401 };\n  if (['WEBHOOK_API_KEY', 'GOVERNANCE_API_KEY', 'BPM_WORKFLOW_KEY', 'QDRANT_API_KEY'].some((name) => $env[name] === key)) return { status: 403 };\n  try {\n    const json = await helpers.httpRequest({ method, url: `${($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '')}${path}`, json: true,\n      headers: { 'x-api-key': key, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });\n    return json !== null && typeof json === 'object' ? { status: 200, json } : { status: 502 };\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    return { status: [400, 401, 403].includes(status) ? status : 502 };\n  }\n}\nconst REFUSALS = {\n  400: ['Invalid request', 'The memory server does not accept this request.'],\n  401: ['Unauthorized', 'Invalid or missing API key'],\n  403: ['Refused', 'In team mode this needs your own key, the one that your entry in the access policy names, and that entry has to allow it (docs/TEAM-MEMORY.md).'],\n  502: ['Unavailable', 'The memory server gave no usable answer.'],\n};\n// <<< own key\n// Team mode: the caller's own key says who they are, and the server applies the rule of who sees what. This node reads\n// no store and uses no key of n8n. Without team mode another key than the webhook key is a wrong key.\nconst { headers = {}, body: sent } = $input.first().json, body = sent && typeof sent === 'object' ? sent : {};\nconst answer = (status, json) => [{ json: { status, body: json } }];\nconst refuse = (status, message) => answer(status, { error: REFUSALS[status][0], message: message || REFUSALS[status][1] });\nlet team;\ntry { team = teamSetting(); } catch (e) { return refuse(401); }\nif (!team) return refuse(401);\n\nconst text = (v) => typeof v === 'string' && v.trim() !== '', number = (v, otherwise) => (typeof v === 'number' && v > 0 ? v : otherwise);\nconst TYPES = ['preference', 'fact', 'context', 'decision'];\nconst REQUESTS = {\n  store: ['memory_store', () => body.id !== undefined && body.id !== null ? 'store does not accept an id: the gateway only creates new memories' : !text(body.content) ? 'store needs content: a non-empty string' : null, () => ({\n    content: body.content, ...(TYPES.includes(body.type) ? { type: body.type } : {}), tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === 'string') : [],\n    ...(text(body.project) ? { project: body.project } : {}), ...(['private', 'project'].includes(body.visibility) ? { visibility: body.visibility } : {}), source: 'n8n-gateway' })],\n  recall: ['memory_recall', () => text(body.query) ? null : 'recall needs a query', () => ({ query: body.query, limit: number(body.limit, 5), threshold: number(body.threshold, 0.7),\n    ...(text(body.project) ? { project: body.project } : {}), ...(body.include_all_projects === true ? { include_all_projects: true } : {}) })],\n  rag_search: ['rag_search', () => text(body.query) ? null : 'rag_search needs a query', () => ({ query: body.query, limit: number(body.limit, 10), threshold: number(body.threshold, 0.5) })],\n};\nconst [tool, problem, args] = Object.hasOwn(REQUESTS, String(body.action)) ? REQUESTS[body.action] : [null, () => 'action must be store, recall or rag_search', null];\nconst wrong = problem();\nif (wrong) return refuse(400, wrong);\nconst reply = await askWithOwnKey(headers['x-api-key'], 'POST', '/tools/call', { tool, args: args() });\nif (reply.status !== 200) return refuse(reply.status);\n\nlet result = null;\ntry { result = reply.json.isError ? null : JSON.parse(reply.json.content[0].text); } catch (e) { result = null; }\nif (!result || result.success !== true) return refuse(502);\nif (body.action === 'store') return answer(200, { success: true, message: result.message, id: result.id, quarantined: result.quarantined === true, provenance_status: result.provenance_status, can_use_as_instruction: result.can_use_as_instruction === true });\nif (body.action === 'recall') return answer(200, { success: true, memories: (result.memories || []).map(({ id, score, payload: p = {} }) => ({ id, score, content: p.content, type: p.type, created_at: p.created_at, tags: p.tags })) });\nreturn answer(200, { success: true, documents: (result.documents || []).map(({ id, score, payload: p = {} }) => ({ id, score, file_path: p.file_path, title: p.title, content: p.content, chunk_index: p.chunk_index, total_chunks: p.total_chunks })) });\n"
+        }
+      },
+      {
+        "id": "team-own-key-response",
+        "name": "Own Key Response",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          890,
+          650
+        ],
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify($json.body) }}",
+          "options": {
+            "responseCode": "={{ $json.status }}",
+            "responseHeaders": {
+              "entries": [
+                {
+                  "name": "Content-Type",
+                  "value": "application/json"
+                }
+              ]
+            }
+          }
+        }
       }
     ],
     "updatedAt": "2026-03-21T13:13:55.157Z",
@@ -566,14 +690,14 @@
       "main": [
         [
           {
-            "node": "Route Action",
+            "node": "Team Mode Check",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Unauthorized Response",
+            "node": "Call With Own Key",
             "type": "main",
             "index": 0
           }
@@ -681,6 +805,46 @@
           }
         ]
       ]
+    },
+    "Team Mode Check": {
+      "main": [
+        [
+          {
+            "node": "May Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "May Run": {
+      "main": [
+        [
+          {
+            "node": "Route Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refused Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call With Own Key": {
+      "main": [
+        [
+          {
+            "node": "Own Key Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "description": null,
@@ -744,31 +908,6 @@
       "position": [
         450,
         300
-      ]
-    },
-    {
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ error: 'Unauthorized', message: 'Invalid or missing API key' }) }}",
-        "options": {
-          "responseCode": 401,
-          "responseHeaders": {
-            "entries": [
-              {
-                "name": "Content-Type",
-                "value": "application/json"
-              }
-            ]
-          }
-        }
-      },
-      "id": "unauthorized-response",
-      "name": "Unauthorized Response",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [
-        650,
-        500
       ]
     },
     {
@@ -1083,6 +1222,115 @@
         1300,
         450
       ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// >>> team mode\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nfunction teamSetting() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  return !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n}\nasync function teamMode() {\n  if (teamSetting()) return true;\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  for (const name of collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) return true;\n  }\n  return false;\n}\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\nasync function refuseInTeamMode() {\n  if (await teamMode()) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\n// The key every workflow of n8n has says nothing about who asks. The caller waits for an answer, so a refusal goes to\n// \"Refused Response\". Do not use the node's own error output for it: when the node fails as a whole, n8n passes its input\n// on there as a success.\ntry {\n  if (await teamMode()) return [{ json: { refused: 'The shared webhook key does not work in team mode: send your own key as x-api-key, the one that your entry in the access policy names (docs/TEAM-MEMORY.md).' } }];\n} catch (e) {\n  return [{ json: { refused: e.message } }];\n}\nreturn $input.all();\n"
+      },
+      "id": "team-mode-check",
+      "name": "Team Mode Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        170
+      ]
+    },
+    {
+      "id": "team-may-run",
+      "name": "May Run",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        670,
+        330
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "not-refused",
+              "leftValue": "={{ $json.refused ?? '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "team-refused-response",
+      "name": "Refused Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        890,
+        490
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Refused', message: $json.refused }) }}",
+        "options": {
+          "responseCode": "={{ $json.refused.includes('in team mode') ? 403 : 503 }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "team-own-key",
+      "name": "Call With Own Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        670,
+        500
+      ],
+      "parameters": {
+        "jsCode": "// >>> team mode\n// Team mode: BPM_TEAM or BPM_PERSON says so, or a record in the store has an owner (the settings may not reach n8n).\n// The collections are those of init/n8n-qdrant-collections.txt.\nfunction teamSetting() {\n  let mode, person;\n  try { [mode, person] = [$env.BPM_TEAM, $env.BPM_PERSON].map((v) => String(v || '').trim()); }\n  catch { throw new Error('The workflow did not run: n8n does not let it read BPM_TEAM. Set N8N_BLOCK_ENV_ACCESS_IN_NODE to \"false\" for n8n, as docker-compose.yml does.'); }\n  return !['', 'off'].includes(mode.toLowerCase()) || person !== '';\n}\nasync function teamMode() {\n  if (teamSetting()) return true;\n  const missing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);\n  const collections = 'agent_identities audit_log benchmark_runs benchmarks causal_analysis claude_memories compliance_trends consolidation_cycles discovered_skills episodes learnings memories_cold memories_hot memories_warm memory_links nhi_lifecycle obsidian_docs pheromone_trails predictive_patterns procedures session_recordings short_term_memory trajectories working_memory world_model'.split(' ');\n  for (const name of collections) {\n    let points;\n    try {\n      points = (await helpers.httpRequest({ method: 'POST', url: `http://qdrant:6333/collections/${name}/points/scroll`, headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' },\n        body: JSON.stringify({ limit: 1, with_payload: ['owner'], with_vector: false, filter: { must_not: [{ is_empty: { key: 'owner' } }] } }), json: true })).result.points;\n      if (!Array.isArray(points)) throw new Error('no points');\n    } catch (e) {\n      if (missing(e)) continue; // no such collection: nothing in it\n      throw new Error('The workflow did not run: the store could not be read to see whether several people use it.');\n    }\n    if (points.length > 0) return true;\n  }\n  return false;\n}\n// A workflow with this check reads the memories of everybody, and what it writes or sends does not say whose they were.\nasync function refuseInTeamMode() {\n  if (await teamMode()) throw new Error('This workflow does not run in team mode: it would mix the memories of several people, or show teammates what is private. Deactivate it. (Private memories are hidden from teammates, not encrypted: whoever runs the server can read them.)');\n}\n// <<< team mode\n// >>> own key\n// Gives { status, json }. 401: no key, or none the server knows. 403: a key of n8n itself, or one that may not do this. 502: no answer.\nasync function askWithOwnKey(key, method, path, body) {\n  if (typeof key !== 'string' || !/^[\\x21-\\x7e]{1,512}$/.test(key)) return { status: 401 };\n  if (['WEBHOOK_API_KEY', 'GOVERNANCE_API_KEY', 'BPM_WORKFLOW_KEY', 'QDRANT_API_KEY'].some((name) => $env[name] === key)) return { status: 403 };\n  try {\n    const json = await helpers.httpRequest({ method, url: `${($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\\/+$/, '')}${path}`, json: true,\n      headers: { 'x-api-key': key, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });\n    return json !== null && typeof json === 'object' ? { status: 200, json } : { status: 502 };\n  } catch (e) {\n    const status = [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].map(Number).find((s) => s >= 100);\n    return { status: [400, 401, 403].includes(status) ? status : 502 };\n  }\n}\nconst REFUSALS = {\n  400: ['Invalid request', 'The memory server does not accept this request.'],\n  401: ['Unauthorized', 'Invalid or missing API key'],\n  403: ['Refused', 'In team mode this needs your own key, the one that your entry in the access policy names, and that entry has to allow it (docs/TEAM-MEMORY.md).'],\n  502: ['Unavailable', 'The memory server gave no usable answer.'],\n};\n// <<< own key\n// Team mode: the caller's own key says who they are, and the server applies the rule of who sees what. This node reads\n// no store and uses no key of n8n. Without team mode another key than the webhook key is a wrong key.\nconst { headers = {}, body: sent } = $input.first().json, body = sent && typeof sent === 'object' ? sent : {};\nconst answer = (status, json) => [{ json: { status, body: json } }];\nconst refuse = (status, message) => answer(status, { error: REFUSALS[status][0], message: message || REFUSALS[status][1] });\nlet team;\ntry { team = teamSetting(); } catch (e) { return refuse(401); }\nif (!team) return refuse(401);\n\nconst text = (v) => typeof v === 'string' && v.trim() !== '', number = (v, otherwise) => (typeof v === 'number' && v > 0 ? v : otherwise);\nconst TYPES = ['preference', 'fact', 'context', 'decision'];\nconst REQUESTS = {\n  store: ['memory_store', () => body.id !== undefined && body.id !== null ? 'store does not accept an id: the gateway only creates new memories' : !text(body.content) ? 'store needs content: a non-empty string' : null, () => ({\n    content: body.content, ...(TYPES.includes(body.type) ? { type: body.type } : {}), tags: Array.isArray(body.tags) ? body.tags.filter((t) => typeof t === 'string') : [],\n    ...(text(body.project) ? { project: body.project } : {}), ...(['private', 'project'].includes(body.visibility) ? { visibility: body.visibility } : {}), source: 'n8n-gateway' })],\n  recall: ['memory_recall', () => text(body.query) ? null : 'recall needs a query', () => ({ query: body.query, limit: number(body.limit, 5), threshold: number(body.threshold, 0.7),\n    ...(text(body.project) ? { project: body.project } : {}), ...(body.include_all_projects === true ? { include_all_projects: true } : {}) })],\n  rag_search: ['rag_search', () => text(body.query) ? null : 'rag_search needs a query', () => ({ query: body.query, limit: number(body.limit, 10), threshold: number(body.threshold, 0.5) })],\n};\nconst [tool, problem, args] = Object.hasOwn(REQUESTS, String(body.action)) ? REQUESTS[body.action] : [null, () => 'action must be store, recall or rag_search', null];\nconst wrong = problem();\nif (wrong) return refuse(400, wrong);\nconst reply = await askWithOwnKey(headers['x-api-key'], 'POST', '/tools/call', { tool, args: args() });\nif (reply.status !== 200) return refuse(reply.status);\n\nlet result = null;\ntry { result = reply.json.isError ? null : JSON.parse(reply.json.content[0].text); } catch (e) { result = null; }\nif (!result || result.success !== true) return refuse(502);\nif (body.action === 'store') return answer(200, { success: true, message: result.message, id: result.id, quarantined: result.quarantined === true, provenance_status: result.provenance_status, can_use_as_instruction: result.can_use_as_instruction === true });\nif (body.action === 'recall') return answer(200, { success: true, memories: (result.memories || []).map(({ id, score, payload: p = {} }) => ({ id, score, content: p.content, type: p.type, created_at: p.created_at, tags: p.tags })) });\nreturn answer(200, { success: true, documents: (result.documents || []).map(({ id, score, payload: p = {} }) => ({ id, score, file_path: p.file_path, title: p.title, content: p.content, chunk_index: p.chunk_index, total_chunks: p.total_chunks })) });\n"
+      }
+    },
+    {
+      "id": "team-own-key-response",
+      "name": "Own Key Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        890,
+        650
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      }
     }
   ],
   "pinData": null,

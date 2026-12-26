@@ -38,8 +38,8 @@ listing the two kinds separately.
 
 If the bridge does not answer, or the key is missing, the hooks inject no memories and say so in
 one line. The prompt hook also adds one-line pointers to a related past episode and trajectory.
-It reads those from Qdrant, and only when `QDRANT_API_KEY` is set; they are shown inside the same
-fence. Run `tests/test-hooks.sh` to check a hook change.
+It reads those from Qdrant, and only when `QDRANT_API_KEY` is set and the server says that
+[team mode](../../docs/TEAM-MEMORY.md) is off; they are shown inside the same fence. Run `tests/test-hooks.sh` to check a hook change.
 
 Both read `GOVERNANCE_API_KEY` (and optionally `GOVERNANCE_HTTP_PORT` and `QDRANT_API_KEY`) from an
 env file. By default that is the `.env` that `install.sh` writes at the root of this checkout, so
@@ -212,6 +212,13 @@ server's other tools, so the worker first asks the server for its tool list (`to
 stdio) and denies every tool except `memory_recall` and `memory_store` by name. When the list
 cannot be read, or lacks either tool, nothing is dispatched (fail closed). The child runs with
 `CLAUDE_PROJECT` set to the session's project, so its recall and stores are scoped there.
+
+In [team mode](../../docs/TEAM-MEMORY.md) the pass runs only when the person is named: `BPM_PERSON` in the
+environment of the hook, or in the `env` of the server's entry. Otherwise the memory server it
+starts could store under the shared container's person. Without one, the worker asks that
+server itself whether team mode is off (with a `memory_share` call for an id that does not exist; a server
+without that tool is older than team mode). When it is on, or the server does not say, the log has
+`remember=person-unknown` and nothing is dispatched. The bridge is not needed for this. `BPM_PERSON` in the env file does not count.
 
 To register them, add these entries to the `hooks` object of your Claude Code `settings.json`
 next to the ones above (`install-hooks.sh` does not add or remove them):
