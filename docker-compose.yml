@@ -35,7 +35,7 @@
 # release image, pinned by digest (built from this repo's release tag). One image line, which
 # the release rewrites to that release's own digest (scripts/render-release-compose.sh).
 x-mcp-server-image: &mcp-server-image
-  image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.3.0@sha256:65726904f8f4cdd2e55348c45c4143ed8890e26542d0b491e60c7430a9970903
+  image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.3.1@sha256:63a96c069116140a0fd91bef97fa28b52713e7261af77dff177fe06e85a30541
 
 services:
   qdrant:
@@ -285,7 +285,7 @@ services:
 
   dashboard:
     # The published release image, pinned by digest (built from this repo's release tag).
-    image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.3.0@sha256:e283cf63c34577eb02206d71dee12b38e7b14f76148bd9d0f3f03c165a1bb19f
+    image: ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.3.1@sha256:dfd26e80d46af57b52acc99975c7a903cf3350b821b443e753e59e52e378e61b
     restart: unless-stopped
     environment:
       QDRANT_URL: http://qdrant:6333
