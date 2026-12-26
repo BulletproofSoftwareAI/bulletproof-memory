@@ -11,6 +11,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Before you update
 
+- **If you send tasks with `a2a_protocol`, restart every process that uses the store.** One of an earlier version can
+  still replace the result of a completed task by a failure.
 - The stores are not changed by the update, and no workflow has to be imported again: only the version number in the files is new.
 
 ### Not tested
@@ -22,15 +24,18 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Sending a task to another agent over the HTTP bridge, off by default.** With `BPM_A2A_OVER_HTTP=true` the bridge
   accepts `a2a_protocol` with the operations `delegate` and `poll`. The task goes only to the gateway in
   `A2A_GATEWAY_URL` and only to an agent in its registry; the caller needs the `admin` grant. In team mode it stays off.
-  Every caller with that grant can fetch every stored result whose task id it has. Without the setting nothing changes.
+  It also needs `A2A_GATEWAY_API_KEY`. The compose file of this repository passes none of these settings on: add them to
+  `mcp-server` yourself. Whoever has a task id can fetch its result: over the bridge with the `admin` grant, in a terminal
+  session with `write`. Without the setting the bridge refuses the tool as before; the fixes below apply either way.
   See `packages/mcp-server/docs/CONFIGURATION.md`.
 
 ### Fixed
 
 - **`a2a_protocol`: a `poll` while `delegate` still waits.** It said that the task was never sent, and marked it as failed,
   although the job was running. The gateway's job id is now stored as soon as the gateway has accepted the task, and a
-  poll follows the job, also after a restart. When a poll and the waiting `delegate` finish at the same time, a completed
-  result is never replaced by a failure.
+  poll follows the job, also after a restart of this server. A restart of the gateway still loses its running jobs, and a
+  task sent by an earlier version may have no job id stored. When a poll and the waiting `delegate` finish at the same
+  time, a completed result is never replaced by a failure.
 - **`a2a_protocol`: a completed task no longer comes with an old failure text.** A `poll` that completed a task left the
   text of the time before in the record, and later polls returned it. Records stored that way are answered without it.
 - The answer to a delete, and the documentation, now name `a2a_tasks` among what a delete does not cover.

@@ -197,14 +197,15 @@ or off, because `operational.audit_log` is append-only (`BPM_AUDIT_MIRROR`, belo
 - `delegate` sends `payload` to an agent that the gateway's own registry lists (`agent_id` as `<plugin>:<agent>`), then waits for the result, up to about 6 minutes. Give the caller a longer timeout. After that the answer is `accepted`, with a `task_id`.
 - `poll` asks for the result of such a `task_id`.
 
-The address is always `A2A_GATEWAY_URL`; a request cannot name one, and an unknown field is refused. `task_type` has to be
+The address is always `A2A_GATEWAY_URL`; a request cannot name one, and an unknown field is refused.
+`A2A_GATEWAY_API_KEY` has to be set, or every `delegate` is refused (`A2A_GATEWAY_NOT_CONFIGURED`). `task_type` has to be
 a name without spaces, because it goes into the audit log. The payload does not, but it is stored with the task in the
 `a2a_tasks` collection. Both operations need the `admin` grant, which `GOVERNANCE_API_KEY` has. Looking up, creating or
 changing agents and receiving tasks stay off the bridge.
 
 What to know before you switch it on:
 
-- **Results are shared.** Every caller with the `admin` grant can poll every stored task whose id it has, not only its own.
+- **Results are shared.** Whoever has a task's id can poll it, not only the caller that sent it: over the bridge with the `admin` grant, in a terminal session with `write`.
 - **A caller that leaves early never gets the `task_id`.** The task goes on and its result is stored, but the id is only in the answer of `delegate`.
 - **`poll` waits too**, up to the same 6 minutes while the job runs. While a task is still on its way to the gateway it answers `A2A_TASK_BEING_SENT`: poll again. A record without a job id counts as lost (`A2A_TASK_NOT_DISPATCHED`) after 26 minutes.
 - **The same agent and the same `task_type` twice within 60 seconds are refused** (`A2A_LOOP_SUSPECTED`) while the first task is unfinished, also from another caller and with another payload: it could be a loop.
@@ -213,7 +214,7 @@ What to know before you switch it on:
 
 In team mode the setting has no effect: the gateway would see this server and not the person, and a stored result has no
 owner. The server's log says at the start whether the tool is on. The compose file of this repository runs no gateway and
-does not pass the setting on.
+passes on neither this setting nor the `A2A_GATEWAY_*` ones.
 
 Health check: `curl -H "x-api-key: $GOVERNANCE_API_KEY" http://127.0.0.1:5681/governance/health`. `moves.ok` is false when memories cannot be copied or moved, and `moves.detail` says what to do. `team` says whether team mode is on.
 On an empty Qdrant the first start creates several dozen collections before the bridge listens
