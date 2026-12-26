@@ -945,7 +945,7 @@ def test_no_page_runs_a_script_that_the_policy_does_not_name(two):
         seen.add(nonce)
         assert policy["default-src"] == policy["connect-src"] == policy["form-action"] == policy["frame-ancestors"] == ["'self'"]
         assert policy["object-src"] == policy["base-uri"] == ["'none'"]
-        for tag in re.findall(r"<script\b[^>]*>", r.text):
+        for tag in re.findall(r"<script\b[^>]*>", r.text, re.IGNORECASE):
             assert "src=" in tag or f'nonce="{nonce}"' in tag, (path, tag)
         assert not re.search(r"""<[^>]+\son[a-z]+\s*=\s*["']""", r.text), path
         assert r.headers["cache-control"] == "no-store", path
