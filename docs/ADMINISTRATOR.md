@@ -260,9 +260,24 @@ docker compose exec mcp-server rm /tmp/audit-backup.jsonl
   is no command that puts it back.
 - Entries that an unfinished delete still needs, and entries that changed meanwhile, are left and counted.
   Run the command again later for those.
-- Actions, times, ids and the reasons people typed stay. Undoing a rollback does not need the old text.
+- **The table `operational.audit_log` in Postgres is not cleaned.** It is append-only and refuses every change, so
+  its older rows stay as they are: texts in them are plain `sha256:` digests, and rows that versions before 3.1.0 wrote with
+  `STAGE_8_DUAL_WRITE=true` can hold the full text. New rows have keyed fingerprints, also for typed reasons.
+- Actions, times, ids, names and the typed reasons of the actions listed in
+  [MCP-TOOLS](../packages/mcp-server/docs/MCP-TOOLS.md) ("Entries hold fingerprints, not text") stay. Undoing a rollback does not need the old text.
 - After the cleaning a delete no longer finds quotes of what a memory said before an edit, also for old
   edits, and says so (`earlier_wording_not_checked`). Delete what has to go before you clean.
+
+### Going back to 3.1.2
+
+3.1.2 starts on the same data and needs no change to it, but it does not know the `hmac-sha256:` fingerprints:
+
+- It writes new audit entries and recall records with their text again. After the next update, count and clean once more.
+- It takes a fingerprint for an ordinary text. A delete may replace one by a `sha256:` digest and count that entry as
+  changed (`audit_entries_stripped`, `recall_traces_stripped`). No memory is affected.
+- After an edit that was made with the newer version, a delete does not find quotes of the earlier wording, and 3.1.2
+  does not say so.
+- Cleaned entries stay cleaned. The seven workflows named in the changelog work with both versions.
 
 ---
 
