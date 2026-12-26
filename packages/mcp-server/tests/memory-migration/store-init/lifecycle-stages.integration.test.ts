@@ -12,7 +12,8 @@
 //             runs the stages' first-apply backfills.
 //   existing  the stage runners themselves (scripts/migrations/stage-14 to stage-20) applied
 //             by hand first, rows in every lifecycle state, then the initialiser: exit 0, no
-//             row changed, and the only schema change is the stage-17 rider's constraint.
+//             row changed, and the only schema changes are the stage-17 rider's constraint and the
+//             two empty owner columns of session_concepts with their index (db/init/011).
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { Client, Pool } from "pg";
@@ -61,6 +62,13 @@ const CONCEPT_COLUMNS = [
   "id", "session_id", "project", "scr", "scr_version", "extractor", "review_state", "review_notes",
   "reviewed_at", "qdrant_id", "promoted_at", "valid_from", "valid_until", "created_at", "scr_tsv",
   "verified_at", "verification",
+  "owner", "owner_assurance", // db/init/011
+];
+/** What db/init/011 adds to an install that ran the stages by hand; nothing else may appear. */
+const OWNER_ADDITIONS = [
+  "memory | session_concepts | owner | text | YES | ",
+  "memory | session_concepts | owner_assurance | text | YES | ",
+  "memory | session_concepts_owner_idx | CREATE INDEX session_concepts_owner_idx ON memory.session_concepts USING btree (owner, created_at DESC)",
 ];
 const TRANSCRIPT_CHECKS = [
   "session_transcripts_archive_state_agrees_check",
@@ -116,11 +124,13 @@ async function schemaSnapshot(c: Client): Promise<string[]> {
   return parts.flat().sort();
 }
 
-/** Every row of the tables the lifecycle files touch, as one hash per table. */
+/** Every row of the tables the lifecycle files touch, as one hash per table. An owner column without a value
+ *  counts as absent (db/init/011 adds two empty ones); one that somebody filled in changes the hash. */
 async function rowHashes(c: Client): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
+  const row = `(to_jsonb(x) - ARRAY(SELECT k FROM unnest(ARRAY['owner', 'owner_assurance']) k WHERE to_jsonb(x) ->> k IS NULL))::text`;
   for (const t of ["memory.session_transcripts", "memory.session_concepts", "memory.episodes", "telemetry.ingest_files", "telemetry.sessions"]) {
-    const r = await c.query(`SELECT count(*)::int AS n, md5(coalesce(string_agg(row_to_json(x)::text, E'\\n' ORDER BY row_to_json(x)::text), '')) AS h FROM ${t} x`);
+    const r = await c.query(`SELECT count(*)::int AS n, md5(coalesce(string_agg(${row}, E'\\n' ORDER BY ${row}), '')) AS h FROM ${t} x`);
     out[t] = `${r.rows[0].n}:${r.rows[0].h}`;
   }
   return out;
@@ -341,14 +351,16 @@ describe.skipIf(!enabled)("db/init lifecycle stages 14-20 through bulletproof-me
       expect(await runCli(["postgres"], envFor(EXISTING), io)).toBe(0);
       expect(await rowHashes(c)).toEqual(rows);
       expect((await c.query("SELECT processed FROM memory.session_transcripts WHERE session_id = $1", [sids[5]])).rows[0].processed).toBe(false);
-      // The one schema difference: the stage-17 rider's strengthened provenance CHECK.
+      // Two schema differences: the stage-17 rider's strengthened provenance CHECK, and the owner of a summary.
       const after = await schemaSnapshot(c);
       const gone = schema.filter((l) => !after.includes(l));
       const added = after.filter((l) => !schema.includes(l));
       expect(gone).toHaveLength(1);
-      expect(added).toHaveLength(1);
+      expect(added.filter((l) => OWNER_ADDITIONS.includes(l))).toEqual(OWNER_ADDITIONS);
+      const checks = added.filter((l) => !OWNER_ADDITIONS.includes(l));
+      expect(checks).toHaveLength(1);
       expect(gone[0]).toMatch(/^memory\.session_concepts \| session_concepts_verified_has_provenance_check \| CHECK \(\(\(verified_at IS NULL\) OR \(verification IS NOT NULL\)\)\)/);
-      expect(added[0]).toMatch(/^memory\.session_concepts \| session_concepts_verified_has_provenance_check \| .*jsonb_typeof\(verification\) = 'object'/);
+      expect(checks[0]).toMatch(/^memory\.session_concepts \| session_concepts_verified_has_provenance_check \| .*jsonb_typeof\(verification\) = 'object'/);
       // full_transcript was dropped by hand; the initialiser does not bring it back.
       expect(await columnsOf(c, "episodes")).not.toContain("full_transcript");
       expect(await runCli(["postgres", "--check"], envFor(EXISTING), io)).toBe(0);
