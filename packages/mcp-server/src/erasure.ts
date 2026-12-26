@@ -86,7 +86,7 @@ export function erasureCollection(labelOrName: string): ErasureCollection | null
 type PointId = string | number;
 
 /** What a delete covers and what it does not: part of its answer. The dashboard says the same (main.py _DELETE_COVERS), and docs/MCP-TOOLS.md has the details. */
-export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize of a version before this one merged a memory that was itself a merged one, the new merged memory does not name it: delete the ids it was made from (source_ids of the new merged memory). In a merged memory, the part of a memory that still exists itself stays and is named (parts_left), and a part that was made from several memories and cannot be told apart goes whole: the other memories whose text went with it are named (other_text_removed). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups.";
+export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize of a version before this one merged a memory that was itself a merged one, the new merged memory does not name it: delete the ids it was made from (source_ids of the new merged memory). In a merged memory, the part of a memory that still exists itself stays and is named (parts_left), and a part that was made from several memories and cannot be told apart goes whole: the other memories whose text went with it, and that you have no memory of, are named (other_text_removed). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups.";
 /** Said when a delete could not begin. The dashboard says the same, and the next one too (main.py). */
 export const NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary";
 export const SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone.";
@@ -167,7 +167,7 @@ export interface ErasureResult {
   still_present: Array<{ collection: string; collection_name: string; id: string }>;
   /** Merged texts that hold the memory's text, where nobody can tell which part it is: the memory is gone and the text has no sections. */
   inseparable: Array<{ collection: string; id: string }>;
-  /** Text of other memories (`of`) that went from the merged text `id`: it was in one part with the deleted memory's, and they have no memory of their own any more. */
+  /** Text of other memories (`of`) that went from the merged text `id`: it was in one part with the deleted memory's, and the caller sees no memory with their ids. */
   also_removed: Array<{ collection: string; id: string; of: string[] }>;
   /** Merged texts that keep the part of `part_of`, which came from the deleted memory, because that one is still a memory of its own. */
   parts_left: Array<{ collection: string; id: string; part_of: string }>;
@@ -441,18 +441,37 @@ export const SECTION_DIGESTS = "section_sha256";
 export const sectionDigests = (ids: readonly unknown[], sections: readonly string[]): Record<string, unknown> =>
   (ids.length === sections.length ? { [SECTION_DIGESTS]: sections.map(textDigest) } : {});
 
-const MAX_SPLITS = 1000;
-
-function indicesOf(hay: string, needle: string, from: number): number[] {
-  const out: number[] = [];
-  for (let at = hay.indexOf(needle, from); at >= 0; at = hay.indexOf(needle, at + 1)) out.push(at);
-  return out;
+/**
+ * `content` read as one section per digest, or null when it does not read so (it was edited since). Of the texts that
+ * begin at one place only one has the digest, so nothing is tried twice: each separator is looked at once.
+ */
+export function markedSections(format: SectionFormat, content: string, digests: readonly unknown[]): string[] | null {
+  const n = digests.length, first = format.header(n) + format.marker(1);
+  if (n < 1 || !content.startsWith(first)) return null;
+  const sections: string[] = [];
+  let start = first.length;
+  for (let i = 1; i <= n; i++) {
+    const next = i < n ? format.separator + format.marker(i + 1) : null; // the last section runs to the end
+    const hash = createHash("sha256");
+    let read = start, end = -1;
+    for (let at = next === null ? content.length : content.indexOf(next, start); at >= 0; at = next === null ? -1 : content.indexOf(next, at + 1)) {
+      hash.update(content.slice(read, at));
+      read = at;
+      if (`sha256:${hash.copy().digest("hex")}` === digests[i - 1]) { end = at; break; }
+    }
+    if (end < 0) return null;
+    sections.push(content.slice(start, end));
+    start = end + (next?.length ?? 0);
+  }
+  return sections;
 }
+
+const MAX_SPLITS = 1000;
 
 /**
  * Every way `content` reads as exactly `n` sections of `format` (a memory's own
  * text can contain a separator or a marker, so there can be more than one), or
- * null when there are too many to consider.
+ * null when there are too many to consider. For texts whose digests are missing or do not fit (markedSections).
  */
 export function sectionSplits(format: SectionFormat, content: string, n: number): string[][] | null {
   if (n < 1) return [];
@@ -461,6 +480,13 @@ export function sectionSplits(format: SectionFormat, content: string, n: number)
   const body = content.slice(header.length);
   if (!body.startsWith(format.marker(1))) return [];
   const lead = (i: number) => (i > 1 ? format.separator : "") + format.marker(i); // section i is 1-based
+  // The last place where each section can begin: from any earlier one the rest can be read too, so no way is a dead end.
+  const last: number[] = [];
+  for (let i = n, end = body.length; i > 1; i--) {
+    const at = end - lead(i).length;
+    end = last[i] = at < 0 ? -1 : body.lastIndexOf(lead(i), at);
+    if (end < 0) return [];
+  }
   const splits: string[][] = [];
   let overflow = false;
   const walk = (i: number, start: number, acc: string[]) => {
@@ -472,7 +498,7 @@ export function sectionSplits(format: SectionFormat, content: string, n: number)
       if (splits.length > MAX_SPLITS) overflow = true;
       return;
     }
-    for (const next of indicesOf(body, lead(i + 1), from)) {
+    for (let next = body.indexOf(lead(i + 1), from); next >= 0 && next <= last[i + 1]; next = body.indexOf(lead(i + 1), next + 1)) {
       walk(i + 1, next, [...acc, body.slice(from, next)]);
       if (overflow) return;
     }
@@ -506,18 +532,18 @@ export function sourceLineage(sources: ReadonlyArray<{ id: unknown; payload?: Re
 
 /**
  * The sources of a merge, one per section of its text. A source that is itself a merge brings its own sources
- * when its text reads one way as their sections, or its digests say which way it reads: it is joined with the same
+ * when its digests say where each section ends, or its text reads only one way: it is joined with the same
  * separator. Without digests that fit nobody can say whose words a section is.
  */
 export function mergedSources(candidates: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }>): Array<{ id: unknown; payload?: Record<string, unknown> }> {
   return candidates.flatMap((c) => {
     const ids = asArray(c.payload?.[MERGED_FORMAT.field]);
     const content = c.payload?.content;
-    const splits = c.payload?.[MERGED_FORMAT.flag] === true && typeof content === "string" && ids.length > 0 ? sectionSplits(MERGED_FORMAT, content, ids.length) ?? [] : [];
-    const digests = asArray(c.payload?.[SECTION_DIGESTS]), marked = splits.find((sec) => digests.length === sec.length && sec.every((x, i) => textDigest(x) === digests[i]));
-    const sections = marked ?? (splits.length === 1 ? splits[0] : null);
-    if (!sections) return [c];
-    const known = lineageOf(c.payload), sure = marked !== undefined;
+    if (c.payload?.[MERGED_FORMAT.flag] !== true || typeof content !== "string" || ids.length === 0) return [c];
+    const digests = asArray(c.payload[SECTION_DIGESTS]), marked = digests.length === ids.length ? markedSections(MERGED_FORMAT, content, digests) : null;
+    const splits = marked ? [marked] : sectionSplits(MERGED_FORMAT, content, ids.length);
+    if (splits?.length !== 1) return [c];
+    const sections = splits[0], known = lineageOf(c.payload), sure = marked !== null;
     const earlier = [normalizePointId(c.id), ...namedIds(c.payload, COPY_LINK_FIELDS)]; // the ids of the merge that goes: who deletes it finds its sections by them
     return ids.map((id, i) => { const was = known.find((r) => r.id === normalizePointId(id)); return { id, payload: { content: sections[i], original_ids: [...new Set([...was?.original_ids ?? [], ...earlier])], ...(!sure || was?.made_from_several ? { made_from_several: true } : {}) } }; });
   });
@@ -551,12 +577,12 @@ export function planDerived(
   const idAt = (i: number) => normalizePointId(ids[i] as string | number);
   const dropped = ids.flatMap((v, i) => ((replacement === null && positions.includes(i)) || (!positions.includes(i) && (typeof v === "string" || typeof v === "number") && alsoGone.has(normalizePointId(v))) ? [i] : []));
   const content = typeof payload.content === "string" ? payload.content : "";
-  let splits = sectionSplits(format, content, ids.length);
   const digests = asArray(payload[SECTION_DIGESTS]);
-  const marked = digests.length === ids.length ? splits?.filter((sec) => sec.every((x, i) => textDigest(x) === digests[i])) : undefined;
-  if (marked?.length) { splits = marked; oldContents = new Set(); } // else it was edited since
+  const marked = digests.length === ids.length ? markedSections(format, content, digests) : null;
+  const splits = marked ? [marked] : sectionSplits(format, content, ids.length);
+  if (marked) oldContents = new Set(); // else it was edited since
   // The digest shows whose text a section is; without one only its place does. The words of a source that was itself made from others are not its own.
-  const made = new Set(lineageOf(payload).filter((x) => x.made_from_several).map((x) => x.id)), sure = (i: number) => Boolean(marked?.length) && !made.has(idAt(i));
+  const made = new Set(lineageOf(payload).filter((x) => x.made_from_several).map((x) => x.id)), sure = (i: number) => marked !== null && !made.has(idAt(i));
   if (dropped.length === ids.length) return { kind: "delete", reason: "nothing left once the erased memory's section is removed", removed: splits?.length === 1 ? dropped.map((i) => ({ id: idAt(i), content: splits![0][i], sure: sure(i) })) : [] };
   if (!splits || splits.length === 0) return { kind: "delete", reason: "summary text cannot be split into one section per source", inseparable: true };
   const fitting = oldContents.size > 0 ? splits.filter((sec) => positions.every((i) => oldContents.has(sec[i]))) : splits;
@@ -1106,21 +1132,39 @@ export async function eraseMemory(
 
   await indexDerived();
   for (const key of seen) await reviseAll(key, contents.get(key) ?? new Set<string>(), null, new Set());
+  // What a deleted memory was itself made from is no other memory: sources_not_deleted names it.
+  const itsSources = new Set(erased.flatMap((e) => [...namedIds(e.payload, DERIVED_LINK_FIELDS), ...lineageOf(e.payload).flatMap((r) => r.original_ids)]));
   for (const key of new Set([...seen].flatMap((k) => [...(sourceNames.get(k) ?? [])]))) {
     if (seen.has(key)) continue;
     const there = await exists(key), from = parts.filter((p) => p.id === key && p.original_ids.some((k) => seen.has(k)));
     if (there === false) {
-      await reviseAll(key, new Set(), null, new Set());
-      // A part that was itself made from several memories goes whole: what it had of the others is said.
-      for (const p of from) if (p.made_from_several && derived.some((d) => d.source_id === key && d.id === p.pid && d.collection === p.c.label)) {
-        const now = (await deps.getPoint(p.c.name, qdrantPointId(p.pid)).catch(() => null) as Pt | null)?.payload;
-        const left = new Set([...namedIds(now, DERIVED_LINK_FIELDS), ...lineageOf(now).flatMap((r) => r.original_ids)]), of: string[] = [];
-        for (const k of p.original_ids) if (!seen.has(k) && !doomed.has(k) && !left.has(k) && await exists(k) !== true) of.push(k);
-        if (of.length > 0) also_removed.push({ collection: p.c.label, id: p.pid, of });
+      // A part that was itself made from several memories goes whole: what it had of the others is said. On record first, for a repeat.
+      const whole = from.flatMap((p) => { const of = p.made_from_several ? p.original_ids.filter((k) => !seen.has(k) && !doomed.has(k) && !itsSources.has(k)) : []; return of.length > 0 ? [{ collection: p.c.name, id: p.pid, part: key, of }] : []; });
+      try {
+        if (whole.length > 0) await open.keep([], [], [], whole);
+      } catch (err) {
+        errors.push({ collection: OPEN_DELETES, collection_name: OPEN_DELETES, id: rootId, error: message(err) });
+        continue; // the part stays until that is certain
       }
+      await reviseAll(key, new Set(), null, new Set());
     } else if (there && !rewritten.some((r) => r.id === key)) {
       for (const p of from) if (namesId((await deps.getPoint(p.c.name, qdrantPointId(p.pid)).catch(() => null) as Pt | null)?.payload, DERIVED_LINK_FIELDS, key)) parts_left.push({ collection: p.c.label, id: p.pid, part_of: key });
     }
+  }
+
+  for (const { collection, id, part, of } of open.wholeParts) {
+    const c = collections.find((x) => x.name === collection);
+    if (!c) continue;
+    let now: Record<string, unknown> | undefined;
+    try {
+      now = (await deps.getPoint(c.name, qdrantPointId(id)) as Pt | null)?.payload;
+    } catch (err) {
+      if (!isMissingCollection(err)) { fail(c, id, err); continue; }
+    }
+    if (namesId(now, DERIVED_LINK_FIELDS, part)) continue; // it is still there
+    const left = new Set([...namedIds(now, DERIVED_LINK_FIELDS), ...lineageOf(now).flatMap((r) => r.original_ids)]), lostOf: string[] = [];
+    for (const k of of) if (!seen.has(k) && !doomed.has(k) && !left.has(k) && await exists(k) !== true) lostOf.push(k);
+    if (lostOf.length > 0) also_removed.push({ collection: c.label, id, of: lostOf });
   }
 
   // 4. Re-read: a delete Qdrant accepted but that did not stick is not an erasure.
@@ -2220,7 +2264,7 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
   return {
     fields: { ...(lost.length > 0 ? { other_text_removed: lost } : {}), ...(left.length > 0 ? { parts_left: left } : {}), ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}), ...(unread.length > 0 ? { earlier_wording_not_checked: unread } : {}) },
     text: [
-      ...lost.map((x) => `Text of other memories went too: the merged memory ${x.id} had it in one part with the deleted text, and did not show whose words were whose. What it had there of ${x.of.join(", ")} is gone, and no memory with that id is left. If you still have the text elsewhere, store it again.`),
+      ...lost.map((x) => `Text of other memories went too: the merged memory ${x.id} had it in one part with the deleted text, and did not show whose words were whose. What it had there of ${x.of.join(", ")} is gone. You have no memory with that id. If you still have the text elsewhere, store it again.`),
       ...left.map((x) => `The merged memory ${x.id} keeps the part of ${x.part_of}, because ${x.part_of} is still a memory of its own. Delete ${x.part_of} too if that text should go.`),
       ...(merged.length > 0 ? [`Not finished: ${merged.map((x) => x.id).join(", ")} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete.`] : []),
       ...(made.length > 0 ? [`The memories it was made from were not deleted: ${made.join(", ")}. A merge has already removed its own.`] : []),

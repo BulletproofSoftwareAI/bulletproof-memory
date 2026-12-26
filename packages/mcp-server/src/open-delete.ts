@@ -49,6 +49,9 @@ export async function deleteIsRunning(deps: Pick<OpenDeleteDeps, "scrollPoints">
   return (await asSystem(() => everyPoint(deps, OPEN_DELETES))).some(({ payload: p }) => Date.parse(String(p?.renewed_at ?? p?.started_at)) > since);
 }
 
+/** A part that an unfinished delete takes out whole though it held words of other memories: `of`. Ids only. */
+export interface WholePart { collection: string; id: string; part: string; of: string[] }
+const isWholePart = (v: any): v is WholePart => [v?.collection, v?.id, v?.part].every((x) => typeof x === "string") && Array.isArray(v.of);
 const PAGE = 100;
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
@@ -62,6 +65,7 @@ export class OpenDelete {
   /** An earlier run left something for this one. */
   resumed = false;
   private readonly texts_ = new Map<string, ErasedText>();
+  private readonly wholeParts_ = new Map<string, WholePart>();
   private readonly own = randomUUID();
   private mark: string | null = null;
   private renewed = 0;
@@ -74,8 +78,13 @@ export class OpenDelete {
     this.ids.add(memoryId);
   }
   get texts(): ErasedText[] { return [...this.texts_.values()]; }
+  get wholeParts(): WholePart[] { return [...this.wholeParts_.values()]; }
 
-  private size(): number { return this.ids.size + this.related.size + this.texts_.size; }
+  private size(): number { return this.ids.size + this.related.size + this.texts_.size + this.wholeParts_.size; }
+  /** The first record of a part stays: it was made when the memory was still there to say what is its own. */
+  private addWhole(parts: readonly unknown[]): void {
+    for (const p of parts) if (isWholePart(p)) { const k = JSON.stringify([p.collection, p.id, p.part]); if (!this.wholeParts_.has(k)) this.wholeParts_.set(k, { collection: p.collection, id: p.id, part: p.part, of: strings(p.of) }); }
+  }
 
   /** Read what other runs left for this memory. A limited delete reads those of the same limited delete only. */
   async load(): Promise<number> {
@@ -93,6 +102,7 @@ export class OpenDelete {
         for (const x of strings(p.ids)) this.ids.add(normalizePointId(x));
         for (const x of strings(p.related)) this.related.add(normalizePointId(x));
         for (const t of (Array.isArray(p.texts) ? p.texts : []) as ErasedText[]) this.texts_.set(JSON.stringify(t), t);
+        this.addWhole(Array.isArray(p.whole_parts) ? p.whole_parts : []);
         if (typeof p.started_at === "string" && Date.parse(p.started_at) < Date.parse(this.startedAt)) this.startedAt = p.started_at;
         this.taken.push({ id, mark: p.mark });
         found++;
@@ -106,15 +116,16 @@ export class OpenDelete {
   }
 
   /** Have these on record before anything that holds them is removed. Throws when that is not certain. */
-  async keep(ids: Iterable<string>, texts: readonly ErasedText[], related: Iterable<string> = []): Promise<void> {
+  async keep(ids: Iterable<string>, texts: readonly ErasedText[], related: Iterable<string> = [], whole: readonly WholePart[] = []): Promise<void> {
     const before = this.size();
     for (const x of ids) this.ids.add(x);
     for (const x of related) this.related.add(x);
     for (const t of texts) if (t.content || t.texts?.length || t.tags?.length) this.texts_.set(JSON.stringify(t), t);
-    if (this.texts_.size === 0 || (this.mark && this.taken.length === 0 && this.size() === before)) return;
+    this.addWhole(whole);
+    if (this.texts_.size + this.wholeParts_.size === 0 || (this.mark && this.taken.length === 0 && this.size() === before)) return;
     if (!this.deps.storePoint) throw new Error("the store cannot be written");
     const mark = randomUUID(), payload = {
-      memory_id: this.memoryId, ...(this.only !== undefined ? { collection: this.only } : {}), started_at: this.startedAt, renewed_at: this.atWork ? new Date().toISOString() : this.startedAt, mark, ids: [...this.ids], related: [...this.related], texts: this.texts,
+      memory_id: this.memoryId, ...(this.only !== undefined ? { collection: this.only } : {}), started_at: this.startedAt, renewed_at: this.atWork ? new Date().toISOString() : this.startedAt, mark, ids: [...this.ids], related: [...this.related], texts: this.texts, ...(this.wholeParts_.size > 0 ? { whole_parts: this.wholeParts } : {}),
     };
     const store = () => this.deps.storePoint!(OPEN_DELETES, this.own, Array.from({ length: OPEN_DELETES_SIZE }, (_, i) => (i === 0 ? 1 : 0)), payload);
     // A parallel run may take this record in and remove it before it is read back: then it is written once more.

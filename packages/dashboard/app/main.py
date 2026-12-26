@@ -2879,8 +2879,36 @@ def _build_sectioned(fmt, sections: list[str]) -> str:
     return header(len(sections)) + "".join((sep if i else "") + marker(i + 1) + s for i, s in enumerate(sections))
 
 
+def _marked_sections(fmt, content: str, digests: list):
+    """content read as one section per digest, None when it does not read so: it was edited since (erasure.ts
+    markedSections). Of the texts that begin at one place only one has the digest: each separator is looked at once."""
+    _, _, header, sep, marker = fmt
+    n = len(digests)
+    first = header(n) + marker(1)
+    if n < 1 or not content.startswith(first):
+        return None
+    sections, start = [], len(first)
+    for i in range(1, n + 1):
+        nxt = sep + marker(i + 1) if i < n else None  # the last section runs to the end
+        digest, read, end = hashlib.sha256(), start, -1
+        at = len(content) if nxt is None else content.find(nxt, start)
+        while at >= 0:
+            digest.update(content[read:at].encode())
+            read = at
+            if f"sha256:{digest.hexdigest()}" == digests[i - 1]:
+                end = at
+                break
+            at = -1 if nxt is None else content.find(nxt, at + 1)
+        if end < 0:
+            return None
+        sections.append(content[start:end])
+        start = end + len(nxt or "")
+    return sections
+
+
 def _section_splits(fmt, content: str, n: int):
-    """Every way content reads as exactly n sections of fmt; None when there are too many."""
+    """Every way content reads as exactly n sections of fmt; None when there are too many. For texts whose digests are
+    missing or do not fit (_marked_sections)."""
     _, _, header, sep, marker = fmt
     if n < 1 or not content.startswith(header(n)):
         return []
@@ -2891,6 +2919,12 @@ def _section_splits(fmt, content: str, n: int):
     def lead(i):
         return (sep if i > 1 else "") + marker(i)
 
+    # The last place where each section can begin: from any earlier one the rest can be read too, so no way is a dead end.
+    last, end = {}, len(body)
+    for i in range(n, 1, -1):
+        end = last[i] = body.rfind(lead(i), 0, end)
+        if end < 0:
+            return []
     splits: list[list[str]] = []
 
     def walk(i, start, acc):
@@ -2903,7 +2937,7 @@ def _section_splits(fmt, content: str, n: int):
                 splits.append(secs)
             return
         nxt = body.find(lead(i + 1), frm)
-        while nxt >= 0:
+        while 0 <= nxt <= last[i + 1] and len(splits) <= _MAX_SPLITS:
             walk(i + 1, nxt, acc + [body[frm:nxt]])
             nxt = body.find(lead(i + 1), nxt + 1)
 
@@ -2956,11 +2990,9 @@ def _plan_derived(payload: dict, target: str, old: set, replacement: str | None,
     pos = [i for i, v in enumerate(ids) if isinstance(v, (str, int)) and _normalize_id(v) == target]
     dropped = [i for i, v in enumerate(ids) if (replacement is None if i in pos else isinstance(v, (str, int)) and _normalize_id(v) in also_gone)]
     content = payload.get("content") if isinstance(payload.get("content"), str) else ""
-    splits = _section_splits(fmt, content, len(ids))
-    digests, marked = payload.get(_SECTION_DIGESTS), []
-    if isinstance(digests, list) and len(digests) == len(ids):  # else it was edited since
-        marked = [sec for sec in splits or [] if [f"sha256:{_sha(x)}" for x in sec] == digests]
-        splits, old = (marked, set()) if marked else (splits, old)
+    digests = payload.get(_SECTION_DIGESTS)
+    marked = _marked_sections(fmt, content, digests) if isinstance(digests, list) and len(digests) == len(ids) else None
+    splits, old = ([marked], set()) if marked else (_section_splits(fmt, content, len(ids)), old)  # else it was edited since
     made = _made_sources(payload)
     sure = [bool(marked) and _normalize_id(v) not in made if isinstance(v, (str, int)) else False for v in ids]
     if len(dropped) == len(ids):
@@ -3018,7 +3050,7 @@ def _time_of(v) -> float | None:
 
 
 # erasure.ts DELETE_COVERS
-_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize of a version before this one merged a memory that was itself a merged one, the new merged memory does not name it: delete the ids it was made from (source_ids of the new merged memory). In a merged memory, the part of a memory that still exists itself stays and is named (parts_left), and a part that was made from several memories and cannot be told apart goes whole: the other memories whose text went with it are named (other_text_removed). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups."
+_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize of a version before this one merged a memory that was itself a merged one, the new merged memory does not name it: delete the ids it was made from (source_ids of the new merged memory). In a merged memory, the part of a memory that still exists itself stays and is named (parts_left), and a part that was made from several memories and cannot be told apart goes whole: the other memories whose text went with it, and that you have no memory of, are named (other_text_removed). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups."
 _NOTE_MISSING = "the record of this delete could not be written: what was found is removed, but a move at the same time may have left a copy; repeat the delete"
 
 
@@ -3057,11 +3089,18 @@ class _OpenDelete:
     def __init__(self, memory_id: str, started_at: str):
         self.memory_id, self.started_at = memory_id, started_at
         self.ids, self.related, self.texts, self.resumed = {memory_id}, set(), {}, False
+        self.whole_parts: dict[tuple, dict] = {}  # open-delete.ts WholePart: parts that go whole though they held words of others. Ids only
         self._own, self._mark, self._taken, self._renewed = str(uuid.uuid4()), None, [], 0.0
         self._at_work = True
 
     def _size(self) -> int:
-        return len(self.ids) + len(self.related) + len(self.texts)
+        return len(self.ids) + len(self.related) + len(self.texts) + len(self.whole_parts)
+
+    def _add_whole(self, parts) -> None:
+        """The first record of a part stays: it was made when the memory was still there to say what is its own."""
+        for p in parts if isinstance(parts, list) else []:
+            if isinstance(p, dict) and all(isinstance(p.get(k), str) for k in ("collection", "id", "part")) and isinstance(p.get("of"), list):
+                self.whole_parts.setdefault((p["collection"], p["id"], p["part"]), {"collection": p["collection"], "id": p["id"], "part": p["part"], "of": [i for i in p["of"] if isinstance(i, str)]})
 
     def _add(self, texts) -> None:
         for t in texts:
@@ -3080,24 +3119,26 @@ class _OpenDelete:
             self.ids |= {_normalize_id(i) for i in held.get("ids") or [] if isinstance(i, str)}
             self.related |= {_normalize_id(i) for i in held.get("related") or [] if isinstance(i, str)}
             self._add(t for t in held.get("texts") or [] if isinstance(t, dict))
+            self._add_whole(held.get("whole_parts"))
             then, now = _time_of(held.get("started_at")), _time_of(self.started_at)
             if then is not None and now is not None and then < now:
                 self.started_at = held["started_at"]
             self._taken.append(key)
             self.resumed = True
 
-    async def keep(self, ids=(), texts=(), related=()) -> None:
+    async def keep(self, ids=(), texts=(), related=(), whole=None) -> None:
         """Have these on record before anything that holds them is removed. Raises when that is not certain."""
         before = self._size()
         self.ids |= set(ids)
         self.related |= set(related)
         self._add(texts)
-        if not self.texts or (self._mark and not self._taken and self._size() == before):
+        self._add_whole(whole)
+        if not (self.texts or self.whole_parts) or (self._mark and not self._taken and self._size() == before):
             return
         mark = str(uuid.uuid4())
         point = {"id": self._own, "vector": [1.0] + [0.0] * (_OPEN_DELETES_SIZE - 1), "payload": {
             "memory_id": self.memory_id, "started_at": self.started_at, "renewed_at": datetime.now(timezone.utc).isoformat() if self._at_work else self.started_at, "mark": mark, "ids": sorted(self.ids),
-            "related": sorted(self.related), "texts": list(self.texts.values())}}
+            "related": sorted(self.related), "texts": list(self.texts.values()), **({"whole_parts": list(self.whole_parts.values())} if self.whole_parts else {})}}
 
         async def store():
             return _qdrant_error(await qdrant_request("PUT", f"/collections/{OPEN_DELETES}/points?wait=true", {"points": [point]}))
@@ -3682,22 +3723,35 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     await index_derived()
     for pid in sorted(seen):
         await revise_all(pid, contents.get(pid, set()), None, frozenset())
+    # What a deleted memory was itself made from is no other memory: sources_not_deleted names it.
+    its_sources = {i for e in erased for i in (*_named_ids(e["payload"], DERIVED_LINK_FIELDS), *(k for _, ks in _lineage_of(e["payload"]) for k in ks))}
     for pid in sorted({n for k in seen for n in source_names.get(k, ())} - seen):
         there, from_ = await exists(pid), [p for p in parts if p[2] == pid and seen.intersection(p[3])]
         if there is False:
+            # A part that was itself made from several memories goes whole: what it had of the others is said. On record first, for a repeat.
+            whole = [{"collection": coll, "id": did, "part": pid, "of": of} for coll, did, _, earlier, made in from_
+                     if made and (of := [k for k in earlier if k not in seen and k not in doomed and k not in its_sources])]
+            try:
+                if whole:
+                    await open_.keep(whole=whole)
+            except StoreReadError as e:
+                errors.append({"collection": OPEN_DELETES, "id": root, "error": str(e)})
+                continue  # the part stays until that is certain
             await revise_all(pid, set(), None, frozenset())
-            # A part that was itself made from several memories goes whole: what it had of the others is said.
-            for coll, did, _, earlier, made in from_:
-                now = (await read(coll, did) or {}).get("payload")
-                if made and any(d["id"] == did and d["collection"] == coll for d in derived) and not _names_id(now, DERIVED_LINK_FIELDS, pid):
-                    left = {*_named_ids(now, DERIVED_LINK_FIELDS), *(k for _, ks in _lineage_of(now) for k in ks)}
-                    of = [k for k in earlier if k not in seen and k not in doomed and k not in left and await exists(k) is not True]
-                    if of:
-                        also_removed.append({"collection": coll, "id": did, "of": of})
         elif there and not any(r[1] == pid for r in rewritten):
             for coll, did, _, _, _ in from_:
                 if _names_id((await read(coll, did) or {}).get("payload"), DERIVED_LINK_FIELDS, pid):
                     parts_left.append({"collection": coll, "id": did, "part_of": pid})
+    for p in open_.whole_parts.values():
+        if p["collection"] not in collections:
+            continue
+        now = (await read(p["collection"], p["id"]) or {}).get("payload")
+        if (p["collection"], p["id"]) in reported or _names_id(now, DERIVED_LINK_FIELDS, p["part"]):
+            continue  # not known, or it is still there
+        left = {*_named_ids(now, DERIVED_LINK_FIELDS), *(k for _, ks in _lineage_of(now) for k in ks)}
+        of = [k for k in p["of"] if k not in seen and k not in doomed and k not in left and await exists(k) is not True]
+        if of:
+            also_removed.append({"collection": p["collection"], "id": p["id"], "of": of})
 
     # Re-read: a delete Qdrant accepted but that did not stick is not an erasure.
     for pid in sorted(seen):
@@ -4763,7 +4817,7 @@ def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - {res["root"], *res["ids"]})
     lost = [{"memory_id": res["root"], **x} for x in res["also_removed"]]
     left = [{"memory_id": res["root"], **x} for x in res["parts_left"]]
-    said = [f"Text of other memories went too: the merged memory {x['id']} had it in one part with the deleted text, and did not show whose words were whose. What it had there of {', '.join(x['of'])} is gone, and no memory with that id is left. If you still have the text elsewhere, store it again." for x in lost]
+    said = [f"Text of other memories went too: the merged memory {x['id']} had it in one part with the deleted text, and did not show whose words were whose. What it had there of {', '.join(x['of'])} is gone. You have no memory with that id. If you still have the text elsewhere, store it again." for x in lost]
     said += [f"The merged memory {x['id']} keeps the part of {x['part_of']}, because {x['part_of']} is still a memory of its own. Delete {x['part_of']} too if that text should go." for x in left]
     said += [f"Not finished: {', '.join(x['id'] for x in merged)} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete."] if merged else []
     said += [f"The memories it was made from were not deleted: {', '.join(made)}. A merge has already removed its own."] if made else []

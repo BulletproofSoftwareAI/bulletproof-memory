@@ -132,10 +132,12 @@ describe("a delete that stops or waits, and another delete", () => {
     ["merge waits; A; B; merge goes on", ["merge", a, b], (n) => [["merge", n], [a, "end"], [b, "end"], ["merge", "end"]]],
     ["merge waits; B; A; merge goes on", ["merge", a, b], (n) => [["merge", n], [b, "end"], [a, "end"], ["merge", "end"]]],
   ];
-  for (const [i, [name, ops, plan]] of FORMS.entries()) it(`${name}, at each request`, async () => {
+  // A delete of A that stops takes the longest: in parts, each with its share of the requests, so that a slow machine ends each in time.
+  const inParts = FORMS.flatMap(([name, ops, plan], i) => { const parts = name.includes("A stops") ? 3 : 1; return Array.from({ length: parts }, (_, part) => ({ i, name, ops, plan, part, parts })); });
+  for (const { i, name, ops, plan, part, parts } of inParts) it(`${name}, at each request${parts > 1 ? ` (${part + 1} of ${parts})` : ""}`, async () => {
     const red: string[] = [];
     let runs = 0;
-    for (let n = i % EVERY; n < 2000; n += EVERY, runs++) {
+    for (let n = (i % EVERY) + part * EVERY; n < 2000; n += parts * EVERY, runs++) {
       begin(11);
       const r = await together(ops, "one", plan(n));
       if (name.includes("stops") && !r.died) break;
@@ -148,12 +150,13 @@ describe("a delete that stops or waits, and another delete", () => {
   }, LIMIT);
 });
 
-/** `pin B`: B is changed while it is merged, so the merge is made again without it. */
-it.each([["B is being deleted", "delete B"], ["B is pinned", "pin B"]])("a merge waits, A is deleted, %s, the merge goes on, at each request", async (_name, other) => {
+/** `pin B`: B is changed while it is merged, so the merge is made again without it. In parts: together the first one is too long for a slow machine. */
+const PARTS = 4;
+it.each([...Array.from({ length: PARTS }, (_, part) => ["B is being deleted", part + 1, PARTS, "delete B"] as const), ["B is pinned", 1, 1, "pin B"] as const])("a merge waits, A is deleted, %s, the merge goes on, at each request (%i of %i)", async (_name, part, parts, other) => {
   const ops = ["merge", "delete A", other], red: string[] = [], whole = other === "pin B";
   let runs = 0;
   // From about the first removal of an original on; the long form takes the requests before it too.
-  for (let n = EVERY === 1 ? 1 : 20; n < 32; n++) for (let k = 1 + ((n * 2) % EVERY); k < (whole ? 1 + EVERY : 170); k += EVERY, runs++) {
+  for (let n = (EVERY === 1 ? 1 : 20) + part - 1; n < 32; n += parts) for (let k = 1 + ((n * 2) % EVERY); k < (whole ? 1 + EVERY : 170); k += EVERY, runs++) {
     begin(11);
     const r = await together(ops, "none", [["merge", n], ["delete A", "end"], [other, whole ? "end" : k], ["merge", "end"], [other, "end"]]);
     const bad = await after(r, "none");

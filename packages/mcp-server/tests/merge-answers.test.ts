@@ -47,6 +47,23 @@ const theMerge = (...others: string[]): [string, Json] => {
 };
 
 describe("a merge of a merge whose original contains the separator", () => {
+  it.each([1, 2, 3, 4, 5, 6, 50])("ten memories, one with %i separator lines, over three merges: a delete of one takes only its text", async (lines) => {
+    const s = await start(), ids = Array.from({ length: 10 }, (_, i) => uuid(10 + i));
+    const text = ids.map((_, i) => (i === 0 ? Array.from({ length: lines + 1 }, (_x, j) => `note zero, piece ${j}`).join(SEP) : `note number ${i} of ten`));
+    ids.forEach((id, i) => put(store, MAIN, id, memory(text[i]!)));
+    let last = await merged(s, [...ids]);
+    for (const [id, more] of [[uuid(30), "a later note"], [uuid(31), "the last note"]] as const) {
+      put(store, MAIN, id, memory(more));
+      last = await merged(s, [last, id]);
+    }
+    for (const gone of [5, 0]) {
+      const r = await forget(s, ids[gone]!);
+      expect(r.json, r.text).toMatchObject({ success: true, deleted: [ids[gone]] });
+      expect(r.json).not.toHaveProperty("other_text_removed");
+      const kept = [...ids.keys()].filter((i) => i !== 5 && (gone === 5 || i !== 0));
+      expect(lt(last)).toMatchObject({ content: [...kept.map((i) => text[i]), "a later note", "the last note"].join(SEP), source_ids: [...kept.map((i) => ids[i]), uuid(30), uuid(31)] });
+    }
+  });
   it.each([[FIVE, [FOUR, SIX]], [FOUR, [FIVE, SIX]]])("a delete of %s takes only its text", async (gone, kept) => {
     const s = await start(), text = { ...TEXT, [FOUR]: `deploy alpha four${SEP}and its second half` };
     for (const id of [FOUR, FIVE]) put(store, MAIN, id, memory(text[id]!));
@@ -60,13 +77,61 @@ describe("a merge of a merge whose original contains the separator", () => {
   });
 
   /** As a version before this one stored it: M is one part. */
-  const earlier = (): void => {
+  const earlier = (more: string[] = [], marks: Json = {}): void => {
     const part = `deploy alpha four${SEP}and its second half${SEP}deploy bravo five`;
     put(store, MAIN, D, memory(`${part}${SEP}${TEXT[SIX]}`, {
       is_merged: true, source_ids: [uuid(30), SIX], section_sha256: [sha(part), sha(TEXT[SIX]!)],
-      source_lineage: [{ id: uuid(30), original_ids: [FOUR, FIVE], made_from_several: true }],
+      source_lineage: [{ id: uuid(30), original_ids: [FOUR, FIVE, ...more], made_from_several: true }], ...marks,
     }));
   };
+  it("made by an earlier version: a delete that stopped after it took the part out names them when it is repeated", async () => {
+    const s = await start(), again = await start(), inner = globalThis.fetch;
+    earlier();
+    add(FIVE);
+    let dead = false, tell = (): void => {};
+    const died = new Promise<void>((go) => { tell = go; });
+    globalThis.fetch = (async (u: any, i?: any) => {
+      if (!dead && lt(D)?.content === TEXT[SIX]) { dead = true; tell(); }
+      return dead ? new Promise(() => {}) : inner(u, i);
+    }) as typeof fetch;
+    void forget(s, FIVE).catch(() => {});
+    await died;
+    globalThis.fetch = inner;
+    const records = [...store.col("open_deletes").values()].filter((p) => p.whole_parts);
+    expect(records.map((p) => p.whole_parts)).toEqual([[{ collection: MAIN, id: D, part: uuid(30), of: [FOUR] }]]); // ids only
+    const r = await forget(again, FIVE);
+    expect(r.json, r.text).toMatchObject({ success: true, other_text_removed: [{ memory_id: FIVE, collection: "long_term", id: D, of: [FOUR] }] });
+    expect(store.col("open_deletes").size).toBe(0);
+    expect((await forget(again, FIVE)).json).not.toHaveProperty("other_text_removed"); // that delete is done
+  });
+  it("made by an earlier version: what the deleted memory was itself made from is not another memory", async () => {
+    const s = await start(), M1 = uuid(20);
+    for (const more of [[M1], [M1, uuid(21)]]) {
+      store.empty();
+      earlier(more);
+      put(store, MAIN, M1, memory(`${TEXT[FOUR]}${SEP}${TEXT[FIVE]}`, { is_merged: true, source_ids: [FOUR, FIVE], section_sha256: [sha(TEXT[FOUR]!), sha(TEXT[FIVE]!)] }));
+      const r = await forget(s, M1);
+      expect(r.json, r.text).toMatchObject({ success: true, deleted: [M1], sources_not_deleted: { [M1]: [FOUR, FIVE] } });
+      expect(lt(D)?.content).toBe(TEXT[SIX]);
+      expect((r.json.other_text_removed ?? []).flatMap((x: Json) => x.of)).toEqual(more.slice(1));
+    }
+  });
+  it("in a team the answer is the same whether a teammate has a private memory with that id or not", async () => {
+    const bob = await start({ BPM_PERSON: "bob" }), said: string[] = [];
+    const of = (visibility: string): Json => ({ owner: "alice", owner_assurance: "self-declared", visibility });
+    for (const there of [true, false]) {
+      store.empty();
+      earlier([], of("project"));
+      add(FIVE, of("project"));
+      if (there) add(FOUR, of("private"));
+      const r = await forget(bob, FIVE);
+      expect(r.json, r.text).toMatchObject({ success: true, other_text_removed: [{ id: D, of: [FOUR] }] });
+      expect(r.json.message).toContain("You have no memory with that id.");
+      expect(lt(FOUR)?.content).toBe(there ? TEXT[FOUR] : undefined);
+      said.push(r.text);
+    }
+    expect(said[0]).toBe(said[1]);
+  });
   it("made by an earlier version: the deleted text goes, and the answer names whose text went with it", async () => {
     const s = await start();
     earlier();

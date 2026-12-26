@@ -1,0 +1,28 @@
+{
+  "about": "One part is taken out of a text made of several (section-splits.test.ts, test_section_splits.py). format: the flag of the payload. parts: the texts it was made from; [text, n] is the text n times. digests: fit (default), none, or a list of the texts they are of. content: the stored text, when it is not what the parts give. ids: how many ids, when not one per part. drop: the parts taken out one at a time (default: each). kept false: the parts cannot be told apart, so nothing is taken out.",
+  "cases": [
+    { "name": "separator lines in a text", "format": "is_merged", "parts": ["one", "two\n\n---\n\nmore of two\n\n---\n\nend of two", "three"] },
+    { "name": "separator lines at both ends of a text", "format": "is_merged", "parts": ["one\n\n---\n\n", "\n\n---\n\ntwo\n\n---\n\n", "\n\n---\n\nthree"] },
+    { "name": "separators that overlap", "format": "is_merged", "parts": ["one\n\n---", "---\n\n---\n\ntwo\n\n---", "\n\n---"] },
+    { "name": "equal parts", "format": "is_merged", "parts": ["same", "same", "same", "same"] },
+    { "name": "equal parts with separator lines", "format": "is_merged", "parts": ["a\n\n---\n\na", "a", "a\n\n---\n\na", "a"] },
+    { "name": "empty parts", "format": "is_merged", "parts": ["", "", "one", "", ""] },
+    { "name": "nothing but separator lines", "format": "is_merged", "parts": [["\n\n---\n\n", 5], "", ["\n\n---\n\n", 3]] },
+    { "name": "letters of more than one unit", "format": "is_merged", "parts": ["\ud83d\ude00\n\n---\n\n\u00e9", "\u00fc\n\n---\n\n\ud83d\ude80", "\u4e00"] },
+    { "name": "more than a thousand ways to read it", "format": "is_merged", "parts": ["1", ["a line\n\n---\n\n", 40], "3", ["\n\n---\n\nb line", 40], "5", "6", ["c\n\n---\n\n", 9], "8", "9", "10"] },
+    { "name": "summary, markers in a text", "format": "is_summary", "parts": ["one\n\n---\n\n[2] not two", "two\n\n---\n\n[3] not three\n\n---\n\n[2] two", "three"] },
+    { "name": "summary, more than a thousand ways", "format": "is_summary", "parts": [["x\n\n---\n\n[2] ", 40], ["y\n\n---\n\n[3] ", 40], "three"] },
+    { "name": "cluster summary, markers in a text", "format": "is_cluster_summary", "parts": ["one\n\n2. not two", "two\n\n3. not three\n\n2. two", "three"] },
+    { "name": "cluster summary, empty parts", "format": "is_cluster_summary", "parts": ["", "\n\n3. ", "", ""] },
+
+    { "name": "edited since, reads one way", "format": "is_merged", "parts": ["one", "two edited", "three"], "digests": ["one", "two", "three"] },
+    { "name": "edited since, reads several ways", "format": "is_merged", "parts": ["one\n\n---\n\nmore", "two edited", "three"], "digests": ["one\n\n---\n\nmore", "two", "three"], "kept": false },
+    { "name": "one digest too few, reads one way", "format": "is_merged", "parts": ["one", "two", "three"], "digests": ["one", "two"] },
+    { "name": "one digest too few, reads several ways", "format": "is_merged", "parts": ["one", "two\n\n---\n\nmore", "three"], "digests": ["one", "two\n\n---\n\nmore"], "kept": false },
+    { "name": "no digests, reads one way", "format": "is_summary", "parts": ["one\n\n---\n\nmore", "two", ""], "digests": "none" },
+    { "name": "no digests, reads several ways", "format": "is_merged", "parts": ["one", "two\n\n---\n\nmore"], "digests": "none", "kept": false },
+    { "name": "no digests, more than a thousand ways", "format": "is_merged", "parts": ["1", ["a line\n\n---\n\n", 60], "3", "4"], "digests": "none", "kept": false },
+    { "name": "no digests, more ids than parts", "format": "is_merged", "content": [["a line\n\n---\n\n", 16]], "ids": 19, "drop": [0], "digests": "none", "kept": false },
+    { "name": "no digests, many separators and nearly as many ids", "format": "is_merged", "content": [["a line\n\n---\n\n", 60]], "ids": 59, "drop": [0], "digests": "none", "kept": false }
+  ]
+}

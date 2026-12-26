@@ -857,6 +857,41 @@ def test_a_part_made_from_several_goes_whole_and_the_answer_names_the_others(env
     assert ("Text of other memories went too" in body.get("sources_note", "")) is bool(named)
 
 
+def test_a_delete_that_stopped_after_it_took_a_whole_part_names_the_others_when_it_is_repeated(env, monkeypatch):  # noqa: F811
+    class Stopped(BaseException):
+        pass
+
+    store, main = _made(env), env["main"]
+    del store[LT][S]
+    store[LT].pop(X, None)
+    both, inner = OF_B + "\n\n---\n\n" + TX, main.qdrant_request
+    store[LT][D] = _merged([both, TC], [M, H], section_sha256=[_sha(both), _sha(TC)], source_lineage=[{"id": M, "original_ids": [B, X], "made_from_several": True}])
+
+    async def request(*a, **k):
+        if store[LT][D]["content"] == TC:
+            raise Stopped()
+        return await inner(*a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    with pytest.raises(Stopped):
+        asyncio.run(_delete(main, B))
+    monkeypatch.setattr(main, "qdrant_request", inner)
+    assert [p.get("whole_parts") for p in store[OPEN].values()] == [[{"collection": LT, "id": D, "part": M, "of": [X]}]]  # ids only
+    body = _body(asyncio.run(_delete(main, B)))
+    assert [(x["id"], x["of"]) for x in body.get("other_text_removed", [])] == [(D, [X])], body
+    assert "You have no memory with that id." in json.dumps(body) and not store[OPEN]
+
+
+def test_what_the_deleted_memory_was_made_from_is_not_another_memory(env):  # noqa: F811
+    store = _made(env)
+    del store[LT][S], store[LT][B]
+    store[LT].pop(X, None)
+    both = OF_B + "\n\n---\n\n" + TX
+    store[LT][M] = _merged([OF_B, TX], [B, X], section_sha256=[_sha(OF_B), _sha(TX)])
+    store[LT][D] = _merged([both, TC], [S, H], section_sha256=[_sha(both), _sha(TC)], source_lineage=[{"id": S, "original_ids": [M, B, X], "made_from_several": True}])
+    body = _body(asyncio.run(_delete(env["main"], M)))
+    assert store[LT][D]["content"] == TC and "other_text_removed" not in body and body["sources_not_deleted"] == {M: sorted([B, X])}
+
+
 @pytest.mark.parametrize("there", [True, False])
 def test_a_part_whose_memory_is_still_there_stays_and_is_named(env, there):  # noqa: F811
     store = _made(env)
