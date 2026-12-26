@@ -16,7 +16,7 @@
 import { Pool, type PoolConfig } from "pg";
 import { configValue } from "./secret-env.js";
 import { guardPgPool, pgClient, safeBackendError } from "./backend-error.js";
-import { auditDetails, contentFree } from "./audit-text.js";
+import { contentFree } from "./audit-text.js";
 import type { SecurityEvent } from "./security-events.js";
 
 // --- env loading (process.env, or the <NAME>_FILE the operator named; src/secret-env.ts) ---
@@ -376,7 +376,8 @@ export interface ComplianceTrendsPayload {
 export async function mirrorAuditLog(id: string, payload: AuditLogPayload): Promise<boolean> {
   const mode = auditMirrorMode();
   if (mode === "off") return true;
-  const row = { ...contentFree(payload) as AuditLogPayload, details: auditDetails(payload.action, payload.details) };
+  // Nothing can be taken out of this table again, so a typed reason and a name in words are fingerprints here too.
+  const row = contentFree(payload) as AuditLogPayload;
   return execInsert(
     "audit_log",
     "operational.audit_log",

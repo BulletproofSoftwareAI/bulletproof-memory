@@ -19,6 +19,9 @@ export const auditKeyConfigured = (): boolean => typeof auditKey() === "string";
 export const fingerprint = (text: string): string =>
   IS_DIGEST.test(text) ? text : `hmac-sha256:${createHmac("sha256", auditKey()).update(text).digest("hex")}`;
 
+/** The fingerprint of a memory's content for the entry of a delete or a quarantine decision; null when it has none. */
+export const textFingerprint = (content: unknown): string | null => (typeof content === "string" ? fingerprint(content) : null);
+
 // Audit vocabulary that stays readable, beside the erasure metadata keys: the program's own fixed labels, and names of
 // agents, tools and workflows. A value stays only while it has the form of a label (VOCABULARY_VALUE).
 const AUDIT_VOCABULARY_KEYS = new Set([
@@ -73,12 +76,22 @@ const FIXED_TEXTS = new Set([
   "summary text splits more than one way, so it cannot be split safely",
 ]);
 
-/** The details of an audit entry as the log keeps them. */
+/** Who did it: a name, a mail address or an account id of at most five words. */
+const PERSON_KEYS = ["actor", "principal", "approved_by"];
+const PERSON_NAME = /^(?=.{1,128}$)[\p{L}\p{N}][\p{L}\p{N}_.:+\-@\/|'()]*(?: [\p{L}\p{N}(][\p{L}\p{N}_.:+\-@\/|'()]*){0,4}$/u;
+/** The actions whose `reason` the server words itself when it refuses something. Only the project in it was sent by the caller. */
+const REFUSALS = new Set(["access", "policy_reject"]);
+const refusal = (reason: string): string => reason.replace(/(may not act in project )("(?:[^"\\]|\\.)*")/, (all, lead: string, name: string) =>
+  (VOCABULARY_VALUE.test(name.slice(1, -1)) ? all : lead + fingerprint(name)));
+
+/** The details of an audit entry as the log keeps them. The append-only table in Postgres gets less: contentFree alone. */
 export function auditDetails(action: unknown, details: unknown): Record<string, unknown> {
   const given = (details && typeof details === "object" && !Array.isArray(details) ? details : {}) as Record<string, unknown>;
   const out = contentFree(given) as Record<string, unknown>;
   const { reason, summary } = given;
   if (typeof reason === "string" && ((typeof action === "string" && TYPED_REASONS.has(action)) || FIXED_TEXTS.has(reason))) out.reason = reason;
+  else if (typeof reason === "string" && typeof action === "string" && REFUSALS.has(action)) out.reason = refusal(reason);
+  for (const k of PERSON_KEYS) if (typeof given[k] === "string" && PERSON_NAME.test(given[k] as string)) out[k] = given[k];
   if (typeof action === "string" && WORKFLOW_ACTIONS.has(action) && typeof given.workflow === "string" && WORKFLOW_NAME.test(given.workflow)) out.workflow = given.workflow;
   if (action === "forget" && (summary === "deleted" || summary === "rewritten")) out.summary = summary;
   return out;

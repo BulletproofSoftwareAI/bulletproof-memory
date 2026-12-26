@@ -4498,10 +4498,10 @@ async def _log_audit(
         "collection": collection,
     }
     if action == "delete":
-        # An erasure audit entry keeps the id, collection, time and a sha256 of
-        # the content, never the text.
+        # An erasure audit entry keeps the id, collection, time and a fingerprint
+        # of the content, never the text.
         content = old_payload.get("content")
-        details["content_sha256"] = hashlib.sha256(content.encode()).hexdigest() if isinstance(content, str) else None
+        details["content_sha256"] = audit_text.fingerprint(content) if isinstance(content, str) else None
     details.update(extra or {})
 
     if action == "edit" and new_payload:

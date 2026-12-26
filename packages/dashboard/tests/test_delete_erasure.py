@@ -353,7 +353,7 @@ def test_delete_audit_entries_hold_a_digest_not_the_text(env):
     assert sorted(e["details"]["memory_id"] for e in entries) == sorted([X, C1])
     for e in entries:
         assert SECRET not in json.dumps(e)
-        assert e["details"]["content_sha256"] == hashlib.sha256(SECRET.encode()).hexdigest()
+        assert e["details"]["content_sha256"] == env["main"].audit_text.fingerprint(SECRET)
         assert "content_preview" not in e["details"]
         assert e["timestamp"] and e["details"]["collection"]
 
@@ -515,7 +515,7 @@ def test_od2_a_summary_audit_entry_holds_a_digest_not_the_text(env):
     assert r.status_code == 200, r.text
     entry = next(e for e in store["audit_log"].values() if e["details"]["memory_id"] == cid(15))
     assert entry["action"] == "dashboard_delete"
-    assert entry["details"]["content_sha256"] == hashlib.sha256(before.encode()).hexdigest()
+    assert entry["details"]["content_sha256"] == env["main"].audit_text.fingerprint(before)
     assert "content_preview" not in entry["details"]
     assert _audit_holding_secret(store) == []
 

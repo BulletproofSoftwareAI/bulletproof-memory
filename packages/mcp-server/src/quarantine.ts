@@ -25,6 +25,7 @@
 
 import { sameEntry, COPIED_BY, isUnfinished, MAX_TRIES, UNFINISHED, unfinishedUntil } from "./stored-text.js";
 import { z } from "zod";
+import { textFingerprint } from "./audit-text.js";
 import { contentSha256, maskCredentials, type GuardRecord } from "./memory-guard.js";
 
 export const QUARANTINE_COLLECTION = "memory_quarantine";
@@ -190,7 +191,7 @@ export async function releaseQuarantined(
     if (!(await deps.claim(req.id, q.payload, mark))) throw new QuarantineError("Conflict", `memory ${req.id} was changed, released, rejected or erased meanwhile; nothing was released`);
     const release = {
       memory_id: req.id, actor: req.actor, via: req.via, collection: target,
-      release_screen: fields.release_screen, content_sha256: fields.released_content_sha256,
+      release_screen: fields.release_screen, content_sha256: textFingerprint(content),
     };
     const unknown = async (why: string): Promise<never> => {
       await deps.audit("quarantine_release", { outcome: "unknown", copies: 1, copies_total: 1, ...release });
@@ -264,7 +265,7 @@ export async function releaseQuarantined(
   if (done > 0 || outcome === "unknown") await deps.audit("quarantine_release", {
     outcome, copies: done, copies_total: copies.length,
     memory_id: req.id, actor: req.actor, via: req.via, collection: copies.slice(0, outcome === "unknown" ? done + 1 : done).map((c) => c.collection).join(","), // the ones it reached, or may have reached
-    release_screen: fields.release_screen, content_sha256: fields.released_content_sha256,
+    release_screen: fields.release_screen, content_sha256: textFingerprint(content),
   });
   if (outcome !== "complete") throw new Error(outcome === "partial" ? `${done} of ${copies.length} copies of memory ${req.id} are released; the next one was changed or removed meanwhile and was not released; try again` : `it could not be read back whether memory ${req.id} was released; look at it again`);
   return { id: req.id, released_to: copies.map((c) => c.collection), released_by: req.actor, release_screen: fields.release_screen, can_use_as_instruction: false, ...(left.length > 0 ? { still_held: `the copies in ${left.join(", ")} have another text and wait for their own release` } : {}) };
@@ -295,7 +296,7 @@ export async function rejectQuarantined(
   await deps.audit("quarantine_reject", {
     memory_id: req.id, actor: req.actor, via: req.via, reason: req.reason,
     quarantined_from: q ? q.payload.quarantined_from ?? null : copies.map((c) => c.collection).join(","),
-    rules: guardSummary(first).rules, content_sha256: contentSha256(first.content), removed_from: removedFrom,
+    rules: guardSummary(first).rules, content_sha256: textFingerprint(first.content), removed_from: removedFrom,
   });
   return { id: req.id, rejected: true, removed_from: removedFrom };
 }

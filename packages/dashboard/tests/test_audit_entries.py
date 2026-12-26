@@ -1,7 +1,6 @@
 """Every audited action in the dashboard has its entry, also without an embedding and at another
 vector size; a delete says when its entry could not be written, and the page shows it."""
 import asyncio
-import hashlib
 import json
 import shutil
 
@@ -74,7 +73,7 @@ def test_a_delete_without_an_embedding_is_complete_and_audited_without_the_text(
     assert r.status_code == 200 and r.json()["audit_entries_stripped"] == 1 and "note" not in r.json(), r.text
     entries = [p["details"] for p in env["store"][LOG].values() if p["action"] == "dashboard_delete"]
     assert sorted(e["collection"] for e in entries) == [LT, HOT]
-    assert all(e["memory_id"] == X and e["content_sha256"] == hashlib.sha256(SECRET.encode()).hexdigest() and "content_preview" not in e for e in entries)
+    assert all(e["memory_id"] == X and e["content_sha256"] == env["main"].audit_text.fingerprint(SECRET) and "content_preview" not in e for e in entries)
     assert SECRET not in json.dumps(env["store"][LOG]) and all(map(_neutral, log["vectors"]))
     assert "text_erased_at" in env["store"][LOG][cid(1)]
 

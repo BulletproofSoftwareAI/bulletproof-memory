@@ -85,9 +85,43 @@ describe("logAudit", () => {
     const access = { principal: "ops", via: "http", target: "memory_recall", operations: "memory:read,memory:write", allowed: true };
     expect(await written("access", access)).toEqual(access);
   });
+  it.each(["anna.berg@example.org", "auth0|users/anna", "Anna Berg", "operator:Zoë O'Neil"])("keeps who did it: %s", async (name) => {
+    expect(await written("rollback_undo", { memory_ids: [B], actor: name })).toEqual({ memory_ids: [B], actor: name });
+    expect(await written("access", { principal: name, allowed: true })).toEqual({ principal: name, allowed: true });
+  });
+  it("does not take a sentence for a name", async () => {
+    expect(await written("rollback_undo", { actor: TEXT })).toEqual({ actor: expect.stringMatching(PRINT) });
+  });
+  it("keeps why the server refused something, without the text that was sent", async () => {
+    const { authorize } = await import("../src/access-control.js");
+    const { resolveUsePolicy } = await import("../src/index.js");
+    const ops = { id: "ops", via: "bridge", grants: new Set(["read"]), projects: ["alpha"] } as any;
+    const refused = (project: string) => authorize(ops, { operation: "read", target: "memory_recall", scope: "project", project, activeProject: "alpha" } as any).reason!;
+    expect(refused("beta")).toContain('may not act in project "beta"');
+    expect((await written("access", { principal: "ops", reason: refused("beta") })).reason).toBe(refused("beta"));
+    const said = (await written("access", { principal: "ops", reason: refused(`${TEXT} "x"`) })).reason;
+    expect(said).toMatch(/^principal "ops" may not act in project hmac-sha256:[0-9a-f]{64} \(memory_recall\)$/);
+    const policy = (resolveUsePolicy({ source: "agent", provenance_status: "inferred", can_use_as_instruction: true }) as any).reason;
+    expect(policy).toContain("Memory NOT stored");
+    expect(await written("policy_reject", { reason: policy, content_preview: TEXT })).toEqual({ reason: policy, content_preview: expect.stringMatching(PRINT) });
+  });
   it("does not keep a reason that may be made from a memory", async () => {
     expect(await written("TIER_TRANSFER", { memory_id: B, from_tier: "HOT", to_tier: "WARM", reason: TEXT })).toEqual({ memory_id: B, from_tier: "HOT", to_tier: "WARM", reason: expect.stringMatching(PRINT) });
   });
+});
+
+it("the append-only table in Postgres gets no typed reason and no name with a space: nothing can be taken out of it", async () => {
+  const rows: unknown[][] = [];
+  const pool = { connect: async () => ({ query: async (sql: string, params: unknown[] = []) => { if (/^INSERT/.test(sql)) rows.push(params); return { rows: [] }; }, release() {} }), on() { return this; }, end: async () => {} };
+  for (const [k, v] of [["USER", "app"], ["DB", "memory"], ["PASSWORD", "changeme-EXAMPLE"]]) vi.stubEnv(`CLAUDE_MEMORY_PG_${k}`, v);
+  vi.resetModules();
+  const mirror: any = await import("../src/postgres-mirror.js");
+  mirror.setPoolForTests(pool);
+  await mirror.mirrorAuditLog(id(1), { action: "rollback_retire", timestamp: "2026-12-20T00:00:00.000Z", session_id: "s", project: "p", sensitivity: "internal",
+    details: { memory_ids: [B], actor: "Anna Berg", reason: `it says: ${TEXT}` } });
+  expect(rows.length).toBe(1);
+  expect(JSON.stringify(rows)).toContain(B);
+  expect(JSON.stringify(rows)).not.toMatch(new RegExp(`${MARK}|Anna Berg`));
 });
 
 it("the red team's findings are read back with their words, from new and from old entries", async () => {

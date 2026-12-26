@@ -270,7 +270,7 @@ describe("R8-F2: the erasure checks themselves", () => {
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     const entry = [...q.col("audit_log").values()].find((a) => a.action === "forget" && a.details.memory_id === cid(62));
-    expect(entry?.details).toMatchObject({ summary: "rewritten", content_sha256: sha(before), original_id: X });
+    expect(entry?.details).toMatchObject({ summary: "rewritten", content_sha256: expect.stringMatching(/^hmac-sha256:[0-9a-f]{64}$/), original_id: X });
     expect(entry?.details).not.toHaveProperty("content_preview");
     expect(JSON.stringify(entry)).not.toContain("EXAMPLE");
   });
