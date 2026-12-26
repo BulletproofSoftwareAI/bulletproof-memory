@@ -7,7 +7,16 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.3.1 — 2026-12-26 A delete and a merge at the same moment
+
+### Before you update
+
+- **Update the server and the dashboard together.** They follow the same rules for a delete, and one of an older version takes text out of merged memories by the older rules.
+- The stores are not changed by the update, and no workflow has to be imported again: only the version number in the files is new.
+
+### Not tested
+
+- Real Qdrant and Postgres servers: the tests for this change use stores in memory.
 
 ### Fixed
 

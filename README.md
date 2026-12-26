@@ -29,10 +29,10 @@ One clone, one command, and it runs.
 ## Quickstart
 
 ```bash
-git clone --branch v3.3.0 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
+git clone --branch v3.3.1 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 # The compose file the release attaches, pinned to that release's signed images:
-base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.3.0
+base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.3.1
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
 # Moves the file in only if its checksum matches (macOS: shasum -a 256 -c …):
@@ -50,7 +50,7 @@ compose file pinned to that release's images, with its SHA-256 in
 verifying both images' signatures and checking that the MCP server it starts reports the
 release's version. `install.sh` and `integrations/claude-code/mcp-stdio.sh` read
 `docker-compose.yml` in the checkout, so the downloaded file goes there. To install another
-release, replace `v3.3.0` in both places. This leaves a tag checkout with a changed tracked
+release, replace `v3.3.1` in both places. This leaves a tag checkout with a changed tracked
 file, so `git pull` does not upgrade it: follow [Upgrades](docs/ADMINISTRATOR.md#upgrades).
 
 `install.sh` brings up **Qdrant + Postgres + Ollama + n8n + the MCP server + the
@@ -206,7 +206,7 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
 
 - `components.lock` pins this repo at tag `v1.1.27`, commit
   `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-24; `main` has since
-  moved to `v3.3.0`), for its `workspace`,
+  moved to `v3.3.1`), for its `workspace`,
   `node-services` and `python-services` images.
 - Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),

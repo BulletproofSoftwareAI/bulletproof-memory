@@ -32,10 +32,10 @@ PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says 
 `version` is 6, and the other 144 npm components were re-checked against the lock (version and
 SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
 inventory.
-**Releases 3.3.0 (2026-12-26), 3.2.0 (2026-12-25), 3.1.2 (2026-12-25) and 3.1.1 (2026-12-24) change no component**: the runtime entries of `package-lock.json` and the Python requirements are as in 3.1.0, so the CycloneDX file is unchanged.
+**Releases 3.3.1 (2026-12-26), 3.3.0 (2026-12-26), 3.2.0 (2026-12-25), 3.1.2 (2026-12-25) and 3.1.1 (2026-12-24) change no component**: the runtime entries of `package-lock.json` and the Python requirements are as in 3.1.0, so the CycloneDX file is unchanged.
 **Release 3.1.0 (2026-12-23) changes two runtime components**: Python `fastapi` 0.165.0 → 0.166.0
 and `uvicorn` 0.55.0 → 0.56.0. `package-lock.json` is as in 3.0.2 apart from the version. This document
-and the CycloneDX file describe 3.1.0, 3.1.1, 3.1.2, 3.2.0 and 3.3.0. The two entries were edited in place (version, purl and the
+and the CycloneDX file describe 3.1.0, 3.1.1, 3.1.2, 3.2.0, 3.3.0 and 3.3.1. The two entries were edited in place (version, purl and the
 publisher hash from PyPI), not produced by a fresh Trivy run; the licences are unchanged.
 **Releases 3.0.2, 3.0.1 and 3.0.0 (2026-12-13) change no component**: `package-lock.json` and the Python requirements are as in 2.0.0, so the CycloneDX file was unchanged for them.
 **Release 2.0.0 (2026-12-11) changes the npm runtime tree**: `better-sqlite3` 12.11.1 → 13.2.0
@@ -112,7 +112,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@3.3.0`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@3.3.1`. **5 direct runtime dependencies**,
 resolving to **118 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies
