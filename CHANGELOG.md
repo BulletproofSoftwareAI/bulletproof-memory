@@ -17,7 +17,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Not tested
 
-- A real Qdrant server and a real gateway: the tests for this change use stand-ins for both.
+- A slow agent, a `poll` while the task still runs, a wrong gateway key and a restart of the gateway, each against a real
+  gateway: the tests for these use stand-ins. One run used a real gateway, its broker and a real Qdrant server: a task to a
+  test agent and back, a later `poll`, and the refusals for an agent that is unknown or not enrolled.
 
 ### Added
 
