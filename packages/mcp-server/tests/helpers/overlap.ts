@@ -1,8 +1,9 @@
 // The store, the operations and what holds after every run, for overlap.test.ts and overlap-random.test.ts.
 // Hermetic: qdrant-erasure-stub.ts.
 import crypto from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
-import { vi } from "vitest";
+import { it as single, vi } from "vitest";
 import { createQdrantStub, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./qdrant-erasure-stub.js";
 
 export const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -16,30 +17,54 @@ export const own = (x: string) => `a memory of its own with the number ${x.slice
 
 export let q: QdrantStub, call: (name: string, args: Json) => Promise<Json>, engines: { prune: () => Promise<unknown>; cycle: () => Promise<unknown>; transfer: () => Promise<unknown> };
 export let drop: (now: number) => Promise<unknown>, startUp: () => Promise<unknown>, close: () => Promise<void>, sectioned: (texts: string[]) => string;
-let open = 0;
+
+// All tests of a file share one store. A test that ran out of time is not stopped by vitest: its loops go on. So each
+// test has a turn, and what still runs for an earlier one gets no request through and fills no store.
+interface Turn { open: number; done: boolean }
+const turns = new AsyncLocalStorage<Turn>();
+let now: Turn = { open: 0, done: true };
+/** Throws in what belongs to a test whose turn is over. */
+export function mine(): void { if ((turns.getStore() ?? now) !== now) throw new Error("this test has ended"); }
+export async function turn(body: () => unknown): Promise<void> {
+  const broken = !now.done, own = now = { open: 0, done: false };
+  before = null;
+  await turns.run(own, async () => {
+    if (broken) await load(); // the test before may have stopped in the middle of a restart
+    try { await body(); } finally { own.done = true; }
+  });
+}
+type Body = (...row: any[]) => unknown;
+/** `it` of vitest, each test in its turn. */
+export const it = Object.assign((name: string, body: Body, limit?: number) => single(name, () => turn(body), limit), {
+  each: (rows: readonly any[]) => (name: string, body: Body, limit?: number) => single.each(rows as any[])(name, (...row: any[]) => turn(() => body(...row)), limit),
+});
 
 /** The requests to the store, seen before they are sent. */
 let before: (() => Promise<void> | void) | null = null;
-export const atRequest = (f: typeof before): void => { before = f; };
-export const underWay = () => open;
+export const atRequest = (f: typeof before): void => { mine(); before = f; };
+export const underWay = () => now.open;
 function watch(): void {
   q.install();
   const inner = globalThis.fetch;
   globalThis.fetch = (async (u: any, i?: any) => {
-    open++;
+    mine();
+    const its = turns.getStore() ?? now;
+    its.open++;
     try {
       if (String(u).startsWith(QDRANT_URL) || (more && String(u).startsWith(OLLAMA_URL))) await before?.();
+      mine();
       return await inner(u, i);
-    } finally { open--; }
+    } finally { its.open--; }
   }) as typeof fetch;
 }
 /** A recall answers before what it writes is written. */
 export async function quiet(): Promise<void> {
-  for (let still = 0; still < 3; still = open ? 0 : still + 1) await new Promise((r) => setImmediate(r));
+  for (let still = 0; still < 3; still = now.open ? 0 : still + 1) await new Promise((r) => setImmediate(r));
 }
 
 /** Starts the server on the same store; called again it is a restart: nothing the process held is left. */
 export async function load(): Promise<void> {
+  mine();
   for (const k of ["USER", "DB", "PASSWORD", "HOST", "PORT"]) vi.stubEnv(`CLAUDE_MEMORY_PG_${k}`, undefined);
   vi.stubEnv("QDRANT_URL", QDRANT_URL);
   vi.stubEnv("OLLAMA_URL", OLLAMA_URL);
@@ -56,6 +81,7 @@ export async function load(): Promise<void> {
   const { HippocampalConsolidation } = await import("../../src/frontier-capabilities.js");
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  mine();
   const [near, far] = InMemoryTransport.createLinkedPair();
   await index._connectServerForTests(far);
   log = (action, details) => index.logAudit(action, details);
@@ -126,6 +152,7 @@ const strangersLeft = (): string[] => STRANGERS.flatMap((p) => {
 
 /** The store as every run starts with it. */
 export function fill(withMore = false, bare = false): void {
+  mine();
   more = withMore; edited = tookLast = mergedGone = said = kept = unheard = false; places = new Set(); counted = 0;
   for (const m of Object.values(q.store)) m.clear();
   q.missing.add("open_deletes"); q.missing.add("earlier_wordings");

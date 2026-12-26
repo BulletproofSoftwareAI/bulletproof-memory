@@ -7268,9 +7268,10 @@ server.tool(
               };
             }
 
+            const digestsOf = (parts: ReturnType<typeof mergedSources>) => sectionDigests(parts, parts.map((c) => c.payload?.content).filter((x): x is string => typeof x === "string" && x !== ""));
             const mergeOf = (sources: any[]) => ({
               ...buildMergedPayload({ merged: buildSectioned(MERGED_FORMAT, sources.map((c) => c.payload?.content).filter(Boolean)), candidates: sources, now: new Date().toISOString() }),
-              ...sectionDigests(mergedSources(sources), sources.map((c) => c.payload?.content).filter(Boolean)),
+              ...digestsOf(mergedSources(sources)),
               ...(mergeProject ? { project: mergeProject } : {}),
             } as Record<string, unknown>);
             const mergedId = generateUUID(), heldBack: string[] = []; // retired or being deleted: left out
@@ -7323,18 +7324,26 @@ server.tool(
               }
               if (!settled) throw new Error(`the merge ${mergedId} kept changing while it was made and may have the earlier text of ${[...changed, ...missing].join(", ")}: look at it`);
             }
+            // What the answer says is read from the store: somebody may have edited or deleted the merged memory meanwhile.
+            const last = (await getPoint(COLLECTIONS.LONG_TERM, mergedId) as { payload?: Record<string, unknown> } | null)?.payload;
+            const has = new Set(Array.isArray(last?.source_ids) ? last.source_ids.map(normalizePointId) : []);
+            const stillIn = (mergeable as any[]).filter((c) => [...changed, ...missing].includes(String(c.id)) && namedSources([c]).some((x) => has.has(x))).map((c) => String(c.id));
+            const inMerge = (ids: string[], none: string): string => (ids.some((x) => stillIn.includes(x)) ? " The merge still has text of those in still_in_merge: another merged memory brought it, or the merge was edited before the text could be taken out. Look at the merge." : none);
+            const mergeGone = idsToDelete.length > 0 && !last;
 
             return {
               content: [{
                 type: "text" as const,
                 text: JSON.stringify({
-                  success: idsToDelete.length > 0,
+                  success: idsToDelete.length > 0 && !mergeGone,
                   action: "merge",
-                  ...(idsToDelete.length > 0 ? { merged_id: mergedId } : {}),
+                  ...(last ? { merged_id: mergedId } : {}),
+                  ...(mergeGone ? { merge_gone: mergedId, originals_deleted: idsToDelete, error: "The new merged memory was deleted or moved by another job while it was made. The originals in originals_deleted are deleted." } : {}),
                   memories_merged: idsToDelete.length,
                   ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}),
-                  ...(changed.length > 0 ? { changed_meanwhile: changed, message: "The memories in changed_meanwhile were edited, pinned or hidden while they were merged. They stay as they are and are not in the merge." } : {}),
-                  ...(missing.length > 0 ? { gone_meanwhile: missing, note: "The memories in gone_meanwhile were deleted or moved by another job while they were merged. They are not in the merge." } : {}),
+                  ...(changed.length > 0 ? { changed_meanwhile: changed, message: "The memories in changed_meanwhile were edited, pinned or hidden while they were merged. They stay as they are." + inMerge(changed, " They are not in the merge.") } : {}),
+                  ...(missing.length > 0 ? { gone_meanwhile: missing, note: "The memories in gone_meanwhile were deleted or moved by another job while they were merged." + inMerge(missing, " They are not in the merge.") } : {}),
+                  ...(stillIn.length > 0 ? { still_in_merge: stillIn } : {}),
                   pinned_skipped: pinnedSkipped,
                 }, null, 2),
               }],

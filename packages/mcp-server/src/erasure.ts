@@ -86,7 +86,7 @@ export function erasureCollection(labelOrName: string): ErasureCollection | null
 type PointId = string | number;
 
 /** What a delete covers and what it does not: part of its answer. The dashboard says the same (main.py _DELETE_COVERS), and docs/MCP-TOOLS.md has the details. */
-export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize of a version before this one merged a memory that was itself a merged one, the new merged memory does not name it: delete the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups.";
+export const DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize of a version before this one merged a memory that was itself a merged one, the new merged memory does not name it: delete the ids it was made from (source_ids of the new merged memory). In a merged memory, the part of a memory that still exists itself stays and is named (parts_left), and a part that was made from several memories and cannot be told apart goes whole: the other memories whose text went with it are named (other_text_removed). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups.";
 /** Said when a delete could not begin. The dashboard says the same, and the next one too (main.py). */
 export const NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary";
 export const SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone.";
@@ -167,6 +167,10 @@ export interface ErasureResult {
   still_present: Array<{ collection: string; collection_name: string; id: string }>;
   /** Merged texts that hold the memory's text, where nobody can tell which part it is: the memory is gone and the text has no sections. */
   inseparable: Array<{ collection: string; id: string }>;
+  /** Text of other memories (`of`) that went from the merged text `id`: it was in one part with the deleted memory's, and they have no memory of their own any more. */
+  also_removed: Array<{ collection: string; id: string; of: string[] }>;
+  /** Merged texts that keep the part of `part_of`, which came from the deleted memory, because that one is still a memory of its own. */
+  parts_left: Array<{ collection: string; id: string; part_of: string }>;
 }
 
 const SCROLL_PAGE = 256;
@@ -502,18 +506,20 @@ export function sourceLineage(sources: ReadonlyArray<{ id: unknown; payload?: Re
 
 /**
  * The sources of a merge, one per section of its text. A source that is itself a merge brings its own sources
- * when its text reads one way as their sections: it is joined with the same separator. Without digests that fit nobody
- * can say whose words a section is.
+ * when its text reads one way as their sections, or its digests say which way it reads: it is joined with the same
+ * separator. Without digests that fit nobody can say whose words a section is.
  */
 export function mergedSources(candidates: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }>): Array<{ id: unknown; payload?: Record<string, unknown> }> {
   return candidates.flatMap((c) => {
     const ids = asArray(c.payload?.[MERGED_FORMAT.field]);
     const content = c.payload?.content;
-    const splits = c.payload?.[MERGED_FORMAT.flag] === true && typeof content === "string" && ids.length > 0 ? sectionSplits(MERGED_FORMAT, content, ids.length) : null;
-    if (splits?.length !== 1) return [c];
-    const known = lineageOf(c.payload), digests = asArray(c.payload?.[SECTION_DIGESTS]), sure = digests.length === ids.length && splits[0].every((x, i) => textDigest(x) === digests[i]);
+    const splits = c.payload?.[MERGED_FORMAT.flag] === true && typeof content === "string" && ids.length > 0 ? sectionSplits(MERGED_FORMAT, content, ids.length) ?? [] : [];
+    const digests = asArray(c.payload?.[SECTION_DIGESTS]), marked = splits.find((sec) => digests.length === sec.length && sec.every((x, i) => textDigest(x) === digests[i]));
+    const sections = marked ?? (splits.length === 1 ? splits[0] : null);
+    if (!sections) return [c];
+    const known = lineageOf(c.payload), sure = marked !== undefined;
     const earlier = [normalizePointId(c.id), ...namedIds(c.payload, COPY_LINK_FIELDS)]; // the ids of the merge that goes: who deletes it finds its sections by them
-    return ids.map((id) => { const was = known.find((r) => r.id === normalizePointId(id)); return { id, payload: { original_ids: [...new Set([...was?.original_ids ?? [], ...earlier])], ...(!sure || was?.made_from_several ? { made_from_several: true } : {}) } }; });
+    return ids.map((id, i) => { const was = known.find((r) => r.id === normalizePointId(id)); return { id, payload: { content: sections[i], original_ids: [...new Set([...was?.original_ids ?? [], ...earlier])], ...(!sure || was?.made_from_several ? { made_from_several: true } : {}) } }; });
   });
 }
 
@@ -630,7 +636,7 @@ function withColdRows(deps: ErasureDeps): ErasureDeps {
  */
 export async function knownToCaller(deps: Pick<ErasureDeps, "getPoint" | "scrollPoints">, id: string): Promise<boolean> {
   const missingIsNull = (err: unknown): null => { if (isMissingCollection(err)) return null; throw err; };
-  const names = { should: [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS].map((key) => ({ key, match: { value: id } })) };
+  const names = { should: [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS, `${SOURCE_LINEAGE}[].original_ids`].map((key) => ({ key, match: { value: id } })) };
   try {
     if (await deps.getPoint(NOTE_COLLECTION, noteId(id)).catch(missingIsNull)) return true;
     for (const { name } of ALL_ERASURE_COLLECTIONS) {
@@ -773,8 +779,9 @@ export async function eraseMemory(
     return errors.some((e) => e.error !== TEXT_GONE) ? "open" : "done";
   };
   const still_present: ErasureResult["still_present"] = [], inseparable: ErasureResult["inseparable"] = [];
+  const also_removed: ErasureResult["also_removed"] = [], parts_left: ErasureResult["parts_left"] = [];
   const result = (ids: Iterable<string>, more: Partial<ErasureResult> = {}): ErasureResult =>
-    ({ ids: [...new Set([...ids, ...open.ids])], root_id: rootId, found: erased.length > 0 || seen.size > 1 || derived.length > 0 || open.resumed, erased, derived, errors, still_present, inseparable, open, finish, textKnown: ownTextKnown, ...more });
+    ({ ids: [...new Set([...ids, ...open.ids])], root_id: rootId, found: erased.length > 0 || seen.size > 1 || derived.length > 0 || open.resumed, erased, derived, errors, still_present, inseparable, also_removed, parts_left, open, finish, textKnown: ownTextKnown, ...more });
   /** Whether the text of `id` was read from the memory itself, now or by an earlier run. */
   const textKnown = (id: string) => open.texts.some((t) => t.id === id && !t.earlier && (typeof t.content === "string" || (t.texts?.length ?? 0) > 0));
   const ownTextKnown = (): boolean => [rootId, ...doomed, ...noted, ...seen].some(textKnown);
@@ -860,14 +867,20 @@ export async function eraseMemory(
   let derivedIndex: LinkIndex = new Map();
   /** An earlier id of a source -> the ids under which derived points name that source. */
   const sourceNames = new Map<string, Set<string>>();
+  /** The same, one entry per derived point and source. */
+  let parts: Array<{ c: ErasureCollection; pid: string } & ReturnType<typeof lineageOf>[number]> = [];
   const indexDerived = async () => {
     derivedIndex = new Map();
     sourceNames.clear();
+    parts = [];
     for (const c of collections) {
       const byId = new Map<string, Set<string>>();
       for (const p of (await scanLinked(c, [...DERIVED_LINK_FIELDS, SOURCE_LINEAGE])) ?? []) {
         for (const k of namedIds(p.payload, DERIVED_LINK_FIELDS)) (byId.get(k) ?? byId.set(k, new Set()).get(k)!).add(normalizePointId(p.id));
-        for (const r of lineageOf(p.payload)) for (const k of r.original_ids) (sourceNames.get(k) ?? sourceNames.set(k, new Set()).get(k)!).add(r.id);
+        for (const r of lineageOf(p.payload)) {
+          parts.push({ c, pid: normalizePointId(p.id), ...r });
+          for (const k of r.original_ids) (sourceNames.get(k) ?? sourceNames.set(k, new Set()).get(k)!).add(r.id);
+        }
       }
       derivedIndex.set(c.name, byId);
     }
@@ -1094,7 +1107,20 @@ export async function eraseMemory(
   await indexDerived();
   for (const key of seen) await reviseAll(key, contents.get(key) ?? new Set<string>(), null, new Set());
   for (const key of new Set([...seen].flatMap((k) => [...(sourceNames.get(k) ?? [])]))) {
-    if (!seen.has(key) && await exists(key) === false) await reviseAll(key, new Set(), null, new Set());
+    if (seen.has(key)) continue;
+    const there = await exists(key), from = parts.filter((p) => p.id === key && p.original_ids.some((k) => seen.has(k)));
+    if (there === false) {
+      await reviseAll(key, new Set(), null, new Set());
+      // A part that was itself made from several memories goes whole: what it had of the others is said.
+      for (const p of from) if (p.made_from_several && derived.some((d) => d.source_id === key && d.id === p.pid && d.collection === p.c.label)) {
+        const now = (await deps.getPoint(p.c.name, qdrantPointId(p.pid)).catch(() => null) as Pt | null)?.payload;
+        const left = new Set([...namedIds(now, DERIVED_LINK_FIELDS), ...lineageOf(now).flatMap((r) => r.original_ids)]), of: string[] = [];
+        for (const k of p.original_ids) if (!seen.has(k) && !doomed.has(k) && !left.has(k) && await exists(k) !== true) of.push(k);
+        if (of.length > 0) also_removed.push({ collection: p.c.label, id: p.pid, of });
+      }
+    } else if (there && !rewritten.some((r) => r.id === key)) {
+      for (const p of from) if (namesId((await deps.getPoint(p.c.name, qdrantPointId(p.pid)).catch(() => null) as Pt | null)?.payload, DERIVED_LINK_FIELDS, key)) parts_left.push({ collection: p.c.label, id: p.pid, part_of: key });
+    }
   }
 
   // 4. Re-read: a delete Qdrant accepted but that did not stick is not an erasure.
@@ -2189,9 +2215,13 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
     if (ids.size > 0) sources[r.root_id] = [...ids];
   }
   const made = Object.values(sources).flat();
+  const lost = results.flatMap((r) => r.also_removed.map((x) => ({ memory_id: r.root_id, ...x, of: x.of.filter((id) => !asked.has(id)) }))).filter((x) => x.of.length > 0);
+  const left = results.flatMap((r) => r.parts_left.filter((x) => !asked.has(x.part_of)).map((x) => ({ memory_id: r.root_id, ...x })));
   return {
-    fields: { ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}), ...(unread.length > 0 ? { earlier_wording_not_checked: unread } : {}) },
+    fields: { ...(lost.length > 0 ? { other_text_removed: lost } : {}), ...(left.length > 0 ? { parts_left: left } : {}), ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}), ...(unread.length > 0 ? { earlier_wording_not_checked: unread } : {}) },
     text: [
+      ...lost.map((x) => `Text of other memories went too: the merged memory ${x.id} had it in one part with the deleted text, and did not show whose words were whose. What it had there of ${x.of.join(", ")} is gone, and no memory with that id is left. If you still have the text elsewhere, store it again.`),
+      ...left.map((x) => `The merged memory ${x.id} keeps the part of ${x.part_of}, because ${x.part_of} is still a memory of its own. Delete ${x.part_of} too if that text should go.`),
       ...(merged.length > 0 ? [`Not finished: ${merged.map((x) => x.id).join(", ")} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete.`] : []),
       ...(made.length > 0 ? [`The memories it was made from were not deleted: ${made.join(", ")}. A merge has already removed its own.`] : []),
       ...(maybe.length > 0 ? [`Not completely deleted, perhaps: ${maybe.length} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log${maybe.length > MAY_QUOTE_SHOWN ? `; only the first ${MAY_QUOTE_SHOWN} are listed` : ""}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words.`] : []),

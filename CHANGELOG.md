@@ -11,7 +11,10 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A memory that is deleted while `memory_organize` merges it does not stay in the merged memory.** The limit named in 3.1.0 is gone: once a merged memory is stored, the merge only takes parts out of it, and a merge of a merged memory also names that one, so a delete of it finds its parts. This holds for deletes in the dashboard too. Merged memories made by earlier versions are not changed: if one took in another merged memory, delete the ids it was made from (`source_ids`). `docs/MCP-TOOLS.md`, `memory_forget`, says what is left.
+- **A memory that is deleted while `memory_organize` merges it does not stay in the merged memory.** The limit named in 3.1.0 is gone: once a merged memory is stored, the merge only takes parts out of it, and a merge of a merged memory also names that one, so a delete of it finds its parts. This holds for deletes in the dashboard and in team mode too, where the rights stay as they are. Merged memories made by earlier versions are not changed: if one took in another merged memory, delete the ids it was made from (`source_ids`). `docs/MCP-TOOLS.md`, `memory_forget`, says what is left.
+- **A new merge of a merged memory keeps the parts apart,** also when a text has a separator line of its own. Where a merge of an earlier version did not keep them apart, a delete takes the whole part, and the answer names the other memories whose text went with it (`other_text_removed`).
+- **A delete says which parts it left** (`parts_left`): the part of a memory that still exists itself stays in a merged memory until that memory is deleted.
+- **The answer of a merge says what the merged memory holds at the end.** A memory that was not removed, but whose text is in the merged memory, is in `still_in_merge`. When the merged memory itself was deleted meanwhile, the answer is not a success, has no `merged_id`, and names the originals that the merge had removed (`merge_gone`, `originals_deleted`).
 
 ## 3.3.0 — 2026-12-26 The audit log without memory text
 

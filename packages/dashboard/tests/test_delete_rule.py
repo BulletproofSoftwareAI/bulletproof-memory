@@ -834,6 +834,44 @@ def test_a_merge_that_took_the_deleted_one_in_loses_its_parts(env):  # noqa: F81
     assert store[LT][D]["content"] == TC and store[LT][D]["source_ids"] == [H]
 
 
+def _body(r):
+    return json.loads(r.body) if hasattr(r, "body") else r
+
+
+@pytest.mark.parametrize("sources, gone, named", [
+    ([X], [X], [X]),  # X exists nowhere any more: what the part had of it is named
+    ([X], [], []),  # X is still a memory of its own: nothing is lost
+])
+def test_a_part_made_from_several_goes_whole_and_the_answer_names_the_others(env, sources, gone, named):  # noqa: F811
+    store = _made(env)
+    del store[LT][S]
+    both = OF_B + "\n\n---\n\n" + TX
+    store[LT][D] = _merged([both, TC], [M, H], section_sha256=[_sha(both), _sha(TC)], source_lineage=[{"id": M, "original_ids": [B, *sources], "made_from_several": True}])
+    for x in gone:
+        store[LT].pop(x, None)
+    if not gone:
+        store[LT][X] = {"content": TX}
+    body = _body(asyncio.run(_delete(env["main"], B)))
+    assert store[LT][D]["content"] == TC and store[LT][D]["source_ids"] == [H]
+    assert [x["of"] for x in body.get("other_text_removed", [])] == ([named] if named else [])
+    assert ("Text of other memories went too" in body.get("sources_note", "")) is bool(named)
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_part_whose_memory_is_still_there_stays_and_is_named(env, there):  # noqa: F811
+    store = _made(env)
+    del store[LT][S]
+    store[LT][B] = {"content": OF_B, "type": "context"}
+    store[LT][M] = _merged([OF_B, TX], [B, X])
+    if not there:  # nothing under the id itself: the answer that it was not found says it too
+        del store[LT][M]
+    store[LT][D] = _merged([OF_B, TC], [B, H], section_sha256=[_sha(OF_B), _sha(TC)], source_lineage=[{"id": B, "original_ids": [M]}])
+    body = _body(asyncio.run(_delete(env["main"], M)))
+    assert store[LT][D]["source_ids"] == [B, H] and B in store[LT]
+    assert [(x["memory_id"], x["id"], x["part_of"]) for x in body["parts_left"]] == [(M, D, B)]
+    assert f"keeps the part of {B}" in body["sources_note"]
+
+
 def test_a_part_taken_out_leaves_the_mark_of_the_others(env):  # noqa: F811
     store = _made(env)
     store[LT][M] = _merged([OF_B, TX, TC], [B, X, H], section_sha256=[_sha(OF_B), _sha(TX), _sha(TC)], source_lineage=[{"id": X, "original_ids": [], "made_from_several": True}])

@@ -11,8 +11,8 @@ import crypto from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { A, ALL, atRequest, B, check, checkDaily, checkNested, EVERYDAY, checkMade, fill, fillDaily, fillMade, fillNested, forget, load, MORE, NAMES, notHeard, notSaid, q, SEVERAL, start, startUp, TA, underWay, unload } from "./helpers/overlap.js";
+import { afterAll, beforeAll, describe, expect, vi } from "vitest";
+import { A, ALL, atRequest, B, check, checkDaily, checkNested, EVERYDAY, checkMade, fill, fillDaily, fillMade, fillNested, forget, it, load, mine, MORE, NAMES, notHeard, notSaid, q, SEVERAL, start, startUp, TA, underWay, unload } from "./helpers/overlap.js";
 
 /** The short form takes every ninth position, each round starting at another one; the long form (OVERLAP_EVERY=1) takes all. */
 const EVERY = Number(process.env.OVERLAP_EVERY ?? 9);
@@ -29,7 +29,7 @@ function useIds(randomUUID: typeof crypto.randomUUID, random: () => number): voi
   Object.defineProperty(globalThis.crypto, "randomUUID", { value: randomUUID, configurable: true });
   Math.random = random;
 }
-const begin = (seed: number, more = false) => { state = seed; clock = Date.parse("2026-12-22T12:00:00Z"); vi.useFakeTimers({ toFake: ["Date"], now: clock }); fill(more, more && rnd() < 0.6); stay = more ? [0, 0.9, 0.98][Math.floor(rnd() * 3)]! : 0; last = ""; slow = more && rnd() < 0.5 ? { at: Math.floor(rnd() * 4), after: 1 + Math.floor(rnd() * 12), until: 1 + Math.floor(rnd() * 3) } : null; };
+const begin = (seed: number, more = false) => { mine(); state = seed; clock = Date.parse("2026-12-22T12:00:00Z"); vi.useFakeTimers({ toFake: ["Date"], now: clock }); fill(more, more && rnd() < 0.6); stay = more ? [0, 0.9, 0.98][Math.floor(rnd() * 3)]! : 0; last = ""; slow = more && rnd() < 0.5 ? { at: Math.floor(rnd() * 4), after: 1 + Math.floor(rnd() * 12), until: 1 + Math.floor(rnd() * 3) } : null; };
 
 beforeAll(async () => { useIds(uuid, rnd); await load(); }, 60_000);
 afterAll(async () => { vi.useRealTimers(); useIds(real.randomUUID, real.random); await unload(); });
@@ -85,6 +85,7 @@ async function together(ops: string[], end: End, order: number | Plan | { afterD
   };
   for (let idle = 0; left > 0 || waiting.length || underWay() || idle < 3;) {
     for (let same = 0, last = -1; same < 5;) { await new Promise((r) => setImmediate(r)); const now = waiting.length * 1000 + underWay(); same = now === last ? same + 1 : 0; last = now; }
+    mine();
     if (!waiting.length) { if (left === 0 && !underWay()) idle++; else await new Promise((r) => setTimeout(r, 0)); continue; }
     idle = 0;
     waiting.sort((a, b) => ops.indexOf(a.op) - ops.indexOf(b.op));
