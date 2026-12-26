@@ -310,8 +310,17 @@ it, and their own past sessions. They can edit, confirm, delete, share and take 
 grants and the rule above allow. The memory server decides that at every request.
 
 **An edit** of the text also changes the owner's copies in other tiers and in Postgres that had the same text and that the
-person who edits sees. The answer lists them in `copies_changed`. A copy with another text, one that belongs to
-somebody else, or one that did not answer keeps its text: `copies_unchanged` and the note name it. Summaries and other
+person who edits sees. The answer lists them in `copies_changed`. These copies keep their text, and `copies_unchanged` and
+the note name them:
+
+- one with another text, one that belongs to somebody else, or one that did not answer;
+- one that more can see than the memory: still shared after a take-back that did not finish, shared with another project, or
+  stored without the owner's key while the memory was stored with it. `memory_share` with `visibility: "private"` makes the
+  shared ones private, also when the memory itself is private already;
+- one that a rollback retired: an undo brings back the text it had.
+
+A pinned copy is changed and stays pinned: a pin keeps a memory from expiring, not from an edit. A private copy of the owner
+that the person who edits does not see keeps its text too, and the answer does not mention it. Summaries and other
 texts made from the memory stay as they are. In one-person use an edit changes the long-term memory only.
 
 After every change the dashboard drops all answers it kept, for everybody. Changes by tools and workflows do not pass

@@ -227,7 +227,7 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
      not part of the backups above.
 - The `init/*` scripts are idempotent — safe to re-run.
 - Re-run `workflows/import-workflows.sh` if a release adds/changes workflows.
-- **Going back to 3.1.0 or older shows private memories.** 3.1.0 starts on the same volumes and works, but it does
+- **Going back to 3.1.x or older shows private memories.** 3.1.x starts on the same volumes and works, but it does
   not know owners: whoever has the dashboard password, `GOVERNANCE_API_KEY` or a session of that server then sees everybody's
   private memories, and people's own keys do not separate them. What is stored then has no owner. After upgrading again, the
   private memories are private again, and those without an owner belong to `BPM_UNOWNED_OWNER`. With several
