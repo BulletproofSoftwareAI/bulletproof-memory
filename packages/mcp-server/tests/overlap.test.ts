@@ -3,8 +3,8 @@
 // (`check`); the pairs also run one after the other. Store and operations: tests/helpers/overlap.ts.
 //
 // The short form takes a third of the requests, each pair starting at another one. OVERLAP_EVERY=1 takes all of them.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { A, atRequest, B, check, entries, fill, H, LEARNT, load, LT, NAMES, own, OWN, P, Q, q, quiet, S, start, TA, TB, unload, where } from "./helpers/overlap.js";
+import { afterAll, beforeAll, describe, expect } from "vitest";
+import { A, atRequest, B, check, entries, fill, H, it, LEARNT, load, LT, NAMES, own, OWN, P, Q, q, quiet, S, start, TA, TB, unload, where } from "./helpers/overlap.js";
 
 const EVERY = Number(process.env.OVERLAP_EVERY ?? 3);
 beforeAll(load, 60_000);

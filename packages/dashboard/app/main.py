@@ -2879,8 +2879,36 @@ def _build_sectioned(fmt, sections: list[str]) -> str:
     return header(len(sections)) + "".join((sep if i else "") + marker(i + 1) + s for i, s in enumerate(sections))
 
 
+def _marked_sections(fmt, content: str, digests: list):
+    """content read as one section per digest, None when it does not read so: it was edited since (erasure.ts
+    markedSections). Of the texts that begin at one place only one has the digest: each separator is looked at once."""
+    _, _, header, sep, marker = fmt
+    n = len(digests)
+    first = header(n) + marker(1)
+    if n < 1 or not content.startswith(first):
+        return None
+    sections, start = [], len(first)
+    for i in range(1, n + 1):
+        nxt = sep + marker(i + 1) if i < n else None  # the last section runs to the end
+        digest, read, end = hashlib.sha256(), start, -1
+        at = len(content) if nxt is None else content.find(nxt, start)
+        while at >= 0:
+            digest.update(content[read:at].encode())
+            read = at
+            if f"sha256:{digest.hexdigest()}" == digests[i - 1]:
+                end = at
+                break
+            at = -1 if nxt is None else content.find(nxt, at + 1)
+        if end < 0:
+            return None
+        sections.append(content[start:end])
+        start = end + len(nxt or "")
+    return sections
+
+
 def _section_splits(fmt, content: str, n: int):
-    """Every way content reads as exactly n sections of fmt; None when there are too many."""
+    """Every way content reads as exactly n sections of fmt; None when there are too many. For texts whose digests are
+    missing or do not fit (_marked_sections)."""
     _, _, header, sep, marker = fmt
     if n < 1 or not content.startswith(header(n)):
         return []
@@ -2891,24 +2919,36 @@ def _section_splits(fmt, content: str, n: int):
     def lead(i):
         return (sep if i > 1 else "") + marker(i)
 
-    splits: list[list[str]] = []
+    # The last place where each section can begin: from any earlier one the rest can be read too, so no way is a dead end.
+    last, end = {}, len(body)
+    for i in range(n, 1, -1):
+        end = last[i] = body.rfind(lead(i), 0, end)
+        if end < 0:
+            return []
 
-    def walk(i, start, acc):
-        if len(splits) > _MAX_SPLITS:
-            return
-        frm = start + len(lead(i))
+    def begins(i, start):
+        """Where section i + 1 can begin when section i begins at start."""
+        frm, nxt_lead = start + len(lead(i)), lead(i + 1)
+        while i < n and (nxt := body.find(nxt_lead, frm, last[i + 1] + len(nxt_lead))) >= 0:
+            yield nxt
+            frm = nxt + 1
+
+    # Without recursion: a memory can have more sources than Python allows calls. The texts are cut only when the number is known.
+    at, found = {1: 0}, []
+    open_ = [begins(1, 0)]
+    while open_:
+        i = len(open_)
         if i == n:
-            secs = acc + [body[frm:]]
-            if _build_sectioned(fmt, secs) == content:
-                splits.append(secs)
-            return
-        nxt = body.find(lead(i + 1), frm)
-        while nxt >= 0:
-            walk(i + 1, nxt, acc + [body[frm:nxt]])
-            nxt = body.find(lead(i + 1), nxt + 1)
-
-    walk(1, 0, [])
-    return None if len(splits) > _MAX_SPLITS else splits
+            found.append([at[k] for k in range(1, n + 1)])
+            if len(found) > _MAX_SPLITS:
+                return None
+            open_.pop()
+        elif (nxt := next(open_[-1], None)) is None:
+            open_.pop()
+        else:
+            at[i + 1] = nxt
+            open_.append(begins(i + 1, nxt))
+    return [[body[s + len(lead(k + 1)):e] for k, (s, e) in enumerate(zip(cut, [*cut[1:], len(body)]))] for cut in found]
 
 
 def _own_earlier_ids(payload: dict | None) -> list[str]:
@@ -2936,6 +2976,12 @@ def _lineage_of(payload: dict | None) -> list[tuple[str, list[str]]]:
             if isinstance(r, dict) and isinstance(r.get("id"), (str, int))]
 
 
+def _made_sources(payload: dict | None) -> set:
+    """The sources of a derived point that were themselves made from several memories (made_from_several in source_lineage)."""
+    records = (payload or {}).get(SOURCE_LINEAGE)
+    return {_normalize_id(x["id"]) for x in (records if isinstance(records, list) else []) if isinstance(x, dict) and x.get("made_from_several") and isinstance(x.get("id"), (str, int))}
+
+
 _SECTION_DIGESTS = "section_sha256"  # erasure.ts SECTION_DIGESTS
 
 
@@ -2950,12 +2996,10 @@ def _plan_derived(payload: dict, target: str, old: set, replacement: str | None,
     pos = [i for i, v in enumerate(ids) if isinstance(v, (str, int)) and _normalize_id(v) == target]
     dropped = [i for i, v in enumerate(ids) if (replacement is None if i in pos else isinstance(v, (str, int)) and _normalize_id(v) in also_gone)]
     content = payload.get("content") if isinstance(payload.get("content"), str) else ""
-    splits = _section_splits(fmt, content, len(ids))
-    digests, marked = payload.get(_SECTION_DIGESTS), []
-    if isinstance(digests, list) and len(digests) == len(ids):  # else it was edited since
-        marked = [sec for sec in splits or [] if [f"sha256:{_sha(x)}" for x in sec] == digests]
-        splits, old = (marked, set()) if marked else (splits, old)
-    made = {_normalize_id(x["id"]) for x in payload.get(SOURCE_LINEAGE) or [] if isinstance(x, dict) and x.get("made_from_several") and isinstance(x.get("id"), (str, int))}
+    digests = payload.get(_SECTION_DIGESTS)
+    marked = _marked_sections(fmt, content, digests) if isinstance(digests, list) and len(digests) == len(ids) else None
+    splits, old = ([marked], set()) if marked else (_section_splits(fmt, content, len(ids)), old)  # else it was edited since
+    made = _made_sources(payload)
     sure = [bool(marked) and _normalize_id(v) not in made if isinstance(v, (str, int)) else False for v in ids]
     if len(dropped) == len(ids):
         return {"kind": "delete", "reason": "nothing left once the erased memory's section is removed", "removed": [(_normalize_id(v), splits[0][i], sure[i]) for i, v in enumerate(ids)] if len(splits or []) == 1 else []}
@@ -3012,7 +3056,7 @@ def _time_of(v) -> float | None:
 
 
 # erasure.ts DELETE_COVERS
-_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize merged the memory at the same moment, its text can still be in the merged memory: delete the same ids again when the merge has finished, or, if the deleted memory was itself a merged one, the ids it was made from (source_ids of the new merged memory). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups."
+_DELETE_COVERS = "A delete covers the memory collections: every copy of the memory, its section in summaries and merges, what was extracted from it, what causal_debug and self_assess kept of it, and the text in earlier audit entries. Notes of other memories, and the log entry of an edit of another memory, lose what clearly quotes it; what may be a quote (20 characters in a row or more), or may also be the words of a memory you still have, stays and is named. If memory_organize of a version before this one merged a memory that was itself a merged one, the new merged memory does not name it: delete the ids it was made from (source_ids of the new merged memory). In a merged memory, the part of a memory that still exists itself stays and is named (parts_left), and a part that was made from several memories and cannot be told apart goes whole: the other memories whose text went with it, and that you have no memory of, are named (other_text_removed). Automatic workflows from before 3.1.0 write to the store directly and are not covered: import the new workflow files together with the update. In team mode, what the scheduled workflows made from the memory goes too (session recordings, trails, patterns, skills), and the next run makes it again from what is left. Not covered: session transcripts, in one-person use the results of the scheduled workflows (session recordings, discovered skills, predictive patterns), trajectories and episodes that tell the same in their own words, the world model, sandbox runs, other copies in Postgres, Memgraph, and backups."
 _NOTE_MISSING = "the record of this delete could not be written: what was found is removed, but a move at the same time may have left a copy; repeat the delete"
 
 
@@ -3038,6 +3082,8 @@ _SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the s
 # erasure.ts TEXT_GONE, INSEPARABLE
 _TEXT_GONE = "The memory is gone, but quotes of it in other records could not be looked for: an earlier delete stopped before it had read the text, one with `collection` removed the last copy, or another delete of it finished at the same time, and the text is nowhere now. Search the memories for words from it and delete what you find. This delete is closed, and this is said only once"
 _INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete"
+# The same while it is not known whether the others still exist: then nobody is told to delete the text.
+_INSEPARABLE_NOT_READ = "this text was merged from several memories and does not show which part is from the deleted one, and it could not be read whether the other memories still exist, so nothing was removed from it. Repeat the delete"
 _AT_WORK: contextvars.ContextVar = contextvars.ContextVar("open_delete", default=None)  # the delete of this request
 _RENEW_S = 60  # open-delete.ts RENEW_MS
 
@@ -3051,11 +3097,18 @@ class _OpenDelete:
     def __init__(self, memory_id: str, started_at: str):
         self.memory_id, self.started_at = memory_id, started_at
         self.ids, self.related, self.texts, self.resumed = {memory_id}, set(), {}, False
+        self.whole_parts: dict[tuple, dict] = {}  # open-delete.ts WholePart: parts that go whole though they held words of others. Ids only
         self._own, self._mark, self._taken, self._renewed = str(uuid.uuid4()), None, [], 0.0
         self._at_work = True
 
     def _size(self) -> int:
-        return len(self.ids) + len(self.related) + len(self.texts)
+        return len(self.ids) + len(self.related) + len(self.texts) + len(self.whole_parts)
+
+    def _add_whole(self, parts) -> None:
+        """The first record of a part stays: it was made when the memory was still there to say what is its own."""
+        for p in parts if isinstance(parts, list) else []:
+            if isinstance(p, dict) and all(isinstance(p.get(k), str) for k in ("collection", "id", "part")) and isinstance(p.get("of"), list):
+                self.whole_parts.setdefault((p["collection"], p["id"], p["part"]), {"collection": p["collection"], "id": p["id"], "part": p["part"], "of": [i for i in p["of"] if isinstance(i, str)]})
 
     def _add(self, texts) -> None:
         for t in texts:
@@ -3074,24 +3127,26 @@ class _OpenDelete:
             self.ids |= {_normalize_id(i) for i in held.get("ids") or [] if isinstance(i, str)}
             self.related |= {_normalize_id(i) for i in held.get("related") or [] if isinstance(i, str)}
             self._add(t for t in held.get("texts") or [] if isinstance(t, dict))
+            self._add_whole(held.get("whole_parts"))
             then, now = _time_of(held.get("started_at")), _time_of(self.started_at)
             if then is not None and now is not None and then < now:
                 self.started_at = held["started_at"]
             self._taken.append(key)
             self.resumed = True
 
-    async def keep(self, ids=(), texts=(), related=()) -> None:
+    async def keep(self, ids=(), texts=(), related=(), whole=None) -> None:
         """Have these on record before anything that holds them is removed. Raises when that is not certain."""
         before = self._size()
         self.ids |= set(ids)
         self.related |= set(related)
         self._add(texts)
-        if not self.texts or (self._mark and not self._taken and self._size() == before):
+        self._add_whole(whole)
+        if not (self.texts or self.whole_parts) or (self._mark and not self._taken and self._size() == before):
             return
         mark = str(uuid.uuid4())
         point = {"id": self._own, "vector": [1.0] + [0.0] * (_OPEN_DELETES_SIZE - 1), "payload": {
             "memory_id": self.memory_id, "started_at": self.started_at, "renewed_at": datetime.now(timezone.utc).isoformat() if self._at_work else self.started_at, "mark": mark, "ids": sorted(self.ids),
-            "related": sorted(self.related), "texts": list(self.texts.values())}}
+            "related": sorted(self.related), "texts": list(self.texts.values()), **({"whole_parts": list(self.whole_parts.values())} if self.whole_parts else {})}}
 
         async def store():
             return _qdrant_error(await qdrant_request("PUT", f"/collections/{OPEN_DELETES}/points?wait=true", {"points": [point]}))
@@ -3245,7 +3300,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         _COLD_ERROR.set([])
     erased, derived, errors, reported, still_present, noted = [], [], [], set(), [], set()
     started = datetime.now(timezone.utc).isoformat()
-    open_, inseparable = _OpenDelete(root, started), []
+    open_, inseparable, also_removed, parts_left, not_known = _OpenDelete(root, started), [], [], [], []  # erasure.ts ErasureResult
     _AT_WORK.set(open_)  # what this request reads and writes from here on renews the record
 
     def texts_of(pid, payload):
@@ -3277,7 +3332,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
 
     def result(ids, **more) -> dict:
         return {"root": root, "ids": sorted({*ids, *open_.ids}), "erased": erased, "derived": derived, "errors": errors,
-                "still_present": still_present, "inseparable": inseparable, "open": open_, "finish": finish,
+                "still_present": still_present, "inseparable": inseparable, "also_removed": also_removed, "parts_left": parts_left, "not_known": not_known, "open": open_, "finish": finish,
                 "text_known": lambda: any(text_known(pid) for pid in {root, *doomed, *noted, *seen}), **more}
 
     async def not_started(ids, e) -> dict:
@@ -3379,10 +3434,12 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     # with a derived link field is read once, and each one that names an erased
     # (or rewritten) id is re-read before it is changed.
     derived_index, source_names = {}, {}  # source_names: an earlier id of a source -> the ids derived points name it by
+    parts = []  # the same, one entry per derived point and source: (collection, point, source, its earlier ids, made from several)
 
     async def index_derived():
         derived_index.clear()
         source_names.clear()
+        parts.clear()
         for coll in collections:
             fields = [*DERIVED_LINK_FIELDS, SOURCE_LINEAGE]
             pts, err = await _scan_all(coll, _any_field_set(fields), fields)
@@ -3392,7 +3449,9 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             for p in pts or []:
                 for k in _named_ids(p.get("payload"), DERIVED_LINK_FIELDS):
                     by_id.setdefault(k, set()).add(_normalize_id(p["id"]))
+                made = _made_sources(p.get("payload"))
                 for sid, earlier in _lineage_of(p.get("payload")):
+                    parts.append((coll, _normalize_id(p["id"]), sid, earlier, sid in made))
                     for k in earlier:
                         source_names.setdefault(k, set()).add(sid)
 
@@ -3413,12 +3472,18 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         """Whether the text of pid was read from the memory itself, now or by an earlier run: an earlier wording is not what it says."""
         return any(t.get("id") == pid and not t.get("earlier") and (isinstance(t.get("content"), str) or t.get("texts")) for t in open_.texts.values())
 
-    async def is_last_of(payload, target) -> bool:
-        """Whether this text is all that is left of another memory it was made from: then it does not go because of target."""
+    async def is_last_of(payload, target) -> bool | None:
+        """Whether this text is all that is left of another memory it was made from: then it does not go because of target. None when none is known to be gone and one could not be read."""
+        last = False
         for i in _named_ids(payload, DERIVED_LINK_FIELDS):
-            if i != target and i not in seen and i not in doomed and not await _part_is_going(i, payload.get("created_at")) and await exists(i) is not True:
+            if i == target or i in seen or i in doomed or await _part_is_going(i, payload.get("created_at")):
+                continue
+            there = await exists(i)
+            if there is False:
                 return True
-        return False
+            if there is None:
+                last = None
+        return last
 
     handed_over = set()
 
@@ -3478,10 +3543,14 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             if plan["kind"] == "unchanged":
                 return "done"
             unknown = replacement is None and not text_known(target)
-            if plan.get("inseparable") and (unknown or await is_last_of(payload, target)):
-                if {"collection": coll, "id": pid} not in inseparable:
-                    inseparable.append({"collection": coll, "id": pid})
-                fail(coll, pid, _INSEPARABLE)
+            last_of = (unknown or await is_last_of(payload, target)) if plan.get("inseparable") else False
+            if last_of is not False:
+                known = next((x for x in inseparable if x["id"] == pid and x["collection"] == coll), None)
+                if known is None:
+                    inseparable.append({"collection": coll, "id": pid, **({"not_read": True} if last_of is None else {})})
+                elif last_of:
+                    known.pop("not_read", None)
+                fail(coll, pid, _INSEPARABLE if last_of else _INSEPARABLE_NOT_READ)
                 return "failed"
             # A section is on record before it is taken out, for the search in other records: it may be an older wording, or the
             # only one left. Of a text that shows no parts nobody can say what in it is the erased one's: it is
@@ -3672,9 +3741,38 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     await index_derived()
     for pid in sorted(seen):
         await revise_all(pid, contents.get(pid, set()), None, frozenset())
+    # The text of a deleted merged memory is that of its originals: they are no others. A summary has words of its own, and
+    # its sources can have theirs in the part next to it. So can those of a summary that was merged (made_from_several).
+    its_sources = {i for e in erased if (e["payload"] or {}).get("is_merged") is True
+                   for i in (*_named_ids(e["payload"], ["source_ids"]), *(k for s, ks in _lineage_of(e["payload"]) if s not in _made_sources(e["payload"]) for k in ks))}
     for pid in sorted({n for k in seen for n in source_names.get(k, ())} - seen):
-        if await exists(pid) is False:
+        there, from_ = await exists(pid), [p for p in parts if p[2] == pid and seen.intersection(p[3])]
+        if there is False:
+            # A part that was itself made from several memories goes whole: what it had of the others is said. On record first, for a repeat.
+            whole = [{"collection": coll, "id": did, "part": pid, "of": of} for coll, did, _, earlier, made in from_
+                     if made and (of := [k for k in earlier if k not in seen and k not in doomed and k not in its_sources])]
+            try:
+                if whole:
+                    await open_.keep(whole=whole)
+            except StoreReadError as e:
+                errors.append({"collection": OPEN_DELETES, "id": root, "error": str(e)})
+                continue  # the part stays until that is certain
             await revise_all(pid, set(), None, frozenset())
+        elif there and not any(r[1] == pid for r in rewritten):
+            for coll, did, _, _, _ in from_:
+                if _names_id((await read(coll, did) or {}).get("payload"), DERIVED_LINK_FIELDS, pid):
+                    parts_left.append({"collection": coll, "id": did, "part_of": pid})
+    for p in open_.whole_parts.values():
+        if p["collection"] not in collections:
+            continue
+        now = (await read(p["collection"], p["id"]) or {}).get("payload")
+        if (p["collection"], p["id"]) in reported or _names_id(now, DERIVED_LINK_FIELDS, p["part"]):
+            continue  # not known, or it is still there
+        left = {*_named_ids(now, DERIVED_LINK_FIELDS), *(k for _, ks in _lineage_of(now) for k in ks)}
+        there = {k: await exists(k) for k in p["of"] if k not in seen and k not in doomed and k not in left}
+        not_known.extend(k for k, is_there in there.items() if is_there is None)  # the delete stays open, and the repeat asks again
+        if of := [k for k, is_there in there.items() if is_there is False]:
+            also_removed.append({"collection": p["collection"], "id": p["id"], "of": of})
 
     # Re-read: a delete Qdrant accepted but that did not stick is not an erasure.
     for pid in sorted(seen):
@@ -4737,13 +4835,21 @@ async def _strip_tool_records(ids: set, texts) -> tuple[int, list, list]:
 def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     """erasure.ts deleteNotes: what the answer says beyond its lists, as fields and in words."""
     merged = [{"memory_id": res["root"], **x} for x in res["inseparable"]]
-    made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - {res["root"], *res["ids"]})
-    said = [f"Not finished: {', '.join(x['id'] for x in merged)} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete."] if merged else []
-    said += [f"The memories it was made from were not deleted: {', '.join(made)}. A merge has already removed its own."] if made else []
+    only, not_read = [x for x in merged if "not_read" not in x], [x for x in merged if "not_read" in x]
+    lost = [{"memory_id": res["root"], **x} for x in res["also_removed"]]
+    not_these = {res["root"], *res["ids"], *(i for x in lost for i in x["of"]), *res["not_known"]}  # of the last ones the text went, and they are not known to be there: not "not deleted"
+    made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - not_these)
+    of_merge = any((p["payload"] or {}).get("is_merged") is True and set(_named_ids(p["payload"], DERIVED_LINK_FIELDS)) - not_these for p in res["erased"])
+    left = [{"memory_id": res["root"], **x} for x in res["parts_left"]]
+    said = [f"Text of other memories went too: the merged memory {x['id']} had it in one part with the deleted text, and did not show whose words were whose. What it had there of {', '.join(x['of'])} is gone. You have no memory with that id. If you still have the text elsewhere, store it again." for x in lost]
+    said += [f"The merged memory {x['id']} keeps the part of {x['part_of']}, because {x['part_of']} is still a memory of its own. Delete {x['part_of']} too if that text should go." for x in left]
+    said += [f"Not finished: {', '.join(x['id'] for x in only)} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete."] if only else []
+    said += [f"Not finished: {', '.join(x['id'] for x in not_read)} was merged from several memories, the deleted one among them, and does not show which part is from it. It could not be read whether the other memories still exist, so nothing was removed from it. Repeat this delete."] if not_read else []
+    said += [f"The memories it was made from were not deleted: {', '.join(made)}." + (" A merge removes its originals, so those of a merged memory may be gone already." if of_merge else "")] if made else []
     said += [f"Not completely deleted, perhaps: {len(maybe)} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log{'; only the first 50 are listed' if len(maybe) > 50 else ''}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words."] if maybe else []
     said += [f"Text of it is still kept internally for a delete that is not finished: {', '.join(kept)}. Repeat that delete, and it is gone."] if kept else []
     said += [f"Not looked for: what {', '.join(unread)} said before an edit in the dashboard. No copy of that wording is kept (the edit was made by an earlier version, or an earlier delete has used it already), or it could not be read. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory."] if unread else []
-    return {**({"merged_to_check": merged} if merged else {}), **({"sources_not_deleted": {res["root"]: made}} if made else {}),
+    return {**({"other_text_removed": lost} if lost else {}), **({"parts_left": left} if left else {}), **({"merged_to_check": merged} if merged else {}), **({"sources_not_deleted": {res["root"]: made}} if made else {}),
             **({"may_quote": maybe[:50], "may_quote_count": len(maybe)} if maybe else {}), **({"kept_for_unfinished": kept} if kept else {}),
             **({"earlier_wording_not_checked": unread} if unread else {})}, " ".join(said)
 
@@ -4821,7 +4927,7 @@ async def api_delete_memory(memory_id: str, request: Request = None):
         done = {"finished": True, "note": f"{'Nothing is left under this id, and its' if res['text_known']() else 'Not found. The'} delete is on record. {_MAY_STILL_QUOTE}"}
         if res["open"].resumed:  # this call finished an earlier delete
             return {"status": "ok", **body, **done}
-        return JSONResponse({"error": "Memory not found", **done}, status_code=404)
+        return JSONResponse({"error": "Memory not found", **({k: v for k, v in body.items() if k in ("parts_left", "sources_note")} if "parts_left" in body else {}), **done}, status_code=404)
     if not res["text_known"]() or not res["erased"]:  # one that removed no copy itself: another delete took it, perhaps with a newer text
         body["note"] = " ".join(x for x in (body.get("note"), _MAY_STILL_QUOTE) if x)
     return {"status": "ok", **body}

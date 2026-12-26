@@ -167,7 +167,7 @@ describe("a memory whose text is only in a merged one", () => {
     q.col(LT).set(M, { ...base, content: buildSectioned(MERGED_FORMAT, [TA, TB]), is_merged: true, source_ids: [A, B] });
     const r = await forget(M);
     expect(r).toMatchObject({ success: true, sources_not_deleted: { [M]: [A, B] } });
-    expect(r.message).toContain(`The memories it was made from were not deleted: ${A}, ${B}.`);
+    expect(r.message).toContain(`The memories it was made from were not deleted: ${A}, ${B}. A merge removes its originals, so those of a merged memory may be gone already.`);
     q.col(LT).set(M, { ...base, content: buildSectioned(MERGED_FORMAT, [TA, TB]), is_merged: true, source_ids: [A, B] });
     expect((await forget([M, A])).sources_not_deleted).toEqual({ [M]: [B] }); // asked for too
   });
@@ -746,8 +746,8 @@ describe("a quote of a text that was made from several memories", () => {
     expect(sourceLineage([plain, made, sum])).toEqual({ source_lineage: [{ id: S, original_ids: [], made_from_several: true }, { id: C, original_ids: [D], made_from_several: true }] });
     // The parts of a merge without digests that fit are nobody's for sure, also in the next merge.
     const inner = (more: Json) => sourceLineage(mergedSources([{ id: M, payload: { content: buildSectioned(MERGED_FORMAT, [OF_B, TA]), is_merged: true, source_ids: [B, A], ...more } }, plain]));
-    expect(inner({ section_sha256: [OF_B, TA].map(sha) })).toEqual({});
-    expect(inner({}).source_lineage).toEqual([B, A].map((x) => ({ id: x, original_ids: [], made_from_several: true })));
+    expect(inner({ section_sha256: [OF_B, TA].map(sha) })).toEqual({ source_lineage: [B, A].map((x) => ({ id: x, original_ids: [M] })) }); // M goes with the next merge: a delete of it finds its parts by this
+    expect(inner({}).source_lineage).toEqual([B, A].map((x) => ({ id: x, original_ids: [M], made_from_several: true })));
   });
   describe("that is deleted along with its source: what quotes its present wording stays and is named", () => {
     // B is deleted; S goes with it. N, P and the log entry quote only what S says.

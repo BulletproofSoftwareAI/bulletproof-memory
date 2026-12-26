@@ -49,7 +49,7 @@ const OUTSIDE_FIELDS: Record<string, string> = {
   "NHI_TRANSITIONS_COLLECTION": "approved_by from_state metadata reason to_state",
   "EARLIER_WORDINGS": "details",
   "NOTE_COLLECTION": "details",
-  "OPEN_DELETES": "collection related texts",
+  "OPEN_DELETES": "collection related texts whole_parts",
   "RED_TEAM_COLLECTIONS.RED_TEAM_CAMPAIGNS": "categories_tested depth findings summary",
   "SANDBOX_COLLECTION": "agent_name passed scenario_name",
   "TOKEN_COLLECTION": "algorithm permissions scope signed_payload",

@@ -1,6 +1,7 @@
 // A full delete covers the memory's row in the Postgres cold tier too. While that row cannot be removed, the delete is
 // not a success, and recall neither shows the row nor copies it back into a warmer tier.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Answer, type Server, type Store } from "./helpers/two-people.js";
 import { noteId } from "../src/deletion-note.js";
 
@@ -75,6 +76,22 @@ describe("a full delete and the row in Postgres", () => {
     expect(rows.get(C)).toMatchObject({ summarized_from: [B] });
     expect(rows.get(C)!.content).toContain("second floor");
     expect(rows.get(C)!.content).not.toContain("finance folder");
+  });
+
+  it.each([["with `collection`", { collection: "long_term" }], ["without a limit", {}]])("a source of a summary that has only a row there is still a memory: a delete %s", async (_name, limit) => {
+    const part = "both in short\n\n---\n\nthe first\n\n---\n\nthe second", M = uuid(9), [F, G] = [uuid(7), uuid(8)];
+    const at = (): void => {
+      put(store, MAIN, A, memory({ content: "both in short", is_summary: true, summarized_from: [F, G] }));
+      put(store, MAIN, C, memory({ content: `${part}\n\n---\n\nlater`, is_merged: true, source_ids: [M, B], source_lineage: [{ id: M, original_ids: [A, F, G], made_from_several: true }], section_sha256: [part, "later"].map((t) => `sha256:${createHash("sha256").update(t).digest("hex")}`) }));
+    };
+    at(); rows.set(F, memory({ content: "the first" }));
+    const { json, text } = await forget(A, limit);
+    expect(json, text).toMatchObject({ success: true, other_text_removed: [{ id: C, of: [G] }], sources_not_deleted: { [A]: [F] } });
+    expect(rows.has(F)).toBe(true);
+    store.empty(); at(); down = true;
+    const r = await forget(A, limit);
+    expect(r.json, r.text).toMatchObject({ success: false });
+    expect(r.json).not.toHaveProperty("other_text_removed");
   });
 
   it("with `collection` it stays: the memory lives on", async () => {

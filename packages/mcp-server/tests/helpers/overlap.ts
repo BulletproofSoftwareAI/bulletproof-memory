@@ -1,8 +1,9 @@
 // The store, the operations and what holds after every run, for overlap.test.ts and overlap-random.test.ts.
 // Hermetic: qdrant-erasure-stub.ts.
 import crypto from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
-import { vi } from "vitest";
+import { it as single, vi } from "vitest";
 import { createQdrantStub, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./qdrant-erasure-stub.js";
 
 export const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -16,30 +17,54 @@ export const own = (x: string) => `a memory of its own with the number ${x.slice
 
 export let q: QdrantStub, call: (name: string, args: Json) => Promise<Json>, engines: { prune: () => Promise<unknown>; cycle: () => Promise<unknown>; transfer: () => Promise<unknown> };
 export let drop: (now: number) => Promise<unknown>, startUp: () => Promise<unknown>, close: () => Promise<void>, sectioned: (texts: string[]) => string;
-let open = 0;
+
+// All tests of a file share one store. A test that ran out of time is not stopped by vitest: its loops go on. So each
+// test has a turn, and what still runs for an earlier one gets no request through and fills no store.
+interface Turn { open: number; done: boolean }
+const turns = new AsyncLocalStorage<Turn>();
+let now: Turn = { open: 0, done: true };
+/** Throws in what belongs to a test whose turn is over. */
+export function mine(): void { if ((turns.getStore() ?? now) !== now) throw new Error("this test has ended"); }
+export async function turn(body: () => unknown): Promise<void> {
+  const broken = !now.done, own = now = { open: 0, done: false };
+  before = null;
+  await turns.run(own, async () => {
+    if (broken) await load(); // the test before may have stopped in the middle of a restart
+    try { await body(); } finally { own.done = true; }
+  });
+}
+type Body = (...row: any[]) => unknown;
+/** `it` of vitest, each test in its turn. */
+export const it = Object.assign((name: string, body: Body, limit?: number) => single(name, () => turn(body), limit), {
+  each: (rows: readonly any[]) => (name: string, body: Body, limit?: number) => single.each(rows as any[])(name, (...row: any[]) => turn(() => body(...row)), limit),
+});
 
 /** The requests to the store, seen before they are sent. */
 let before: (() => Promise<void> | void) | null = null;
-export const atRequest = (f: typeof before): void => { before = f; };
-export const underWay = () => open;
+export const atRequest = (f: typeof before): void => { mine(); before = f; };
+export const underWay = () => now.open;
 function watch(): void {
   q.install();
   const inner = globalThis.fetch;
   globalThis.fetch = (async (u: any, i?: any) => {
-    open++;
+    mine();
+    const its = turns.getStore() ?? now;
+    its.open++;
     try {
       if (String(u).startsWith(QDRANT_URL) || (more && String(u).startsWith(OLLAMA_URL))) await before?.();
+      mine();
       return await inner(u, i);
-    } finally { open--; }
+    } finally { its.open--; }
   }) as typeof fetch;
 }
 /** A recall answers before what it writes is written. */
 export async function quiet(): Promise<void> {
-  for (let still = 0; still < 3; still = open ? 0 : still + 1) await new Promise((r) => setImmediate(r));
+  for (let still = 0; still < 3; still = now.open ? 0 : still + 1) await new Promise((r) => setImmediate(r));
 }
 
 /** Starts the server on the same store; called again it is a restart: nothing the process held is left. */
 export async function load(): Promise<void> {
+  mine();
   for (const k of ["USER", "DB", "PASSWORD", "HOST", "PORT"]) vi.stubEnv(`CLAUDE_MEMORY_PG_${k}`, undefined);
   vi.stubEnv("QDRANT_URL", QDRANT_URL);
   vi.stubEnv("OLLAMA_URL", OLLAMA_URL);
@@ -56,6 +81,7 @@ export async function load(): Promise<void> {
   const { HippocampalConsolidation } = await import("../../src/frontier-capabilities.js");
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  mine();
   const [near, far] = InMemoryTransport.createLinkedPair();
   await index._connectServerForTests(far);
   log = (action, details) => index.logAudit(action, details);
@@ -126,6 +152,7 @@ const strangersLeft = (): string[] => STRANGERS.flatMap((p) => {
 
 /** The store as every run starts with it. */
 export function fill(withMore = false, bare = false): void {
+  mine();
   more = withMore; edited = tookLast = mergedGone = said = kept = unheard = false; places = new Set(); counted = 0;
   for (const m of Object.values(q.store)) m.clear();
   q.missing.add("open_deletes"); q.missing.add("earlier_wordings");
@@ -252,6 +279,27 @@ Object.assign(OPERATIONS, {
 export const MORE = Object.keys(OPERATIONS);
 const DAILY = { [HERE]: async () => { const r = await forget(A, { collection: "long_term" }); if (!q.col(LT).has(A)) tookLast = true; return r; }, "delete A too": () => forget(A), "delete ok": () => forget(OK), "delete one of two": () => forget(TWIN), "delete unknown": () => forget(UNKNOWN) };
 Object.assign(OPERATIONS, DAILY);
+/** M0 is the merge of A and B, and is merged again with D; no summary has their texts. Not in MORE: the seeds choose from it. */
+const D = id(923);
+let m0 = "";
+const contents = () => [...q.col(LT)].map(([x, p]) => [x, String((p as Json).content)] as const);
+export async function fillNested(): Promise<void> {
+  fill(false, true);
+  q.col(LT).delete(S); q.col(Q).delete(H);
+  q.col(LT).set(D, { ...BASE(), content: own(D) });
+  await start("merge");
+  m0 = contents().find(([, c]) => c.includes(TA) && c.includes(TB))![0];
+}
+/** Whether a memory still has what the deleted M0 said, or D is lost. A delete that came too late to read M0 says that it could not look for quotes: its parts go all the same. */
+export function checkNested(): string[] {
+  const now = contents(), left = now.find(([, c]) => c.includes(TA) || c.includes(TB));
+  return [...(left ? [`M0 is deleted, left in ${left[0]}`] : []), ...(now.some(([, c]) => c.includes(own(D))) ? [] : ["D is lost"])];
+}
+OPERATIONS["merge M0"] = () => { q.searchHits[LT] = [m0, D]; return call("memory_organize", { operation: "cluster", action: "merge", query: "q", min_cluster_size: 2 }); };
+OPERATIONS["delete M0"] = () => forget(m0);
+OPERATIONS["pin D"] = async () => { await ask("POST", `/collections/${LT}/points/payload`, { payload: { pinned: true }, filter: { must: [{ has_id: [D] }] } }); return { text: "pinned" }; };
+/** Changes B without its text. Not in MORE: the seeds choose from it. */
+OPERATIONS["pin B"] = async () => { await ask("POST", `/collections/${LT}/points/payload`, { payload: { pinned: true }, filter: { must: [{ has_id: [B] }] } }); return { text: "pinned" }; };
 /** All of them, the delete from one collection too. MORE stays as it is: the seeds that once found something choose from it. */
 export const ALL = [...MORE, HERE];
 /** Texts made from several memories, and what quotes them. C, and the memory that G is now, are never deleted: what quotes them stays in every run. */
