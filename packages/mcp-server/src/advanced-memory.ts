@@ -2656,11 +2656,20 @@ export function createGatewayRequest(config: {
 export const A2A_LOOP_GUARD_WINDOW_MS = 60_000;
 
 /**
- * How long, beyond the poll ceiling, a delegate can take from its first record write to its last: the time limits of
- * all its other calls add up to 13.5 minutes (3 embeddings of 60 s, 5 store requests of 120 s, 2 gateway requests of
- * 15 s), rounded up. Until then a record without a job_id may belong to a delegate that is at work.
+ * How long, beyond the poll ceiling, a delegate can take from its first record write to its last. Until then a record
+ * without a job_id may belong to a delegate that is at work. The time limits of its other calls:
+ *   180 s  3 embeddings of 60 s
+ *    15 s  the check of a pinned embedding model before each of them, 5 s
+ *   600 s  5 store requests of 120 s: the record, the audit entry, the vector size for an audit entry without an
+ *          embedding, the job id, the last write
+ *    30 s  2 gateway requests of 15 s
+ *     4 s  the Postgres mirror of the audit entry
+ * That is 829 s (13.8 minutes). Team mode looks a point up before each of the 2 full point writes: 240 s more, 1069 s
+ * (17.8 minutes), rounded up. Not counted, for team mode only: 120 s or more to count the audit entries when one has no
+ * embedding, and 240 s for lookups before the other 2 writes when the access policy names projects by pattern. If all
+ * of that takes its full time too, a poll can close the record early; the delegate's next write corrects it.
  */
-export const A2A_IN_FLIGHT_MARGIN_MS = 15 * 60_000;
+export const A2A_IN_FLIGHT_MARGIN_MS = 20 * 60_000;
 
 /** What a task record can say about its job, weakest first: a write never replaces a stronger one. Every other state is replaceable. */
 const A2A_VERDICTS = [
@@ -4163,7 +4172,7 @@ export class A2AProtocolBridge {
           record_id: record.record_id,
           job_id: recordedJobId,
         },
-        error: record.error ?? null,
+        error: completed ? null : record.error ?? null, // an earlier version could leave a failure text on a completed record
         governance_check: record.governance_check,
       };
     }
@@ -4319,6 +4328,7 @@ export class A2AProtocolBridge {
       record.status = "completed";
       record.terminal = true;
       record.failure_code = null;
+      record.error = null; // explicit: a field that is left out keeps what the delegate may have stored meanwhile
       record.completed_at = new Date(this.poll.now()).toISOString();
       record.result = {
         output,

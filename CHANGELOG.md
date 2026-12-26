@@ -23,6 +23,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   although the job was running. The gateway's job id is now stored as soon as the gateway has accepted the task, and a
   poll follows the job, also after a restart. When a poll and the waiting `delegate` finish at the same time, a completed
   result is never replaced by a failure.
+- **`a2a_protocol`: a completed task no longer comes with an old failure text.** A `poll` that completed a task left the
+  text of the time before in the record, and later polls returned it. Records stored that way are answered without it.
 - The answer to a delete, and the documentation, now name `a2a_tasks` among what a delete does not cover.
 
 ## 3.3.1 — 2026-12-26 A delete and a merge at the same moment

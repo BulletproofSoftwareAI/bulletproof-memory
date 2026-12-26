@@ -71,7 +71,7 @@ describe("a stored record without a job id, also after a restart", () => {
     return { h, tasks };
   };
 
-  it.each([[0], [6 * MINUTE], [20 * MINUTE]])("%i ms old: may still be on its way, and stays open", async (age) => {
+  it.each([[0], [6 * MINUTE], [25 * MINUTE]])("%i ms old: may still be on its way, and stays open", async (age) => {
     const { h } = withRecord(age);
     const r = await bridgeOf(h).pollTask(TASK_ID);
     expect(r.error).toContain("A2A_TASK_BEING_SENT");
@@ -79,7 +79,7 @@ describe("a stored record without a job id, also after a restart", () => {
     expect(h.gatewayCalls).toEqual([]);
   });
 
-  it.each([["22 minutes old", 22 * MINUTE], ["dated far ahead", -24 * 60 * MINUTE]])("%s: closed, and the text says only what is known", async (_name, age) => {
+  it.each([["27 minutes old", 27 * MINUTE], ["dated far ahead", -24 * 60 * MINUTE]])("%s: closed, and the text says only what is known", async (_name, age) => {
     const { h } = withRecord(age);
     const r = await bridgeOf(h).pollTask(TASK_ID);
     expect(r.error).toContain("A2A_TASK_NOT_DISPATCHED");
@@ -89,7 +89,7 @@ describe("a stored record without a job id, also after a restart", () => {
   });
 
   it("is not closed when the job id arrives between the poll's read and its write", async () => {
-    const { h, tasks } = withRecord(22 * MINUTE, (stored, f) => { if (f.terminal === true) stored[0].payload.job_id = JOB_ID; });
+    const { h, tasks } = withRecord(27 * MINUTE, (stored, f) => { if (f.terminal === true) stored[0].payload.job_id = JOB_ID; });
     await bridgeOf(h).pollTask(TASK_ID);
     expect(h.storedPoints).toEqual([]);
     expect(tasks[0].payload).toMatchObject({ status: "pending", terminal: false, job_id: JOB_ID });
@@ -97,7 +97,7 @@ describe("a stored record without a job id, also after a restart", () => {
 
   it("a delegate that was held up for long corrects a record that a poll has closed", async () => {
     let polled: A2ATaskResult | undefined;
-    const { h, result } = await interrupted(0, async (x) => { x.clock.ms += 22 * MINUTE; polled = await bridgeOf(x).pollTask(TASK_ID); });
+    const { h, result } = await interrupted(0, async (x) => { x.clock.ms += 27 * MINUTE; polled = await bridgeOf(x).pollTask(TASK_ID); });
     expect(polled!.error).toContain("A2A_TASK_NOT_DISPATCHED"); // control
     expect(result.status).toBe("completed");
     const jobStored = h.storedPoints.find((p) => p.payload.job_id === JOB_ID)!.payload;
@@ -149,6 +149,7 @@ describe("a poll and the delegate finish the same record", () => {
         expect(late).toBe(true);
         expect(record).toMatchObject({ status: "completed", terminal: true, result: { output: "THE RESULT" } });
         expect(record.failure_code ?? null).toBeNull();
+        expect(record.error ?? null).toBeNull();
       }
     });
 
@@ -163,5 +164,64 @@ describe("a poll and the delegate finish the same record", () => {
     const { record, late } = await race("poll", transportFailure("ECONNREFUSED"), other.completed);
     expect(late).toBe(true);
     expect(record).toMatchObject({ status: "completed", result: { output: "THE RESULT" } });
+  });
+});
+
+describe("a completed record has no failure text", () => {
+  const STALE = "A2A_POLL_UNREACHABLE: an earlier text";
+  /** The answer of the poll that completes the record, what is stored then, and the answer of the next poll. */
+  const expectClean = async (h: A2AHarness, first: A2ATaskResult) => {
+    expect(first).toMatchObject({ status: "completed", error: null, result: { output: "THE RESULT" } });
+    expect(first.result!.persistence_error).toBeUndefined();
+    expect(last(h)).toMatchObject({ status: "completed", terminal: true });
+    expect(last(h).error ?? null).toBeNull();
+    expect(last(h).failure_code ?? null).toBeNull();
+    expect(await bridgeOf(h).pollTask(TASK_ID)).toMatchObject({ status: "completed", error: null, result: { output: "THE RESULT", already_terminal: true } });
+  };
+
+  it("when a poll completes a task whose delegate stopped waiting", async () => {
+    let finished = false;
+    const h = a2aHarness({ uuids: [TASK_ID], respond: (c) => (c.method === "POST" ? httpResult(202, { job_id: JOB_ID }) : finished ? done : running) });
+    expect((await bridgeOf(h).delegateTask(TARGET_CARD.id, "code_review", {})).status).toBe("accepted");
+    expect(last(h).error).toContain("A2A_POLL_CEILING_EXCEEDED"); // control
+    finished = true;
+    await expectClean(h, await bridgeOf(h).pollTask(TASK_ID));
+  });
+
+  it("when the delegate stores its failure between the poll's read and its write", async () => {
+    // As the store has it after the write of the job id: a field that was null is not there.
+    const { error: _e, failure_code: _f, result: _r, ...open } = taskRecord() as unknown as Json;
+    let late = false;
+    const h: A2AHarness = a2aHarness({
+      tasks: [{ id: TASK_ID, payload: open }], respond: () => done,
+      onChange: () => {
+        if (late) return;
+        late = true;
+        h.storedPoints.push({ collection: "a2a_tasks", id: TASK_ID, vector: [], payload: { ...open, status: "failed", terminal: true, failure_code: "A2A_POLL_UNREACHABLE", error: STALE } });
+      },
+    });
+    const first = await bridgeOf(h).pollTask(TASK_ID);
+    expect(late).toBe(true);
+    await expectClean(h, first);
+  });
+
+  it("when it was stored with one by an earlier version; a failed record keeps its text", async () => {
+    const poll = (fields: Json) => bridgeOf(a2aHarness({ tasks: [{ id: TASK_ID, payload: { ...(taskRecord() as unknown as Json), terminal: true, error: STALE, ...fields } }] })).pollTask(TASK_ID);
+    expect(await poll({ status: "completed", failure_code: null, result: { output: "THE RESULT" } })).toMatchObject({ status: "completed", error: null, result: { output: "THE RESULT" } });
+    expect(await poll({ status: "failed", failure_code: "A2A_POLL_UNREACHABLE", result: null })).toMatchObject({ status: "failed", error: STALE });
+  });
+});
+
+describe("a record that is deleted before the last write", () => {
+  it.each(["poll", "delegate"] as const)("the %s says that its result is not stored, and does not make the record again", async (who) => {
+    const tasks: Array<{ id: string; payload: Json }> = who === "poll" ? [{ id: TASK_ID, payload: taskRecord() as unknown as Json }] : [];
+    const h: A2AHarness = a2aHarness({
+      uuids: [TASK_ID], tasks, respond: (c) => (c.method === "POST" ? httpResult(202, { job_id: JOB_ID }) : done),
+      onChange: (f) => { if (f.status === "completed") { tasks.length = 0; h.storedPoints.length = 0; } },
+    });
+    const r = who === "poll" ? await bridgeOf(h).pollTask(TASK_ID) : await bridgeOf(h).delegateTask(TARGET_CARD.id, "code_review", {});
+    expect(r).toMatchObject({ status: "completed", result: { output: "THE RESULT" } });
+    expect(r.result!.persistence_error).toContain("no longer in the store");
+    expect(h.storedPoints).toEqual([]);
   });
 });

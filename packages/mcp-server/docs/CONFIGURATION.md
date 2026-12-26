@@ -206,7 +206,7 @@ What to know before you switch it on:
 
 - **Results are shared.** Every caller with the `admin` grant can poll every stored task whose id it has, not only its own.
 - **A caller that leaves early never gets the `task_id`.** The task goes on and its result is stored, but the id is only in the answer of `delegate`.
-- **`poll` waits too**, up to the same 6 minutes while the job runs. While a task is still on its way to the gateway it answers `A2A_TASK_BEING_SENT`: poll again. A record without a job id counts as lost (`A2A_TASK_NOT_DISPATCHED`) after 21 minutes.
+- **`poll` waits too**, up to the same 6 minutes while the job runs. While a task is still on its way to the gateway it answers `A2A_TASK_BEING_SENT`: poll again. A record without a job id counts as lost (`A2A_TASK_NOT_DISPATCHED`) after 26 minutes.
 - **The same agent and the same `task_type` twice within 60 seconds are refused** (`A2A_LOOP_SUSPECTED`) while the first task is unfinished, also from another caller and with another payload: it could be a loop.
 - **There is no limit on how many `delegate` calls wait at the same time.**
 - **Deleting a memory does not reach `a2a_tasks`.** A payload or a result that quotes it stays there.
