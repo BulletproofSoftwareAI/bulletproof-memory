@@ -134,6 +134,7 @@ def test_deleting_only_the_merged_memory_names_what_it_was_made_from(env):  # no
 def test_the_server_says_it_in_the_same_words(env):  # noqa: F811
     src = (SERVER / "src/erasure.ts").read_text()
     assert f'INSEPARABLE = "{env["main"]._INSEPARABLE}"' in src
+    assert f'INSEPARABLE_NOT_READ = "{env["main"]._INSEPARABLE_NOT_READ}"' in src
     for part in ("was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete.",
                  "The memories it was made from were not deleted: "):
         assert part in src and part in (SERVER.parent / "dashboard/app/main.py").read_text()
@@ -986,6 +987,47 @@ def test_a_collection_that_cannot_be_read_does_not_make_a_memory_gone(env, monke
     store[where][X] = {"content": TX, "created_at": T}
     body = _body(asyncio.run(_delete(main, S)))
     assert [(x["id"], x["of"]) for x in body.get("other_text_removed", [])] == [(D, [B])], body
+
+
+def _not_read(env, monkeypatch, where, pid):  # noqa: F811
+    """The store does not answer whether `where` has pid, until the returned function is called."""
+    main = env["main"]
+    inner = main.qdrant_request
+
+    async def request(method, path, body=None, *a, **k):
+        if path == f"/collections/{where}/points" and pid in (body or {}).get("ids", []):
+            return {"status": {"error": "Service internal error"}}
+        return await inner(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    return lambda: monkeypatch.setattr(main, "qdrant_request", inner)
+
+
+@pytest.mark.parametrize("where", ELSEWHERE)
+def test_a_merged_text_stays_while_the_others_cannot_be_read_and_the_repeat_finishes(env, monkeypatch, where):  # noqa: F811
+    store, main = _clear(env), env["main"]
+    store[LT].update({B: {"content": TB, "created_at": T}, D: _merged(["an edited text of them"], [X, B])})
+    store[where][X] = {"content": TX, "created_at": T}
+    readable = _not_read(env, monkeypatch, where, X)
+    r = asyncio.run(main.api_delete_memory(B))
+    body = _body(r)
+    assert r.status_code == 500 and body["merged_to_check"] == [{"memory_id": B, "collection": LT, "id": D, "not_read": True}], body
+    assert body["error"].startswith(f"Incomplete. Not finished: {D} was merged") and "It could not be read whether the other memories still exist, so nothing was removed from it. Repeat this delete." in body["error"]
+    assert not re.search("exists only there|Store the part|delete the merged|delete this merged", json.dumps(body))
+    assert store[LT][D]["content"] == "an edited text of them"
+    readable()
+    r = asyncio.run(_delete(main, B))
+    assert _done(r) and "merged_to_check" not in r and D not in store[LT] and store[where][X]["content"] == TX, r
+
+
+@pytest.mark.parametrize("ids", [[X, C, B], [C, X, B]])
+def test_a_merged_text_is_kept_for_one_that_is_gone_also_when_another_could_not_be_read(env, monkeypatch, ids):  # noqa: F811
+    store = _clear(env)
+    store[LT].update({B: {"content": TB, "created_at": T}, D: _merged(["an edited text of them"], ids)})
+    _not_read(env, monkeypatch, HOT, X)
+    body = _body(asyncio.run(env["main"].api_delete_memory(B)))
+    assert body["merged_to_check"] == [{"memory_id": B, "collection": LT, "id": D}], body
+    assert "One of these memories exists only there, so nothing was removed from it. Store the part you want to keep" in body["error"] and "It could not be read whether" not in body["error"]
+    assert store[LT][D]["content"] == "an edited text of them"
 
 
 @pytest.mark.parametrize("there", [True, False])

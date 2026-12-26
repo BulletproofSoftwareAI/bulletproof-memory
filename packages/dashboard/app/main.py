@@ -3082,6 +3082,8 @@ _SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the s
 # erasure.ts TEXT_GONE, INSEPARABLE
 _TEXT_GONE = "The memory is gone, but quotes of it in other records could not be looked for: an earlier delete stopped before it had read the text, one with `collection` removed the last copy, or another delete of it finished at the same time, and the text is nowhere now. Search the memories for words from it and delete what you find. This delete is closed, and this is said only once"
 _INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete"
+# The same while it is not known whether the others still exist: then nobody is told to delete the text.
+_INSEPARABLE_NOT_READ = "this text was merged from several memories and does not show which part is from the deleted one, and it could not be read whether the other memories still exist, so nothing was removed from it. Repeat the delete"
 _AT_WORK: contextvars.ContextVar = contextvars.ContextVar("open_delete", default=None)  # the delete of this request
 _RENEW_S = 60  # open-delete.ts RENEW_MS
 
@@ -3470,12 +3472,18 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         """Whether the text of pid was read from the memory itself, now or by an earlier run: an earlier wording is not what it says."""
         return any(t.get("id") == pid and not t.get("earlier") and (isinstance(t.get("content"), str) or t.get("texts")) for t in open_.texts.values())
 
-    async def is_last_of(payload, target) -> bool:
-        """Whether this text is all that is left of another memory it was made from: then it does not go because of target."""
+    async def is_last_of(payload, target) -> bool | None:
+        """Whether this text is all that is left of another memory it was made from: then it does not go because of target. None when none is known to be gone and one could not be read."""
+        last = False
         for i in _named_ids(payload, DERIVED_LINK_FIELDS):
-            if i != target and i not in seen and i not in doomed and not await _part_is_going(i, payload.get("created_at")) and await exists(i) is not True:
+            if i == target or i in seen or i in doomed or await _part_is_going(i, payload.get("created_at")):
+                continue
+            there = await exists(i)
+            if there is False:
                 return True
-        return False
+            if there is None:
+                last = None
+        return last
 
     handed_over = set()
 
@@ -3535,10 +3543,14 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             if plan["kind"] == "unchanged":
                 return "done"
             unknown = replacement is None and not text_known(target)
-            if plan.get("inseparable") and (unknown or await is_last_of(payload, target)):
-                if {"collection": coll, "id": pid} not in inseparable:
-                    inseparable.append({"collection": coll, "id": pid})
-                fail(coll, pid, _INSEPARABLE)
+            last_of = (unknown or await is_last_of(payload, target)) if plan.get("inseparable") else False
+            if last_of is not False:
+                known = next((x for x in inseparable if x["id"] == pid and x["collection"] == coll), None)
+                if known is None:
+                    inseparable.append({"collection": coll, "id": pid, **({"not_read": True} if last_of is None else {})})
+                elif last_of:
+                    known.pop("not_read", None)
+                fail(coll, pid, _INSEPARABLE if last_of else _INSEPARABLE_NOT_READ)
                 return "failed"
             # A section is on record before it is taken out, for the search in other records: it may be an older wording, or the
             # only one left. Of a text that shows no parts nobody can say what in it is the erased one's: it is
@@ -4823,6 +4835,7 @@ async def _strip_tool_records(ids: set, texts) -> tuple[int, list, list]:
 def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     """erasure.ts deleteNotes: what the answer says beyond its lists, as fields and in words."""
     merged = [{"memory_id": res["root"], **x} for x in res["inseparable"]]
+    only, not_read = [x for x in merged if "not_read" not in x], [x for x in merged if "not_read" in x]
     lost = [{"memory_id": res["root"], **x} for x in res["also_removed"]]
     not_these = {res["root"], *res["ids"], *(i for x in lost for i in x["of"]), *res["not_known"]}  # of the last ones the text went, and they are not known to be there: not "not deleted"
     made = sorted({i for p in res["erased"] for i in _named_ids(p["payload"], DERIVED_LINK_FIELDS)} - not_these)
@@ -4830,7 +4843,8 @@ def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     left = [{"memory_id": res["root"], **x} for x in res["parts_left"]]
     said = [f"Text of other memories went too: the merged memory {x['id']} had it in one part with the deleted text, and did not show whose words were whose. What it had there of {', '.join(x['of'])} is gone. You have no memory with that id. If you still have the text elsewhere, store it again." for x in lost]
     said += [f"The merged memory {x['id']} keeps the part of {x['part_of']}, because {x['part_of']} is still a memory of its own. Delete {x['part_of']} too if that text should go." for x in left]
-    said += [f"Not finished: {', '.join(x['id'] for x in merged)} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete."] if merged else []
+    said += [f"Not finished: {', '.join(x['id'] for x in only)} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete."] if only else []
+    said += [f"Not finished: {', '.join(x['id'] for x in not_read)} was merged from several memories, the deleted one among them, and does not show which part is from it. It could not be read whether the other memories still exist, so nothing was removed from it. Repeat this delete."] if not_read else []
     said += [f"The memories it was made from were not deleted: {', '.join(made)}." + (" A merge removes its originals, so those of a merged memory may be gone already." if of_merge else "")] if made else []
     said += [f"Not completely deleted, perhaps: {len(maybe)} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log{'; only the first 50 are listed' if len(maybe) > 50 else ''}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words."] if maybe else []
     said += [f"Text of it is still kept internally for a delete that is not finished: {', '.join(kept)}. Repeat that delete, and it is gone."] if kept else []

@@ -428,9 +428,9 @@ describe("a memory is only said to be gone when no collection has it", () => {
     }));
   };
   /** The store does not answer whether `c` has one of the sources until the returned function is called. */
-  const unreadable = (c: string): (() => void) => {
+  const unreadable = (c: string, ids: string[] = [FOUR, FIVE]): (() => void) => {
     const inner = globalThis.fetch;
-    globalThis.fetch = (async (u: any, i?: any) => (new URL(String(u)).pathname === `/collections/${c}/points` && [FOUR, FIVE].includes(JSON.parse(i?.body ?? "{}").ids?.[0]) ? new Response("{}", { status: 500 }) : inner(u, i))) as typeof fetch;
+    globalThis.fetch = (async (u: any, i?: any) => (new URL(String(u)).pathname === `/collections/${c}/points` && ids.includes(JSON.parse(i?.body ?? "{}").ids?.[0]) ? new Response("{}", { status: 500 }) : inner(u, i))) as typeof fetch;
     return () => { globalThis.fetch = inner; };
   };
 
@@ -486,6 +486,65 @@ describe("a memory is only said to be gone when no collection has it", () => {
     expect(r.json).not.toHaveProperty("merged_to_check");
     expect(lt(D)).toBeUndefined();
     expect(store.col(where).get(FOUR)?.content).toBe(TEXT[FOUR]);
+  });
+  const ONLY_THERE = "One of these memories exists only there", NOT_READ = "It could not be read whether the other memories still exist, so nothing was removed from it. Repeat this delete.";
+  const edited = (ids: string[], more: Json = {}): void => {
+    put(store, MAIN, FIVE, memory(TEXT[FIVE]!, more));
+    put(store, MAIN, D, memory("an edited text of them", { is_merged: true, source_ids: ids, ...more }));
+  };
+  it.each(CASES)("a merged text that cannot be split, %s cannot be read: a delete %s says only that, and the repeat finishes", async (where, _name, limit) => {
+    const s = await start();
+    edited([FOUR, FIVE]);
+    put(store, where, FOUR, memory(TEXT[FOUR]!));
+    const readable = unreadable(where, [FOUR]);
+    const r = await del(s, FIVE, limit);
+    expect(r.json, r.text).toMatchObject({ success: false, merged_to_check: [{ memory_id: FIVE, collection: "long_term", id: D, not_read: true }] });
+    expect(r.json.message).toContain(`INCOMPLETE. Not finished: ${D} was merged`);
+    expect(r.json.message).toContain(NOT_READ);
+    expect(r.text).not.toMatch(/exists only there|Store the part|delete the merged|delete this merged/);
+    expect(lt(D)?.content).toBe("an edited text of them");
+    readable();
+    const again = await del(s, FIVE, limit);
+    expect(again.json, again.text).toMatchObject({ success: true });
+    expect(again.json).not.toHaveProperty("merged_to_check");
+    expect(lt(D)).toBeUndefined();
+    expect(store.col(where).get(FOUR)?.content).toBe(TEXT[FOUR]);
+  });
+  it("cascading_delete says the same", async () => {
+    const s = await start();
+    edited([FOUR, FIVE]);
+    unreadable(HOT, [FOUR]);
+    const r = await s.call("data_sovereignty", { operation: "cascading_delete", memory_id: FIVE, jurisdiction: "us" });
+    expect(r.json.unfinished, r.text).toContain(NOT_READ);
+    expect(r.text).not.toMatch(/exists only there|Store the part|delete the merged|delete this merged/);
+    expect(lt(D)?.content).toBe("an edited text of them");
+  });
+  it.each([[[FOUR, SIX, FIVE]], [[SIX, FOUR, FIVE]]])("one of the others is gone and one could not be read (%j): the text is kept for the one that is gone", async (ids) => {
+    const s = await start();
+    edited(ids);
+    unreadable(HOT, [FOUR]);
+    const r = await del(s, FIVE, {});
+    expect(r.json, r.text).toMatchObject({ success: false });
+    expect(r.json.merged_to_check).toEqual([{ memory_id: FIVE, collection: "long_term", id: D }]);
+    expect(r.json.message).toContain(`${ONLY_THERE}, so nothing was removed from it. Store the part you want to keep`);
+    expect(r.json.message).not.toContain(NOT_READ);
+    expect(lt(D)?.content).toBe("an edited text of them");
+  });
+  it.each(LIMITS.flatMap(([name, limit]) => [false, true].map((broken) => [name, broken, limit] as const)))("in a team, a merged text that cannot be split, a delete %s, the store in trouble: %s: a teammate's private memory changes nothing", async (_name, broken, limit) => {
+    const bob = await start({ BPM_PERSON: "bob" }), said: string[] = [];
+    const of = (visibility: string): Json => ({ owner: "alice", owner_assurance: "self-declared", visibility });
+    for (const there of [false, true]) {
+      store.empty();
+      edited([FOUR, FIVE], of("project"));
+      if (there) put(store, HOT, FOUR, memory(TEXT[FOUR]!, of("private")));
+      const readable = broken ? unreadable(HOT, [FOUR]) : () => undefined;
+      const r = await del(bob, FIVE, limit);
+      readable();
+      expect(r.json, r.text).toMatchObject({ success: false, merged_to_check: [{ id: D }] });
+      expect(r.json.message).toContain(broken ? NOT_READ : ONLY_THERE);
+      said.push(r.text);
+    }
+    expect(said[1]).toBe(said[0]);
   });
   it.each(CASES)("a copy whose source is in %s: a delete of the copy %s leaves the source its part", async (where, _name, limit) => {
     const s = await start(), COPY = uuid(25);

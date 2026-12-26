@@ -99,6 +99,8 @@ export const coldFailed = (errors: ReadonlyArray<{ collection?: string }>): bool
 /** What the answer to a delete says while something is left to do. */
 export const unfinishedText = (errors: ReadonlyArray<{ error: string; collection?: string }>): string => (coldFailed(errors) ? COLD_UNFINISHED : errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
 export const INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete";
+/** The same while it is not known whether the others still exist: then nobody is told to delete the text (main.py _INSEPARABLE_NOT_READ). */
+export const INSEPARABLE_NOT_READ = "this text was merged from several memories and does not show which part is from the deleted one, and it could not be read whether the other memories still exist, so nothing was removed from it. Repeat the delete";
 /** Said when only the record of a delete is missing: what was found is removed. */
 export const NOTE_MISSING = "the record of this delete could not be written: what was found is removed, but a move at the same time may have left a copy; repeat the delete";
 
@@ -166,7 +168,7 @@ export interface ErasureResult {
   /** Points still readable after the erasure. */
   still_present: Array<{ collection: string; collection_name: string; id: string }>;
   /** Merged texts that hold the memory's text, where nobody can tell which part it is: the memory is gone and the text has no sections. */
-  inseparable: Array<{ collection: string; id: string }>;
+  inseparable: Array<{ collection: string; id: string; /** It could not be read whether the other memories still exist. */ not_read?: true }>;
   /** Text of other memories (`of`) that went from the merged text `id`: it was in one part with the deleted memory's, and the caller sees no memory with their ids. */
   also_removed: Array<{ collection: string; id: string; of: string[] }>;
   /** Memories whose text went like that, while it could not be read whether they are still there. */
@@ -975,9 +977,12 @@ export async function eraseMemory(
       const plan = planDerived(payload, target, old, replacement, alsoGone);
       if (plan.kind === "unchanged") return "done";
       const unknown = replacement === null && !textKnown(target);
-      if (plan.kind === "delete" && plan.inseparable && (unknown || await isLastOf(payload, target))) {
-        if (!inseparable.some((x) => x.id === pid && x.collection === c.label)) inseparable.push({ collection: c.label, id: pid });
-        fail(c, pid, new Error(INSEPARABLE));
+      const lastOf = plan.kind === "delete" && plan.inseparable ? unknown || await isLastOf(payload, target) : false;
+      if (lastOf !== false) {
+        const known = inseparable.find((x) => x.id === pid && x.collection === c.label);
+        if (!known) inseparable.push({ collection: c.label, id: pid, ...(lastOf === null ? { not_read: true as const } : {}) });
+        else if (lastOf) delete known.not_read;
+        fail(c, pid, new Error(lastOf ? INSEPARABLE : INSEPARABLE_NOT_READ));
         return "failed";
       }
       // A section is on record before it is taken out, for the search in other records: it may be an older wording, or the
@@ -1014,12 +1019,16 @@ export async function eraseMemory(
     }
   };
 
-  /** Whether this text is all that is left of another memory it was made from: then it does not go because of `target`. */
-  const isLastOf = async (payload: Record<string, unknown>, target: string): Promise<boolean> => {
+  /** Whether this text is all that is left of another memory it was made from: then it does not go because of `target`. Null when none is known to be gone and one could not be read. */
+  const isLastOf = async (payload: Record<string, unknown>, target: string): Promise<boolean | null> => {
+    let last: false | null = false;
     for (const id of namedIds(payload, DERIVED_LINK_FIELDS)) {
-      if (id !== target && !seen.has(id) && !doomed.has(id) && !(await partIsGoing(deps, id, payload.created_at)) && await exists(id) !== true) return true;
+      if (id === target || seen.has(id) || doomed.has(id) || await partIsGoing(deps, id, payload.created_at)) continue;
+      const there = await exists(id);
+      if (there === false) return true;
+      if (there === null) last = null;
     }
-    return false;
+    return last;
   };
 
   // A summary may name the memory by an id it had before it was moved. Only the memory says which one that was, so
@@ -2264,6 +2273,7 @@ const MAY_QUOTE_SHOWN = 50;
 export function deleteNotes(results: readonly ErasureResult[], { may_quote: maybe, kept_for: kept, earlier_unread: unread }: Pick<FinishResult, "may_quote" | "kept_for" | "earlier_unread"> = { may_quote: [], kept_for: [], earlier_unread: [] }): { fields: Record<string, unknown>; text: string } {
   const asked = new Set(results.map((r) => r.root_id));
   const merged = results.flatMap((r) => r.inseparable.map((x) => ({ memory_id: r.root_id, ...x })));
+  const only = merged.filter((x) => !x.not_read), notRead = merged.filter((x) => x.not_read);
   const lost = results.flatMap((r) => r.also_removed.map((x) => ({ memory_id: r.root_id, ...x, of: x.of.filter((id) => !asked.has(id)) }))).filter((x) => x.of.length > 0);
   const sources: Record<string, string[]> = {}, gone = new Set([...lost.flatMap((x) => x.of), ...results.flatMap((r) => r.not_known)]); // of those the text went, and they are not known to be there: not "not deleted"
   let ofMerge = false;
@@ -2280,7 +2290,8 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
     text: [
       ...lost.map((x) => `Text of other memories went too: the merged memory ${x.id} had it in one part with the deleted text, and did not show whose words were whose. What it had there of ${x.of.join(", ")} is gone. You have no memory with that id. If you still have the text elsewhere, store it again.`),
       ...left.map((x) => `The merged memory ${x.id} keeps the part of ${x.part_of}, because ${x.part_of} is still a memory of its own. Delete ${x.part_of} too if that text should go.`),
-      ...(merged.length > 0 ? [`Not finished: ${merged.map((x) => x.id).join(", ")} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete.`] : []),
+      ...(only.length > 0 ? [`Not finished: ${only.map((x) => x.id).join(", ")} was merged from several memories, the deleted one among them, and does not show which part is from it. One of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete the merged memory, and then repeat this delete.`] : []),
+      ...(notRead.length > 0 ? [`Not finished: ${notRead.map((x) => x.id).join(", ")} was merged from several memories, the deleted one among them, and does not show which part is from it. It could not be read whether the other memories still exist, so nothing was removed from it. Repeat this delete.`] : []),
       ...(made.length > 0 ? [`The memories it was made from were not deleted: ${made.join(", ")}.${ofMerge ? " A merge removes its originals, so those of a merged memory may be gone already." : ""}`] : []),
       ...(maybe.length > 0 ? [`Not completely deleted, perhaps: ${maybe.length} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log${maybe.length > MAY_QUOTE_SHOWN ? `; only the first ${MAY_QUOTE_SHOWN} are listed` : ""}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words.`] : []),
       ...(kept.length > 0 ? [`Text of it is still kept internally for a delete that is not finished: ${kept.join(", ")}. Repeat that delete, and it is gone.`] : []),
