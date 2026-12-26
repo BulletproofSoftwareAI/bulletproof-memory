@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AccessRequest } from "./access-control.js";
 import { BackendError } from "./backend-error.js";
+import { COLD_ROWS, copiesOf as familyOf, type CopyRecord } from "./copies.js";
 import { everyPoint } from "./deletion-note.js";
 import { ALL_ERASURE_COLLECTIONS, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, anyFieldSet, isMissingCollection, namedIds, normalizePointId, qdrantPointId } from "./erasure.js";
 import { applyWriteGuard, contentSha256, isQuarantined } from "./memory-guard.js";
@@ -50,6 +51,8 @@ export interface ChangeDeps {
   generateEmbedding: (text: string) => Promise<number[] | null>;
   /** The rows of the cold tier with these ids or with one of these fields, whoever owns them; null without one. */
   cold: ((ids: string[], fields: readonly string[]) => Promise<Array<{ id: string; payload: Payload }>>) | null;
+  /** Gives a row of the cold tier another text while it has the one that was read; false when it did not. */
+  changeColdText: (id: string, was: unknown, content: string, fields: Payload) => Promise<boolean>;
   /** checkAccess for the caller. */
   allowed: (request: AccessRequest) => Promise<boolean>;
   audit: (action: string, details: Payload, project: string) => Promise<string | null>;
@@ -109,6 +112,57 @@ async function refusal(deps: ChangeDeps, caller: Caller, action: Action, payload
     }
   }
   return null;
+}
+
+/**
+ * The other copies of an edited memory that the person sees get the new text where they had the same one as the memory;
+ * the others are named. A copy that is hidden from the person is not mentioned: whoever sees it is its owner.
+ */
+async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Payload, fields: Payload, vector: number[] | null): Promise<{ answer: Payload; notes: string[] }> {
+  const notes: string[] = [], changed: Array<{ collection: string; id: string }> = [], left: typeof changed = [];
+  const reader = {
+    collections: ALL_ERASURE_COLLECTIONS.map((c) => c.name).filter((name) => name !== QUARANTINE_COLLECTION),
+    every: (collection: string, filter: Payload) => everyPoint(deps, collection, filter).catch((err: unknown) => { if (missing(err)) return []; throw err; }),
+    cold: deps.cold ? async (ids: string[]) => (await deps.cold!(ids, COPY_LINK_FIELDS)).filter((r) => canSee(caller.viewer, r.payload)) : null,
+  };
+  let found: CopyRecord[];
+  try { found = await familyOf(reader, [id]); } catch (err) {
+    deps.log(err);
+    try {
+      found = await familyOf({ ...reader, cold: null }, [id]);
+      notes.push("Postgres could not be read: a copy there may still have the earlier text.");
+    } catch (again) {
+      deps.log(again);
+      return { answer: {}, notes: ["The copies in other tiers could not be read: one may still have the earlier text."] };
+    }
+  }
+  for (const { where, id: copy, payload } of found) {
+    if ((where === LONG_TERM && copy === id) || payload.content === fields.content || (payload.content === undefined && payload.text === undefined)) continue;
+    const ref = { collection: where, id: copy }, stamp = randomUUID();
+    const update: Payload = { ...fields, last_change: stamp, ...(TRUST_GRANTS.includes(payload.provenance_status) ? { requested_provenance_status: payload.provenance_status } : {}) };
+    let done = false;
+    try {
+      if (payload.content === old.content && (payload.owner ?? null) === (old.owner ?? null) && (await refusal(deps, caller, "edit", [payload])) === null) {
+        if (where === COLD_ROWS) done = await deps.changeColdText(copy, payload.content, String(fields.content), update);
+        else {
+          await deps.changePayload(where, qdrantPointId(copy), update, asRead(payload)).catch(deps.log);
+          const now = await read(deps, where, copy);
+          done = now?.last_change === stamp;
+          if (now && done && vector) {
+            await deps.changeVector(where, qdrantPointId(copy), vector, asRead(now)).catch((err: unknown) => {
+              deps.log(err);
+              notes.push(`Search still ranks the copy in ${where} by the old text.`);
+            });
+          }
+        }
+      }
+    } catch (err) { deps.log(err); }
+    (done ? changed : left).push(ref);
+  }
+  if (left.length > 0) {
+    notes.push(`Not changed, with another text than the new one: ${left.length} ${left.length === 1 ? "copy" : "copies"} of this memory (${[...new Set(left.map((c) => c.collection))].join(", ")}). Whoever sees them can still read that text.`);
+  }
+  return { answer: { ...(changed.length > 0 ? { copies_changed: changed } : {}), ...(left.length > 0 ? { copies_unchanged: left } : {}) }, notes };
 }
 
 // ── Edit ────────────────────────────────────────────────────────────────────
@@ -177,18 +231,27 @@ async function edit(deps: ChangeDeps, caller: Caller, change: Extract<Change, { 
     return reply(409, { error: "The memory was changed while you edited it, so your edit is probably not saved: load it again, look, and repeat the edit if it is missing." });
   }
   await deps.closeEdit(entry, true);
+  let copies: Payload = {};
   if (text !== undefined) {
+    let vector: number[] | null = null;
     try {
-      const vector = await deps.generateEmbedding(String(update.content));
+      vector = await deps.generateEmbedding(String(update.content));
       if (!vector) throw new Error("no embedding");
       await deps.changeVector(LONG_TERM, qdrantPointId(id), vector, asRead(now));
     } catch (err) {
       deps.log(err);
       notes.push("The text was saved, but search still ranks it by the old text.");
     }
+    if (update.content !== old.content) {
+      // What belongs to the text goes along; a copy keeps its own project, type, tags and trust that was asked for.
+      const fields = Object.fromEntries(["content", "content_sha256", "guard", "quarantine_status", "provenance_status", "can_use_as_instruction", "requires_user_confirmation"].filter((k) => k in update).map((k) => [k, update[k]]));
+      const { answer, notes: said } = await editCopies(deps, caller, id, old, { ...fields, updated_at: stamp.updated_at, updated_by: stamp.updated_by }, vector);
+      copies = answer;
+      notes.push(...said);
+    }
   }
   return reply(200, {
-    status: "ok", updated_fields: Object.keys(update), quarantined: isQuarantined(now), content_sha256: shownSha256(now), ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+    status: "ok", updated_fields: Object.keys(update), quarantined: isQuarantined(now), content_sha256: shownSha256(now), ...copies, ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
   });
 }
 

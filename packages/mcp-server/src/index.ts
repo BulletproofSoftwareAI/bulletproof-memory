@@ -291,7 +291,7 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { changeColdRow, coldMemories, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
@@ -9589,7 +9589,7 @@ server.tool(
 async function shareMemory(id: string, visibility: Visibility): Promise<ShareResult & { audit?: string }> {
   const viewer = currentViewer(), caller = currentPrincipal();
   const result = await asSystem(() => switchVisibility({
-    scrollPoints, changePayload, deletePoints,
+    getPoint, scrollPoints, changePayload, deletePoints,
     cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
     mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
   }, viewer, id, visibility));
@@ -12899,7 +12899,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
 /** What POST /memory/change works with; the store is the guarded one, as the caller sees it. */
 const changeDeps = (principal: Principal, log: (err: unknown) => void): ChangeDeps => ({
   getPoint, scrollPoints, changePayload, changeVector: storeDeps.changeVector!, generateEmbedding, log, maxChars: MAX_MEMORY_CHARS,
-  cold: coldTierConfigured() ? coldRowsLinked : null,
+  cold: coldTierConfigured() ? coldRowsLinked : null, changeColdText,
   allowed: async (request) => (await checkAccess(principal, request)).allowed,
   audit: (action, details, project) => logAudit(action, details, "internal", project),
   // The entry quotes the earlier wording: it belongs to the owner of the memory, whoever edits, and is private to them.

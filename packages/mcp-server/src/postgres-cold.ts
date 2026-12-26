@@ -408,6 +408,14 @@ export async function rewriteColdPoint(id: string, content: unknown, next: Recor
   return (r.rowCount ?? 0) > 0;
 }
 
+/** Give a row another text while it has the one that was read. The fields in `fields` change with it, the others stay as they are by then. */
+export async function changeColdText(id: string, was: unknown, content: string, fields: Record<string, unknown>): Promise<boolean> {
+  const seen = visibilitySql("payload", 5);
+  const r = await getPool().query(`UPDATE memory.memories_cold SET content = $3, payload = payload || $4::jsonb WHERE qdrant_id = $1 AND coalesce(content, payload->>'content') IS NOT DISTINCT FROM $2::text${seen.sql}`,
+    [id, typeof was === "string" ? was : null, content, JSON.stringify({ ...fields, content }), ...seen.params]);
+  return (r.rowCount ?? 0) > 0;
+}
+
 /**
  * The texts of the rows that a rollback retired, everybody's: each with its payload, by which the caller of this decides
  * who may know of it. Throws; a table that does not exist has none.

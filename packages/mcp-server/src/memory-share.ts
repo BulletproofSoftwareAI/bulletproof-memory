@@ -11,9 +11,9 @@
 // see may leave this module but a number.
 
 import { ALL_ERASURE_COLLECTIONS, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, NOTE_FIELDS, SOURCE_LINEAGE, anyFieldSet, isPointId, namedIds, normalizePointId, ownEarlierIds, qdrantPointId, replacedBy, withoutPreview } from "./erasure.js";
-import { everyPoint } from "./deletion-note.js";
+import { NOTE_COLLECTION, everyPoint, isBeingDeleted } from "./deletion-note.js";
 import { BackendError, safeBackendError } from "./backend-error.js";
-import { isQuarantined } from "./memory-guard.js";
+import { contentSha256, isQuarantined } from "./memory-guard.js";
 import { asRead, isUnfinished } from "./stored-text.js";
 import { dropWorkflowResults } from "./workflow-results.js";
 import { PRIVATE_MEANS, canSee, isOwner, type Viewer } from "./visibility.js";
@@ -24,6 +24,8 @@ type Ref = { collection: string; id: string };
 interface Rec extends Ref { payload: Payload }
 
 export interface ShareDeps {
+  /** Throws when the store does not answer: the notes of deletes are read with it. */
+  getPoint: (collection: string, id: string | number) => Promise<unknown>;
   scrollPoints: (collection: string, filter?: Payload, limit?: number, offset?: string | number, withPayload?: boolean | string[]) => Promise<unknown[]>;
   /** Changes fields of one point while it matches `only`. */
   changePayload: (collection: string, id: string | number, fields: Payload, only: Payload) => Promise<void>;
@@ -124,6 +126,27 @@ async function familyOf(deps: ShareDeps, viewer: Viewer, id: string): Promise<{ 
 /** The payload's `previously` without the texts of the memories in `ids`, or of all. */
 const withoutQuotes = (p: Payload, ids?: ReadonlySet<string>): Payload => ({ previously: replacedBy(p).map((e) => (!ids || ids.has(normalizePointId(e.id)) ? withoutPreview(e) : e)) });
 
+/**
+ * The records among `mine` that a delete was meant for and did not reach. Its note says so, except for a delete by
+ * somebody who did not see all of the memory: that one leaves no note (erasure.ts mayNote). Its entries in the audit
+ * log then count when they are later than the record, and either for the same text or from while the memory was shared.
+ */
+async function deletedAmong(deps: ShareDeps, viewer: Viewer, mine: Rec[]): Promise<Set<Rec>> {
+  const out = new Set<Rec>(), namesOf = (r: Rec): string[] => [r.id, ...namedIds(r.payload, COPY_LINK_FIELDS)];
+  const about = [...new Set(mine.flatMap(namesOf))];
+  if (about.length === 0) return out;
+  const entries = (await everyPoint(deps, NOTE_COLLECTION, { must: [{ key: "action", match: { any: ["forget", "visibility_change"] } }, { key: "details.memory_id", match: { any: about } }] }))
+    .map(({ payload: p = {} }) => ({ p, at: Date.parse(String(p.timestamp)), d: (p.details ?? {}) as Payload }));
+  const switches = entries.filter(({ p }) => p.action === "visibility_change" && isOwner(viewer, p)).sort((a, b) => a.at - b.at);
+  for (const r of mine) {
+    const names = namesOf(r), made = Date.parse(String(r.payload.created_at));
+    const reached = entries.some(({ p, at, d }) => p.action === "forget" && d.summary !== "rewritten" && names.includes(String(d.memory_id)) && !(made > at)
+      && (d.content_sha256 === contentSha256(r.payload.content) || switches.filter((s) => s.at <= at && names.includes(String(s.d.memory_id))).at(-1)?.d.to === "project"));
+    if (reached || await isBeingDeleted(deps, r.id, r.payload)) out.add(r);
+  }
+  return out;
+}
+
 /** Switch the memory `rawId` of `viewer`. The caller runs this as the system and records what it returns. */
 export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: string, to: Visibility): Promise<ShareResult> {
   const id = normalizePointId(rawId), nothing = (error: string): ShareResult => ({ success: false, error, memory_id: id });
@@ -133,6 +156,15 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
   for (let pass = 0; ; pass++) {
     const { family: { root, copies, derived, quoting }, errors } = await familyOf(deps, viewer, id);
     const mine = (r: Rec): boolean => isOwner(viewer, r.payload);
+    // What a delete did not reach, because it was private then, is not shown again by a share.
+    let deleted = new Set<Rec>(), known = true;
+    if (to === "project") {
+      try { deleted = await deletedAmong(deps, viewer, copies.filter(mine)); } catch (err) {
+        if (!from) throw err;
+        known = false;
+        errors.push({ collection: NOTE_COLLECTION, error: said(err) });
+      }
+    }
     if (!root) {
       if (errors.length > 0 && !from) throw new Error(`the memory could not be looked up: ${errors[0].error}`);
       if (!from) return nothing(`no memory with id ${id}`);
@@ -143,10 +175,11 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
       if (to === "project") {
         if (project === "") return nothing("this memory has no project, so there is nobody to share it with");
         if (isQuarantined(root.payload) || isUnfinished(root.payload)) return nothing("this memory is held for review or still being stored, and cannot be shared yet");
+        if (deleted.has(root)) return nothing("this memory was deleted while it was shared; what is left of it is private to you, and you can delete it too");
         if (!(await deps.mayWrite(project))) return nothing(`your access does not allow writing in project ${project}`);
       }
     }
-    const eligible = (r: Rec): boolean => root !== null && r.payload.content === root.payload.content && projectOf(r.payload) === project && !isQuarantined(r.payload) && !isUnfinished(r.payload);
+    const eligible = (r: Rec): boolean => root !== null && known && !deleted.has(r) && r.payload.content === root.payload.content && projectOf(r.payload) === project && !isQuarantined(r.payload) && !isUnfinished(r.payload);
     const todo: Array<{ rec: Rec; fields: Payload }> = [];
     if (to === "project") {
       for (const rec of copies) if (mine(rec) && eligible(rec) && visibilityOf(rec.payload) === "private") {
@@ -156,6 +189,8 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
           ...(replacedBy(rec.payload).some((e) => e.preview !== undefined) ? withoutQuotes(rec.payload) : {}),
         } });
       }
+      // The delete began after this call had looked: it did not see what the call then showed.
+      for (const rec of deleted) if (changed.has(keyOf(rec)) && visibilityOf(rec.payload) === "project") todo.push({ rec, fields: { visibility: "private" } });
     } else {
       const ids = new Set([id, ...[...copies, ...derived].map((r) => r.id), ...(root ? ownEarlierIds(root.payload) : [])]);
       for (const rec of [...copies, ...derived]) if (mine(rec) && visibilityOf(rec.payload) === "project") todo.push({ rec, fields: { visibility: "private" } });
@@ -165,6 +200,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
     for (const { rec } of todo) changed.delete(keyOf(rec)); // written in an earlier pass, and not there now
     if (todo.length === 0 || pass === MAX_PASSES) {
       const incomplete = [...errors, ...todo.map(({ rec }) => failures.get(keyOf(rec)) ?? { ...refOf(rec), error: "it was changed at the same time" })];
+      if (root && deleted.has(root)) incomplete.push({ ...refOf(root), error: "it was deleted at the same time; what is left of it is private" });
       // Last, when the sources are private: a workflow that stores a result now sees that itself, and takes it back.
       const results = to === "private" ? await dropWorkflowResults(deps, new Set([id, ...[...copies, ...derived].filter(mine).map((r) => r.id), ...(root ? ownEarlierIds(root.payload) : [])])) : { deleted: 0, errors: [] };
       incomplete.push(...results.errors);
@@ -180,8 +216,9 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
         ...(results.deleted > 0 ? { workflow_results_deleted: results.deleted } : {}),
         ...(incomplete.length > 0 ? { incomplete } : {}),
         note: [
-          ...(incomplete.length > 0 ? ["Not finished: repeat the call to finish it."] : []),
-          to === "project"
+          ...(incomplete.length > 0 && !(root && deleted.has(root)) ? ["Not finished: repeat the call to finish it."] : []),
+          root && deleted.has(root) ? "This memory was deleted while it was being shared. You can delete what is left of it."
+            : to === "project"
             ? `Everyone who may read project ${project} sees this memory, and may change or delete it if their grants allow. Summaries and other texts made from it stay as they are.`
             : `${PRIVATE_MEANS} Teammates may have read it. Copies that teammates made of it stay with them.`,
           ...(still.length > 0 ? ["still_shared names those that you can see."] : []),
@@ -192,13 +229,13 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
       const owner = typeof rec.payload.owner === "string" ? rec.payload.owner : null;
       try {
         // What becomes readable is what was looked at; to hide it, its owner is enough.
-        const asLooked = to === "project" || fields.previously !== undefined;
+        const asLooked = fields.visibility === "project" || fields.previously !== undefined;
         if (rec.collection === COLD) await deps.cold!.change(rec.id, owner, fields, asLooked ? rec.payload : undefined);
         else {
           const still = owner === null ? { is_empty: { key: "owner" } } : { key: "owner", match: { value: owner } };
           await deps.changePayload(rec.collection, qdrantPointId(rec.id), fields, { must: [still, ...(asLooked ? [asRead(rec.payload)] : [])] });
         }
-        changed.set(keyOf(rec), refOf(rec));
+        if (!deleted.has(rec)) changed.set(keyOf(rec), refOf(rec));
         failures.delete(keyOf(rec));
       } catch (err) {
         failures.set(keyOf(rec), { ...refOf(rec), error: said(err) });

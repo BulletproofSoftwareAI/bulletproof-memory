@@ -43,6 +43,7 @@ const CONDITIONS: Array<[RegExp, Condition]> = [
   [/^payload->>'(\w+)' = \$(\d+)::text$/, (m, _id, r, p) => r.payload[m[1]] === p[+m[2] - 1]],
   [/^payload->>'(\w+)' = ANY\(\$(\d+)::text\[\]\)$/, (m, _id, r, p) => p[+m[2] - 1].includes(r.payload[m[1]])],
   [/^EXISTS \(SELECT 1 FROM unnest\(\$(\d+)::text\[\]\) AS s\(p\) WHERE starts_with\(payload->>'(\w+)', s\.p\)\)$/, (m, _id, r, p) => p[+m[1] - 1].some((x: string) => String(r.payload[m[2]] ?? "").startsWith(x))],
+  [/^payload->>'(\w+)' IS NOT DISTINCT FROM \$(\d+)::text$/, (m, _id, r, p) => (r.payload[m[1]] ?? null) === p[+m[2] - 1]],
   [/^payload->>'(\w+)' IS NULL$/, (m, _id, r) => r.payload[m[1]] == null],
   [/^payload->>'(\w+)' IS NOT NULL$/, (m, _id, r) => r.payload[m[1]] != null],
   [/^payload->>'(\w+)' IS DISTINCT FROM '(\w+)'$/, (m, _id, r) => r.payload[m[1]] !== m[2]],
@@ -94,6 +95,7 @@ export function fakePostgres(): FakePostgres {
           if (/SET payload = payload \|\| \$2::jsonb/.test(sql)) r.payload = { ...r.payload, ...JSON.parse(params[1]) };
           else if (removed) r.payload = without(r.payload, params[+removed[1] - 1]);
           else if (/SET payload = \(\(CASE/.test(sql)) r.payload = { ...without(r.payload, [...params[1], ...(r.payload.status === "retired" ? ["status"] : [])]), ...JSON.parse(params[2]) };
+          else if (/SET content = \$3, payload = payload \|\| \$4::jsonb/.test(sql)) { r.content = params[2]; r.payload = { ...r.payload, ...JSON.parse(params[3]) }; }
           else if (/SET content = \$3, payload = \$4::jsonb/.test(sql)) { r.content = params[2]; r.payload = JSON.parse(params[3]); }
           else throw new Error(`fake Postgres: unknown update ${sql}`);
         }

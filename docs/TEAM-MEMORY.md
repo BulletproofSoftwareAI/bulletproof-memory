@@ -35,6 +35,8 @@ answer is that there is no such memory. Every switch is recorded in the audit lo
 stays as it is, because it may hold other private memories. The answer names the notes on the memory
 (why it was retired or released, its verifications) that teammates now see too. The owner needs the right to
 write in the memory's own project, whatever project the server was started in.
+A share that did not finish can be repeated. If a teammate deleted the memory in between, what is left of it stays
+private to the owner, and the answer says so.
 
 **Taking back** needs no grant: the owner can always do it. It makes private what the server made of the memory
 for its owner, also a summary that is being stored at that moment:
@@ -306,6 +308,14 @@ A person signs in with the key whose entry in the access policy has `"sign_in": 
 They see their own memories and the shared ones they may read, each with a label that says who sees
 it, and their own past sessions. They can edit, confirm, delete, share and take back what their
 grants and the rule above allow. The memory server decides that at every request.
+
+**An edit** of the text also changes the owner's copies in other tiers and in Postgres that had the same text and that the
+person who edits sees. The answer lists them in `copies_changed`. A copy with another text, one that belongs to
+somebody else, or one that did not answer keeps its text: `copies_unchanged` and the note name it. Summaries and other
+texts made from the memory stay as they are. In one-person use an edit changes the long-term memory only.
+
+After every change the dashboard drops all answers it kept, for everybody. Changes by tools and workflows do not pass
+through it: it keeps counts for up to a minute (names of projects for five), and reads memory texts at every request.
 
 - Give the sign-in key to the person only, not to their assistant: whoever has it can confirm a
   memory as guidance in that person's name.
