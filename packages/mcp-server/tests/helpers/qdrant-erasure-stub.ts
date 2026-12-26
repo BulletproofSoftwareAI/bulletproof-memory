@@ -116,9 +116,9 @@ export function createQdrantStub(): QdrantStub {
   const col = (c: string): Map<string, Json> => (store[c] ??= new Map());
   const s: QdrantStub = {
     store, col,
-    // The internal collection of an unfinished delete is made by the first one that needs it (open-delete.ts).
-    missing: new Set(["open_deletes"]), failing: new Set(), badRequest: new Set(), sticky: new Set(), stickyWrites: new Set(),
-    size: 768, sizeOf: { open_deletes: 4 }, searchHits: {}, searchScore: 0.9, version: "1.20.0", onDelete: null, embedDown: false, onEmbed: null, calls: [],
+    // The internal collections of the delete are made by the first one that needs them (open-delete.ts, earlier-wordings.ts).
+    missing: new Set(["open_deletes", "earlier_wordings"]), failing: new Set(), badRequest: new Set(), sticky: new Set(), stickyWrites: new Set(),
+    size: 768, sizeOf: { open_deletes: 4, earlier_wordings: 4 }, searchHits: {}, searchScore: 0.9, version: "1.20.0", onDelete: null, embedDown: false, onEmbed: null, calls: [],
     urls: [], ollamaBodies: [], failingWrites: new Set(), failingReads: new Set(), onWrite: null, onOverwrite: null, onChange: null, failRead: null, failWrite: null, failScroll: null, vectorWrites: [],
     deps: () => deps(),
     install, restore,

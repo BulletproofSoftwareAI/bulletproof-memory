@@ -46,7 +46,7 @@
 // note of this erasure itself (stored-text.ts storeDerived).
 
 import { NUMBER, PROGRAM_FIELDS, compactionHeader, isProgramValue } from "./program-text.js";
-import { OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from "./open-delete.js";
+import { EARLIER_WORDINGS, OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from "./open-delete.js";
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
 import { coldPoint, coldPointsWith, coldTierConfigured, deleteColdPoint, rewriteColdPoint } from "./postgres-cold.js";
 import { createHash } from "node:crypto";
@@ -1524,24 +1524,46 @@ function earlierWordings(payload: Record<string, unknown>, ids: ReadonlySet<stri
  * each pre-edit text field (and pre-edit tags) is returned with the erased
  * texts, so the audit strip, the conflict-reason strip and the recall-trace
  * strip match it too. A scan error is returned, never swallowed.
+ * A newer entry has a fingerprint there, and the text is kept beside the log
+ * (earlier-wordings.ts), under the id of the entry: `wordings` are the records
+ * that were read. `unread`: memories with an edit whose text could not be read.
  */
 export async function preEditTexts(
   ids: ReadonlySet<string>,
   deps: Pick<AuditStripDeps, "scrollPoints">,
   own: ReadonlySet<string> = new Set(),
   collection = "audit_log",
-): Promise<{ texts: ErasedText[]; unread: string[]; error: string | null }> {
-  const texts: ErasedText[] = [], unread = new Set<string>();
-  if (ids.size === 0) return { texts, unread: [], error: null };
+): Promise<{ texts: ErasedText[]; unread: string[]; wordings: Array<{ id: PointId; memory: string }>; error: string | null }> {
+  const texts: ErasedText[] = [], unread = new Set<string>(), edits = new Map<string, string[]>(), wordings: Array<{ id: PointId; memory: string }> = [];
+  if (ids.size === 0) return { texts, unread: [], wordings, error: null };
   const error = await scanAudit(collection, deps, async (p) => {
     const payload = p.payload ?? {};
     if (typeof payload.action === "string" && ERASURE_AUDIT_ACTIONS.has(payload.action)) return;
     texts.push(...earlierWordings(payload, ids, own));
     const details = payload.details as Record<string, any> | undefined, from = details?.changes?.content?.from;
-    if (typeof from === "string" && IS_DIGEST.test(from)) for (const id of namedIds(details, ["memory_id"])) if (ids.has(id)) unread.add(id);
+    if (typeof from === "string" && IS_DIGEST.test(from)) edits.set(normalizePointId(p.id), namedIds(details, ["memory_id"]).filter((id) => ids.has(id)));
   });
-  return { texts, unread: [...unread].sort(), error };
+  // Read after the log: the text is stored before its entry. An error here leaves the edits of that memory unread, and the strip below reports it.
+  await scanAudit(EARLIER_WORDINGS, deps, async (p) => {
+    const found = earlierWordings(p.payload ?? {}, ids, own);
+    texts.push(...found);
+    for (const memory of namedIds(p.payload?.details as Record<string, unknown> | undefined, ["memory_id"])) if (ids.has(memory)) wordings.push({ id: p.id, memory });
+    if (found.some((t) => t.content)) edits.delete(normalizePointId(p.id));
+  });
+  for (const named of edits.values()) for (const id of named) unread.add(id);
+  return { texts, unread: [...unread].sort(), wordings, error };
 }
+/** The audit strip for the kept wordings of memories that stay: another vector size, and no entry of the log. `gone`: those the delete removes itself. */
+const wordingDeps = (deps: FinishDeps, gone: ReadonlySet<string>): AuditStripDeps => ({
+  ...deps, storeAuditEntry: undefined, generateEmbedding: async () => null,
+  scrollPoints: (c, _filter, limit, offset) => deps.scrollPoints(c, { must_not: [{ key: "details.memory_id", match: { any: [...gone] } }] }, limit, offset),
+  replaceAuditEntry: async (id, _vector, read, entry) => {
+    const was = read.text_erased_at === undefined ? { is_empty: { key: "text_erased_at" } } : { key: "text_erased_at", match: { value: read.text_erased_at } };
+    await deps.changePayload?.(EARLIER_WORDINGS, qdrantPointId(id), { details: entry.details, text_erased_at: entry.text_erased_at }, { must: [was] });
+    const now = (await deps.getPoint(EARLIER_WORDINGS, qdrantPointId(id)) as { payload?: Record<string, unknown> } | null)?.payload;
+    return !!now && sameEntry(now, entry);
+  },
+});
 
 /** `sha256:<digest>` of a string: what a hashed free-text value becomes. */
 export const textDigest = (s: string) => `sha256:${sha256(s)}`;
@@ -1810,9 +1832,11 @@ export async function settleEntry(deps: SettleDeps, id: string, entry: Record<st
     const now = read.find((r) => normalizePointId(r.id) === x)?.payload
       ?? (from ? (await deps.getPoint(from.name, qdrantPointId(x)) as { payload?: Record<string, unknown> } | null)?.payload : undefined);
     if (now && !(await isBeingDeleted(deps, x, now))) continue;
-    // The edit may be saved before that delete reads the memory: then this entry is the only place with the earlier wording.
-    const theirs = await unfinishedDelete(deps, x), had = theirs && !theirs.textRead ? earlierWordings(entry, new Set([x]), ownWords([{ id: x, payload: now }])) : [];
+    // The edit may be saved before that delete reads the memory: then this entry, or the wording kept with it, is the only place with the earlier text.
+    const kept = (await deps.getPoint(EARLIER_WORDINGS, qdrantPointId(id)).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as { payload?: Record<string, unknown> } | null)?.payload;
+    const theirs = await unfinishedDelete(deps, x), had = theirs && !theirs.textRead ? [entry, kept ?? {}].flatMap((p) => earlierWordings(p, new Set([x]), ownWords([{ id: x, payload: now }]))) : [];
     if (theirs && had.length > 0) await leaveFor(deps, x, theirs, had, []);
+    if (kept) await deps.deletePoints(EARLIER_WORDINGS, [qdrantPointId(id)]);
     await replaceEntry(deps, NOTE_COLLECTION, id, entry, ({ [UNSETTLED]: open, ...body }) => (open === undefined ? null : { ...body, details: stripText(body.details) }));
     return;
   }
@@ -2088,7 +2112,7 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
       ...(made.length > 0 ? [`The memories it was made from were not deleted: ${made.join(", ")}. A merge has already removed its own.`] : []),
       ...(maybe.length > 0 ? [`Not completely deleted, perhaps: ${maybe.length} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log${maybe.length > MAY_QUOTE_SHOWN ? `; only the first ${MAY_QUOTE_SHOWN} are listed` : ""}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words.`] : []),
       ...(kept.length > 0 ? [`Text of it is still kept internally for a delete that is not finished: ${kept.join(", ")}. Repeat that delete, and it is gone.`] : []),
-      ...(unread.length > 0 ? [`Not looked for: what ${unread.join(", ")} said before an edit in the dashboard. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory.`] : []),
+      ...(unread.length > 0 ? [`Not looked for: what ${unread.join(", ")} said before an edit in the dashboard. No copy of that wording is kept (the edit was made by an earlier version, or an earlier delete has used it already), or it could not be read. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory.`] : []),
     ].join(" "),
   };
 }
@@ -2189,12 +2213,12 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
   deps = stillAtWork(deps, () => results.map((r) => r.open));
   // A collection the erasure already failed on is reported once, not scanned again.
   const readable = collections.filter((c) => !results.some((r) => r.errors.some((e) => e.collection_name === c.name)));
-  const finished = new Set<ErasureResult>(), toCheck = new Set<string>();
+  const finished = new Set<ErasureResult>(), toCheck = new Set<string>(), used = new Set<string>();
   for (let round = 0, again = false; round < 2 || again; round++) {
     if (round >= MAX_ROUNDS) { out.errors.push({ collection: OPEN_DELETES, id: "*", error: "other deletes of the same memory kept adding to the search; repeat the delete" }); break; }
     const pointIds = new Set([...alsoIds, ...results.flatMap((r) => [r.root_id, ...(limited ? [] : r.ids), ...r.erased.map((p) => p.id), ...r.derived.map((p) => p.id), ...r.open.related])]);
     const own = ownWords(results.flatMap((r) => r.erased), results.flatMap((r) => r.open.texts)), preEdit = await preEditTexts(pointIds, deps, own);
-    out.earlier_unread = preEdit.unread;
+    out.earlier_unread = [...new Set([...out.earlier_unread, ...preEdit.unread.filter((id) => !used.has(id))])].sort();
     if (preEdit.error) { out.errors.push({ collection: NOTE_COLLECTION, id: "*", error: preEdit.error }); break; }
     try {
       for (const r of results) if (!finished.has(r)) await r.open.keep([], preEdit.texts, r.derived.map((p) => p.id));
@@ -2210,6 +2234,9 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
     const sayNow = whatTheySay(deps, collections);
     const later = { other: [] as MaybeQuote[], ids: [] as MaybeQuote[] };
     const audit = await stripAuditText(pointIds, deps, NOTE_COLLECTION, texts, sayNow, later);
+    // What the deleted memories said before is removed at the end, when it was looked for; a memory that is still somewhere keeps its own.
+    const gone = new Set(limited ? [] : results.filter((r) => r.still_present.length === 0 && r.inseparable.length === 0).flatMap((r) => [r.root_id, ...r.ids, ...r.erased.map((p) => p.id)]));
+    const kept = await stripAuditText(pointIds, wordingDeps(deps, gone), EARLIER_WORDINGS, texts, sayNow, later);
     const none = { stripped: 0, to_check: [] as string[], errors: [] as StripError[] };
     const previews = limited ? none : await stripPreviews(pointIds, deps, readable);
     const records = limited ? none : await stripToolRecords(pointIds, texts, deps);
@@ -2218,7 +2245,7 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
     const notes = await stripNotes(new Set([...pointIds].filter((x) => !rewritten.has(x) || results.some((r) => r.ids.includes(x)))), texts, deps, readable, limited, out.last_copy.length > 0, sayNow);
     // The list in the answer is cut (MAY_QUOTE_SHOWN). So: first what matches a main text, then what matches only another
     // field, then the entries named for an id alone; and inside the first two groups the longest match first.
-    out.may_quote = [...byLength([...notes.maybe, ...audit.maybe]), ...byLength([...notes.other, ...later.other]), ...later.ids];
+    out.may_quote = [...byLength([...notes.maybe, ...audit.maybe, ...kept.maybe]), ...byLength([...notes.other, ...later.other]), ...later.ids];
     // The recall-trace sink (audit.recall_trace in Postgres) keeps every recall's query.
     const traces = await deps.stripRecallTrace?.(erasedTextMatcher(pointIds, texts), textDigest);
     out.audit_entries_stripped += audit.stripped;
@@ -2227,9 +2254,15 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
     out.conflict_reasons_stripped += notes.reasons;
     if (traces) out.recall_traces = { configured: traces.configured, stripped: out.recall_traces.stripped + traces.stripped };
     for (const x of records.to_check) toCheck.add(x);
-    out.errors.push(...audit.errors.map((e) => ({ collection: NOTE_COLLECTION, ...e })), ...previews.errors, ...records.errors, ...notes.errors, ...(traces?.error ? [{ collection: "audit.recall_trace", id: "*", error: traces.error }] : []));
+    out.errors.push(...audit.errors.map((e) => ({ collection: NOTE_COLLECTION, ...e })), ...kept.errors.map((e) => ({ collection: EARLIER_WORDINGS, ...e })), ...previews.errors, ...records.errors, ...notes.errors, ...(traces?.error ? [{ collection: "audit.recall_trace", id: "*", error: traces.error }] : []));
     if (out.errors.length > 0) break;
     again = false;
+    if (round > 0) try {
+      // Their text is on the record of the delete until that is closed, so a repeat can go on without them.
+      const done = preEdit.wordings.filter((w) => gone.has(w.memory));
+      if (done.length > 0) await deps.deletePoints(EARLIER_WORDINGS, done.map((w) => w.id));
+      for (const w of done) used.add(w.memory);
+    } catch (err) { out.errors.push({ collection: EARLIER_WORDINGS, id: "*", error: message(err) }); break; }
     if (round > 0) for (const r of results) if (!finished.has(r)) { const s = await r.finish(); if (s === "done") finished.add(r); if (s === "again") again = true; }
   }
   out.to_check = [...toCheck];

@@ -55,7 +55,8 @@ def test_an_entry_is_written_without_an_embedding_and_at_another_size(env, log, 
 def test_the_answer_to_a_change_waits_until_its_entry_is_applied(env, log, action, wait):  # noqa: F811
     env["state"]["calls"].clear()
     asyncio.run(env["main"]._log_audit(action, X, LT, {"content": "a"}, {"content": "b"}))
-    assert [c for c in env["state"]["calls"] if c.startswith("PUT")] == [f"PUT /collections/{LOG}/points{wait}"]
+    first = ["PUT /collections/earlier_wordings/points?wait=true"] if action == "edit" else []  # the text from before, before its entry
+    assert [c for c in env["state"]["calls"] if c.startswith("PUT")] == [*first, f"PUT /collections/{LOG}/points{wait}"]
 
 
 def test_an_entry_keeps_its_embedding_and_a_refused_one_is_not_written(env, log):  # noqa: F811

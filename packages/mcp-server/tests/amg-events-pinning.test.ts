@@ -156,7 +156,8 @@ describe("E1 one security event per guard decision", () => {
     expect(d).toHaveLength(1);
     expect(d[0]).toMatchObject({ writer: "memory_store", collection: "claude_memories", point_id: b.id, landed_in: "claude_memories",
       action: "allow", outcome: "allow", applied: "stored", mode: "enforce", policy: { name: "default" }, trace: [] });
-    expect(d[0].content_sha256).toMatch(/^[0-9a-f]{64}$/);
+    const { textFingerprint } = await import("../src/audit-text.js"); // the instance the server uses
+    expect(d[0].content_sha256).toBe(textFingerprint("The team prefers squash merges.")); // keyed: a short text cannot be guessed from it
     const text = JSON.stringify(events);
     expect(text).not.toContain("squash");
     expect(text).not.toContain("alpha");

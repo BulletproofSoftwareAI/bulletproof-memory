@@ -12,7 +12,7 @@ import { ProvenanceStatus, deriveProvenance, type ProvenanceStatusT } from "./pr
 import {
   applyWriteGuard, capCallerProvenance, isQuarantined, maskCredentials, positiveIntEnv, recallUse,
   trustCallerProvenance, WriteRateLimiter, DEFAULT_MAX_MEMORY_CHARS, DEFAULT_WRITE_RATE_PER_MIN,
-  RECALL_TRUST_NOTICE, GUARDED_COLLECTIONS, contentSha256, currentGuardPolicy, guardMode,
+  RECALL_TRUST_NOTICE, GUARDED_COLLECTIONS, currentGuardPolicy, guardMode,
   type GuardRecord, type GuardTraceEntry,
 } from "./memory-guard.js";
 import { strongest, type GuardAction } from "./guard-policy.js";
@@ -296,6 +296,7 @@ import { deleteTimes, isBeingDeleted, partIsGoing, unfinishedDeletes } from "./d
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
+import { keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, textFingerprint } from "./audit-text.js";
 import { CONTENT_FREE, coldFailed, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
@@ -1458,7 +1459,7 @@ function reportGuardDecision(screened: ReturnType<typeof applyWriteGuard>, ctx: 
     writer: ctx.writer ?? "store_point", collection, point_id: String(id),
     ...(landedIn ? { landed_in: landedIn } : {}),
     action: strongest(trace.map((t) => t.action)), outcome: g.outcome, applied, mode: g.mode,
-    policy: g.policy, trace, content_sha256: contentSha256(screened.payload.content),
+    policy: g.policy, trace, content_sha256: textFingerprint(screened.payload.content),
   });
 }
 
@@ -2245,12 +2246,15 @@ export async function logAudit(
   read: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }> = [],
 ): Promise<string | null> {
   try {
+    const id = generateUUID();
+    const ts = new Date().toISOString();
+    // What a memory said before an edit is kept for its delete. When that fails, there is no entry: an edit without one is not saved.
+    const edited = namedIds(details, ["memory_id"])[0], wording = wordingOf(action, details, ts, read.find((r) => normalizePointId(r.id) === edited)?.payload);
+    if (wording) await keepWording({ storePoint, createCollection }, id, wording);
     details = auditDetails(action, details); // no memory text from here on (audit-text.ts)
     const embedding = await generateEmbedding(auditVectorText(action));
 
-    const id = generateUUID();
-    const ts = new Date().toISOString();
-    const about = textOf(action, details, read); // only when a typed reason is left in it
+    const about = [...new Set([...textOf(action, details, read), ...(wording && edited ? [edited] : [])])]; // only when a typed reason is left in it, or a wording was kept
     const entry = { action, timestamp: ts, session_id: SESSION_ID, project, sensitivity, details, [CONTENT_FREE]: true, ...(about.length > 0 ? { [UNSETTLED]: about } : {}) };
     await storeAuditEntry(id, embedding, entry);
     if (about.length > 0) await settleEntry(settleDeps, id, entry, read)
@@ -3364,7 +3368,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       emitGuardDecision({
         writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: screened.guard.outcome,
         applied: "rejected", mode: screened.guard.mode, policy: screened.guard.policy, trace: screened.guard.trace,
-        content_sha256: contentSha256(screened.payload.content),
+        content_sha256: textFingerprint(screened.payload.content),
       });
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
@@ -3449,7 +3453,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
       emitGuardDecision({
         writer: "memory_store", collection: COLLECTIONS.LONG_TERM, action: "block", outcome: guard?.outcome ?? "allow",
         applied: "rejected", mode: guardMode(), policy: { name: provenancePolicy.name, sha256: provenancePolicy.sha256 },
-        reason: "provenance", trace: [...provenanceTrace, ...(guard?.trace ?? [])], content_sha256: contentSha256(args.content),
+        reason: "provenance", trace: [...provenanceTrace, ...(guard?.trace ?? [])], content_sha256: textFingerprint(args.content),
       });
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
@@ -12808,7 +12812,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
           emitGuardDecision({
             writer: "guard_screen", collection: params.collection, action: g.action, outcome: g.outcome,
             applied: screened.blocked ? "rejected" : g.mode === "monitor" ? "monitored" : "answered",
-            mode: g.mode, policy: g.policy, trace: g.trace, content_sha256: contentSha256(screened.payload.content),
+            mode: g.mode, policy: g.policy, trace: g.trace, content_sha256: textFingerprint(screened.payload.content),
           });
         }
         // AMG P2 item 11: a write the policy blocks gets no payload to store. A 422
@@ -13640,6 +13644,8 @@ async function tidyWritten(): Promise<void> {
     .catch((err: unknown) => console.error("Audit entries whose writer ended early could not be looked at:", err instanceof Error ? err.message : err));
   await deleteTimes({ scrollPoints }).then((times) => settleRecallTraces(times, textDigest))
     .catch((err: unknown) => console.error("Recall traces could not be compared with the deletes:", err instanceof Error ? err.message : err));
+  await tidyWordings({ getPoint, scrollPoints, deletePoints }, ALL_ERASURE_COLLECTIONS.map((c) => c.name), coldTierConfigured() ? (ids) => coldRowsLinked(ids, [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS]) : null)
+    .catch((err: unknown) => console.error("The earlier wordings of memories that are gone could not be looked for:", err instanceof Error ? err.message : err));
 }
 export const _tidyHeldForTests = async (): Promise<void> => { await tidyHeld(); await tidyWritten(); };
 

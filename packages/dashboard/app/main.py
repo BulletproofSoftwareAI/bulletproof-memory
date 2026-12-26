@@ -2656,6 +2656,7 @@ async def _unfinished_deletes() -> list[dict]:
 
 
 OPEN_DELETES, _OPEN_DELETES_SIZE = "open_deletes", 4  # open-delete.ts
+EARLIER_WORDINGS, _EARLIER_WORDINGS_SIZE = "earlier_wordings", 4  # earlier-wordings.ts
 # erasure.ts NOTHING_REMOVED, SEARCH_UNFINISHED
 _MAY_STILL_QUOTE = "If it was deleted before with `collection`, or with a memory it was merged into, notes of other memories, and the log entries of their edits, may still quote it."
 _NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary"
@@ -3674,17 +3675,18 @@ def _own_words(read, texts=()) -> set:
     return own - made
 
 
-async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None = None, unread: set | None = None) -> tuple[list, str | None]:
+async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None = None, unread: set | None = None, kept: dict | None = None) -> tuple[list, str | None]:
     """erasure.ts preEditTexts: an edit entry (dashboard_edit) naming an erased id
     keeps changes.<field>.from, the text before the edit; each is returned as an
-    erased text. (texts, scan error). With entry, of that one only. unread gets the ids
-    of which the entry has only a fingerprint of the earlier content."""
+    erased text. (texts, scan error). With entry, of that one only. A newer entry has a fingerprint there, and the text
+    is kept beside the log under the id of the entry: kept gets those records (id: memory). unread gets the ids with an
+    edit whose text could not be read."""
     ids = {_normalize_id(i) for i in ids}
     audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
     pts, err = ([{"payload": entry}], None) if entry is not None else await _scan_all(audit_collection, None, True)
     if err:
         return [], err
-    texts = []
+    texts, edits = [], {}
 
     def visit(v):
         if isinstance(v, list):
@@ -3710,8 +3712,19 @@ async def _pre_edit_texts(ids: set, own: set = frozenset(), entry: dict | None =
         visit(payload)
         details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
         content = details["changes"].get("content") if isinstance(details.get("changes"), dict) else None
-        if unread is not None and isinstance(content, dict) and isinstance(content.get("from"), str) and audit_text.all_digests(content["from"]):
-            unread.update(ids.intersection(_named_ids(details, ("memory_id",))))
+        if isinstance(content, dict) and isinstance(content.get("from"), str) and audit_text.all_digests(content["from"]):
+            edits[_normalize_id(p.get("id"))] = ids.intersection(_named_ids(details, ("memory_id",)))
+    # Read after the log: the text is stored before its entry. An error leaves the edits unread, and the strip reports it.
+    pts, err = ([], None) if entry is not None else await _scan_all(EARLIER_WORDINGS, None, True)
+    for p in [] if err else pts or []:
+        payload, had = p.get("payload") or {}, len(texts)
+        visit(payload)
+        for memory in ids.intersection(_named_ids(payload.get("details"), ("memory_id",))) if kept is not None else ():
+            kept[p["id"]] = memory
+        if any(t.get("content") for t in texts[had:]):
+            edits.pop(_normalize_id(p["id"]), None)
+    if unread is not None:
+        unread.update(*edits.values())
     return texts, None
 
 
@@ -3773,7 +3786,7 @@ async def _replace_entry(collection: str, pid: str, read: dict, rewrite) -> tupl
             if nxt is None:
                 return False, None
             await _still_at_work()
-            vector = await embed_text(_stripped_audit_embedding_text(nxt))
+            vector = None if collection == EARLIER_WORDINGS else await embed_text(_stripped_audit_embedding_text(nxt))
             entry = {**nxt, "text_erased_at": datetime.now(timezone.utc).isoformat()}
             fields = {k: entry.get(k) for k in {**read, **entry} if read.get(k) != entry.get(k)}
             err = _qdrant_error(await qdrant_request("POST", f"{points}/payload?wait=true", {
@@ -3843,6 +3856,9 @@ async def _settle_entry(collection: str, pid: str, entry: dict, root: str, read:
         had = [] if theirs.get("finished_at") or theirs.get("text_read") else (await _pre_edit_texts({x}, _own_words([(x, read)] if x == root else []), {**entry, "details": words}))[0]
         if had:
             await _leave_for(x, theirs, had, [])
+        err = await _drop_wordings([pid])
+        if err:
+            raise StoreReadError(err)
         _, err = await _replace_entry(collection, pid, entry, lambda p: None if p.get(_UNSETTLED) is None else {
             **{k: v for k, v in p.items() if k != _UNSETTLED}, "details": _strip_text(p.get("details"))})
         if err:
@@ -3985,7 +4001,7 @@ class _TheseStrings:
         return s in self.strings
 
 
-async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None = None) -> tuple[int, list, list]:
+async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None = None, gone: set | None = None) -> tuple[int, list, list]:
     """Strip text, keep records (erasure.ts stripAuditText): every audit entry is
     read and its payload walked at any depth, by id and by text. By id: an
     object naming an erased id (in any spelling, in any id key: memory_id,
@@ -4002,7 +4018,8 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
     Ids, numbers, booleans and metadata stay; the entry is re-embedded from the
     stripped entry only, or gets the neutral vector when there is no embedding.
     An erasure's own entries are left as they are. An entry whose write fails, a
-    page either pass cannot read, and an entry still holding the text on the read-back are reported. Returns (entries
+    page either pass cannot read, and an entry still holding the text on the read-back are reported. With `gone` it does
+    this in the kept wordings of the memories that stay; the delete removes those of `gone` itself. Returns (entries
     stripped, the named ones, errors)."""
     ids = {_normalize_id(i) for i in ids}
     all_, quotes, maybe, same, as_id = _ContentMatcher(texts), _note_matcher(ids, texts), {}, {}, {}
@@ -4016,7 +4033,8 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
         later["other"] += other
         later["ids"] += for_id
         return first
-    audit_collection = config.get("collections", {}).get("audit_log", "audit_log")
+    audit_collection = config.get("collections", {}).get("audit_log", "audit_log") if gone is None else EARLIER_WORDINGS
+    flt = None if gone is None else {"must_not": [{"key": "details.memory_id", "match": {"any": sorted(gone)}}]}
 
     async def rewrite(payload: dict, pid: str):
         if payload.get("action") in _ERASURE_AUDIT_ACTIONS:
@@ -4047,7 +4065,7 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
             nxt = _strip_naming(body, ids, all_, all_.tags_of(named), kept, body.get(audit_text.CONTENT_FREE) is True)
         return None if nxt == body else nxt
 
-    pts, err = await _scan_all(audit_collection, None, True)
+    pts, err = await _scan_all(audit_collection, flt, True)
     if err:
         return 0, [], [{"collection": audit_collection, "id": "*", "error": err}]
     stripped, errors = 0, []
@@ -4062,7 +4080,7 @@ async def _strip_audit_text(ids: set, texts=(), say_now=None, later: dict | None
 
     # Read back: an entry still holding the text is an error, not a success.
     failed = {e["id"] for e in errors}
-    pts, err = await _scan_all(audit_collection, None, True)
+    pts, err = await _scan_all(audit_collection, flt, True)
     if err:
         errors.append({"collection": audit_collection, "id": "*", "error": err})
         return stripped, named_(), errors
@@ -4136,16 +4154,16 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
     """erasure.ts finishErasure: take what the erased memory left out of the records that quote it, look once more for
     what was written meanwhile, and then remove the internal record (_OpenDelete). Any error makes the delete
     incomplete; then the internal record stays, and a repeat goes on with it."""
-    root, open_, errors = res["root"], res["open"], []
+    root, open_, errors, used = res["root"], res["open"], [], set()
     audit = config.get("collections", {}).get("audit_log", "audit_log")
     # A collection the erasure already failed on is reported once, not scanned again.
     readable = [c for c in collections if c not in {e["collection"] for e in res["errors"]}]
     for look in range(6):
         ids = {root, *res["ids"], *(p["id"] for p in res["erased"]), *(d["id"] for d in res["derived"]), *open_.related}
         own = _own_words([(p["id"], p.get("payload") or {}) for p in res["erased"]], open_.texts.values())
-        unread = set()
-        pre_edit, err = await _pre_edit_texts(ids, own, unread=unread)
-        quotes["earlier_unread"] = sorted(unread)
+        unread, wordings = set(), {}
+        pre_edit, err = await _pre_edit_texts(ids, own, unread=unread, kept=wordings)
+        quotes["earlier_unread"] = sorted({*quotes["earlier_unread"], *(unread - used)})
         if err:
             errors.append({"collection": audit, "id": "*", "error": err})
             break
@@ -4168,6 +4186,10 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
         n, in_log, errs = await _strip_audit_text(ids, texts, say_now, later)
         quotes["audit"] += n
         errors += errs
+        # What the deleted memory said before is removed at the end, when it was looked for; one that is still somewhere keeps its own.
+        gone = set() if res["still_present"] or res["inseparable"] else {root, *res["ids"], *(p["id"] for p in res["erased"])}
+        _, in_kept, errs = await _strip_audit_text(ids, texts, say_now, later, gone)
+        errors += errs
         n, errs = await _strip_previews(ids, readable)
         quotes["previews"] += n
         errors += errs
@@ -4180,7 +4202,7 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
         n, reasons, in_notes, same_notes, errs = await _strip_notes(ids - rewritten, texts, readable, say_now)
         # The answer lists 50. So: first what matches a main text, then what matches only another field, then the entries
         # named for an id alone; and inside the first two groups the longest match first.
-        quotes["may_quote"] = [{k: v for k, v in m.items() if k != _LENGTH} for m in (*_by_length([*in_notes, *in_log]), *_by_length([*same_notes, *later["other"]]), *later["ids"])]
+        quotes["may_quote"] = [{k: v for k, v in m.items() if k != _LENGTH} for m in (*_by_length([*in_notes, *in_log, *in_kept]), *_by_length([*same_notes, *later["other"]]), *later["ids"])]
         quotes["records"] += n
         quotes["reasons"] += reasons
         errors += errs
@@ -4189,6 +4211,13 @@ async def _finish_erasure(res: dict, collections, quotes: dict) -> None:
         quotes["traces"] += n
         if err:
             errors.append({"collection": "audit.recall_trace", "id": "*", "error": err})
+        # Their text is on the record of the delete until that is closed, so a repeat can go on without them.
+        done = {i: m for i, m in wordings.items() if m in gone} if look > 0 and not errors else {}
+        if done:
+            if err := await _drop_wordings(list(done)):
+                errors.append({"collection": EARLIER_WORDINGS, "id": "*", "error": err})
+            else:
+                used.update(done.values())
         if errors or (look > 0 and await res["finish"]() != "again"):
             break
     else:
@@ -4344,7 +4373,7 @@ def _delete_notes(res: dict, maybe=(), kept=(), unread=()) -> tuple[dict, str]:
     said += [f"The memories it was made from were not deleted: {', '.join(made)}. A merge has already removed its own."] if made else []
     said += [f"Not completely deleted, perhaps: {len(maybe)} note(s) or log entries of other memories say something in the same words, or quote a text that was made from several memories (a summary, a merge), so the words can be those of a memory you still have. They were left (may_quote: memory and field, and the entry in the audit log{'; only the first 50 are listed' if len(maybe) > 50 else ''}). Look at them, and delete or change the memory they belong to if the words should go. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words."] if maybe else []
     said += [f"Text of it is still kept internally for a delete that is not finished: {', '.join(kept)}. Repeat that delete, and it is gone."] if kept else []
-    said += [f"Not looked for: what {', '.join(unread)} said before an edit in the dashboard. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory."] if unread else []
+    said += [f"Not looked for: what {', '.join(unread)} said before an edit in the dashboard. No copy of that wording is kept (the edit was made by an earlier version, or an earlier delete has used it already), or it could not be read. The audit log has only a fingerprint of it. If another memory may quote that wording, search for it and delete or change that memory."] if unread else []
     return {**({"merged_to_check": merged} if merged else {}), **({"sources_not_deleted": {res["root"]: made}} if made else {}),
             **({"may_quote": maybe[:50], "may_quote_count": len(maybe)} if maybe else {}), **({"kept_for_unfinished": kept} if kept else {}),
             **({"earlier_wording_not_checked": unread} if unread else {})}, " ".join(said)
@@ -4519,6 +4548,9 @@ async def _log_audit(
 
     payload = {"action": f"dashboard_{action}", "timestamp": now, "session_id": "dashboard", "details": details, audit_text.CONTENT_FREE: True}
     point_id, about = point_id or str(uuid.uuid4()), _text_of(words)
+    if err := await _keep_wording(point_id, payload, words, old_payload):
+        log.warning("The earlier wording of %s could not be kept: %s", _lg(memory_id), err)
+        return False
     if about:
         payload[_UNSETTLED] = about
     err = await _put_audit_entry(audit_collection, point_id, vector, payload, "" if action == "delete" else "?wait=true")
@@ -4532,6 +4564,39 @@ async def _log_audit(
     return not err
 
 
+async def _keep_wording(point_id: str, entry: dict, words: dict, memory: dict) -> str | None:
+    """earlier-wordings.ts wordingOf, keepWording: what the entry of an edit loses of the text from before it is kept for
+    the delete of the memory, under the id of the entry and before that is written. The first one makes the collection.
+    The error, None when nothing is missing."""
+    free, changes = entry["details"].get("changes") or {}, words.get("changes") or {}
+    kept = {k: {"from": c["from"]} for k, c in changes.items() if c["from"] is not None and c["from"] != free[k]["from"]}
+    if not kept:
+        return None
+    # Who may see the memory: the wording has the same rules.
+    owner = {k: memory[k] for k in ("owner", "owner_assurance", "visibility", "project", "sensitivity") if memory.get(k) is not None}
+    wording = {"action": entry["action"], "timestamp": entry["timestamp"], "details": {"memory_id": words["memory_id"], "changes": kept}, **owner}
+
+    async def put():
+        return _qdrant_error(await qdrant_request("PUT", f"/collections/{EARLIER_WORDINGS}/points?wait=true", {
+            "points": [{"id": point_id, "vector": [1.0] + [0.0] * (_EARLIER_WORDINGS_SIZE - 1), "payload": wording}]}))
+    try:
+        err = await put()
+        if err == "missing":  # another program may just have made it
+            await qdrant_request("PUT", f"/collections/{EARLIER_WORDINGS}", {"vectors": {"size": _EARLIER_WORDINGS_SIZE, "distance": "Dot"}})
+            err = await put()
+        return err
+    except Exception as e:  # noqa: BLE001 - the edit is then not saved
+        return safe_backend_error(e, "Qdrant", EARLIER_WORDINGS)
+
+
+async def _drop_wordings(ids: list) -> str | None:
+    try:
+        err = _qdrant_error(await qdrant_request("POST", f"/collections/{EARLIER_WORDINGS}/points/delete?wait=true", {"points": ids}))
+        return None if err == "missing" else err
+    except Exception as e:  # noqa: BLE001 - reported by the caller
+        return safe_backend_error(e, "Qdrant", EARLIER_WORDINGS)
+
+
 async def _close_edit_entry(point_id: str, stored: bool) -> None:
     """The entry of an edit says "outcome unknown" until the edit is stored; that of an edit that was not is removed.
     What a delete has taken out of the entry meanwhile stays out: it is changed only as it was read."""
@@ -4539,6 +4604,7 @@ async def _close_edit_entry(point_id: str, stored: bool) -> None:
     try:
         if not stored:
             err = _qdrant_error(await qdrant_request("POST", f"/collections/{collection}/points/delete?wait=true", {"filter": {"must": [{"has_id": [point_id]}]}}))
+            err = err or await _drop_wordings([point_id])
         else:
             entry = await _stored(collection, point_id)
             if entry is None:

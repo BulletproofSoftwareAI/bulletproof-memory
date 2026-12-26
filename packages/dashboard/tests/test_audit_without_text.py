@@ -77,5 +77,6 @@ def test_a_delete_leaves_a_new_entry_as_it_is_and_still_cleans_an_old_one(env): 
 def test_a_delete_says_that_it_could_not_look_for_a_wording_it_has_only_a_fingerprint_of(env):  # noqa: F811
     env["store"][LT][X] = dict(OLD)
     asyncio.run(env["main"]._log_audit("edit", X, LT, {**OLD, "content": "before"}, OLD))
+    env["store"]["earlier_wordings"].clear()  # as after an edit by an earlier version
     r = env["delete"](X).json()
     assert r["earlier_wording_not_checked"] == [X] and "before an edit in the dashboard" in r["sources_note"], r

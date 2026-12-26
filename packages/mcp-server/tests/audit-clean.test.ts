@@ -133,10 +133,12 @@ it("leaves alone what somebody changed after the backup, and says so", async () 
   expect(q.col(LOG).get(id(1))!.details).toEqual({ memory_id: A, outcome: "changed meanwhile" });
 });
 
-it("a delete works with cleaned entries, and says which wording it could not look for", async () => {
+it("a delete works with cleaned entries, and knows the earlier wording that the cleaning took out of them", async () => {
   await run(["--apply", "--backup", join(dir, "c.jsonl")]);
   q.col("claude_memories").set(A, { content: "other words, longer than before", tags: [], created_at: T, project: "p" });
   const r = await callTool("memory_forget", { mode: "delete", memory_ids: [A], confirm: true });
-  expect(r.json, r.text).toMatchObject({ success: true, earlier_wording_not_checked: [A] });
+  expect(r.json, r.text).toMatchObject({ success: true });
+  expect(r.json.earlier_wording_not_checked).toBeUndefined();
+  expect(q.col("earlier_wordings").size).toBe(0);
   expect(q.col("claude_memories").has(A)).toBe(false);
 });

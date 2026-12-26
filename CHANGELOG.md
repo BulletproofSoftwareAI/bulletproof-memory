@@ -15,7 +15,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **New setting `BPM_AUDIT_KEY`,** the key of these fingerprints, the same for the server and the dashboard. `init/ensure-secrets.sh` makes one, also for an existing install. The stack starts without it; then fingerprints match only within one run of a process.
 - **Import seven workflows again with this update:** memory-organize-clusters, formal-verify, semantic-diff, red-team-scan, self-assessment-report, compliance-dashboard and contradiction-check. The update of the server does not change workflows that are already imported.
 - **The audit window of a memory in the dashboard** says that the content was changed, and no longer shows the words. Entries of earlier versions are shown as before.
-- **A delete says when it could not look for an earlier wording** (`earlier_wording_not_checked`). The log no longer has what a memory said before an edit, so quotes of that wording in other memories are not found.
+- **What a memory said before an edit is kept in the new internal collection `earlier_wordings`,** no longer in the audit log. Only a delete reads it: it takes quotes of that wording out of other records, and then removes it. When a memory goes away in another way, the server removes its earlier wordings within the hour. No tool, page or workflow shows the collection. It is made when it is first needed; update the MCP server and the dashboard together.
+- **A delete says when it could not look for an earlier wording** (`earlier_wording_not_checked`): one that was not kept, or that could not be read.
+- **The security event of a decision of the write screen** has the keyed fingerprint of the content in `content_sha256` too. Older events keep their plain SHA-256.
 
 ### Added
 

@@ -8,8 +8,10 @@ import { closeSync, createReadStream, fsyncSync, openSync, writeSync } from "nod
 import { createInterface } from "node:readline";
 import { auditDetails, auditKeyConfigured, auditVectorText, contentFree, fingerprint } from "./audit-text.js";
 import { NOTE_ACTION } from "./deletion-note.js";
+import { keepWording, wordingOf } from "./earlier-wordings.js";
 import { CONTENT_FREE, UNSETTLED } from "./erasure.js";
 import { sameEntry } from "./stored-text.js";
+import type { OpenDeleteDeps } from "./open-delete.js";
 import type { ReadableTrace } from "./recall-trace.js";
 
 type Payload = Record<string, unknown>;
@@ -18,7 +20,7 @@ export const AUDIT_LOG = "audit_log";
 export const RECALL_TRACE = "audit.recall_trace";
 const PAGE = 256;
 
-export interface AuditCleanDeps {
+export interface AuditCleanDeps extends Pick<OpenDeleteDeps, "storePoint" | "createCollection"> {
   scrollPoints: (collection: string, filter?: any, limit?: number, offset?: any) => Promise<unknown[]>;
   getPoint: (collection: string, id: any) => Promise<unknown>;
   generateEmbedding: (text: string) => Promise<number[] | null>;
@@ -129,6 +131,8 @@ export async function cleanAudit(deps: AuditCleanDeps, options: { apply: boolean
       if (!vectors.has(text)) vectors.set(text, text ? await deps.generateEmbedding(text).catch(() => null) : null);
       // The store compares only an entry's own text fields; what is deeper in it is compared here, right before the write.
       const now = (await deps.getPoint(AUDIT_LOG, id) as { payload?: Payload } | null)?.payload;
+      const wording = now && payload.details && typeof payload.details === "object" ? wordingOf(String(payload.action), payload.details as Payload, String(payload.timestamp)) : null;
+      if (wording && sameEntry(now!, payload)) await keepWording(deps, id, wording); // a later delete still has to find who quotes it
       if (now && sameEntry(now, payload) && await deps.replaceAuditEntry(String(id), vectors.get(text)!, payload, cleanEntry(payload)!)) applied.entries++; else applied.changed_since++;
     } catch (err) {
       applied.errors.push(`${collection}/${id}: ${say(err)}`);

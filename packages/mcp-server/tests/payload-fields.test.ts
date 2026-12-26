@@ -17,7 +17,7 @@ const NEVER = words(`[SOURCE_LINEAGE] [SECTION_DIGESTS] [COPIED_BY] [UNFINISHED]
   polarity_source polarity_backfill_run requires_user_confirmation sector temporal_class unverified last_used times_used last_recalled times_recalled original_collection pinned restored_by retired_by
   retired_by_rollback federation_scope jurisdiction jurisdiction_retention_policy superseded_by sync_target tier release_screen released_by released_via promoted_from transferred_from report`);
 /** Records of the tools themselves, outside the collections a delete covers (docs/MCP-TOOLS.md, "What a delete does not erase"). */
-const OUTSIDE = /^((ADVANCED|DX|FRONTIER|MULTI_AGENT|INHERITANCE|RED_TEAM)_COLLECTIONS\.\w+|[A-Z_]*COLLECTION|COLLECTIONS\.BENCHMARKS|OPEN_DELETES)$/;
+const OUTSIDE = /^((ADVANCED|DX|FRONTIER|MULTI_AGENT|INHERITANCE|RED_TEAM)_COLLECTIONS\.\w+|[A-Z_]*COLLECTION|COLLECTIONS\.BENCHMARKS|OPEN_DELETES|EARLIER_WORDINGS)$/;
 const OUTSIDE_FIELDS: Record<string, string> = {
   "ADVANCED_COLLECTIONS.A2A_AGENTS": "authentication",
   "ADVANCED_COLLECTIONS.COMPLIANCE_DASHBOARD": "framework_scores gaps trends",
@@ -47,6 +47,7 @@ const OUTSIDE_FIELDS: Record<string, string> = {
   "MULTI_AGENT_COLLECTIONS.TASK_SPECIALIZATION": "task_type",
   "NHI_COLLECTION": "base_permissions escalated_permissions escalation_reason name permission_usage permissions state termination_reason",
   "NHI_TRANSITIONS_COLLECTION": "approved_by from_state metadata reason to_state",
+  "EARLIER_WORDINGS": "details",
   "NOTE_COLLECTION": "details",
   "OPEN_DELETES": "collection related texts",
   "RED_TEAM_COLLECTIONS.RED_TEAM_CAMPAIGNS": "categories_tested depth findings summary",
@@ -68,6 +69,7 @@ advanced-memory.ts collection: existing[0].payload
 advanced-memory.ts collection: mem.payload
 constitutional-monitor.ts ASSESSMENT_COLLECTION: assessment
 dx-tooling.ts DX_COLLECTIONS.COMPILED_WORKFLOWS: (results[0] as { payload: CompiledWorkflow }).payload
+earlier-wordings.ts EARLIER_WORDINGS: wording
 erasure.ts Q: Identifier
 erasure.ts c.name: Identifier
 erasure.ts c.name: plan.payload

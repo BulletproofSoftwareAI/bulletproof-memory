@@ -58,7 +58,7 @@ def is_collection_listing(res) -> bool:
 
 # Collections only the server's and this page's own code may read: no list shows them and no request may name them.
 # The MCP server has the same list (open-delete.ts INTERNAL_COLLECTIONS).
-INTERNAL_COLLECTIONS = ("memory_quarantine", "open_deletes")
+INTERNAL_COLLECTIONS = ("memory_quarantine", "open_deletes", "earlier_wordings")
 
 
 async def list_collections(qreq, cat_map: dict, listing: dict | None = None) -> list[dict]:

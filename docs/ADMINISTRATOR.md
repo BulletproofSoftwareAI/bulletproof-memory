@@ -154,7 +154,12 @@ gunzip -c backups/postgres-YYYY-MM-DD.sql.gz \
   | docker compose exec -T postgres psql -U "${MEMPG_USER:-memory}" "${MEMPG_DB:-memory}"
 ```
 
-**After restoring Qdrant:** a backup made before a delete brings the memory back. If the record of
+A backup of Qdrant holds all memory text, also in two internal collections that no page or tool shows:
+`open_deletes` (what an unfinished delete still needs) and `earlier_wordings` (what memories said before an
+edit, as long as the memory exists). Restore them together with the others: without `earlier_wordings` a
+delete cannot find quotes of an earlier wording, and says so.
+
+**After restoring Qdrant:** a backup made before a delete brings the memory back, with its earlier wordings. If the record of
 the delete (`delete_started` in `audit_log`) is still there, a memory older than that delete, or one
 without `created_at`, still counts as being deleted: recall finds it, but it is not moved, copied or
 put into a summary. To remove it, delete it again. To keep it, store its text as a new memory and
@@ -226,7 +231,7 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
 - The `init/*` scripts are idempotent — safe to re-run.
 - Re-run `workflows/import-workflows.sh` if a release adds/changes workflows.
 - **Back up first** (above) before any major version bump of Qdrant or Postgres.
-- **Qdrant 1.16 or later is required** (the shipped compose file has 1.20.0). The server makes and changes copies under a condition that older versions do not check. With an older version, or while the version cannot be read, it does not copy or move a memory under its own id and refuses a quarantine release; the memory stays where it is. A version that could not be read is asked again on the next try. The log line starts with `[store]`, and `moves` in `GET /governance/health` says what to do. The key the server and the dashboard use must be allowed to create collections: `open_deletes`, `memory_quarantine` and `audit_log` are made when they are first needed. Without that right a delete answers `not_started`, unless `open_deletes` was made beforehand (vector size 4, distance `Dot`).
+- **Qdrant 1.16 or later is required** (the shipped compose file has 1.20.0). The server makes and changes copies under a condition that older versions do not check. With an older version, or while the version cannot be read, it does not copy or move a memory under its own id and refuses a quarantine release; the memory stays where it is. A version that could not be read is asked again on the next try. The log line starts with `[store]`, and `moves` in `GET /governance/health` says what to do. The key the server and the dashboard use must be allowed to create collections: `open_deletes`, `earlier_wordings`, `memory_quarantine` and `audit_log` are made when they are first needed. Without that right a delete answers `not_started` and an edit in the dashboard is not saved, unless `open_deletes` and `earlier_wordings` were made beforehand (vector size 4, distance `Dot`).
 - **While a delete is at work, no move and no copy of a memory is started.** One that has started already goes on, and compares its copy with the memory once more after writing it. A tool answers "a delete is running", a scheduled job takes the memory at its next run, a recall answers as usual but does not promote, and preload and federation leave the memory out. Summaries, merges and releases look only at the memories they use. A delete that takes long says once a minute that it is still at work; one that has not done so for ten minutes was broken off and holds up nothing (a repeat starts the ten minutes again). Repeat it to finish it. One limit: a new note that is added to a memory in the few milliseconds between the last look at it and its removal from the old place can be lost. And do not merge memories with `memory_organize` while they are being deleted: see "Known limits" of 3.1.0 in the changelog.
 - **Deleting a summary or a merged memory does not delete the memories it was made from.** Their texts can still be in other summaries and notes. The answer names them (`sources_not_deleted`); delete them by id to remove those texts too. A merge removes its originals, so they may be gone already, but an id it lists can still be deleted: its part goes from the merged memory and from what quotes it. If you want to delete both, delete the originals first: after the merged memory is gone nothing says any more what an original said.
 - **Held texts are compared with the record of finished deletes** at the start of the server, once an hour and before each `memory_forget` delete. One that belongs to a deleted memory is removed; a held summary loses only that part. A held text whose parts cannot be told apart is named in the log (`[store]`, "reject it") and stays until it is rejected. A delete in the dashboard and `cascading_delete` do not start this look; it follows within the hour. In the same step the notes in several copies of one memory are compared: where a delete has replaced a note by its digest in one copy, it is replaced in the others too.
@@ -234,7 +239,7 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
 - **A delete can say that a text is no longer available.** It was started before, stopped before it had read the text, and by now neither the memory nor its text is there. Quotes in other records cannot be looked for then. Search for words from it and delete what you find. The answer says this once, and the delete is closed; it is not in the list of unfinished ones any more.
 - **A delete can name notes of other memories that may quote the deleted one** (`may_quote`: memory and field, for a place in the audit log also `entry_id`; not the text). The list can also hold audit entries: the entry of an edit of another memory, and an entry in which a UUID from the deleted text stands under an id key. A note belongs to its own memory, so it changes only for a clear quote; everything else stays. A quote of a text that was made from several memories (a summary, a merge, also in the wording it had before an edit) stays as well: the words can be those of a memory you still have. Look at the notes that are named, and delete or change the memory they belong to if the words should go. A quote of fewer than 20 characters in a row can stay without being named. `may_quote_count` is the full count; the list shows the first 50.
 - **A delete can name another delete that is not finished and still keeps text of the memory** (`kept_for_unfinished`). Repeat that one.
-- **A delete can say that it did not look for an earlier wording** (`earlier_wording_not_checked`). The memory was edited in the dashboard, and the audit log has only a fingerprint of what it said before. If another memory may quote that wording, search for it and delete or change that memory.
+- **A delete can say that it did not look for an earlier wording** (`earlier_wording_not_checked`). The memory was edited in the dashboard, and what it said before was not kept (an edit by an earlier version of which the log has no text any more, or one that an earlier delete has used already), or `earlier_wordings` could not be read. In the last case the delete is not finished: repeat it. Else, if another memory may quote that wording, search for it and delete or change that memory.
 
 ### Cleaning old audit entries
 
@@ -265,8 +270,8 @@ docker compose exec mcp-server rm /tmp/audit-backup.jsonl
   `STAGE_8_DUAL_WRITE=true` can hold the full text. New rows have keyed fingerprints, also for typed reasons.
 - Actions, times, ids, names and the typed reasons of the actions listed in
   [MCP-TOOLS](../packages/mcp-server/docs/MCP-TOOLS.md) ("Entries hold fingerprints, not text") stay. Undoing a rollback does not need the old text.
-- After the cleaning a delete no longer finds quotes of what a memory said before an edit, also for old
-  edits, and says so (`earlier_wording_not_checked`). Delete what has to go before you clean.
+- What a memory said before an edit moves from its audit entry to the internal collection `earlier_wordings`, so
+  a later delete still finds quotes of it. It goes with the memory.
 
 ### Going back to 3.1.2
 
@@ -275,8 +280,9 @@ docker compose exec mcp-server rm /tmp/audit-backup.jsonl
 - It writes new audit entries and recall records with their text again. After the next update, count and clean once more.
 - It takes a fingerprint for an ordinary text. A delete may replace one by a `sha256:` digest and count that entry as
   changed (`audit_entries_stripped`, `recall_traces_stripped`). No memory is affected.
-- After an edit that was made with the newer version, a delete does not find quotes of the earlier wording, and 3.1.2
-  does not say so.
+- It does not know the collection `earlier_wordings`. After an edit that was made with the newer version, a delete does
+  not find quotes of the earlier wording and does not say so, nothing removes the kept wordings, and the dashboard lists
+  the collection like any other. If you stay on 3.1.2, delete that collection.
 - Cleaned entries stay cleaned. The seven workflows named in the changelog work with both versions.
 
 ---

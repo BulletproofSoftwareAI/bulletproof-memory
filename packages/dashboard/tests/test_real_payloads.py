@@ -54,6 +54,6 @@ def test_a_delete_among_memories_as_they_are_really_stored(env, kind):  # noqa: 
     changed = [k for k, was in before.items() if json.dumps(store[k.split("/")[0]].get(k.split("/")[1])) != was]
     assert [k for k in changed if stranger(k)] == []
     # And what it said itself is in no audit entry any more, unless another memory that is still there says it too.
-    left = said([list(pts.values()) for c, pts in store.items() if c not in ("audit_log", "open_deletes")])
+    left = said([list(pts.values()) for c, pts in store.items() if c not in ("audit_log", "open_deletes", "earlier_wordings")])
     main = said(next(gone[f] for f in ("content", "task", "name", "task_description") if gone.get(f))) - left - {SENTENCE}
     assert not main & said(list(store["audit_log"].values()))
