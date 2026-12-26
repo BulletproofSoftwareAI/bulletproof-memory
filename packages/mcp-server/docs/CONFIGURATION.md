@@ -202,6 +202,15 @@ a name without spaces, because it goes into the audit log. The payload does not,
 `a2a_tasks` collection. Both operations need the `admin` grant, which `GOVERNANCE_API_KEY` has. Looking up, creating or
 changing agents and receiving tasks stay off the bridge.
 
+What to know before you switch it on:
+
+- **Results are shared.** Every caller with the `admin` grant can poll every stored task whose id it has, not only its own.
+- **A caller that leaves early never gets the `task_id`.** The task goes on and its result is stored, but the id is only in the answer of `delegate`.
+- **`poll` waits too**, up to the same 6 minutes while the job runs. While a task is still on its way to the gateway it answers `A2A_TASK_BEING_SENT`: poll again. A record without a job id counts as lost (`A2A_TASK_NOT_DISPATCHED`) after 21 minutes.
+- **The same agent and the same `task_type` twice within 60 seconds are refused** (`A2A_LOOP_SUSPECTED`) while the first task is unfinished, also from another caller and with another payload: it could be a loop.
+- **There is no limit on how many `delegate` calls wait at the same time.**
+- **Deleting a memory does not reach `a2a_tasks`.** A payload or a result that quotes it stays there.
+
 In team mode the setting has no effect: the gateway would see this server and not the person, and a stored result has no
 owner. The server's log says at the start whether the tool is on. The compose file of this repository runs no gateway and
 does not pass the setting on.

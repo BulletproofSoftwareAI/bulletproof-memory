@@ -365,7 +365,7 @@ describe("failure table — invoke (rows 9-18)", () => {
     // Exactly one gateway call: the invoke. No poll was ever issued.
     expect(h.gatewayCalls.length).toBe(1);
     expect(h.gatewayCalls.every((call) => call.method === "POST")).toBe(true);
-    expect(terminalRecord(h).job_id).toBeNull();
+    expect(terminalRecord(h).job_id ?? null).toBeNull();
   });
 
   it("every invoke failure still leaves exactly one terminal record", async () => {

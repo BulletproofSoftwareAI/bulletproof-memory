@@ -12,7 +12,7 @@ type Json = Record<string, any>;
 const GATEWAY = "http://127.0.0.1:18199", JOB = "11111111-2222-4333-8444-555555555555", AGENT = "bp-test:reader";
 const key = () => randomBytes(24).toString("hex");
 const KEYS = { operator: key(), writer: key(), ann: key(), gateway: key() };
-const TEXT = "MARKER the text of a memory";
+const TEXT = "MARKER the text of a memory", ANSWER = "the words of the agent";
 const OFF = '{"error":"Unsupported tool: a2a_protocol"}'; // the answer of 3.3.1, byte for byte
 const policy = (principals: Json): string => {
   const file = join(mkdtempSync(join(tmpdir(), "a2a-over-http-")), "policy.json");
@@ -20,7 +20,7 @@ const policy = (principals: Json): string => {
   return file;
 };
 
-let store: Store, sent: Array<{ url: string; method: string; headers: Json; body: any }>, printed: string[];
+let store: Store, sent: Array<{ url: string; method: string; headers: Json; body: any }>, printed: string[], onJob: (() => Promise<void>) | null = null;
 const open: Array<() => Promise<void>> = [];
 beforeAll(() => {
   cleanEnvironment();
@@ -33,7 +33,8 @@ beforeAll(() => {
     const answer = (status: number, json: unknown) => new Response(JSON.stringify(json), { status, headers: { "content-type": "application/json" } });
     if (url === `${GATEWAY}/.well-known/agent.json`) return answer(200, { agents: [{ id: AGENT, name: "Reader", description: "reads", capabilities: ["reading"] }] });
     if (url === `${GATEWAY}/api/v1/agents/${AGENT}/invoke`) return answer(202, { job_id: JOB, status: "pending" });
-    if (url === `${GATEWAY}/api/v1/jobs/${JOB}`) return answer(200, { job_id: JOB, status: "completed", result: { output: "done" } });
+    if (url === `${GATEWAY}/api/v1/jobs/${JOB}`) await onJob?.();
+    if (url === `${GATEWAY}/api/v1/jobs/${JOB}`) return answer(200, { job_id: JOB, status: "completed", result: ANSWER });
     return answer(404, {});
   }) as typeof fetch;
   printed = [];
@@ -43,7 +44,7 @@ afterEach(async () => { for (const close of open.splice(0)) await close(); });
 afterAll(() => { vi.restoreAllMocks(); restoreEnvironment(); });
 
 async function start(env: Record<string, string>): Promise<{ server: Server; bridge: Bridge }> {
-  sent = []; printed.length = 0;
+  sent = []; printed.length = 0; onJob = null;
   store.empty();
   const server = await startServer({ GOVERNANCE_API_KEY: KEYS.operator, GOVERNANCE_HTTP_PORT: "0", RERANK_ENABLED: "false", A2A_GATEWAY_URL: GATEWAY, A2A_GATEWAY_API_KEY: KEYS.gateway, ...env });
   const bridge = await serve(server.idx as any, KEYS.operator);
@@ -96,11 +97,11 @@ describe("on", () => {
     const { bridge } = await start(ON);
     const r = await ask(bridge, { ...DELEGATE, priority: "low", deadline: "2999-01-01T00:00:00Z" });
     expect(r.status).toBe(200);
-    expect(r.json).toMatchObject({ success: true, status: "completed" });
+    expect(r.json).toMatchObject({ success: true, status: "completed", result: { output: ANSWER, output_len: ANSWER.length } });
     expect(sent.map((s) => s.url)).toEqual([`${GATEWAY}/.well-known/agent.json`, `${GATEWAY}/api/v1/agents/${AGENT}/invoke`, `${GATEWAY}/api/v1/jobs/${JOB}`]);
     expect(JSON.stringify(sent[1].body)).toContain(TEXT);
     const again = await ask(bridge, { operation: "poll", task_id: r.json.task_id });
-    expect(again.json).toMatchObject({ success: true, status: "completed", result: { already_terminal: true } });
+    expect(again.json).toMatchObject({ success: true, status: "completed", result: { already_terminal: true, output: ANSWER } });
   });
 
   it.each<[string, Json]>([
@@ -119,6 +120,8 @@ describe("on", () => {
     ["delegate with a text as its type", { ...DELEGATE, task_type: TEXT }],
     ["delegate with a text as its deadline", { ...DELEGATE, deadline: TEXT }],
     ["poll without an id", { operation: "poll" }],
+    ["poll with an address", { operation: "poll", task_id: uuid(1), url: "http://elsewhere.test/" }],
+    ["poll with a field of delegate", { operation: "poll", task_id: uuid(1), payload: { text: TEXT } }],
     ["poll with a text as its id", { operation: "poll", task_id: TEXT }],
   ])("refuses %s: nothing sent, stored or repeated", async (_name, args) => {
     const { bridge } = await start(ON);
@@ -137,6 +140,23 @@ describe("on", () => {
     expect((await ask(bridge, { ...DELEGATE, payload: { url: "http://elsewhere.test/", gateway_url: "http://elsewhere.test/" } })).json).toMatchObject({ status: "completed" });
     expect(sent.length).toBe(3);
     for (const s of sent) expect(s.url.startsWith(`${GATEWAY}/`)).toBe(true);
+  });
+
+  it("a poll during the wait follows the running job in the real store requests, and both get the text", async () => {
+    const { bridge } = await start(ON);
+    let during: Promise<{ json: any }> | undefined;
+    onJob = async () => {
+      onJob = null; // the poll's own question to the gateway is not held up
+      const id = Object.keys(store.dump().a2a_tasks)[0];
+      expect(store.dump().a2a_tasks[id]).toMatchObject({ job_id: JOB, status: "pending" });
+      during = ask(bridge, { operation: "poll", task_id: id });
+      await during;
+    };
+    const mine = await ask(bridge, DELEGATE);
+    expect(mine.json).toMatchObject({ status: "completed", result: { output: ANSWER } });
+    expect(mine.json.result.persistence_error).toBeUndefined();
+    expect((await during)?.json).toMatchObject({ success: true, status: "completed", result: { output: ANSWER } });
+    expect(store.dump().a2a_tasks[mine.json.task_id]).toMatchObject({ status: "completed", terminal: true, result: { output: ANSWER } });
   });
 
   it("needs the admin grant for both operations, and a known key", async () => {

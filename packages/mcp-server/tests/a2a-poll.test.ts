@@ -421,7 +421,7 @@ describe("pollTask — audit", () => {
 });
 
 describe("delegate then poll — end to end on one record", () => {
-  it("redeems an accepted delegation into a completed one, with three writes to one point", async () => {
+  it("redeems an accepted delegation into a completed one, with four writes to one point", async () => {
     // The delegation runs out its ceiling with the job still running; the job
     // finishes afterwards, and the later poll is what redeems it.
     let finished = false;
@@ -446,12 +446,12 @@ describe("delegate then poll — end to end on one record", () => {
     expect(polledResult.status).toBe("completed");
     expect(polledResult.result?.output).toBe("LATE BUT REAL");
 
-    // One record, three writes: dispatch, ceiling, redemption.
+    // One record, four writes: dispatch, job id, ceiling, redemption.
     const ids = new Set(h.storedPoints.map((point) => point.id));
     expect(ids).toEqual(new Set([TASK_ID]));
-    expect(h.storedPoints.length).toBe(3);
+    expect(h.storedPoints.length).toBe(4);
 
-    const written = h.storedPoints[2].payload;
+    const written = h.storedPoints[3].payload;
     expect(written).toMatchObject({
       keyed_by: "task_id",
       record_id: TASK_ID,
@@ -459,7 +459,7 @@ describe("delegate then poll — end to end on one record", () => {
       job_id: JOB_ID,
       status: "completed",
       terminal: true,
-      write_count: 3,
+      write_count: 4,
     });
   });
 });

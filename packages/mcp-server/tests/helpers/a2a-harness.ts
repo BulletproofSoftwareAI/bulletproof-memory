@@ -206,6 +206,8 @@ export interface HarnessOptions {
   poll?: Partial<A2APollPolicy>;
   gateway?: Partial<A2AGatewayContext>;
   uuids?: string[];
+  /** Called as a conditional payload write arrives, before its condition is evaluated. Throw to model a failed write. */
+  onChange?: (fields: Record<string, unknown>) => void;
 }
 
 export interface A2AHarness {
@@ -260,19 +262,28 @@ export function a2aHarness(options: HarnessOptions = {}): A2AHarness {
     id: string
   ): { id: string; payload: Record<string, unknown> } | null => {
     if (collection === ADVANCED_COLLECTIONS.A2A_TASKS) {
-      const fixture = (options.tasks ?? []).find((task) => task.id === id);
-      if (fixture) return { id, payload: fixture.payload };
       // Fall back to whatever was actually written: the last write wins, so a
       // delegation's ceiling record is what a later poll reads.
       for (let index = storedPoints.length - 1; index >= 0; index -= 1) {
         const point = storedPoints[index];
-        if (point.collection === collection && point.id === id) return { id, payload: point.payload };
+        if (point.collection === collection && point.id === id) return { id, payload: structuredClone(point.payload) };
       }
-      return null;
+      const fixture = (options.tasks ?? []).find((task) => task.id === id);
+      return fixture ? { id, payload: structuredClone(fixture.payload) } : null;
     }
 
     const card = cards.find((candidate) => candidate.id === id);
     return card ? { id, payload: card as unknown as Record<string, unknown> } : null;
+  };
+
+  /** Whether a payload meets a filter of must, must_not, match.value and is_empty. */
+  const holds = (payload: Record<string, unknown>, cond: any): boolean => {
+    if ("must" in cond || "must_not" in cond) {
+      return (cond.must ?? []).every((c: any) => holds(payload, c)) && !(cond.must_not ?? []).some((c: any) => holds(payload, c));
+    }
+    if (cond.is_empty) return payload[cond.is_empty.key] === undefined || payload[cond.is_empty.key] === null;
+    if (cond.match) return payload[cond.key] === cond.match.value;
+    throw new Error(`unsupported condition ${JSON.stringify(cond)}`);
   };
 
   /** The id a `{ must: [{ has_id: [...] }] }` filter selects, if that is one. */
@@ -344,13 +355,27 @@ export function a2aHarness(options: HarnessOptions = {}): A2AHarness {
     },
     deletePoints: async () => {},
     updatePayload: async () => {},
+    // As Qdrant does it: the condition is evaluated as the write is applied, a point that does not match (or is not
+    // there) is left alone without an error, and a stored field set to null is removed.
+    changePayload: async (collection, id, fields, only) => {
+      options.onChange?.(fields);
+      if (options.storePointError) throw new Error(options.storePointError);
+      const there = lookupPoint(collection, String(id));
+      if (!there || !holds(there.payload, only)) return;
+      const next = Object.entries({ ...there.payload, ...fields }).filter(([k, v]) => v !== null || !(k in fields));
+      storedPoints.push({ collection, id: String(id), vector: [], payload: JSON.parse(JSON.stringify(Object.fromEntries(next))) });
+    },
+    changeVector: async (collection, id, vector, only) => {
+      const last = storedPoints.filter((p) => p.collection === collection && p.id === id).at(-1);
+      if (last && holds(last.payload, only)) last.vector = [...vector];
+    },
     logAudit: async (action, details) => {
       audits.push({ action, details });
       return null;
     },
     qdrantRequest: async () => ({}),
     generateUUID: () => {
-      const next = uuids[uuidIndex] ?? `task-${uuidIndex}`;
+      const next = uuids[uuidIndex] ?? `44444444-4444-4444-8444-${String(uuidIndex).padStart(12, "0")}`;
       uuidIndex += 1;
       return next;
     },

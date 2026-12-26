@@ -14,7 +14,16 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Sending a task to another agent over the HTTP bridge, off by default.** With `BPM_A2A_OVER_HTTP=true` the bridge
   accepts `a2a_protocol` with the operations `delegate` and `poll`. The task goes only to the gateway in
   `A2A_GATEWAY_URL` and only to an agent in its registry; the caller needs the `admin` grant. In team mode it stays off.
-  Without the setting nothing changes. See `packages/mcp-server/docs/CONFIGURATION.md`.
+  Every caller with that grant can fetch every stored result whose task id it has. Without the setting nothing changes.
+  See `packages/mcp-server/docs/CONFIGURATION.md`.
+
+### Fixed
+
+- **`a2a_protocol`: a `poll` while `delegate` still waits.** It said that the task was never sent, and marked it as failed,
+  although the job was running. The gateway's job id is now stored as soon as the gateway has accepted the task, and a
+  poll follows the job, also after a restart. When a poll and the waiting `delegate` finish at the same time, a completed
+  result is never replaced by a failure.
+- The answer to a delete, and the documentation, now name `a2a_tasks` among what a delete does not cover.
 
 ## 3.3.1 — 2026-12-26 A delete and a merge at the same moment
 
