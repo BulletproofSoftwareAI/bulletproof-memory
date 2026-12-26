@@ -410,7 +410,7 @@ async def _person_change(memory_id: str, action: str, request: Request | None) -
     """A change by the person who is signed in. The memory server decides whether they may, and makes it."""
     if READ_ONLY:
         return JSONResponse({"error": "Forbidden: this dashboard is read-only here"}, status_code=403)
-    viewer, root = people.viewer(), _normalize_id(memory_id)
+    root = _normalize_id(memory_id)
     if not _POINT_ID_RE.fullmatch(root):
         return JSONResponse({"error": "Memory not found"}, status_code=404)
     try:
@@ -424,7 +424,10 @@ async def _person_change(memory_id: str, action: str, request: Request | None) -
     if action == "edit":
         sent["fields"] = {k: v for k, v in body.items() if k in _EDITABLE}
     answer = await _person_answer("/memory/change", sent, _CHANGE_TAKES)
-    viewer.caches = {}  # also when it failed: a part of it may be done
+    # Everybody's, and also when it failed: a part of it may be done.
+    people.forget_answers()
+    for kept in (_stats_cache, _project_graph_cache, routes_extended._col_cache):
+        kept["data"] = None
     if answer.status_code == 502 and b"The memory server" in answer.body:
         return JSONResponse({"error": "It is not known whether the change was made. Load the memory again."}, status_code=502)
     return answer
@@ -1277,12 +1280,49 @@ _STATS_TTL = 60  # seconds
 _STATS_UNREAD_TTL = 10  # seconds: an answer that could not read something is asked again soon
 
 
+_TOP_LABEL = "the most accessed memories"
+
+
+def _top_accessed(points: list) -> list[tuple[str, dict]]:
+    """The 15 most used of these memories: id, and what the page shows of it."""
+    top = []
+    for pt in points:
+        payload = pt.get("payload") or {}
+        ac = payload.get("access_count", 0)
+        if ac > 0:
+            top.append((pt.get("id"), {
+                "content": (payload.get("content", "") or "")[:150],
+                "type": payload.get("type", "fact"),
+                "project": payload.get("project", "global"),
+                "access_count": ac,
+                "is_meta": bool(payload.get("is_meta_memory")),
+            }))
+    top.sort(key=lambda x: x[1]["access_count"], reverse=True)
+    return top[:15]
+
+
+async def _with_texts_of_now(kept: dict) -> dict:
+    """Kept numbers of a team, with the texts read again: their owner may have taken one back, edited or deleted it since,
+    also with a tool, of which the dashboard hears nothing. Without an answer no text is shown."""
+    data, ids = kept["data"], kept["top"]
+    if not ids:
+        return data
+    try:
+        got = (await qdrant_request("POST", f"/collections/{kept['collection']}/points", {"ids": ids, "with_payload": True})).get("result")
+        if not isinstance(got, list):
+            raise StoreReadError("no list of memories")
+    except Exception as e:  # noqa: BLE001 - no answer, whatever the reason
+        log.warning("The most accessed memories could not be read: %s", safe_backend_error(e, "Qdrant", "points"))
+        return {**data, "unread": [*data["unread"], _TOP_LABEL]}
+    return {**data, "top_accessed": [shown for _, shown in _top_accessed(got)]}
+
+
 @app.get("/api/stats")
 async def api_stats():
     now, audience = time.time(), team.audience()
     kept = team.cache("stats", _stats_cache)
     if kept["data"] is not None and audience and kept.get("audience") == audience and now - kept["ts"] < kept.get("ttl", _STATS_TTL):
-        return kept["data"]
+        return kept["data"] if audience != "team" else await _with_texts_of_now(dict(kept))
     collections = config.get("collections", {})
     # A number that could not be read is null here, never 0, and its label is listed in
     # "unread", which the pages show. A collection Qdrant listed without it is absent
@@ -1385,7 +1425,6 @@ async def api_stats():
     meta_count = 0
     stale_count = 0
     conflict_count = 0
-    top_accessed = []
     thirty_days_ago = datetime.now(timezone.utc).timestamp() - 30 * 86400
     for pt in all_points:
         payload = pt.get("payload", {})
@@ -1394,16 +1433,7 @@ async def api_stats():
         cs = payload.get("conflict_status")
         if cs and cs not in ("none", "resolved", "clear", ""):
             conflict_count += 1
-        ac = payload.get("access_count", 0)
-        if ac > 0:
-            top_accessed.append({
-                "content": (payload.get("content", "") or "")[:150],
-                "type": payload.get("type", "fact"),
-                "project": payload.get("project", "global"),
-                "access_count": ac,
-                "is_meta": bool(payload.get("is_meta_memory")),
-            })
-        if ac == 0:
+        if payload.get("access_count", 0) == 0:
             created_ts = 0
             try:
                 created_ts = datetime.fromisoformat(
@@ -1414,8 +1444,7 @@ async def api_stats():
             if created_ts < thirty_days_ago:
                 stale_count += 1
 
-    top_accessed.sort(key=lambda x: x["access_count"], reverse=True)
-    top_accessed = top_accessed[:15]
+    top_accessed = _top_accessed(all_points)
 
     # Pipeline: unprocessed/processed transcript counts.
     # session_transcripts lives in memory Postgres (memory.session_transcripts),
@@ -1476,7 +1505,7 @@ async def api_stats():
         "hot_count": hot_count,
         "tier_counts": tier_counts,
         "corpora": corpora,
-        "top_accessed": top_accessed,
+        "top_accessed": [shown for _, shown in top_accessed],
         "pipeline": {
             "unprocessed": unprocessed,
             "processed": processed,
@@ -1487,8 +1516,10 @@ async def api_stats():
     # An answer with every number read is kept for a minute; one that could not read
     # something for 10 s only, so it is asked again soon but a degraded store is not
     # scrolled in full on every load.
+    # Of a team's memories no text is kept, only which ones they were (_with_texts_of_now).
     if audience:
-        kept.update(data=result, audience=audience, ts=time.time(), ttl=_STATS_TTL if not unread else _STATS_UNREAD_TTL)
+        kept.update(data=result if audience != "team" else {**result, "top_accessed": []}, audience=audience, top=[i for i, _ in top_accessed],
+                    collection=long_term, ts=time.time(), ttl=_STATS_TTL if not unread else _STATS_UNREAD_TTL)
     return result
 
 

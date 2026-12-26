@@ -57,6 +57,12 @@ def answer_for(session: Session | None) -> None:
     _viewer.set(session)
 
 
+def forget_answers() -> None:
+    """After a change: what anybody was shown before is not shown again. An answer that is being made is kept nowhere."""
+    for session in _sessions.values():
+        session.caches = {}
+
+
 def _now() -> float:
     return time.time()
 

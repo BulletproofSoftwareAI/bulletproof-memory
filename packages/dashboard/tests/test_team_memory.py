@@ -387,6 +387,16 @@ def test_the_store_is_asked_again_for_every_request(load):
     assert client.get("/api/stats").json() == before
 
 
+def test_the_password_account_is_not_shown_a_text_that_was_taken_back(load):
+    store = FakeStore(_plain_records(), hidden_records())
+    memory = _point(40, "the wording that was taken away", **{**_owned("project"), "access_count": 99})
+    store.records["claude_memories"].append(memory)
+    client = TestClient(load(store, BPM_TEAM="on").app)
+    assert "taken away" in client.get("/api/stats").text
+    memory["payload"]["visibility"] = "private"
+    assert "taken away" not in client.get("/api/stats").text
+
+
 CACHED = ["/api/stats", "/api/graph-data?view=project", "/api/collections", "/api/tiers", "/api/knowledge", "/api/governance"]
 
 

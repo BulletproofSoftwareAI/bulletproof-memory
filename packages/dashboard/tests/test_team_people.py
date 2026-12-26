@@ -654,6 +654,71 @@ def test_a_change_is_seen_at_once_in_the_numbers(two):
     assert ana.get("/api/stats").json() != before
 
 
+TEXT = "the wording that was taken away"
+_CHANGES = {
+    "take back": ("POST", "/take-back", lambda rows, p: p["payload"].update(visibility="private")),
+    "forget": ("DELETE", "", lambda rows, p: rows.remove(p)),
+    "edit": ("PUT", "", lambda rows, p: p["payload"].update(content="the new wording")),
+    "leave its project": (None, "", lambda rows, p: p["payload"].update(project="")),
+}
+
+
+@pytest.mark.parametrize("name,by_ana", [(n, True) for n in _CHANGES if _CHANGES[n][0]] + [(n, False) for n in _CHANGES])
+def test_nobody_is_shown_a_text_from_before_a_change(two, name, by_ana):
+    """By a person on the dashboard, or by a tool or a workflow, of which the dashboard hears nothing."""
+    store, _, ana, ben = two
+    rows, (method, path, apply) = store.records["claude_memories"], _CHANGES[name]
+    memory = _point(40, TEXT, **{**_owned("project"), "access_count": 99})
+    rows.append(memory)
+    for who in (ana, ben):
+        assert TEXT in who.get("/api/stats").text
+    if by_ana:
+        real = store.request
+
+        async def request(m, url, **k):
+            answer = await real(m, url, **k)
+            if str(url).endswith("/memory/change"):
+                apply(rows, memory)
+            return answer
+        store.request = request
+        assert ana.send(method, f"/api/memories/{_uuid(40)}{path}", {"content_sha256": SHA, "content": "the new wording"}).status_code == 200
+    else:
+        apply(rows, memory)
+    seen = ben.get("/api/stats")
+    assert TEXT not in seen.text and seen.json()["top_accessed"] and seen.json()["unread"] == ben.get("/api/stats").json()["unread"]
+    assert (TEXT in ana.get("/api/stats").text) == (name in ("take back", "leave its project"))
+    assert ("the new wording" in seen.text) == (name == "edit")
+
+
+def test_what_a_person_shares_is_in_everybodys_numbers_at_once(two):
+    store, _, ana, ben = two
+    memory = _point(40, TEXT, **_owned("private"))
+    store.records["claude_memories"].append(memory)
+    before = ben.get("/api/stats").json()["counts"]
+    memory["payload"]["visibility"] = "project"
+    assert ben.get("/api/stats").json()["counts"] == before
+    assert ana.send("POST", f"/api/memories/{_uuid(40)}/share", {"content_sha256": SHA}).status_code == 200
+    now = ben.get("/api/stats")
+    assert now.json()["counts"] != before and TEXT in now.text
+
+
+def test_kept_numbers_without_an_answer_about_the_texts_show_no_text(two):
+    store, _, _, ben = two
+    first = ben.get("/api/stats").json()
+    assert first["top_accessed"] and not [u for u in first["unread"] if "most accessed" in u]
+    real = store.request
+
+    async def request(method, url, json=None, **k):
+        if (json or {}).get("read") == "points":
+            return httpx.Response(500, json={"error": "no"})
+        return await real(method, url, json=json, **k)
+    store.request = request
+    now = ben.get("/api/stats").json()
+    assert now["top_accessed"] == [] and [u for u in now["unread"] if "most accessed" in u]
+    store.request = real
+    assert ben.get("/api/stats").json() == first
+
+
 def test_an_answer_that_holds_a_key_is_not_passed_on(two):
     store, _, ana, _ = two
     store.answer = {"/memory/change": (200, {"status": "ok", "note": f"your key {ANA}"})}
