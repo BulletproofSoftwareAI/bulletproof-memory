@@ -390,7 +390,7 @@ def test_the_only_routes_that_write_are_the_ones_read_only_refuses(monkeypatch):
                        ("POST", "/api/memories/{memory_id}/confirm"), ("POST", "/api/memories/{memory_id}/release"),
                        # Only for a person (team.ONLY_IN_TEAM_MODE). Sharing refuses read-only mode itself; the others change no memory.
                        ("POST", "/api/memories/{memory_id}/share"), ("POST", "/api/memories/{memory_id}/take-back"),
-                       ("POST", "/api/rights"), ("POST", "/login/key"), ("POST", "/logout/everywhere")}
+                       ("POST", "/api/rights"), ("POST", "/api/my-sessions"), ("POST", "/login/key"), ("POST", "/logout/everywhere")}
     assert {m for m, _ in non_get} - {"POST"} <= main._READ_ONLY_REFUSED_METHODS
 
 
