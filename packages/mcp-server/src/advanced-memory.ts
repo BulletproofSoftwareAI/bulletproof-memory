@@ -595,7 +595,7 @@ export class FederationManager {
 
     for (const mem of localMemories) {
       const memPayload = mem.payload || {};
-      if (isRetired(memPayload)) continue;
+      if (isRetired(memPayload) || isUnfinished(memPayload)) continue;
       const memJurisdiction = memPayload.jurisdiction || this.localInstance.jurisdiction;
 
       // Check if this memory can cross jurisdiction boundaries
@@ -656,7 +656,7 @@ export class FederationManager {
           const intoOther = normalizePointId(twin.id) !== normalizePointId(mem.id);
           const read = twin.payload ?? {};
           const wrote = this.deps.generateUUID();
-          const next = { ...read, ...syncPayload, [COPIED_BY]: wrote, ...(intoOther ? copyOfLiving(memPayload, mem.id) : {}) };
+          const next = { ...read, ...syncPayload, expires_at: memPayload.expires_at ?? null, [COPIED_BY]: wrote, ...(intoOther ? copyOfLiving(memPayload, mem.id) : {}) };
           if (await this.deps.rewriteStored!(collection, String(twin.id), read, next, existingEmb, ["visibility", "owner", "owner_assurance", "project"].map((k) => isOrLacks(read, k))) === true) { // else edited or shared meanwhile (that stays), or held in quarantine
             if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: twin.id, wrote }, "over");
             conflictsResolved++;
@@ -666,7 +666,7 @@ export class FederationManager {
         // New memory - store it
         const newId = this.deps.generateUUID();
         const mine = this.deps.generateUUID();
-        if (isUnfinished(memPayload) || !(await storeNew(this.deps, { id: mem.id, read: memPayload }, { collection, id: newId, mine }, existingEmb, { ...syncPayload, ...copyOfLiving(memPayload, mem.id) }).catch(notStartedYet))) continue;
+        if (!(await storeNew(this.deps, { id: mem.id, read: memPayload }, { collection, id: newId, mine }, existingEmb, { ...syncPayload, ...copyOfLiving(memPayload, mem.id) }).catch(notStartedYet))) continue;
         if (await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: newId, mine }, "copy")) memoriesSent++;
       }
     }

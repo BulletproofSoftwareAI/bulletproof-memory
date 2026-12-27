@@ -129,6 +129,22 @@ const mayGet = (copy: Payload, memory: Payload): boolean => !currentViewer().tea
 /** The same as a condition of the write: the copy may be shared after it was read. */
 const stillWithin = (memory: Payload): Payload[] => (currentViewer().team ? [withinFilter(memory)] : []);
 
+/**
+ * `next`, which an automatic step writes over the record `there`: the later of the two expiry dates stays, and none is
+ * later than any, so a copy never makes a record go before its own time. A date that cannot be read counts as none on
+ * the record, and says nothing in `next`. Only a new record, or a person's change of the level, sets a date.
+ */
+export function lastingDate(there: Payload, next: Payload): Payload {
+  if (isUnfinished(there) || (there.expires_at ?? null) === (next.expires_at ?? null)) return next; // an unfinished copy is still being made
+  const ends = (v: unknown, unreadable: number): number => (!v ? Infinity : typeof v !== "string" || Number.isNaN(Date.parse(v)) ? unreadable : Date.parse(v));
+  const kept = ends(next.expires_at, -Infinity) > ends(there.expires_at, Infinity) ? next : there;
+  return { ...next, expires_at: kept.expires_at ?? null }; // null removes the field
+}
+/** For a write that changes the expiry date: the condition that it is still the one that was read. */
+export const dateAsRead = (read: Payload, fields: Payload): Payload[] => ("expires_at" in fields && (!read.expires_at || typeof read.expires_at === "string") ? [isOrLacks(read, "expires_at")] : []);
+/** Whether the date that was written is there. */
+export const hasDate = (now: Payload, fields: Payload): boolean => !("expires_at" in fields) || (now.expires_at ?? null) === (fields.expires_at ?? null);
+
 /** How often a point that keeps changing is read again before it is left as it is and reported. */
 export const MAX_TRIES = 10;
 
@@ -143,6 +159,7 @@ export const MAX_TRIES = 10;
  */
 export async function changeStored(deps: StoreDeps, collection: string, id: PointId, read: Payload, next: Payload, vector?: number[], also: Payload[] = []): Promise<boolean> {
   if (!deps.changePayload) throw new Error("this store cannot make a conditional change");
+  next = lastingDate(read, next);
   const screened = applyWriteGuard(collection, next);
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
     const held = vector ?? await deps.generateEmbedding?.(String(next.content ?? ""));
@@ -157,9 +174,10 @@ export async function changeStored(deps: StoreDeps, collection: string, id: Poin
   }
   // Another text goes only to those who saw the point when it was read: `fields` leaves out what is the same.
   if (vectors) also = [...also, ...["visibility", "owner", "owner_assurance", "project"].map((k) => isOrLacks(read, k))];
+  also = [...also, ...dateAsRead(read, fields)];
   await deps.changePayload(collection, id, fields, also.length ? { must: [asRead(read), ...also] } : asRead(read));
   const after = (await deps.getPoint(collection, id) as { payload?: Payload } | null)?.payload;
-  if (!after || JSON.stringify(asRead(after)) !== JSON.stringify(asRead(text))) return false;
+  if (!after || JSON.stringify(asRead(after)) !== JSON.stringify(asRead(text)) || !hasDate(after, fields)) return false;
   if (screened.guard) deps.guard?.report(collection, id, screened);
   if (!vectors) return true;
   const fresh = vector && text.content === next.content ? vector : deps.generateEmbedding ? await deps.generateEmbedding(String(text.content ?? "")).catch(() => null) : null;
@@ -217,8 +235,8 @@ const landsInQuarantine = (collection: string, payload: Payload): boolean => {
   return screened.blocked || isQuarantined(screened.payload);
 };
 
-/** What the review of a copy sets on it, and a time the consolidation sets on a memory that stays the same. */
-const REVIEWED = new Set(["guard", "quarantine_status", "released_by", "released_at", "released_content_sha256", "released_via", "release_screen", "release_note", "can_use_as_instruction", "requires_user_confirmation", "last_consolidated"]);
+/** What the review of a copy sets on it, a time the consolidation sets on a memory that stays the same, and the date that finishMove settles. */
+const REVIEWED = new Set(["guard", "quarantine_status", "released_by", "released_at", "released_content_sha256", "released_via", "release_screen", "release_note", "can_use_as_instruction", "requires_user_confirmation", "last_consolidated", "expires_at"]);
 /**
  * Whether `copy`, which an operator released, is what a move of the memory with `read` would store as `payload`: complete,
  * shown, for the same people, with its text, its type and everything else the move takes along. What the mover sets may differ.
@@ -230,10 +248,11 @@ function isTheCopy(collection: string, read: Payload, payload: Payload, copy: Pa
     && compared(read).every(([k, v]) => REVIEWED.has(k) || value(payload[k]) !== value(v) || value(copy[k]) === value(next[k]));
 }
 /**
- * The copy is there since its release. It gets the dates this move would set (`payload`), so that it is kept as long as a
- * new copy would be, and nothing else of it changes. Only when it is read back with them is the source removed, as it was read.
+ * The copy is there since its release. It gets the dates this move would set (`payload`), so that it is kept at least
+ * as long as a new copy would be (lastingDate), and nothing else of it changes. Only when it is read back with them is the source removed, as it was read.
  */
 async function finishMove(deps: StoreDeps, from: Place & { read: Payload }, to: Place & { read: Payload }, payload: Payload): Promise<void> {
+  payload = lastingDate(to.read, payload);
   const dates = Object.fromEntries(["expires_at", "retention_expires"].filter((k) => (to.read[k] ?? null) !== (payload[k] ?? null)).map((k) => [k, payload[k] ?? null]));
   if (Object.keys(dates).length > 0) await deps.changePayload!(to.collection, to.id, dates, { must: [wholeAsRead(to.read), isOrLacks(to.read, COPIED_BY), { is_empty: { key: UNFINISHED } }, ...stillWithin(from.read)] });
   const copy = (await deps.getPoint(to.collection, to.id) as { payload?: Payload } | null)?.payload;

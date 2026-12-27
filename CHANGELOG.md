@@ -7,6 +7,88 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 3.4.2 — 2026-12-27 Compaction keeps whole texts, and the TTL sweep deletes
+
+### Before you update
+
+- **Compaction up to 3.4.1 shortened memories.** It put the first 200 characters of each memory into a summary and deleted the originals.
+  The update cannot bring these texts back. They may still be in a backup from before, or as a copy in another tier: `memories_warm`,
+  `memories_cold` or the Postgres cold tier. Copies that pruning made in `memories_cold` go after 90 days. The summaries begin with `[COMPACTED:`.
+- **The TTL sweep deletes for the first time.** Its first run after the import, at 03:00 UTC, deletes what is past its `expires_at` in
+  `claude_memories`, `short_term_memory` and `working_memory`, also what has piled up since the installation. These are memories of the
+  level `sensitive` (90 days) or `restricted` (1 hour), memories promoted to short-term (24 hours), scratch entries and preloaded copies.
+  You need not have chosen the level yourself: without one, `memory_store` classifies the text and sets it.
+- **Before you import the workflows, make a backup, and pin the memories that are to stay** (`pin_memory` with the id). Scratch entries
+  cannot be pinned. The Memories page of the dashboard shows those in `claude_memories`, with a filter for the sensitivity. Do not look
+  for them with a recall: it does not show an expired memory, and deletes it when it finds it. A memory whose level you lowered in the
+  dashboard before this version still has its old date, so pin it too; the filter shows it under its new level.
+- **Learnings, procedures, trajectories and episodes are not swept.** They cannot be pinned, and their tools go on returning them after
+  the date. An `expires_at` on one of them deletes nothing, also when its text was classified `restricted`: delete it yourself if it has to go.
+- **Then update, and import the workflows after it.** First follow "Upgrades" in `docs/ADMINISTRATOR.md` with `v=v3.4.2`: it gives you the
+  new workflow files and the new images. Three workflows work differently: compaction, the TTL sweep and exact dedup. The update alone
+  does not change what runs in n8n. For that, run in the same checkout:
+
+  ```bash
+  bash workflows/import-workflows.sh
+  docker compose restart n8n
+  ```
+
+  The import switches on all imported workflows, also those you had turned off by hand: turn them off again in the n8n UI. In team
+  mode, those that must stay off stay off, and the recall canary has to be switched on again (`init/seed-canary-fixtures.sh`).
+- **Do not switch on the new TTL sweep with the old exact dedup.** The old one can keep the copy with an expiry date and delete the one
+  without, and the sweep then deletes the last one. The import above replaces both.
+- Until the import, the server refuses the old compaction whenever it would shorten a memory or take one with an expiry date.
+  That run ends as failed and deletes nothing. Its message says that a memory was changed, pinned or removed meanwhile.
+
+### Not tested
+
+- A real Qdrant server and a real n8n: the tests for these fixes use stand-ins for both. They run the three workflows along their connections.
+
+### Known limits
+
+- Raising the sensitivity of a memory in the dashboard gives it no expiry date, and no earlier one.
+- A summary from an earlier compaction can hold the text of memories that had an expiry date. It has none itself, so the sweep leaves it.
+- Tier transfer can copy an expired memory from `memories_warm` back to `claude_memories`. It is there until the next sweep.
+- `memory_organize` with `merge` puts memories with an expiry date into one without a date, and deletes them. Their text then stays past it.
+- Lowering the sensitivity of a memory changes the level and the date in `claude_memories` only. Copies in the warm and hot tiers keep the
+  old ones, and the consolidation cycle can bring the old level back with a warm copy (not an earlier date). A federation sync
+  can do the same from a very similar memory with another level.
+- When an automatic step raises the level of a memory without an expiry date, it stays without one, as when a person raises it. A `restricted`
+  memory can then stay for good: delete it yourself if it has to go. A federation sync, which runs only when the tool is called, can also
+  write the text of a `restricted` memory over a very similar one without an expiry date. The text then stays, though the original is deleted.
+- When a copy without a date, or with a later one, is written over a memory with a date, the memory stays as long as the copy would have.
+- Exact dedup no longer removes a duplicate that has an expiry date, also when both have one. In `claude_memories` it stays until that
+  date; in the warm and hot tiers, which the sweep does not look at, it stays longer.
+- When the TTL sweep cannot read a collection, the run ends there as failed. The collections after it wait for the next day.
+
+### Fixed
+
+- **Compaction never shortens a text.** It takes only memories of at most 200 characters and puts their whole text into the summary.
+  The write screen masks secrets in a summary as in every memory, so one that an original still had in clear is masked there.
+  Longer memories stay as they are, and a summary of an earlier compaction is not compacted again. Only memories that can be compacted
+  count for the limits (more than 50 in a project, at least 6 of a type), and all of `claude_memories` is read, not the first 1,000. This
+  holds in team mode too.
+- **Compaction leaves memories with an expiry date alone.** The summary has no date, so their text would have stayed past it. The server
+  refuses such a request too. A text with a broken character no longer stops the compaction of the others.
+- **Exact dedup leaves memories with an expiry date alone.** Of two copies of a text it could keep the one with a date and delete the one
+  without; past the date, none was left. It now compares only copies without a date, and deletes nothing when the copy that stays is given
+  one during the run.
+- **An automatic step no longer gives a memory that is there an expiry date, or an earlier one.** This holds when a copy is written over it by
+  the consolidation cycle, a move between the tiers, a recall, a federation sync, or the release of a held memory. Of two dates the later one
+  stays, and no date counts as later than any. Before, an old date could come along, and the next sweep would have deleted the memory.
+- **Lowering the sensitivity of a memory in the dashboard changes its expiry date**, in team mode too. It gets the date that a new memory
+  of that level gets: none for `internal` and `public`, 90 days from now for `sensitive`. Until now it kept the date of the higher level.
+- **The server refuses a compaction that leaves out text.** `POST /memory/derive` with `compaction` answers `refused` with
+  `reason: "text_left_out"` when the text does not hold the whole text of every memory it replaces. Nothing is stored or deleted.
+- **The TTL sweep deletes expired memories.** The loop in the workflow was connected to the wrong output, so each run ended before it read
+  anything. It now goes through its three collections, page by page. Memories that are pinned, held for review, retired, not settled or
+  being deleted stay, and so does one that was edited, pinned or given another date since it was read. A run whose delete fails ends as failed.
+  Copies in the warm, hot and cold tiers are not looked at.
+- **Forgetting a promoted memory leaves a later entry that uses the same key.** A scratch entry written after the promotion, under
+  the same key, was deleted along with the promoted memory. It now stays, with its text elsewhere. This holds for `memory_forget` and
+  the dashboard. When one of the two dates is missing or cannot be read, the entry is still deleted, so that no copy is left behind.
+- **Federation sync leaves out records that are not settled yet**, as it leaves out retired ones.
+
 ## 3.4.1 — 2026-12-26 Moves, held copies and team-mode fixes from a second scan
 
 ### Before you update

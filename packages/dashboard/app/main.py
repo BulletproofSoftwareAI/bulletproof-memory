@@ -7,6 +7,7 @@ import inspect
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -14,7 +15,7 @@ import time
 import unicodedata
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -2188,6 +2189,8 @@ async def api_decisions(
 # API: Edit Memory
 # ---------------------------------------------------------------------------
 _EDITABLE = frozenset({"content", "type", "project", "tags", "sensitivity", "temporal_class", "status"})
+# Lowest first, and the days after which the MCP server lets a new memory of that level expire (computeExpiresAt in index.ts).
+_LEVEL_DAYS = {"public": None, "internal": None, "sensitive": 90, "restricted": 1 / 24}
 
 
 @app.put("/api/memories/{memory_id}")
@@ -2272,6 +2275,13 @@ async def api_edit_memory(memory_id: str, request: Request):
             update["requested_provenance_status"] = old_trust
         if note is None:
             note = "Edited text is evidence only until you confirm it as guidance."
+
+    # The date came from the earlier level. One that is lowered would still be deleted on it. A raised one gets no new date.
+    levels = list(_LEVEL_DAYS)
+    was, now = old_payload.get("sensitivity"), update.get("sensitivity")
+    if old_payload.get("expires_at") and was in levels and now in levels and levels.index(now) < levels.index(was):
+        days = _LEVEL_DAYS[now]
+        update["expires_at"] = days and (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
     update["updated_at"] = datetime.now(timezone.utc).isoformat()
 
@@ -3364,21 +3374,57 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             if err != "missing":
                 fail(coll, pid, err)
             return None
-        return (got.get("result") or [None])[0]
+        return mine(pid, (got.get("result") or [None])[0])
 
     own = {}  # a point's canonical id -> the ids that memory had itself before it was moved
+    made_at = {}  # per point that names an earlier id: the earliest and the latest date it was made; no limit where one cannot be read
+    until = {}  # an id a memory of this delete had before it was moved -> when that memory was made
+    reused = set()  # earlier ids that another memory has, or was moved from: a note on one would stop that memory too
+
+    def earlier_ids(pid) -> set:
+        for k in own.get(pid, ()):
+            until[k] = max(until.get(k, -math.inf), made_at[pid][1])
+        return own.get(pid, set())
+
+    def is_later(k, at) -> bool:
+        """A copy keeps the date of its memory. What was made later under an earlier id (a scratch key that was used
+        again), or was copied from that, is another memory. Without a readable date on both sides it counts as a copy,
+        and goes (erasure.ts isLater)."""
+        return at is not None and at > until.get(k, math.inf) and k not in roots
+
+    def mine(pid, point):
+        """The point, or None when it is another memory that has this earlier id now."""
+        return None if point and is_later(pid, _time_of((point.get("payload") or {}).get("created_at"))) else point
+
+    def copies_in(by_id, pid) -> set:
+        """The copies that name `pid`, without those of another memory that had the id later."""
+        return {c for c in by_id.get(pid, ()) if not is_later(pid, made_at[c][0])}
+
+    async def is_reused(k) -> bool:
+        if k in reused or k not in until or k in roots:
+            return k in reused
+        for coll in collections:
+            got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(k)], "with_payload": True, "with_vector": False})
+            point = None if _qdrant_error(got) else (got.get("result") or [None])[0]  # one that cannot be read counts as a copy; drain reports it
+            if point and mine(k, point) is None:
+                reused.add(k)
+        if any(k in ids and is_later(k, made_at[c][0]) for c, ids in own.items()):
+            reused.add(k)
+        return k in reused
 
     async def index_copies():
         """collection -> canonical id named as a source -> the canonical ids of the copies naming it."""
         index = {}
         for coll in collections:
-            pts, err = await _scan_all(coll, _any_field_set(COPY_LINK_FIELDS), [*COPY_LINK_FIELDS, COPIED_IDS, *_COPY_MARKS])
+            pts, err = await _scan_all(coll, _any_field_set(COPY_LINK_FIELDS), [*COPY_LINK_FIELDS, COPIED_IDS, *_COPY_MARKS, "created_at"])
             if err:
                 fail(coll, root, err)
             by_id = {}
             for p in pts or []:
                 pid = _normalize_id(p["id"])
                 own.setdefault(pid, set()).update(_own_earlier_ids(p.get("payload")))
+                at, was = _time_of((p.get("payload") or {}).get("created_at")), made_at.get(pid, (math.inf, -math.inf))
+                made_at[pid] = (-math.inf, math.inf) if at is None else (min(was[0], at), max(was[1], at))
                 for k in _named_ids(p.get("payload"), COPY_LINK_FIELDS):
                     by_id.setdefault(k, set()).add(pid)
             index[coll] = by_id
@@ -3397,12 +3443,12 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
                     if err != "missing":
                         fail(coll, pid, err)
                     continue
-                point = (got.get("result") or [None])[0]
+                point = mine(pid, (got.get("result") or [None])[0])
                 # It goes only as it was read: the text of an edit in between is searched for too.
                 for _ in range(_MAX_TRIES if point else 0):
                     payload = point.get("payload") or {}
                     try:
-                        await open_.keep([pid], texts_of(pid, payload))  # before it is gone
+                        await open_.keep([] if pid in reused else [pid], texts_of(pid, payload))  # before it is gone
                         await hand_over(coll, pid, payload)
                     except Exception as e:
                         fail(coll, pid, safe_backend_error(e, "Qdrant", OPEN_DELETES))
@@ -3421,11 +3467,12 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
                 else:
                     if point:
                         fail(coll, pid, "it kept changing while it was deleted; repeat the delete")
-                for cid in sorted(own.get(pid, set()) - noted):
-                    await note(cid)
-                    await note(root)
+                for cid in sorted(earlier_ids(pid) - noted):
+                    if not await is_reused(cid):
+                        await note(cid)
+                        await note(root)
                 # What is left under an id this memory had before, and copies under another id that name this one.
-                for cid in sorted(own.get(pid, set()) | set(copies.get(coll, {}).get(pid, ()))):
+                for cid in sorted(earlier_ids(pid) | copies_in(copies.get(coll, {}), pid)):
                     if cid not in seen:
                         seen.add(cid)
                         queue.append(cid)
@@ -3434,10 +3481,10 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         copies = await index_copies()
         late = []
         for coll in collections:
-            for source, ids in copies.get(coll, {}).items():
+            for source in copies.get(coll, {}):
                 if source not in seen:
                     continue
-                for cid in sorted(ids):
+                for cid in sorted(copies_in(copies[coll], source)):
                     if cid not in seen and cid not in [lid for _, lid in late]:
                         late.append((coll, cid))
         return late, copies
@@ -3684,8 +3731,8 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     todo, moved = list(roots), set()
     while todo:
         pid = todo.pop()
-        moved |= own.get(pid, set())
-        for new in (own.get(pid, set()) - doomed, *(by_id.get(pid, set()) for by_id in first.values())):
+        moved |= earlier_ids(pid)
+        for new in (earlier_ids(pid) - doomed, *(copies_in(by_id, pid) for by_id in first.values())):
             new = new - doomed
             doomed.update(new)
             todo.extend(new)
@@ -3693,7 +3740,8 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     before = {k for k in before if all(by_id.get(k, set()) <= doomed for by_id in first.values())}
     before |= moved
     for pid in sorted((moved | set(roots)) - {root}):
-        await note(pid)
+        if not await is_reused(pid):
+            await note(pid)
     await note(root)  # last, so that it names them all
     # Then what the search in the other records needs, before anything is removed. A copy that cannot be read here is not removed either: drain says so.
     try:
@@ -3701,14 +3749,14 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         for pid in sorted(doomed):
             for coll in collections:
                 got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(pid)], "with_payload": True, "with_vector": False})
-                there = [p.get("payload") or {} for p in ([] if _qdrant_error(got) else got.get("result") or [])]
+                there = [p.get("payload") or {} for p in ([] if _qdrant_error(got) else got.get("result") or []) if mine(pid, p)]
                 texts += [t for p in there for t in texts_of(pid, p)]
                 there_now += [(pid, p) for p in there]
         pre_edit, err = await _pre_edit_texts(doomed, _own_words(there_now, open_.texts.values()))
         if err:
             errors.append({"collection": audit, "id": "*", "error": err})
             raise StoreReadError(err)
-        await open_.keep(doomed, texts + pre_edit)
+        await open_.keep(doomed - reused, texts + pre_edit)
         # From here on a repeat knows that its text was on record. One whose text is nowhere yet may still find it in a summary.
         if texts or any(text_known(pid) for pid in {root, *doomed, *noted}):
             lost = False

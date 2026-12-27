@@ -68,6 +68,8 @@ export interface ChangeDeps {
   /** memory_forget for one id: its answer. */
   forget: (id: string) => Promise<Payload>;
   maxChars: number;
+  /** The expiry date that a new memory of this sensitivity gets. */
+  expiresAt: (sensitivity: (typeof LEVELS)[number]) => string | null;
   log: (err: unknown) => void;
 }
 
@@ -183,6 +185,8 @@ async function editCopies(deps: ChangeDeps, caller: Caller, id: string, old: Pay
 
 // ── Edit ────────────────────────────────────────────────────────────────────
 
+const LEVELS = ["public", "internal", "sensitive", "restricted"] as const;
+
 async function edit(deps: ChangeDeps, caller: Caller, change: Extract<Change, { action: "edit" }>, id: string): Promise<Reply> {
   const old = await read(deps, LONG_TERM, id);
   if (!old || isUnfinished(old)) return NOT_FOUND;
@@ -224,6 +228,9 @@ async function edit(deps: ChangeDeps, caller: Caller, change: Extract<Change, { 
     }
   }
   if (Object.keys(update).length === 0) return reply(200, { status: "ok", updated_fields: [], note: "Nothing is different, so nothing was saved." });
+  // The date came from the earlier level. One that is lowered would still be deleted on it. A raised one gets no new date.
+  const [was, is] = [old.sensitivity, update.sensitivity].map((v) => LEVELS.indexOf(v as (typeof LEVELS)[number])) as [number, number];
+  if (old.expires_at && is >= 0 && is < was) update.expires_at = deps.expiresAt(LEVELS[is]!);
   const changes = Object.fromEntries(Object.entries(update).filter(([k]) => k !== "content_sha256").map(([k, v]) => [k, { from: old[k] ?? null, to: v }]));
   const stamp = { updated_at: new Date().toISOString(), updated_by: caller.viewer.person!.id, last_change: randomUUID() };
 

@@ -324,12 +324,13 @@ describe("the bridge: a person is who their own key belongs to", () => {
   });
 
   it("a text that a workflow makes is shared only when all its sources are, and never replaces a mixture", async () => {
+    const TEXT = "source 0, source 1 and source 2";
     const derive = async (kind: string, from: string, visibilities: string[]): Promise<{ text: string; made: Json[] }> => {
       store.empty();
       visibilities.forEach((v, i) => put(store, from, uuid(i + 1), owned("alice", v, { owner_assurance: "verified", content: `source ${i}` })));
       const sources = visibilities.map((_, i) => ({ id: uuid(i + 1), content_sha256: createHash("sha256").update(`source ${i}`).digest("hex") }));
-      const { text } = await post("/memory/derive", ALICE, { workflow: "w", version: "1", kind, text: "what they have in common", sources });
-      return { text, made: ["procedures", MAIN].flatMap((c) => [...store.col(c).values()]).filter((p) => p.content === "what they have in common") };
+      const { text } = await post("/memory/derive", ALICE, { workflow: "w", version: "1", kind, text: TEXT, sources });
+      return { text, made: ["procedures", MAIN].flatMap((c) => [...store.col(c).values()]).filter((p) => p.content === TEXT) };
     };
     const shared = await derive("principle", "learnings", ["project", "project", "project"]);
     expect(shared.made, shared.text).toMatchObject([{ owner: "alice", visibility: "project", project: PROJECT }]);

@@ -139,8 +139,9 @@ Categories:
   DRM canary, permission review, identity/NHI lifecycle, red-team scan, self-assessment,
   semantic diff, formal-verify, compliance dashboard, LLM abstraction, skill discovery,
   benchmark regression.
-- **Every 6 hours:** compaction (summarises the oldest half of each type in a project with
-  more than 50 memories and deletes the originals; pinned memories are skipped).
+- **Every 6 hours:** compaction (puts the oldest half of the short memories of each type, in a project with more than
+  50 of them, into one summary that has their whole text, and deletes the originals; memories of more than
+  200 characters, those with an expiry date, earlier summaries and pinned memories are skipped).
 - **Monthly:** compliance report.
 - **Webhook-only helpers:** gateway, agent-output visual formatter.
 
@@ -157,7 +158,9 @@ These are what turn a raw vector database into a *managed* memory system. Full s
   to `REKOR_URL`, default `https://rekor.sigstore.dev`, hourly, unless `REKOR_ENABLED=false`;
   see the Administrator Guide.)
 - **Background maintenance.** Exact dedup, the 6-hourly compaction and the TTL sweep delete duplicate,
-  compacted and expired memories (never pinned ones). Hippocampal consolidation and active pruning
+  compacted and expired memories (never pinned ones; exact dedup and compaction leave those with an
+  expiry date alone; the TTL sweep leaves learnings, procedures,
+  trajectories and episodes alone). Hippocampal consolidation and active pruning
   only copy memories between tiers, so they do not shrink the active pool. Stigmergy decay weakens
   pheromone trails and deletes those that fall below strength 0.1 (trails, not memories).
 - **Cross-platform scheduling.** Maintenance runs in n8n, not host cron — the same install

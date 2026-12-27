@@ -9,6 +9,7 @@ import secrets
 import sys
 
 import httpx
+from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 from itsdangerous import URLSafeTimedSerializer
@@ -83,6 +84,24 @@ def env(monkeypatch):
     return {"main": main, "store": store, "state": state, "client": client, "edit": lambda: client.put(f"/api/memories/{X}", json={"content": NEW, **seen()}),
             "confirm": lambda: client.post(f"/api/memories/{X}/confirm", json=seen()), "delete": lambda: client.delete(f"/api/memories/{X}"),
             "edits": lambda: [p for p in store["audit_log"].values() if p["action"] == "dashboard_edit"]}
+
+
+@pytest.mark.parametrize("was,to,date,then", [
+    ("restricted", "internal", "old", None), ("sensitive", "public", "old", None), ("restricted", "sensitive", "old", 90),
+    ("internal", "public", "old", None), ("sensitive", "restricted", "old", "old"), ("internal", "sensitive", None, None), ("sensitive", "secret", "old", "old"),
+    ("sensitive", ["internal"], "old", "old"),
+])
+def test_a_lowered_sensitivity_takes_the_expiry_date_of_the_new_level(env, was, to, date, then):
+    env["store"][LT][X].update({"sensitivity": was, **({"expires_at": date} if date else {})})
+    body = {"sensitivity": to, "content_sha256": env["main"]._content_sha256(env["store"][LT][X])}
+    assert env["client"].put(f"/api/memories/{X}", json=body).status_code == 200
+    now = env["store"][LT][X]
+    assert now["sensitivity"] == to
+    if then == 90:
+        left = datetime.fromisoformat(now["expires_at"].replace("Z", "+00:00")) - datetime.now(timezone.utc)
+        assert abs(left.total_seconds() - 90 * 86400) < 600
+    else:
+        assert now.get("expires_at") == then
 
 
 @pytest.mark.parametrize("embedder", [True, False])
@@ -296,6 +315,57 @@ def _moved(env):
     lt[X] = {"content": OLD, "original_id": BEFORE, "original_ids": [BEFORE]}
     lt[Y] = _summary_of({BEFORE: OLD, KEEP: "the other text"})
     return lt
+
+
+WORK, MADE, LATER = "working_memory", "2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00.000Z"
+NEW = "The next note under the same name is about the bicycle shed"
+
+
+def _reused(env, entry_made=LATER, memory_made=MADE):
+    """A promoted scratch entry (X) whose scratch name is in use again: another entry has its old id (BEFORE)."""
+    lt = env["store"][LT]
+    env["store"][HOT].clear()
+    lt[X] = {"content": OLD, "original_id": BEFORE, "original_ids": [BEFORE], "created_at": memory_made}
+    env["store"].setdefault(WORK, {})[BEFORE] = {"content": NEW, "created_at": entry_made}
+    return lt
+
+
+def test_an_entry_made_later_under_an_earlier_id_is_another_memory(env):
+    lt = _reused(env)
+    second, quote = cid(77), f"they wrote: {NEW}"
+    lt[second] = {"content": NEW, "original_id": BEFORE, "original_ids": [BEFORE], "created_at": LATER}  # promoted from the later entry
+    env["store"][HOT][BEFORE] = {"content": OLD, "created_at": MADE}  # a real copy, next to it
+    env["store"].setdefault("audit_log", {})[cid(78)] = {"action": "note", "timestamp": MADE, "details": {"reason": quote}}
+    r = env["delete"]()
+    assert r.status_code == 200, r.text
+    assert OLD not in json.dumps(env["store"]) and X not in lt and BEFORE not in env["store"][HOT]
+    assert env["store"][WORK][BEFORE]["content"] == NEW and lt[second]["content"] == NEW
+    assert env["store"]["audit_log"][cid(78)]["details"]["reason"] == quote
+    # No note is left on it either: a note would mark it as being deleted, and stop every move of it.
+    assert [p["details"]["memory_ids"] for p in env["store"]["audit_log"].values() if p.get("action") == "delete_started"] == [[X]]
+
+
+def test_a_later_entry_stays_when_the_delete_is_repeated(env, monkeypatch):
+    lt = _reused(env)
+    env["store"][HOT][X] = {"content": OLD, "created_at": MADE}
+    main, inner = env["main"], env["main"].qdrant_request
+
+    async def request(method, path, body=None, *a, **k):
+        if f"/{HOT}/points/delete" in path:
+            return {"status": {"error": "Service internal error"}}
+        return await inner(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    assert env["delete"]().status_code == 500 and X not in lt
+    monkeypatch.setattr(main, "qdrant_request", inner)
+    assert env["delete"]().status_code == 200
+    assert OLD not in json.dumps(env["store"]) and env["store"][WORK][BEFORE]["content"] == NEW
+
+
+@pytest.mark.parametrize("dates", [{"entry_made": None}, {"entry_made": "last week"}, {"memory_made": None}, {"memory_made": "last week"}, {"entry_made": MADE}, {"entry_made": "2025-01-01T00:00:00Z"}])
+def test_without_a_later_date_that_can_be_read_it_counts_as_a_copy(env, dates):
+    _reused(env, **dates)
+    assert env["delete"]().status_code == 200
+    assert BEFORE not in env["store"][WORK] and OLD not in json.dumps(env["store"])
 
 
 def test_a_delete_reaches_a_summary_that_names_the_memory_by_its_earlier_id(env):

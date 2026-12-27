@@ -296,7 +296,7 @@ import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldTierCo
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
-import { COPIED_BY, dropUnfinished, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
+import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, fingerprint, textFingerprint } from "./audit-text.js";
@@ -1490,6 +1490,7 @@ async function changePayload(collection: string, id: string | number, fields: Re
  */
 async function rewriteStored(collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[], also: Record<string, unknown>[] = []): Promise<boolean | "held"> {
   if (typeof next.content !== "string") next = { ...next, [REV_FIELD]: generateUUID() };
+  if ("expires_at" in next) next = lastingDate(read, next);
   const screened = applyWriteGuard(collection, next);
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
     const embedding = vector ?? await generateEmbedding(String(next.name ?? next.task ?? ""));
@@ -1499,9 +1500,10 @@ async function rewriteStored(collection: string, id: string, read: Record<string
   }
   const { payload } = screened;
   const fields = Object.fromEntries(Object.entries(payload).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(read[k])));
+  also = [...also, ...dateAsRead(read, fields)];
   await changePayload(collection, id, fields, also.length > 0 ? { must: [asRead(read), ...also] } : asRead(read));
   const now = (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload;
-  if (!now || JSON.stringify(asRead(now)) !== JSON.stringify(asRead(payload))) return false;
+  if (!now || JSON.stringify(asRead(now)) !== JSON.stringify(asRead(payload)) || !hasDate(now, fields)) return false;
   if (screened.guard) reportGuardDecision(screened, {}, collection, id, appliedFor(screened.guard, collection), collection);
   if (vector) await storeDeps.changeVector!(collection, id, vector, asRead(payload))
     .catch((err: unknown) => console.error(`[store] ${collection}/${id} was updated, but search still ranks it by its earlier text:`, err instanceof Error ? err.message : err));
@@ -2218,7 +2220,7 @@ export function quarantineDeps(): QuarantineDeps {
     getCopy: async (collection, id) => (await getPoint(collection, id) as { payload?: Record<string, unknown> } | null)?.payload ?? null,
     // Raw payload set, as setOnCopies: the caller screened the content.
     takeOver: (collection, id, read, fields) => changePayload(collection, pid(id), fields, {
-      must: [asRead(read), read[COPIED_BY] === undefined ? { is_empty: { key: COPIED_BY } } : { key: COPIED_BY, match: { value: read[COPIED_BY] } }],
+      must: [asRead(read), ...dateAsRead(read, fields), read[COPIED_BY] === undefined ? { is_empty: { key: COPIED_BY } } : { key: COPIED_BY, match: { value: read[COPIED_BY] } }],
     }),
     beingDeleted: (id, payload) => isBeingDeleted({ getPoint }, id, payload),
     settle: (collection, id, mark) => changePayload(collection, pid(id), { [UNFINISHED]: null }, { must: [{ key: COPIED_BY, match: { value: mark } }] }),
@@ -12964,7 +12966,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
 
 /** What POST /memory/change works with; the store is the guarded one, as the caller sees it. */
 const changeDeps = (principal: Principal, log: (err: unknown) => void): ChangeDeps => ({
-  getPoint, scrollPoints, changePayload, changeVector: storeDeps.changeVector!, generateEmbedding, log, maxChars: MAX_MEMORY_CHARS,
+  getPoint, scrollPoints, changePayload, changeVector: storeDeps.changeVector!, generateEmbedding, log, maxChars: MAX_MEMORY_CHARS, expiresAt: computeExpiresAt,
   cold: coldTierConfigured() ? coldRowsLinked : null, changeColdText,
   allowed: async (request) => (await checkAccess(principal, request)).allowed,
   audit: (action, details, project) => logAudit(action, details, "internal", project),

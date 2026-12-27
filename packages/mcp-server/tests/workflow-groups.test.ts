@@ -389,6 +389,7 @@ const auditWrite = (url: string, init: any) => init?.method === "PUT" && url.inc
 
 describe("a text that replaces its sources", () => {
   const g = group("ann", "alpha"), IDS = [61, 62, 63].map(uuid);
+  const SUM_A = "Summary A: old 61, old 62, old 63", SUM_B = "Summary B: old 61, old 62, old 63";
   const sources = async () => (await read(g)).json.records.filter((r: Json) => IDS.includes(r.id)).map((r: Json) => ({ id: r.id, content_sha256: r.content_sha256 }));
   const compact = async (text: string, from?: Json[]) => (await team.post("/memory/derive", { ...RUN, group: g, kind: "compaction", text, sources: from ?? await sources() })).json;
   const removes = (url: string, init: any) => url.includes("/collections/claude_memories/points/delete") && IDS.some((x) => String(init?.body).includes(x));
@@ -407,37 +408,37 @@ describe("a text that replaces its sources", () => {
   });
 
   it("a repeat with the same texts stores no second one, and removes what was left", async () => {
-    const first = await slowed(removes, "fails", () => compact("Summary A"));
-    const second = await compact("Summary A");
+    const first = await slowed(removes, "fails", () => compact(SUM_A));
+    const second = await compact(SUM_A);
     expect([second.result, second.id, second.removed.length]).toEqual(["stored", first.id, 3]);
-    expect(texts().filter((t) => t === "Summary A")).toHaveLength(1);
+    expect(texts().filter((t) => t === SUM_A)).toHaveLength(1);
   });
 
   it("a repeat removes nothing when the stored text is not the one of the request", async () => {
-    const first = await slowed(removes, "fails", () => compact("Summary A"));
-    expect(await compact("Summary B")).toEqual({ result: "refused" });
+    const first = await slowed(removes, "fails", () => compact(SUM_A));
+    expect(await compact(SUM_B)).toEqual({ result: "refused" });
     edit(first.id, "Summary, shortened by its owner");
-    for (const text of ["Summary A", "Summary B"]) expect(await compact(text)).toEqual({ result: "refused" });
+    for (const text of [SUM_A, SUM_B]) expect(await compact(text)).toEqual({ result: "refused" });
     expect(texts()).toEqual(expect.arrayContaining(["old 61", "old 62", "old 63", "Summary, shortened by its owner"]));
-    expect(texts()).not.toContain("Summary B");
+    expect(texts()).not.toContain(SUM_B);
   });
 
   it.each([["edited", (id: string) => edit(id, "edited")], ["deleted", (id: string) => { store.col("claude_memories").delete(id); }]])("stops removing when its text is %s meanwhile", async (_what, change) => {
     const made = () => Object.entries(store.dump().claude_memories).find(([, p]) => p.is_compacted)![0];
-    const r = await slowed(removes, () => change(made()), () => compact("Summary A"), true);
+    const r = await slowed(removes, () => change(made()), () => compact(SUM_A), true);
     expect([r.result, r.removed.length, r.kept.length]).toEqual(["stored", 1, 2]);
     expect(texts().filter((t) => String(t).startsWith("old 6"))).toHaveLength(2);
   });
 
   it("removes its sources also when the write screen masked something in the text", async () => {
-    const text = `Summary with ${["AKIA", "ABCDEFGHIJKLMNOP"].join("")} in it`, first = await slowed(removes, "fails", () => compact(text));
+    const text = `Summary with ${["AKIA", "ABCDEFGHIJKLMNOP"].join("")} in it: old 61, old 62, old 63`, first = await slowed(removes, "fails", () => compact(text));
     expect(texts()).not.toContain(text); // masked
     expect(await compact(text)).toMatchObject({ result: "stored", id: first.id, removed: IDS });
   });
 
   it("looks at a source again right before its delete, also when the text was there already", async () => {
-    await slowed(removes, "fails", () => compact("Summary A"));
-    const second = await slowed(removes, () => edit(uuid(61), "corrected 61"), () => compact("Summary A"));
+    await slowed(removes, "fails", () => compact(SUM_A));
+    const second = await slowed(removes, () => edit(uuid(61), "corrected 61"), () => compact(SUM_A));
     expect(second.kept).toEqual([uuid(61)]);
     expect(texts()).toContain("corrected 61");
   });

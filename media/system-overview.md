@@ -39,7 +39,8 @@ copied back to the warm tier.
 - **Tier transfer** (daily) copies week-old warm memories to long-term. The warm copy stays.
 - **Compaction** (every 6 hours) replaces older memories of one type in a large project with one
   summary and deletes the originals. Each memory is cut to 200 characters in the summary. Pinned
-  memories are skipped.
+  memories are skipped. (From 3.4.2 nothing is cut: only memories of at most 200
+  characters and without an expiry date are taken.)
 - **Active pruning** (weekly) copies stale memories to a separate Qdrant collection, `memories_cold`.
   It deletes nothing, so the originals stay recallable.
 

@@ -544,10 +544,10 @@ test("dedup: copies of different people, or of different visibility, all stay", 
   assert.deepEqual(await dedup([by("ana", "private"), {}]), [0, 1]);
 });
 
-test("dedup: nothing goes when the owner or the visibility of either copy changes during the run", async () => {
+test("dedup: nothing goes when the owner, the visibility or the expiry date of either copy changes during the run", async () => {
   const shared = by("ana", "project");
   for (const which of [0, 1]) { // 1 is the copy that is kept, 0 the one that goes
-    for (const change of [{ visibility: "private" }, { owner: "ben" }, { owner_assurance: "self-declared" }]) {
+    for (const change of [{ visibility: "private" }, { owner: "ben" }, { owner_assurance: "self-declared" }, { expires_at: "2999-01-01T00:00:00Z" }]) {
       // before: the ids are noted on the kept copy, it is read back, both are looked at a last time, the delete
       for (const [op, nth] of [["payload", 1], ["read", 1], ["read", 2], ["delete", 1]]) {
         if (op === "delete" && which === 1) continue; // the store cannot check one record while it deletes another

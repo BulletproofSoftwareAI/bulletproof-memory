@@ -163,7 +163,7 @@ workflow one group at a time, so no summary, prompt or report mixes what differe
   same people can see: one person's private memories, or everything shared with one project. It only tags.
 - **Five workflows only count** (compliance report and dashboard, formal verify, red-team scan, weekly benchmark).
   Their records hold numbers of the whole installation, no name of a person and no text, and belong to nobody.
-- **Expiry, exact dedup and trail decay** go by date, use, or an identical text of the same owner and visibility.
+- **Expiry, exact dedup and trail decay** go by date, use, or an identical text of the same owner and visibility. Exact dedup leaves memories with an expiry date alone.
 - **The memory gateway** answers with the rights of the caller, who sends their own bridge key in `x-api-key`
   instead of `WEBHOOK_API_KEY`. Someone limited to certain projects cannot use its document search
   (`rag_search`, 403). The formatter needs the caller's own key too.

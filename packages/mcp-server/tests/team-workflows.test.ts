@@ -135,6 +135,29 @@ describe("the workflows that move records", () => {
     nothingCrossed();
   });
 
+  it("compaction: a memory with an expiry date or a broken character stays, and does not count", async () => {
+    const [mark, stamp] = PEOPLE[0]!, put1 = (n: number, more: Json = {}) => put(store, "claude_memories", id(0, n), { ...stamp, project: "alpha", type: "fact", content: `${mark} number ${n}`, created_at: ago(2000 - n), ...more });
+    for (let n = 0; n < 50; n++) put1(n);
+    put1(50, { expires_at: "2999-01-01T00:00:00.000Z" }); put1(51, { content: `${mark} \uD83D` });
+    await run(COMPACTION);
+    expect(all("claude_memories")).toHaveLength(52);
+  });
+
+  it("compaction: whole texts only; long ones and earlier summaries stay, and do not keep the short ones waiting", async () => {
+    const [mark, stamp] = PEOPLE[0]!, put1 = (n: number, content: string, more: Json = {}) => put(store, "claude_memories", id(0, n), { ...stamp, project: "alpha", type: "fact", content, created_at: ago(2000 - n), ...more });
+    for (let n = 0; n < 600; n++) put1(n, `${mark} long ${n} `.padEnd(201, "y"));
+    for (let n = 600; n < 1200; n++) put1(n, n % 2 ? `[COMPACTED: 3 fact memories from alpha]\n\n1. ${mark} ${n}` : `${mark} summary ${n}`, n % 2 ? {} : { is_compacted: true });
+    const whole = (n: number) => `${mark} short ${n} `.padEnd(n % 2 ? 200 : 40, "z");
+    for (let n = 1200; n < 1250; n++) put1(n, whole(n));
+    await run(COMPACTION);
+    expect(all("claude_memories")).toHaveLength(1250); // 50 that can be taken are no reason to begin
+    put1(1250, whole(1250)); put1(1251, whole(1251));
+    await run(COMPACTION);
+    const made = all("claude_memories").filter((p) => p.is_compacted && p.source_count);
+    expect(made.map((p) => p.content)).toEqual([`[COMPACTED: 26 fact memories from alpha]\n\n${Array.from({ length: 26 }, (_, i) => `${i + 1}. ${whole(1200 + i)}`).join("\n")}`]);
+    expect(all("claude_memories")).toHaveLength(1252 - 26 + 1);
+  });
+
   it("verify sweep: old warm ones of each group", async () => {
     each("memories_warm", 2, (n) => ({ created_at: ago(n === 0 ? 40 : 2) }));
     each("claude_memories", 1, () => ({ created_at: ago(40) }));

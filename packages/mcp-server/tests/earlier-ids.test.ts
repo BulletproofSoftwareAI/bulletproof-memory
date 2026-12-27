@@ -125,4 +125,69 @@ describe("a delete by an id the memory had before it was moved", () => {
       expect(holds()).toEqual([`${LT}/${A}`]);
     });
   });
+  describe("an entry made later under an id from before the move is another memory", () => {
+    const WORK = "working_memory", NEW = "the next note under the same name", QUOTE = `they wrote: ${NEW}`;
+    const scratch = async (content: string) => {
+      expect((await callTool("memory_scratch", { operation: "create", key: "k", content })).json.success).toBe(true);
+      return [...q.col(WORK)].find(([, p]) => p.content === content)![0];
+    };
+    const move = async (x: string) => (await callTool("memory_promote", { memory_id: x, from_tier: "working", to_tier: "long_term", type: "fact" })).json.new_id as string;
+    /** A scratch entry that was promoted ten days ago; its name is in use again, so there is an entry under its old id. */
+    const reuse = async () => {
+      const old = await scratch(TEXT);
+      q.col(WORK).get(old)!.created_at = OLD;
+      const kept = await move(old);
+      expect(q.col(LT).get(kept)?.created_at).toBe(OLD);
+      expect(await scratch(NEW)).toBe(old);
+      return { old, kept };
+    };
+    beforeEach(() => { q.col("short_term_memory").clear(); });
+    it("it stays, and so does a text that quotes it", async () => {
+      const { old, kept } = await reuse();
+      q.col("audit_log").set(id(980), { action: "note", details: { reason: QUOTE }, timestamp: OLD });
+      expect((await forget(kept)).json?.success).toBe(true);
+      expect([holds(), q.col(WORK).get(old)?.content, q.col("audit_log").get(id(980))?.details.reason]).toEqual([[], NEW, QUOTE]);
+    });
+    it("it is not taken for one that is being deleted: it can still be promoted", async () => {
+      const { old, kept } = await reuse();
+      await forget(kept);
+      expect(q.col(LT).get(await move(old))?.content).toBe(NEW);
+    });
+    it("what was promoted from it stays too", async () => {
+      const { old, kept } = await reuse();
+      const second = await move(old);
+      expect((await forget(kept)).json?.success).toBe(true);
+      expect([holds(), q.col(LT).get(second)?.content]).toEqual([[], NEW]);
+    });
+    it("it stays when the delete stops halfway and is repeated", async () => {
+      const { old, kept } = await reuse();
+      q.col("memories_hot").set(kept, { content: TEXT, created_at: OLD });
+      q.failWrite = (c, op) => c === "memories_hot" && op === "delete";
+      expect((await forget(kept)).json?.success).not.toBe(true);
+      q.failWrite = () => false;
+      expect((await forget(kept)).json?.success).toBe(true);
+      expect([holds(), q.col(WORK).get(old)?.content]).toEqual([[], NEW]);
+    });
+    it("a real copy under that id goes, also next to the later entry", async () => {
+      const { old, kept } = await reuse();
+      q.col("memories_hot").set(old, { content: TEXT, created_at: OLD, tier: "hot" });
+      expect((await forget(kept)).json?.success).toBe(true);
+      expect([holds(), q.col(WORK).get(old)?.content]).toEqual([[], NEW]);
+    });
+    it.each([["missing", undefined], ["not a date", "last week"]])("a date that is %s, on either side, counts as a copy: the text has to be gone", async (_n, created_at) => {
+      for (const side of ["entry", "memory"]) {
+        const { old, kept } = await reuse();
+        const p = side === "entry" ? q.col(WORK).get(old)! : q.col(LT).get(kept)!;
+        if (created_at === undefined) delete p.created_at; else p.created_at = created_at;
+        expect((await forget(kept)).json?.success).toBe(true);
+        expect([side, q.col(WORK).has(old), holds()]).toEqual([side, false, []]);
+        q.col("audit_log").clear();
+      }
+    });
+    it("a delete by its own id removes it", async () => {
+      const { old } = await reuse();
+      expect((await forget(old)).json?.success).toBe(true);
+      expect(q.col(WORK).has(old)).toBe(false);
+    });
+  });
 });
