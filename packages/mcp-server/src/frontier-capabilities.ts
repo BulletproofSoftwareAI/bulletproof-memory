@@ -19,6 +19,7 @@ import { copyLineage, normalizePointId } from "./erasure.js";
 import { isUnfinished, removeAsRead, settleCopy, storeDerived, storeNew, storeOver, type StoreDeps } from "./stored-text.js";
 import { isRetired } from "./rollback.js";
 import { promptFence } from "./prompt-fence.js";
+import { currentViewer } from "./visibility.js";
 
 // ---------------------------------------------------------------------------
 // Dependency injection interface
@@ -1323,6 +1324,10 @@ Respond with a JSON object:
       return false;
     };
 
+    // In team mode the record also counts one whose copy there is left as it is.
+    const orStays = (stored: "made" | "changed" | false) => stored
+      || (currentViewer().team ? stays(new Error("its copy in the next tier has another text, more people can see that copy, or it changed meanwhile")) : false);
+
     // Hot -> Warm: older than 24h with >= 2 recalls
     for (const hot of hotMemories) {
       const payload = hot.payload || {};
@@ -1348,7 +1353,7 @@ Respond with a JSON object:
           transferred_from: "hot",
           transfer_reason: movedForRecalls(recallCount, Math.round(ageHours)),
           transferred_at: new Date().toISOString(),
-        }, mark).catch(stays);
+        }, mark).then(orStays, stays);
         if (!stored) continue; // the target has another text under this id
 
         if (!(await settleCopy(this.deps, { collection: "memories_hot", id: hot.id, read: payload }, { collection: "memories_warm", id: warmId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
@@ -1399,7 +1404,7 @@ Respond with a JSON object:
           transferred_from: "warm",
           transfer_reason: movedForAge(Math.round(ageDays)),
           transferred_at: new Date().toISOString(),
-        }, mark).catch(stays);
+        }, mark).then(orStays, stays);
         if (!stored) continue; // the target has another text under this id
 
         if (!(await settleCopy(this.deps, { collection: "memories_warm", id: warm.id, read: payload }, { collection: "claude_memories", id: ltId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
@@ -1509,7 +1514,7 @@ Respond with a JSON object:
       if (!(await storeNew(this.deps, { id: memoryId, read: payload }, { collection: toCollection, id: newId, mine: mark }, vector, copy))) throw deleted();
     } else {
       const stored = await storeOver(this.deps, toCollection, newId, vector, copy, mark);
-      if (!stored) throw new Error(`Memory ${memoryId} was not moved: ${toCollection} has another text under this id, or it was changed meanwhile`);
+      if (!stored) throw new Error(`Memory ${memoryId} was not moved: ${toCollection} has another text under this id${currentViewer().team ? ", or a copy that more people can see" : ""}, or it was changed meanwhile`);
       mine = stored === "made" ? mark : undefined;
     }
 

@@ -310,6 +310,10 @@ They see their own memories and the shared ones they may read, each with a label
 it, and their own past sessions. They can edit, confirm, delete, share and take back what their
 grants and the rule above allow. The memory server decides that at every request.
 
+**A move to another tier** follows the same rule. A copy that is there already and that more can see than the memory keeps
+its text, and the memory stays where it is: the workflow's answer says `target_differs`, and the record of a consolidation
+counts it in `not_moved`.
+
 **An edit** of the text also changes the owner's copies in other tiers and in Postgres that had the same text and that the
 person who edits sees. The answer lists them in `copies_changed`. These copies keep their text, and `copies_unchanged` and
 the note name them:

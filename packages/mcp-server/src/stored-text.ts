@@ -11,7 +11,7 @@ import { isBeingDeleted } from "./deletion-note.js";
 import { DeleteRunning, deleteIsRunning } from "./open-delete.js";
 import { applyWriteGuard, isQuarantined, type GuardedPayload } from "./memory-guard.js";
 import { isRetired } from "./rollback.js";
-import { asSystem, currentViewer, ownerOf, sharedAudience, withoutOwner } from "./visibility.js";
+import { asSystem, currentViewer, ownerOf, sharedAudience, staysWithin, withinFilter, withoutOwner } from "./visibility.js";
 
 type Payload = Record<string, unknown>;
 type PointId = string | number;
@@ -124,6 +124,11 @@ const pinOf = (copy: Payload): Payload => (copy.pinned === true ? { pinned: true
 /** When the text was last changed, or made; NaN when the payload does not say. */
 const changedAt = (p: Payload): number => Date.parse(String(p.updated_at ?? p.created_at));
 
+/** In team mode: whether `copy` may get what `memory` says, because nobody sees the copy who does not see the memory. */
+const mayGet = (copy: Payload, memory: Payload): boolean => !currentViewer().team || staysWithin(copy, memory);
+/** The same as a condition of the write: the copy may be shared after it was read. */
+const stillWithin = (memory: Payload): Payload[] => (currentViewer().team ? [withinFilter(memory)] : []);
+
 /** How often a point that keeps changing is read again before it is left as it is and reported. */
 export const MAX_TRIES = 10;
 
@@ -209,7 +214,8 @@ async function noDeleteAtWork(deps: StoreDeps): Promise<void> {
 /**
  * Store a copy under the id its source has: "made", or "changed" when one is already there. That one
  * is replaced only while it has the same text or is known to be older, keeps its pin, and is left when
- * it is hidden and its source is not: false when it is left, and then nothing was written. False too when
+ * it is hidden and its source is not, or when more people see it than its source (team mode): false when
+ * it is left, and then nothing was written. False too when
  * the memory is being deleted; throws when that cannot be read, and DeleteRunning while any delete is at work.
  *
  * With `mark`, "made" says for certain that this caller made the copy, which is UNFINISHED until settleCopy.
@@ -229,8 +235,8 @@ export async function storeOver(deps: StoreDeps, collection: string, id: PointId
   }
   if (there && isUnfinished(there)) {
     // Another mover's copy that it has not settled, and may never: taken over, unless it was settled meanwhile.
-    if (!mark) return false;
-    const as = [COPIED_BY, UNFINISHED].map((k) => isOrLacks(there!, k));
+    if (!mark || !mayGet(there, payload)) return false;
+    const as = [...[COPIED_BY, UNFINISHED].map((k) => isOrLacks(there!, k)), ...stillWithin(payload)];
     if (!(await changeStored(deps, collection, id, there, unfinished, vector, as))) return false;
     const now = (await deps.getPoint(collection, id) as { payload?: Payload } | null)?.payload;
     return !now || now[COPIED_BY] === mark ? "made" : false;
@@ -238,8 +244,8 @@ export async function storeOver(deps: StoreDeps, collection: string, id: PointId
   if (there) {
     payload = { ...previewsOf(there, payload), [COPIED_BY]: mark ? overMark(mark) : randomUUID() }; // never the same value twice: it says that nobody has written since
     const replace = typeof payload.content === "string" && (there.content === payload.content || changedAt(there) < changedAt(payload))
-      && !HIDING_MARKS.some((k) => isHidden(there, k) && !isHidden(payload, k));
-    return replace && await changeStored(deps, collection, id, there, { ...payload, ...pinOf(there) }, vector) && "changed";
+      && !HIDING_MARKS.some((k) => isHidden(there, k) && !isHidden(payload, k)) && mayGet(there, payload);
+    return replace && await changeStored(deps, collection, id, there, { ...payload, ...pinOf(there) }, vector, stillWithin(payload)) && "changed";
   }
   await deps.storePoint(collection, id, vector, payload);
   return "made";
@@ -371,9 +377,9 @@ export async function settleCopy(deps: StoreDeps, from: Place & { read: Payload 
     if (!now || !same(now, from.read) || (now.pinned === true) !== (from.read.pinned === true)) {
       // A copy whose source stays follows it; any other is dropped, and the source stays as it is.
       if (!now || how === "move" || tries >= MAX_TRIES || copy.collection !== to.collection || normalizePointId(to.id) !== normalizePointId(from.id)
-        || HIDING_MARKS.some((k) => isHidden(now, k))) { await drop(); return false; }
+        || HIDING_MARKS.some((k) => isHidden(now, k)) || !mayGet(copy.payload, now)) { await drop(); return false; }
       const next = { ...now, ...(copy.payload.tier ? { tier: copy.payload.tier } : {}), [COPIED_BY]: mark, [UNFINISHED]: copy.payload[UNFINISHED] };
-      await changeStored(deps, copy.collection, copy.id, copy.payload, next, undefined, [{ key: COPIED_BY, match: { value: mark } }]);
+      await changeStored(deps, copy.collection, copy.id, copy.payload, next, undefined, [{ key: COPIED_BY, match: { value: mark } }, ...stillWithin(now)]);
       from = { ...from, read: now };
       continue;
     }
@@ -405,14 +411,14 @@ export async function settleCopy(deps: StoreDeps, from: Place & { read: Payload 
       continue;
     }
     if (normalizePointId(to.id) === normalizePointId(from.id)) {
-      const ours = copy.content === now.content || copy.content === from.read.content || changedAt(copy) < changedAt(now);
+      const ours = mayGet(copy, now) && (copy.content === now.content || copy.content === from.read.content || changedAt(copy) < changedAt(now));
       if (!ours) {
         const marks = HIDING_MARKS.filter((k) => isHidden(now, k) && !isHidden(copy, k));
         const add: Payload = { ...(copy.pinned === true ? {} : pinOf(now)), ...Object.fromEntries(marks.map((k) => [k, now[k]])) };
         if (Object.keys(add).length === 0 || await changeStored(deps, to.collection, to.id, copy, { ...copy, ...add })) return false;
         continue;
       }
-      if (await changeStored(deps, to.collection, to.id, copy, { ...Object.fromEntries(HIDING_MARKS.filter((k) => isHidden(copy, k)).map((k) => [k, copy[k]])), ...previewsOf(copy, now), [COPIED_BY]: randomUUID(), ...(copy.tier ? { tier: copy.tier } : {}), ...pinOf(copy) })) {
+      if (await changeStored(deps, to.collection, to.id, copy, { ...Object.fromEntries(HIDING_MARKS.filter((k) => isHidden(copy, k)).map((k) => [k, copy[k]])), ...previewsOf(copy, now), [COPIED_BY]: randomUUID(), ...(copy.tier ? { tier: copy.tier } : {}), ...pinOf(copy) }, undefined, stillWithin(now))) {
         // What was written here was read before: a delete may have taken a quote out of the source since.
         const again = await at(from);
         if (!again || same(again, now)) return false;

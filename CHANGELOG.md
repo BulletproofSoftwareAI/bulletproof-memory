@@ -25,6 +25,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The benchmark check, skill discovery and compliance report for one person: the version that is imported is the current one.** The
   files had an older copy there, which sent its requests in another way than all other workflows do. For these fixes, update the
   memory server and import the workflows again (`bash workflows/import-workflows.sh`).
+- **Team mode: a move to another tier never gives a text to more people than its memory has.** An older copy there that more can see
+  keeps its text, also when it is shared while the move runs. The memory stays where it is, and the answer or the record says so.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
