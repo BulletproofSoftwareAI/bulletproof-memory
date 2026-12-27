@@ -7,6 +7,13 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **Team mode: a delete looks only at the earlier wordings of the memories it deletes.** It also went through those of
+  other memories of teammates. The private earlier wording of a memory that stays is now left as it is, and the answer does not name it.
+
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
 ### Before you update

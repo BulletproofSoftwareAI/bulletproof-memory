@@ -1725,7 +1725,9 @@ export async function preEditTexts(
 /** The audit strip for the kept wordings of memories that stay: another vector size, and no entry of the log. `gone`: those the delete removes itself. */
 const wordingDeps = (deps: FinishDeps, gone: ReadonlySet<string>): AuditStripDeps => ({
   ...deps, storeAuditEntry: undefined, generateEmbedding: async () => null,
-  scrollPoints: (c, _filter, limit, offset) => deps.scrollPoints(c, { must_not: [{ key: "details.memory_id", match: { any: [...gone] } }] }, limit, offset),
+  // Also when it looks at the wordings of others: then the given filter says at which ones (editsOfOthers).
+  scrollPoints: (c, filter, limit, offset, fields) => deps.scrollPoints(c, c !== EARLIER_WORDINGS ? filter
+    : { ...filter, must_not: [...asArray(filter?.must_not), { key: "details.memory_id", match: { any: [...gone] } }] }, limit, offset, fields),
   replaceAuditEntry: async (id, _vector, read, entry) => {
     const was = read.text_erased_at === undefined ? { is_empty: { key: "text_erased_at" } } : { key: "text_erased_at", match: { value: read.text_erased_at } };
     await deps.changePayload?.(EARLIER_WORDINGS, qdrantPointId(id), { details: entry.details, text_erased_at: entry.text_erased_at }, { must: [was] });
