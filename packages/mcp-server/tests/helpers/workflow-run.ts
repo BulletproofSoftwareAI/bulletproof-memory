@@ -67,13 +67,19 @@ export async function runWorkflow(name: string, bridge: Bridge, opts: Options = 
     const p = n.parameters as Json, kind = String(n.type).split(".").pop();
     let branch = 0, result = input;
     if (kind === "code") result = items(await vm.runInNewContext(`(async () => {${p.jsCode}\n})()`, ctx));
-    else if (kind === "httpRequest") result = [{ json: await send({ method: p.method, url: value(p.url), body: value(p.jsonBody) }, opts) }];
+    else if (kind === "httpRequest") { // one request per item; a node that goes on after an error hands the error on
+      result = [];
+      for (const item of input) {
+        ctx.$json = item.json;
+        result.push({ json: await send({ method: p.method, url: value(p.url), body: value(p.jsonBody) }, opts).catch((error) => { if (n.continueOnFail) return { error }; throw error; }) });
+      }
+    }
     else if (kind === "if") { const c = p.conditions.conditions[0], v = value(c.leftValue); branch = (c.operator.operation === "gt" ? v > c.rightValue : v === true) ? 0 : 1; }
     else if (kind === "splitInBatches") { // one item at a time on the second output; the first one follows when none is left
       const left = (batches[n.name] ??= [...input]); branch = left.length > 0 ? 1 : 0; result = branch === 1 ? [left.shift()!] : input;
     }
     else if (kind === "set") result = [{ json: Object.fromEntries(p.assignments.assignments.map((a: Json) => [a.name, value(a.value)])) }];
-    else if (kind !== "scheduleTrigger") throw new Error(`no such node in this test: ${n.type}`);
+    else if (kind !== "scheduleTrigger" && kind !== "noOp") throw new Error(`no such node in this test: ${n.type}`);
     if (result.length === 0 && n.alwaysOutputData) result = [{ json: {} }];
     out[n.name] = result;
     if (result.length > 0) for (const next of wf.connections[n.name]?.main?.[branch] ?? []) await step(wf.nodes.find((x: Json) => x.name === next.node), result);
