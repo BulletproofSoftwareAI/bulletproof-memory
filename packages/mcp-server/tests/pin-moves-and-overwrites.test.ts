@@ -386,7 +386,7 @@ describe("hippocampal_consolidation run_cycle: a failed long-term read skips the
 });
 
 describe("hippocampal_consolidation run_cycle: an expiry date of the warm copy", () => {
-  it.each([["w", undefined, null], ["w", "2999-06-01T00:00:00Z", "2999-01-01T00:00:00Z"], ["older words", undefined, "2999-01-01T00:00:00Z"]])("over a long-term copy with the text %j and the date %s", async (content, date, then) => {
+  it.each([["w", undefined, null], ["w", "2999-06-01T00:00:00Z", "2999-06-01T00:00:00Z"], ["older words", undefined, null]])("over a long-term copy with the text %j and the date %s", async (content, date, then) => {
     const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
     col("claude_memories").set(X, { content, created_at: content === "w" ? old : OLD, sensitivity: "internal", ...(date ? { expires_at: date } : {}) });
     col("memories_warm").set(X, { content: "w", created_at: old, last_consolidated: old, sensitivity: "sensitive", expires_at: "2999-01-01T00:00:00Z" });

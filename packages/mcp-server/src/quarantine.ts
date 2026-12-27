@@ -23,7 +23,7 @@
  * reject names an actor.
  */
 
-import { sameEntry, COPIED_BY, isUnfinished, MAX_TRIES, UNFINISHED, unfinishedUntil } from "./stored-text.js";
+import { sameEntry, COPIED_BY, isUnfinished, lastingDate, MAX_TRIES, UNFINISHED, unfinishedUntil } from "./stored-text.js";
 import { z } from "zod";
 import { textFingerprint } from "./audit-text.js";
 import { contentSha256, maskCredentials, type GuardRecord } from "./memory-guard.js";
@@ -210,7 +210,7 @@ export async function releaseQuarantined(
       if (!(await mine())) throw other();
       if (there.content !== content && there.content !== q.payload.content) throw new QuarantineError("Conflict", `${target} has another text under the id ${req.id}; nothing was released. Reject this one, or erase the memory first`);
       if (tries >= MAX_TRIES) throw new QuarantineError("Conflict", `memory ${req.id} kept changing in ${target}; nothing was released; try again`);
-      await deps.takeOver(target, req.id, there, { ...payload, [COPIED_BY]: mark });
+      await deps.takeOver(target, req.id, there, { ...payload, expires_at: lastingDate(there, payload).expires_at ?? null, [COPIED_BY]: mark });
     }
     // A reject or an erasure that ran while this release was storing wins: take the copy back.
     const still = await deps.getQuarantined(req.id).catch(() => unknown("it could not be read back whether it was rejected or erased meanwhile"));

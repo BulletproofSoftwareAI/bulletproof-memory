@@ -55,9 +55,11 @@ async function send(o: Json, opts: Options): Promise<any> {
   return r.json();
 }
 const items = (list: any): Json[] => (Array.isArray(list) ? list : [list]).map((x: Json) => ("json" in x ? x : { json: x }));
+/** The exports that never had a published version: prepare-import.mjs imports their draft. Any other one without it is broken. */
+const DRAFTS = ["memory-exact-dedup-daily-2am.json"];
 /** Runs a published workflow along its connections. A node without output ends its branch, as in n8n. */
 export async function runWorkflow(name: string, bridge: Bridge, opts: Options = {}): Promise<Record<string, Json[]>> {
-  const file = loadWorkflow(name), wf = (file.activeVersion ?? file) as Json, out: Record<string, Json[]> = {}, batches: Record<string, Json[]> = {};
+  const file = loadWorkflow(name), wf = (DRAFTS.includes(name) ? file : file.activeVersion) as Json, out: Record<string, Json[]> = {}, batches: Record<string, Json[]> = {};
   const $env = { QDRANT_API_KEY: "k", GOVERNANCE_API_KEY: bridge.key, MEMORY_SERVER_URL: bridge.url, ...opts.env };
   const step = async (n: Json, input: Json[]): Promise<void> => {
     await opts.before?.(n.name);

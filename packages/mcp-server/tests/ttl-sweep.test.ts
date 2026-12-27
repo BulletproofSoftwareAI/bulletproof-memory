@@ -62,6 +62,15 @@ describe("the TTL sweep, along its connections", () => {
     await sweep();
     expect([...q.col(LT).keys()]).toEqual([B]);
   });
+  it("the exact dedup removes nothing when the copy that would stay gets a date meanwhile", async () => {
+    q.col(LT).set(A, { content: "one", created_at: "2019-02-01T00:00:00.000Z" }).set(B, { content: "one", created_at: OLD });
+    // After the kept copy was written and read back, before the look at it that comes right before the removal.
+    let written = false, reads = 0;
+    q.onChange = (c, op) => { if (c === LT && op === "payload") written = true; };
+    q.failRead = (c) => { if (c === LT && written && ++reads === 2) q.col(LT).set(A, { ...q.col(LT).get(A)!, expires_at: FUTURE }); return false; };
+    await runWorkflow("memory-exact-dedup-daily-2am.json", { url: "http://127.0.0.1:1", key: "k", close: async () => {} });
+    expect([reads >= 2, [...q.col(LT).keys()]]).toEqual([true, [A, B]]);
+  });
   it("a collection that does not exist does not end the run", async () => {
     q.missing.add("short_term_memory"); q.col(LAST).set(A, mem());
     await sweep();
