@@ -18,6 +18,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The weekly benchmark check reads the runs as the server stores them.** It looked for the numbers under other names and so never
   reported anything. It now covers all seven dimensions, knows for each whether more is better, and compares a run with the one
   before it of the same suite and agent. Reports use the server's names (`steps_to_completion`, `cost_per_task`).
+- **Skill discovery and the daily tool trails read the trajectories as the server stores them.** Both looked for the tools under other
+  names and so found nothing. They take the tools from the steps, and the trails take the task and the success from the record.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 

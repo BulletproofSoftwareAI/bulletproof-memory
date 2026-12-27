@@ -1,4 +1,4 @@
-// The scheduled workflows that read benchmark runs find what they need in the records as
+// The scheduled workflows that read trajectories and benchmark runs find what they need in the records as
 // the server itself writes them: the records here are stored by calls of the server's own tools. Each published workflow
 // runs from its start to its end, for one person and in team mode.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { cleanEnvironment, createStore, put, restoreEnvironment, serve as start,
 import { loadWorkflow, runWorkflow, serve, type Bridge } from "./helpers/workflow-run.js";
 
 type Json = Record<string, any>;
-const BENCHMARKS = "memory-benchmark-regression.json";
+const SKILLS = "memory-skill-discovery.json", TRAILS = "memory-stigmergy-auto-reinforce-daily-430am.json", BENCHMARKS = "memory-benchmark-regression.json";
 const KEY = randomBytes(24).toString("hex"), WORKFLOWS = randomBytes(24).toString("hex");
 let store: Store;
 const mode: Record<string, { server: Server; bridge: Bridge; settings: Json }> = {};
@@ -26,7 +26,7 @@ const audits = (action: string): Json[] => all("audit_log").filter((p) => p.acti
 const ago = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
 
 it("the draft and the published version of these workflows have the same code", () => {
-  for (const name of [BENCHMARKS]) {
+  for (const name of [SKILLS, TRAILS, BENCHMARKS]) {
     const wf = loadWorkflow(name), code = (nodes: Json[]) => nodes.map((n) => [n.name, n.parameters]);
     expect(code(wf.nodes)).toEqual(code(wf.activeVersion.nodes));
   }
@@ -36,6 +36,35 @@ describe.each(["one person", "team mode"])("%s", (which) => {
   const whose = which === "one person" ? {} : { owner: "ann", owner_assurance: "self-declared", visibility: "private", project: "alpha" };
   const call = async (tool: string, args: Json): Promise<void> => { const r = await mode[which].server.call(tool, args); expect(r.isError, r.text).toBe(false); };
   const run = (name: string, more: Json = {}) => runWorkflow(name, mode[which].bridge, { env: { ...mode[which].settings, ...more } });
+  const trajectory = (tools: Array<string | undefined>, task = "ship the release") => call("trajectory", {
+    operation: "store", task_description: task, outcome: { success: true },
+    execution_trace: tools.map((tool, i) => ({ step: i + 1, action: `step ${i + 1}`, ...(tool ? { tool } : {}) })),
+  });
+
+  it("skill discovery finds the tools of a stored trajectory", async () => {
+    for (let i = 0; i < 3; i++) await trajectory(["Read", undefined, "Edit", "Bash"]);
+    await trajectory(["Read", "Bash"]);
+    await run(SKILLS);
+    expect(all("discovered_skills")).toMatchObject([{ pattern: "Read -> Edit -> Bash", tool_sequence: ["Read", "Edit", "Bash"], occurrence_count: 3 }]);
+  });
+  it("skill discovery still reads the older fields", async () => {
+    for (const n of [1, 2, 3]) put(store, "trajectories", uuid(n), { ...whose, created_at: ago(1), ...(n === 1 ? { steps: ["a", "b", "c"] } : { tool_sequence: ["a", "b", "c"] }) });
+    await run(SKILLS);
+    expect(all("discovered_skills").map((p) => [p.pattern, p.occurrence_count])).toEqual([["a -> b -> c", 3]]);
+  });
+
+  it("the daily trails take the chain, the task and the success from a stored trajectory", async () => {
+    await trajectory(["Read", undefined, "Edit"]);
+    await trajectory(["Read"], "one tool is no chain");
+    await run(TRAILS);
+    expect(all("pheromone_trails")).toMatchObject([{ tool_chain: ["Read", "Edit"], task_context: "ship the release", pheromone_strength: 1, source: "auto_trajectory" }]);
+  });
+  it("the daily trails still read the older fields", async () => {
+    for (const [n, status] of [[1, "completed"], [2, "failed"]] as const) put(store, "trajectories", uuid(n), { ...whose, created_at: ago(1), tools_used: ["a", "b"], task: `task ${n}`, status });
+    await run(TRAILS);
+    expect(all("pheromone_trails").map((p) => [p.tool_chain.join(), p.task_context, p.pheromone_strength]).sort()).toEqual([["a,b", "task 1", 1], ["a,b", "task 2", 0.3]]);
+  });
+
   const GOOD = { passed: true, duration_ms: 100, steps_used: 10, cost: 1, errors: 1 }, BAD = { passed: false, duration_ms: 300, steps_used: 20, cost: 3, errors: 3 };
   const benchmark = async (result: Json, agent = "builder", suite = "nightly"): Promise<void> => {
     await call("benchmark_suite", { operation: "run", agent_id: agent, suite_name: suite, test_results: [{ name: "t", ...result }, { name: "u", ...GOOD }] });
