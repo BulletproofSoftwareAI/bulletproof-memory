@@ -9,6 +9,7 @@ import secrets
 import sys
 
 import httpx
+from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 from itsdangerous import URLSafeTimedSerializer
@@ -83,6 +84,24 @@ def env(monkeypatch):
     return {"main": main, "store": store, "state": state, "client": client, "edit": lambda: client.put(f"/api/memories/{X}", json={"content": NEW, **seen()}),
             "confirm": lambda: client.post(f"/api/memories/{X}/confirm", json=seen()), "delete": lambda: client.delete(f"/api/memories/{X}"),
             "edits": lambda: [p for p in store["audit_log"].values() if p["action"] == "dashboard_edit"]}
+
+
+@pytest.mark.parametrize("was,to,date,then", [
+    ("restricted", "internal", "old", None), ("sensitive", "public", "old", None), ("restricted", "sensitive", "old", 90),
+    ("internal", "public", "old", None), ("sensitive", "restricted", "old", "old"), ("internal", "sensitive", None, None), ("sensitive", "secret", "old", "old"),
+    ("sensitive", ["internal"], "old", "old"),
+])
+def test_a_lowered_sensitivity_takes_the_expiry_date_of_the_new_level(env, was, to, date, then):
+    env["store"][LT][X].update({"sensitivity": was, **({"expires_at": date} if date else {})})
+    body = {"sensitivity": to, "content_sha256": env["main"]._content_sha256(env["store"][LT][X])}
+    assert env["client"].put(f"/api/memories/{X}", json=body).status_code == 200
+    now = env["store"][LT][X]
+    assert now["sensitivity"] == to
+    if then == 90:
+        left = datetime.fromisoformat(now["expires_at"].replace("Z", "+00:00")) - datetime.now(timezone.utc)
+        assert abs(left.total_seconds() - 90 * 86400) < 600
+    else:
+        assert now.get("expires_at") == then
 
 
 @pytest.mark.parametrize("embedder", [True, False])

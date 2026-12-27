@@ -135,6 +135,14 @@ describe("the workflows that move records", () => {
     nothingCrossed();
   });
 
+  it("compaction: a memory with an expiry date or a broken character stays, and does not count", async () => {
+    const [mark, stamp] = PEOPLE[0]!, put1 = (n: number, more: Json = {}) => put(store, "claude_memories", id(0, n), { ...stamp, project: "alpha", type: "fact", content: `${mark} number ${n}`, created_at: ago(2000 - n), ...more });
+    for (let n = 0; n < 50; n++) put1(n);
+    put1(50, { expires_at: "2999-01-01T00:00:00.000Z" }); put1(51, { content: `${mark} \uD83D` });
+    await run(COMPACTION);
+    expect(all("claude_memories")).toHaveLength(52);
+  });
+
   it("compaction: whole texts only; long ones and earlier summaries stay, and do not keep the short ones waiting", async () => {
     const [mark, stamp] = PEOPLE[0]!, put1 = (n: number, content: string, more: Json = {}) => put(store, "claude_memories", id(0, n), { ...stamp, project: "alpha", type: "fact", content, created_at: ago(2000 - n), ...more });
     for (let n = 0; n < 600; n++) put1(n, `${mark} long ${n} `.padEnd(201, "y"));

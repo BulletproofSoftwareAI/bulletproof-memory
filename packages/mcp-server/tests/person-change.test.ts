@@ -90,6 +90,19 @@ describe("a team", () => {
     expect(a.json.content_sha256).toBe(sha("the new wording"));
   });
 
+  it.each<[string, string, string | undefined, string]>([
+    ["restricted", "internal", "old", "none"], ["sensitive", "public", "old", "none"], ["restricted", "sensitive", "old", "90 days"],
+    ["internal", "public", "old", "none"], ["sensitive", "restricted", "old", "old"], ["internal", "sensitive", undefined, "none"], ["sensitive", "secret", "old", "old"],
+  ])("sensitivity from %s to %s, with the expiry date %s: %s", async (from, to, date, then) => {
+    const old = date && "2999-01-01T00:00:00.000Z";
+    put(b.store, MAIN, uuid(1), owned("alice", "private", { sensitivity: from, ...(old ? { expires_at: old } : {}) }));
+    const a = await change("alice-dashboard", { action: "edit", id: uuid(1), content_sha256: sha("text of alice, private"), fields: { sensitivity: to } });
+    expect(a.status, a.text).toBe(200);
+    const now = main(1), days = (Date.parse(now.expires_at) - Date.now()) / 86_400_000;
+    expect(now.sensitivity).toBe(to);
+    if (then === "90 days") expect(Math.abs(days - 90)).toBeLessThan(0.01); else expect(now.expires_at ?? null).toBe(then === "old" ? old : null);
+  });
+
   it("a teammate edits a shared memory; its earlier wording stays with the owner", async () => {
     put(b.store, MAIN, uuid(1), owned("alice", "project"));
     const a = await change("bob-dashboard", { action: "edit", id: uuid(1), content_sha256: sha("text of alice, project"), fields: { content: "wording by bob" } });

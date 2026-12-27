@@ -8,8 +8,9 @@ import { createQdrantStub, QDRANT_URL, type QdrantStub } from "./helpers/qdrant-
 
 type Json = Record<string, any>;
 const TTL = "memory-ttl-sweep-daily-0300-utc.json", LT = "claude_memories";
-const SWEPT = [LT, "short_term_memory", "working_memory", "learnings", "procedures", "trajectories", "episodes"];
-const OTHERS = ["memories_warm", "memories_hot", "memories_cold", "session_transcripts"];
+// Recall treats an expired record of these as gone, and it can be pinned or is a scratch entry. The tools of the other four go on returning theirs, and nobody can pin one.
+const SWEPT = [LT, "short_term_memory", "working_memory"], LAST = "working_memory";
+const OTHERS = ["learnings", "procedures", "trajectories", "episodes", "memories_warm", "memories_hot", "memories_cold", "session_transcripts"];
 const PAST = "2020-01-01T00:00:00.000Z", FUTURE = "2999-01-01T00:00:00.000Z", OLD = "2019-01-01T00:00:00.000Z";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, [A, B, C] = [901, 902, 903].map(id);
 let q: QdrantStub;
@@ -31,7 +32,7 @@ describe("the TTL sweep, along its connections", () => {
   });
   it.each<[string, Json]>([
     ["pinned", { pinned: true }], ["held for the operator", { quarantine_status: "quarantined" }], ["not finished yet", { unfinished_until: FUTURE }],
-    ["hidden by a rollback", { retired_by_rollback: "rb" }], ["retired by its status", { status: "retired" }], ["with a date that is none", { expires_at: "soon" }],
+    ["hidden by a rollback", { retired_by_rollback: "rb" }], ["retired by its status", { status: "retired" }], ["with a date that is none", { expires_at: "soon" }], ["with a date that is no text", { expires_at: 1 }],
   ])("leaves one that is %s", async (_what, more) => {
     q.col(LT).set(A, mem(more)).set(B, mem());
     await sweep();
@@ -39,9 +40,9 @@ describe("the TTL sweep, along its connections", () => {
     expect(q.col(LT).has(B)).toBe(false);
   });
   it("leaves one that is being deleted, and goes on with the next collection", async () => {
-    q.col(LT).set(A, mem()); q.col("episodes").set(B, mem()); q.col("audit_log").set(noteId(A), noteEntry(A, [A], new Date().toISOString()));
+    q.col(LT).set(A, mem()); q.col(LAST).set(B, mem()); q.col("audit_log").set(noteId(A), noteEntry(A, [A], new Date().toISOString()));
     await sweep();
-    expect([q.col(LT).size, q.col("episodes").size]).toEqual([1, 0]);
+    expect([q.col(LT).size, q.col(LAST).size]).toEqual([1, 0]);
   });
   it.each<[string, Json]>([["given more time", { expires_at: FUTURE }], ["pinned", { pinned: true }], ["edited", { content: "two" }], ["held", { quarantine_status: "quarantined" }], ["begun to be written anew", { unfinished_until: FUTURE }]])(
     "looks again as it removes: one %s since it was read stays", async (_what, more) => {
@@ -56,9 +57,9 @@ describe("the TTL sweep, along its connections", () => {
     expect(q.col(LT).size).toBe(1100);
   });
   it("a collection that does not exist does not end the run", async () => {
-    q.missing.add("short_term_memory"); q.col("episodes").set(A, mem());
+    q.missing.add("short_term_memory"); q.col(LAST).set(A, mem());
     await sweep();
-    expect(q.col("episodes").size).toBe(0);
+    expect(q.col(LAST).size).toBe(0);
   });
   it("the run fails when a collection cannot be read, or the removal is refused", async () => {
     q.col(LT).set(A, mem());

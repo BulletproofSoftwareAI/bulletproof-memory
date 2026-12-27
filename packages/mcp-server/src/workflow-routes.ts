@@ -103,7 +103,8 @@ export type DeriveResult = ({ result: "stored" | "held"; id: string; removed: st
  * `fixedId`: the id this text has for exactly these texts of these sources. A run that repeats an earlier one then finds its text, and stores no second one.
  * Sources go only while the stored text is the one of this request: another text (the model worded it anew, or its owner edited
  * it) may not have what they say, so the request is refused and they stay. The same for a text without the whole text of every
- * source: copies of the workflow before 3.4.2 cut each to 200 characters, and may still run in somebody's n8n.
+ * source: copies of the workflow before 3.4.2 cut each to 200 characters, and may still run in somebody's n8n. Nor is a source
+ * with an expiry date replaced: the text has none, and would keep what it says past that date.
  */
 export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof deriveSchema>>, fixedId?: string): Promise<DeriveResult> {
   const kind = KINDS[req.kind], ids = req.sources.map((s) => normalizePointId(s.id));
@@ -111,7 +112,7 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
   const sources: Array<{ id: string; read: Payload }> = [];
   for (const [i, id] of ids.entries()) {
     const p = await read(deps, kind.from, id);
-    if (p && contentDigest(p) === req.sources[i].content_sha256 && !(kind.replaces && p.pinned === true) && await isAvailable(deps, id, p)) sources.push({ id, read: p });
+    if (p && contentDigest(p) === req.sources[i].content_sha256 && !(kind.replaces && (p.pinned === true || p.expires_at)) && await isAvailable(deps, id, p)) sources.push({ id, read: p });
   }
   const projects = new Set(sources.map((s) => (typeof s.read.project === "string" ? s.read.project : "")));
   if (sources.length < ids.length || projects.size > 1 || (kind.replaces && !oneAudience(sources.map((s) => s.read)))) return done({ result: "refused" });

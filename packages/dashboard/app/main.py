@@ -15,7 +15,7 @@ import time
 import unicodedata
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -2189,6 +2189,8 @@ async def api_decisions(
 # API: Edit Memory
 # ---------------------------------------------------------------------------
 _EDITABLE = frozenset({"content", "type", "project", "tags", "sensitivity", "temporal_class", "status"})
+# Lowest first, and the days after which the MCP server lets a new memory of that level expire (computeExpiresAt in index.ts).
+_LEVEL_DAYS = {"public": None, "internal": None, "sensitive": 90, "restricted": 1 / 24}
 
 
 @app.put("/api/memories/{memory_id}")
@@ -2273,6 +2275,13 @@ async def api_edit_memory(memory_id: str, request: Request):
             update["requested_provenance_status"] = old_trust
         if note is None:
             note = "Edited text is evidence only until you confirm it as guidance."
+
+    # The date came from the earlier level. One that is lowered would still be deleted on it. A raised one gets no new date.
+    levels = list(_LEVEL_DAYS)
+    was, now = old_payload.get("sensitivity"), update.get("sensitivity")
+    if old_payload.get("expires_at") and was in levels and now in levels and levels.index(now) < levels.index(was):
+        days = _LEVEL_DAYS[now]
+        update["expires_at"] = days and (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
     update["updated_at"] = datetime.now(timezone.utc).isoformat()
 

@@ -12964,7 +12964,7 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
 
 /** What POST /memory/change works with; the store is the guarded one, as the caller sees it. */
 const changeDeps = (principal: Principal, log: (err: unknown) => void): ChangeDeps => ({
-  getPoint, scrollPoints, changePayload, changeVector: storeDeps.changeVector!, generateEmbedding, log, maxChars: MAX_MEMORY_CHARS,
+  getPoint, scrollPoints, changePayload, changeVector: storeDeps.changeVector!, generateEmbedding, log, maxChars: MAX_MEMORY_CHARS, expiresAt: computeExpiresAt,
   cold: coldTierConfigured() ? coldRowsLinked : null, changeColdText,
   allowed: async (request) => (await checkAccess(principal, request)).allowed,
   audit: (action, details, project) => logAudit(action, details, "internal", project),

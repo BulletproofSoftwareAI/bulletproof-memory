@@ -179,6 +179,14 @@ describe("POST /memory/derive", () => {
     expect(audits("workflow_derive")[0].details).toMatchObject({ result: "refused", text_left_out: true });
     expect((await derive("compaction", { sources, text: [texts[0], long, texts[2]].join("\n\n") })).json).toMatchObject({ result: "stored", removed: [A, B, C] });
   });
+  it("compaction is refused when a source has an expiry date: the summary would outlive it", async () => {
+    fill(LT); q.col(LT).get(B)!.expires_at = "2999-01-01T00:00:00.000Z";
+    const before = JSON.stringify([...q.col(LT)]);
+    expect((await derive("compaction", { text: WHOLE })).json).toEqual({ result: "refused" });
+    expect(JSON.stringify([...q.col(LT)])).toBe(before);
+    q.col(LT).get(B)!.expires_at = null;
+    expect((await derive("compaction", { text: WHOLE })).json).toMatchObject({ result: "stored", removed: [A, B, C] });
+  });
   it("compaction: a source counts as whole when only the write screen changed it", async () => {
     const credential = ["AKIA", "ABCDEFGHIJKLMNOP"].join(""), text = `the old one was ${credential}, now gone`;
     fill(LT); q.col(LT).get(B)!.content = text;

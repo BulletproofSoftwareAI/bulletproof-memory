@@ -128,6 +128,18 @@ describe("what each workflow has the server do", () => {
     expect(sum?.source_ids).toEqual(Array.from({ length: 30 }, (_, i) => id(5000 + i)));
     expect(q.col(LT).size).toBe(700 + 700 + 30 + 1);
   });
+  it("compaction leaves a memory with an expiry date, which its summary would not have, and one with a broken character", async () => {
+    days(0, 60, 0, (i) => (i === 1 ? "half of a character \uD83D" : `fact ${i}`)); q.col(LT).get(id(0))!.expires_at = "2999-01-01T00:00:00.000Z";
+    await runWorkflow(COMPACTION);
+    expect([0, 1, 2].map((i) => q.col(LT).has(id(i)))).toEqual([true, true, false]);
+    expect(made()[0].source_ids).toEqual(Array.from({ length: 29 }, (_, i) => id(2 + i)));
+  });
+  it("50 memories without an expiry date among others with one are no reason to compact", async () => {
+    days(0, 50, 0, (i) => `fact ${i}`); days(100, 60, 0, (i) => `dated ${i}`, { expires_at: "2999-01-01T00:00:00.000Z" });
+    const before = snapshot();
+    await runWorkflow(COMPACTION);
+    expect(snapshot()).toBe(before);
+  });
   it("a summary cut as version 3.4.1 did it is refused by the server, and the run says why", async () => {
     days(0, 60, 0, (i) => `${i} `.padEnd(300, "y"));
     const before = snapshot(), sources = Array.from({ length: 30 }, (_, i) => q.col(LT).get(id(i))!);
