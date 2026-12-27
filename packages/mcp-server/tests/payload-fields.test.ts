@@ -117,6 +117,7 @@ stored-text.ts collection: payload
 stored-text.ts copy.collection: at(from)
 stored-text.ts to.collection: Identifier
 stored-text.ts to.collection: Object.fromEntries(HIDING_MARKS.filter((k) => isHidden(copy, k)).map((
+stored-text.ts to.collection: Object.fromEntries(["expires_at", "retention_expires"].filter((k) => (
 stored-text.ts to.collection: Object.fromEntries(marks.map((k) => [k, now[k]]))
 stored-text.ts to.collection: at(to)
 stored-text.ts to.collection: payload
