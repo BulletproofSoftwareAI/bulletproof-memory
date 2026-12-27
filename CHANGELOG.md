@@ -27,6 +27,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory server and import the workflows again (`bash workflows/import-workflows.sh`).
 - **Team mode: a move to another tier never gives a text to more people than its memory has.** An older copy there that more can see
   keeps its text, also when it is shared while the move runs. The memory stays where it is, and the answer or the record says so.
+- **A merge or promotion that the write screen holds for review is reported as held.** `memory_organize` with `merge` answers
+  `result: "held"` and keeps every original; `memory_promote` answers with an error, and the memory stays in its tier.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 

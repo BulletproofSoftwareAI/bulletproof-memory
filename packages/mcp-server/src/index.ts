@@ -5924,11 +5924,13 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
     const mark = generateUUID();
     if (isUnfinished(point.payload) || !(await storeNew(storeDeps, { id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) }))) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
 
-    // Delete from source
-    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, "move"))) {
+    // Delete from source, unless the write screen put the copy into quarantine: then the source stays.
+    const held = !(await getPoint(destCollection, newId));
+    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, held ? "copy" : "move"))) {
       if (!(await getPoint(sourceCollection, memory_id))) throw new Error("Memory not found: it was deleted or moved by another job meanwhile, and nothing was promoted");
       throw new Error("The memory was changed, pinned or hidden meanwhile: it stays where it is, and nothing was promoted. Try again");
     }
+    if (held) throw new Error(`The write screen holds the copy back: it is in quarantine (${newId}) until an operator reviews it. The memory stays in ${from_tier}, and nothing was promoted`);
 
     return {
       content: [{
@@ -7301,6 +7303,25 @@ server.tool(
               if (held.length === 0) break;
               heldBack.push(...held);
               mergeable = mergeable.filter((c: any) => !held.includes(normalizePointId(c.id)));
+            }
+
+            // The write screen may have put the merge into quarantine: then nothing replaces the originals.
+            if (!(await getPoint(COLLECTIONS.LONG_TERM, mergedId))) {
+              return {
+                content: [{
+                  type: "text" as const,
+                  text: JSON.stringify({
+                    success: false,
+                    action: "merge",
+                    result: "held",
+                    held_id: mergedId,
+                    memories_merged: 0,
+                    error: "The merged memory is not in long-term memory: the write screen holds it in quarantine until an operator reviews it (memory_quarantine list), or another job removed it. All originals stay as they are.",
+                    ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}),
+                    pinned_skipped: pinnedSkipped,
+                  }, null, 2),
+                }],
+              };
             }
 
             // Delete the originals. One that was edited, pinned or hidden meanwhile stays, one that is gone
