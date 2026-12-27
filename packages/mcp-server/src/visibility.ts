@@ -388,6 +388,17 @@ async function countSeen(v: Viewer, send: Send, collection: string, filter: Payl
   }
 }
 
+/** The id of the first record from `offset` on that the caller sees, or null when there is none. */
+async function nextSeen(v: Viewer, send: Send, path: string, filter: unknown, offset: unknown): Promise<unknown> {
+  for (let limit = 1; ; limit = 1000) { // most often it is the first one
+    const answer = await send("POST", path, { filter, limit, offset, with_payload: DECIDING_FIELDS, with_vector: false }) as { result?: { points?: Point[]; next_page_offset?: unknown } };
+    const first = (answer.result?.points ?? []).find((p) => canSee(v, p.payload ?? {}));
+    if (first) return first.id;
+    offset = answer.result?.next_page_offset ?? null;
+    if (offset === null) return null;
+  }
+}
+
 /** The payload a workflow stores: always in its own group, whatever the payload says. */
 function ownedByGroup(g: Group, payload: Payload, there: Payload | undefined): Payload {
   if (!there && inGroup(g, payload)) return payload; // a copy of one of the group's records
@@ -440,19 +451,36 @@ export async function guardedQdrant(method: string, path: string, body: unknown,
       const { payload, ...rest } = p, kept = asked.strip(payload ?? {});
       return kept === undefined ? rest : { ...rest, payload: kept };
     });
-    if (op !== "POST points/scroll") {
+    if (op === "POST points") {
       const answer = await send(method, path, request) as { result?: Point[] } | null;
       return Array.isArray(answer?.result) ? { ...answer, result: shown(answer.result) } : answer;
     }
+    const limit = typeof b.limit === "number" ? b.limit : 10;
+    if (op === "POST points/search" || b.order_by) {
+      // The best or first `limit` that the caller sees. There is no offset to read on from: when hidden ones took a place, more is asked for.
+      for (let ask = limit; ; ask *= 4) {
+        const answer = await send(method, path, ask === limit ? request : { ...request, limit: ask }) as { result?: Point[] | { points?: Point[] } } | null;
+        const result = answer?.result, list = Array.isArray(result) ? result : result?.points;
+        if (!Array.isArray(list)) return answer;
+        const left = shown(list);
+        if (left.length < limit && left.length < list.length && list.length >= ask) continue;
+        const kept = left.slice(0, limit);
+        return { ...answer, result: Array.isArray(result) ? kept : { ...result, points: kept } };
+      }
+    }
     // A page is read on until it is full: a caller takes a short page for the last one.
-    const limit = typeof b.limit === "number" ? b.limit : 10, out: Point[] = [];
+    const out: Point[] = [];
     for (let offset = b.offset; ;) {
       const answer = await send(method, path, { ...request, ...(out.length === 0 ? {} : { limit: limit - out.length }), ...(offset === undefined ? {} : { offset }) }) as { result?: { points?: Point[]; next_page_offset?: unknown } } | null;
       if (!Array.isArray(answer?.result?.points)) return answer;
       const list = answer.result.points, left = shown(list);
       out.push(...left);
       const next = answer.result.next_page_offset;
-      if (left.length === list.length || out.length >= limit || next === undefined || next === null) return { ...answer, result: { ...answer.result, points: out } };
+      if (left.length === list.length || out.length >= limit || next === undefined || next === null) {
+        // The offset is the id of a record: with an inexact filter it can be one that the caller does not see.
+        const start = !rule || rule.exact || next === undefined || next === null ? next : await nextSeen(v, send, path, request.filter, next);
+        return { ...answer, result: { ...answer.result, points: out, next_page_offset: start } };
+      }
       offset = next;
     }
   }

@@ -184,6 +184,55 @@ describe("guardedQdrant: reads", () => {
     const { out } = await run(bob, "POST", `${C}/points/scroll`, { limit: 1, with_payload: true }, (_m, _p, b) => ({ result: pages[b.offset ?? "none"] }));
     expect(out.result).toEqual({ points: [points[1]], next_page_offset: 3 });
   });
+  describe("with a project prefix, which the store's filter cannot express", () => {
+    const prefix = viewer({ person: bob.person, projects: ["apo*"] });
+    /** A store that pages like Qdrant: the offset is the id of the next match, and there is none with order_by. */
+    const paging = (all: Array<{ id: number; payload: Json }>) => (_m: string, _p: string, b: any) => {
+      const from = all.filter((p) => b.offset === undefined || p.id >= b.offset), list = from.slice(0, b.limit ?? 10);
+      return { result: { points: structuredClone(list), next_page_offset: b.order_by ? null : from[list.length]?.id ?? null } };
+    };
+    const at = (id: number, project: string) => ({ id, payload: shared("alice", { project }) });
+    const page = (all: Array<{ id: number; payload: Json }>, body: Json) => run(prefix, "POST", `${C}/points/scroll`, body, paging(all));
+
+    it("names no hidden record as the start of the next page", async () => {
+      const all = [at(1, "apollo"), at(2, "zeus"), at(3, "zeus"), at(4, "apollo"), at(5, "zeus")];
+      expect((await page(all, { limit: 1 })).out.result).toEqual({ points: [all[0]], next_page_offset: 4 });
+      expect((await page(all, { limit: 1, offset: 4 })).out.result).toEqual({ points: [all[3]], next_page_offset: null });
+    });
+    it("answers as if the hidden records did not exist, whatever the page size", async () => {
+      const all = Array.from({ length: 250 }, (_, i) => at(i + 1, i % 7 === 0 || i > 100 && i < 230 ? "apollo-two" : "zeus")), seen = all.filter((p) => p.payload.project !== "zeus");
+      for (const limit of [1, 3, 100]) {
+        const got: number[] = [];
+        for (let offset: number | undefined; ;) {
+          const body = { limit, with_payload: false, filter: { must: [{ key: "type", match: { value: "fact" } }] }, ...(offset === undefined ? {} : { offset }) };
+          const { out, sent } = await page(all, body);
+          expect(out).toEqual(paging(seen.map((p) => ({ id: p.id }) as any))("", "", body));
+          for (const s of sent) expect(s.body.filter.must[0]).toEqual(body.filter);
+          got.push(...out.result.points.map((p: { id: number }) => p.id));
+          if (out.result.next_page_offset === null) break;
+          offset = out.result.next_page_offset;
+        }
+        expect(got).toEqual(seen.map((p) => p.id));
+      }
+    });
+    it("fills an ordered page, which the store gives no offset for", async () => {
+      const all = [at(1, "apollo"), at(2, "zeus"), at(3, "zeus"), at(4, "zeus"), at(5, "apollo"), at(6, "apollo")], order_by = { key: "created_at" };
+      expect((await page(all, { limit: 2, order_by })).out.result).toEqual({ points: [all[0], all[4]], next_page_offset: null });
+      expect((await page(all, { limit: 9, order_by })).out.result).toEqual({ points: [all[0], all[4], all[5]], next_page_offset: null });
+    });
+    it("fills a search, which hidden records would shorten", async () => {
+      const all = [at(1, "apollo"), at(2, "zeus"), at(3, "zeus"), at(4, "zeus"), at(5, "zeus"), at(6, "apollo")];
+      const search = (body: Json) => run(prefix, "POST", `${C}/points/search`, { vector: [1], with_payload: true, ...body }, (_m, _p, b) => ({ result: structuredClone(all.slice(0, b.limit)) }));
+      expect((await search({ limit: 2 })).out.result).toEqual([all[0], all[5]]);
+      expect((await search({ limit: 1 })).out.result).toEqual([all[0]]);
+      expect((await search({ limit: 5 })).out.result).toEqual([all[0], all[5]]);
+    });
+    it("asks once more only when the filter is not exact", async () => {
+      const all = [at(1, "apollo"), at(2, "apollo")];
+      expect((await run(viewer({ person: bob.person, projects: ["apollo"] }), "POST", `${C}/points/scroll`, { limit: 1 }, paging(all))).sent).toHaveLength(1);
+      expect((await page(all, { limit: 1 })).sent).toHaveLength(2);
+    });
+  });
   it.each(["query", "recommend", "search/groups", "facet", "discover", "anything-new"])("refuses points/%s, which it does not know, in team mode", async (op) => {
     await expect(run(bob, "POST", `${C}/points/${op}`, {}, () => ({ result: points }))).rejects.toThrow(/refused/);
   });

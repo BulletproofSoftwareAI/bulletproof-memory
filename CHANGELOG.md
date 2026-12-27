@@ -13,6 +13,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Team mode: a delete looks only at the earlier wordings of the memories it deletes.** It also went through those of
   other memories of teammates. The private earlier wording of a memory that stays is now left as it is, and the answer does not name it.
+- **Team mode with a project prefix in the access policy: paging and search answer as if hidden records did not exist.** The start of the
+  next page is always a record the person may see, and hidden records no longer shorten an ordered page or a search.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
