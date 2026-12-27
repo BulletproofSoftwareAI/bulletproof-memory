@@ -54,7 +54,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   old ones, and the consolidation cycle can bring the old level back with a warm copy (not an earlier date). A federation sync
   can do the same from a very similar memory with another level.
 - When an automatic step raises the level of a memory without an expiry date, it stays without one, as when a person raises it. A `restricted`
-  memory can then stay for good: delete it yourself if it has to go.
+  memory can then stay for good: delete it yourself if it has to go. A federation sync, which runs only when the tool is called, can also
+  write the text of a `restricted` memory over a very similar one without an expiry date. The text then stays, though the original is deleted.
 - When a copy without a date, or with a later one, is written over a memory with a date, the memory stays as long as the copy would have.
 - Exact dedup no longer removes a duplicate that has an expiry date, also when both have one. In `claude_memories` it stays until that
   date; in the warm and hot tiers, which the sweep does not look at, it stays longer.
