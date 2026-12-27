@@ -65,6 +65,24 @@ describe.each(["one person", "team mode"])("%s", (which) => {
     expect(all("pheromone_trails").map((p) => [p.tool_chain.join(), p.task_context, p.pheromone_strength]).sort()).toEqual([["a,b", "task 1", 1], ["a,b", "task 2", 0.3]]);
   });
 
+  it("a second run of the trails and of skill discovery adds only what is new, and leaves what is there as it is", async () => {
+    for (const n of [1, 2, 3]) await trajectory(["Read", "Edit", "Bash"], `task ${n}`);
+    await run(TRAILS); await run(SKILLS);
+    const trails = store.col("pheromone_trails"), skills = store.col("discovered_skills");
+    expect([trails.size, skills.size]).toEqual([3, 1]);
+    const [trail] = trails.keys(), [skill] = skills.keys();
+    trails.set(trail, { ...trails.get(trail)!, pheromone_strength: 0.9, reinforcement_count: 7 });
+    skills.set(skill, { ...skills.get(skill)!, status: "accepted" });
+    const before = JSON.stringify([store.dump().pheromone_trails, store.dump().discovered_skills]);
+    await run(TRAILS); await run(SKILLS);
+    expect([trails.size, skills.size]).toEqual([3, 1]);
+    expect(JSON.stringify([store.dump().pheromone_trails, store.dump().discovered_skills])).toBe(before);
+    await trajectory(["Grep", "Edit"], "task 4");
+    await run(TRAILS);
+    expect(all("pheromone_trails").map((p) => p.task_context).sort()).toEqual(["task 1", "task 2", "task 3", "task 4"]);
+    expect(trails.get(trail)).toMatchObject({ pheromone_strength: 0.9, reinforcement_count: 7 });
+  });
+
   const GOOD = { passed: true, duration_ms: 100, steps_used: 10, cost: 1, errors: 1 }, BAD = { passed: false, duration_ms: 300, steps_used: 20, cost: 3, errors: 3 };
   const benchmark = async (result: Json, agent = "builder", suite = "nightly"): Promise<void> => {
     await call("benchmark_suite", { operation: "run", agent_id: agent, suite_name: suite, test_results: [{ name: "t", ...result }, { name: "u", ...GOOD }] });

@@ -46,6 +46,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stays as well, and a repeated run adds no second quarantine entry. `POST /memory/move` answers `held` each time, not only the first.
 - **A summary that the write screen holds for review is reported as held.** `memory_summarize`, and `memory_organize` with `summarize`, answer
   `result: "held"` with a `held_id`; before, they named a `summary_id` that was not in long-term memory.
+- **Daily tool trails and skill discovery for one person: a repeated run stores nothing twice.** A trajectory that has its trail and a pattern
+  that was proposed before are skipped, and their records keep what changed in them since. In team mode this was so already.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
