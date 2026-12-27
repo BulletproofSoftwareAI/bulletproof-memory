@@ -33,7 +33,7 @@ describe("a move of a memory that is being deleted", () => {
     const read = { content: TEXT, ...(created_at ? { created_at } : {}) };
     q.col(LT).set(A, { ...read });
     expect(Boolean(await storeOver(q.deps(), HOT, A, V, read, "m"))).toBe(moved);
-    expect(await storeNew(q.deps(), { id: A, read }, { collection: HOT, id: B, mine: "m" }, V, read)).toBe(moved);
+    expect(await storeNew(q.deps(), { id: A, read }, { collection: HOT, id: B, mine: "m" }, V, read)).toBe(moved && B);
     expect([q.col(HOT).has(A), q.col(HOT).has(B)]).toEqual([moved, moved]);
   });
   it("counts under every id it had", async () => {
