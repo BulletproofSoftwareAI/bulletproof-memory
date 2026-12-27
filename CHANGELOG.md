@@ -51,7 +51,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Tier transfer can copy an expired memory from `memories_warm` back to `claude_memories`. It is there until the next sweep.
 - `memory_organize` with `merge` puts memories with an expiry date into one without a date, and deletes them. Their text then stays past it.
 - Lowering the sensitivity of a memory changes the level and the date in `claude_memories` only. Copies in the warm and hot tiers keep the
-  old ones, and the consolidation cycle can bring the old level back with a warm copy (not the date).
+  old ones, and the consolidation cycle can bring the old level back with a warm copy (not an earlier date). A federation sync
+  can do the same from a very similar memory with another level.
+- When an automatic step raises the level of a memory without an expiry date, it stays without one, as when a person raises it. A `restricted`
+  memory can then stay for good: delete it yourself if it has to go.
+- When a copy without a date, or with a later one, is written over a memory with a date, the memory stays as long as the copy would have.
 - Exact dedup no longer removes a duplicate that has an expiry date, also when both have one. In `claude_memories` it stays until that
   date; in the warm and hot tiers, which the sweep does not look at, it stays longer.
 - When the TTL sweep cannot read a collection, the run ends there as failed. The collections after it wait for the next day.
@@ -68,8 +72,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Exact dedup leaves memories with an expiry date alone.** Of two copies of a text it could keep the one with a date and delete the one
   without; past the date, none was left. It now compares only copies without a date, and deletes nothing when the copy that stays is given
   one during the run.
-- **The consolidation cycle does not bring an expiry date back.** When it moves a warm copy over a long-term memory with the same text and no
-  date, the memory stays without one.
+- **An automatic step no longer gives a memory that is there an expiry date, or an earlier one.** This holds when a copy is written over it by
+  the consolidation cycle, a move between the tiers, a recall, a federation sync, or the release of a held memory. Of two dates the later one
+  stays, and no date counts as later than any. Before, an old date could come along, and the next sweep would have deleted the memory.
 - **Lowering the sensitivity of a memory in the dashboard changes its expiry date**, in team mode too. It gets the date that a new memory
   of that level gets: none for `internal` and `public`, 90 days from now for `sensitive`. Until now it kept the date of the higher level.
 - **The server refuses a compaction that leaves out text.** `POST /memory/derive` with `compaction` answers `refused` with
