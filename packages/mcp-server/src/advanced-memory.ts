@@ -595,7 +595,7 @@ export class FederationManager {
 
     for (const mem of localMemories) {
       const memPayload = mem.payload || {};
-      if (isRetired(memPayload)) continue;
+      if (isRetired(memPayload) || isUnfinished(memPayload)) continue;
       const memJurisdiction = memPayload.jurisdiction || this.localInstance.jurisdiction;
 
       // Check if this memory can cross jurisdiction boundaries
@@ -666,7 +666,7 @@ export class FederationManager {
         // New memory - store it
         const newId = this.deps.generateUUID();
         const mine = this.deps.generateUUID();
-        if (isUnfinished(memPayload) || !(await storeNew(this.deps, { id: mem.id, read: memPayload }, { collection, id: newId, mine }, existingEmb, { ...syncPayload, ...copyOfLiving(memPayload, mem.id) }).catch(notStartedYet))) continue;
+        if (!(await storeNew(this.deps, { id: mem.id, read: memPayload }, { collection, id: newId, mine }, existingEmb, { ...syncPayload, ...copyOfLiving(memPayload, mem.id) }).catch(notStartedYet))) continue;
         if (await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: newId, mine }, "copy")) memoriesSent++;
       }
     }

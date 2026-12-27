@@ -110,6 +110,16 @@ describe("federation sync and who sees a record", () => {
   });
 
   it.each<[string, Record<string, string>, Json]>([["one-person install", {}, {}], ["team mode", { BPM_PERSON: "alice" }, of("alice", "private")]])(
+    "%s: a copy that is not finished yet is not written over a near-duplicate, which would then be dropped with it", async (_, env, whose) => {
+      const s = await start(env);
+      put(store, MAIN, uuid(1), record(SHARED, OLDER, whose));
+      put(store, MAIN, uuid(2), record(OWN, NEWER, { ...whose, unfinished_until: "2999-01-01T00:00:00.000Z" }));
+      const before = store.dump()[MAIN];
+      expect(await sync(s, whose)).toMatchObject({ conflicts_resolved: 0, memories_sent: 0 });
+      expect(store.dump()[MAIN]).toEqual(before);
+    });
+
+  it.each<[string, Record<string, string>, Json]>([["one-person install", {}, {}], ["team mode", { BPM_PERSON: "alice" }, of("alice", "private")]])(
     "%s: near-duplicates that the same people see are still merged", async (_, env, whose) => {
       const s = await start(env);
       put(store, MAIN, uuid(1), record(SHARED, OLDER, whose));
