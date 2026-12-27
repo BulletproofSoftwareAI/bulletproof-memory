@@ -1,6 +1,6 @@
 // After an operator released the copy of a move that the write screen held, the next run of that move finishes it: the
 // released copy is the copy, and the source goes. When the two are not the same, both stay and nothing is added.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAIN, owned, personBridge } from "./helpers/person-bridge.js";
 import { PROJECT, put, uuid } from "./helpers/two-people.js";
 
@@ -50,7 +50,8 @@ for (const [name, from, to, tool, args, more] of MOVERS) {
       const [copy] = [...b.store.col(to)];
       const answer = await run();
       expect([texts(from), texts(to), texts(QUARANTINE)], answer.text).toEqual([[], [HELD], []]);
-      expect([...b.store.col(to)][0]).toEqual(copy);
+      const { retention_expires: _now, ...kept } = [...b.store.col(to)][0][1] as Json, { retention_expires: _then, ...was } = copy[1] as Json;
+      expect([[...b.store.col(to)][0][0], kept]).toEqual([copy[0], was]);
       expect(answer.text).not.toMatch(/write screen holds/);
       if (tool === "memory_promote") expect(answer.json).toMatchObject({ success: true, new_id: copy[0] });
       const before = stored();
@@ -145,5 +146,103 @@ describe("a copy that waits in quarantine", () => {
     b.store.onChange = (c, op) => { if (c === QUARANTINE && op === "payload") b.store.col(NOTE_COLLECTION).set(noteId(uuid(1)), noteEntry(uuid(1), [uuid(1)], new Date().toISOString())); };
     expect(await settleCopy(deps, { collection: HOT, id: uuid(1), read }, { collection: WARM, id: uuid(1), mine, wrote: mine }, "move")).toBe(false);
     expect([texts(HOT), texts(WARM), texts(QUARANTINE)]).toEqual([[HELD], [], []]);
+  });
+});
+
+describe("the copy is kept as long as the move that is finished says", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const DAY = 86_400_000, WORKING = "working_memory";
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+  const promote = (more: Json = {}) => b.server.call("memory_promote", { memory_id: uuid(1), from_tier: "working", to_tier: "short_term", ...more });
+  const prune = () => b.server.call("memory_prune", { operation: "execute", candidate_id: uuid(1), dry_run: false });
+  const only = (collection: string): Json => { expect(all(collection)).toHaveLength(1); return all(collection)[0]; };
+  const begin = async (from: string, more: Json, run: () => Promise<unknown>) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await start(false);
+    put(b.store, from, uuid(1), memory(false, HELD, more));
+    await run();
+  };
+  const held = () => begin(WORKING, { expires_at: new Date(Date.now() + 7 * DAY).toISOString() }, promote);
+
+  it("promoted to short-term again 26 hours later: the next recall still finds it", async () => {
+    await held();
+    later(26 * 3_600_000);
+    await decide("release");
+    expect((await promote()).json).toMatchObject({ success: true });
+    expect(texts(WORKING)).toEqual([]);
+    expect(Date.parse(only(SHORT).expires_at) - Date.now()).toBeGreaterThan(DAY - 60_000);
+    b.store.searchHits[SHORT] = [...b.store.col(SHORT).keys()];
+    await b.server.call("memory_recall", { query: "previous instructions" });
+    expect(texts(SHORT)).toEqual([HELD]);
+  });
+
+  it("pruned again 91 days later: the answer names the date the copy has", async () => {
+    await begin(MAIN, {}, prune);
+    await decide("release");
+    later(91 * DAY);
+    const answer = await prune(), date = only(COLD).retention_expires;
+    expect(texts(MAIN)).toEqual([]);
+    expect(Date.parse(date) - Date.now()).toBeGreaterThan(89 * DAY);
+    expect(answer.text).toContain(date);
+    // The audit log keeps a fingerprint of the date; it names the copy.
+    expect(all("audit_log").filter((p) => p.action === "MEMORY_PRUNED").map((p) => p.details.cold_id)).toEqual([...b.store.col(COLD).keys()]);
+  });
+
+  it.each([
+    ["is changed", (id: string) => { b.store.col(SHORT).set(id, { ...b.store.col(SHORT).get(id)!, note: "somebody else's" }); }],
+    ["vanishes", (id: string) => { b.store.col(SHORT).delete(id); }],
+  ])("the source stays as it is when the copy %s before it has its new date", async (_what, meanwhile) => {
+    await held();
+    later(3_600_000);
+    await decide("release");
+    const source = structuredClone(only(WORKING)), [id] = [...b.store.col(SHORT).keys()] as string[];
+    let done = false;
+    b.store.onChange = (c, op) => { if (!done && c === SHORT && op === "payload") { done = true; meanwhile(id); } };
+    const answer = await promote();
+    b.store.onChange = undefined;
+    expect([done, answer.isError, all(WORKING)]).toEqual([true, true, [source]]);
+  });
+
+  it("the source stays when the store refuses the new date", async () => {
+    await held();
+    later(3_600_000);
+    await decide("release");
+    const before = [all(WORKING), all(SHORT)].map((x) => structuredClone(x)), inner = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init?: any) => (String(input).includes(`/${SHORT}/points/payload`) ? new Response("{}", { status: 500 }) : inner(input, init))) as typeof fetch;
+    try { expect((await promote()).isError).toBe(true); } finally { globalThis.fetch = inner; }
+    expect([all(WORKING), all(SHORT)]).toEqual(before);
+  });
+
+  it("another type than the released copy has is another copy: both stay", async () => {
+    const run = (type: string) => b.server.call("memory_promote", { memory_id: uuid(1), from_tier: "short_term", to_tier: "long_term", type });
+    await begin(SHORT, {}, () => run("context"));
+    await decide("release");
+    const before = [all(SHORT), all(MAIN)].map((x) => structuredClone(x));
+    expect((await run("decision")).isError).toBe(true);
+    expect([all(SHORT), all(MAIN), all(QUARANTINE)]).toEqual([...before, []]);
+    expect((await run("context")).json).toMatchObject({ success: true });
+    expect([texts(SHORT), texts(MAIN)]).toEqual([[], [HELD]]);
+  });
+});
+
+describe("another job stores a new text under the id of the source once it is gone", () => {
+  it.each(MOVERS.map((m) => [m[0], m] as const))("%s: the released copy stays", async (_name, [, from, to, tool, args, more]) => {
+    await start(false);
+    put(b.store, from, uuid(1), memory(false, HELD, more));
+    await b.server.call(tool, args);
+    await decide("release");
+    const inner = globalThis.fetch;
+    let gone = false, written = false;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const answer = await inner(input, init);
+      if (!written && !b.store.col(from).has(uuid(1))) {
+        // The mover has looked once and seen that it is gone.
+        if (gone) { written = true; put(b.store, from, uuid(1), memory(false, "a new text of another job", { updated_at: new Date().toISOString() })); }
+        gone = true;
+      }
+      return answer;
+    }) as typeof fetch;
+    try { await b.server.call(tool, args); } finally { globalThis.fetch = inner; }
+    expect([written, texts(from), texts(to), texts(QUARANTINE)]).toEqual([true, ["a new text of another job"], [HELD], []]);
   });
 });

@@ -1160,8 +1160,8 @@ export class PruningEngine {
 
     const coldId = String(stored); // the new one, or the copy an operator released
 
-    // Delete from original collection
-    if (!(await settleCopy(this.deps, { collection, id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, ...(coldId === newId ? { mine: mark } : {}) }, "move"))) {
+    // Delete from original collection, unless storeNew finished the move with the released copy
+    if (coldId === newId && !(await settleCopy(this.deps, { collection, id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, "move"))) {
       if (!(await this.deps.getPoint(collection, candidateId))) throw new Error(`Memory ${candidateId} not found: it was deleted or moved by another job meanwhile, and nothing was pruned`);
       throw new Error(`Memory ${candidateId} was changed, pinned or hidden while it was pruned: it stays, and nothing was pruned`);
     }

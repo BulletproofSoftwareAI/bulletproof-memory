@@ -1325,7 +1325,7 @@ Respond with a JSON object:
     };
 
     // In team mode the record also counts one whose copy there is left as it is.
-    const orStays = (stored: "made" | "changed" | false) => stored
+    const orStays = (stored: "made" | "changed" | "finished" | false) => stored
       || (currentViewer().team ? stays(new Error("its copy in the next tier has another text, more people can see that copy, or it changed meanwhile")) : false);
 
     // Hot -> Warm: older than 24h with >= 2 recalls
@@ -1356,7 +1356,7 @@ Respond with a JSON object:
         }, mark, { collection: "memories_hot", id: hot.id, read: payload }).then(orStays, stays);
         if (!stored) continue; // the target has another text under this id
 
-        if (!(await settleCopy(this.deps, { collection: "memories_hot", id: hot.id, read: payload }, { collection: "memories_warm", id: warmId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
+        if (stored !== "finished" && !(await settleCopy(this.deps, { collection: "memories_hot", id: hot.id, read: payload }, { collection: "memories_warm", id: warmId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
         cycle.reorganized++;
         cycle.tier_transfers.push({
           memory_id: hot.id,
@@ -1407,7 +1407,7 @@ Respond with a JSON object:
         }, mark, { collection: "memories_warm", id: warm.id, read: payload }).then(orStays, stays);
         if (!stored) continue; // the target has another text under this id
 
-        if (!(await settleCopy(this.deps, { collection: "memories_warm", id: warm.id, read: payload }, { collection: "claude_memories", id: ltId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
+        if (stored !== "finished" && !(await settleCopy(this.deps, { collection: "memories_warm", id: warm.id, read: payload }, { collection: "claude_memories", id: ltId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
         cycle.reorganized++;
         cycle.tier_transfers.push({
           memory_id: warm.id,
@@ -1508,20 +1508,22 @@ Respond with a JSON object:
       ...copyLineage(payload, memoryId),
     };
     const mark = this.deps.generateUUID();
-    let mine: string | undefined = mark;
+    let mine: string | undefined = mark, finished = false; // finished: with the copy an operator released
     const deleted = () => new Error(`Memory ${memoryId} not found: it is being deleted, and nothing was moved`);
     if (toTier !== "pruned") {
       const id = await storeNew(this.deps, { collection: fromCollection, id: memoryId, read: payload }, { collection: toCollection, id: newId, mine: mark }, vector, copy);
       if (id === false) throw deleted();
-      if (id !== newId) [newId, mine] = [String(id), undefined]; // the copy an operator released
+      finished = id !== newId;
+      newId = String(id);
     } else {
       const stored = await storeOver(this.deps, toCollection, newId, vector, copy, mark, { collection: fromCollection, id: memoryId, read: payload });
       if (!stored) throw new Error(`Memory ${memoryId} was not moved: ${toCollection} has another text under this id${currentViewer().team ? ", or a copy that more people can see" : ""}, or it was changed meanwhile`);
       mine = stored === "made" ? mark : undefined;
+      finished = stored === "finished";
     }
 
     // Remove from source
-    if (!(await settleCopy(this.deps, { collection: fromCollection, id: memoryId, read: payload }, { collection: toCollection, id: newId, mine, wrote: mark }, "move"))) {
+    if (!finished && !(await settleCopy(this.deps, { collection: fromCollection, id: memoryId, read: payload }, { collection: toCollection, id: newId, mine, wrote: mark }, "move"))) {
       if (!(await this.deps.getPoint(fromCollection, memoryId))) throw new Error(`Memory ${memoryId} not found: it was deleted or moved by another job meanwhile, and nothing was moved`);
       throw new Error(`Memory ${memoryId} was changed, pinned or hidden while it was moved: it stays in ${fromCollection}, ${toTier === "pruned" ? `and ${toCollection} has a copy of it as it is now` : "and nothing was moved"}`);
     }

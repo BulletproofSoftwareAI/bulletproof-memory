@@ -221,19 +221,26 @@ const landsInQuarantine = (collection: string, payload: Payload): boolean => {
 const REVIEWED = new Set(["guard", "quarantine_status", "released_by", "released_at", "released_content_sha256", "released_via", "release_screen", "release_note", "can_use_as_instruction", "requires_user_confirmation", "last_consolidated"]);
 /**
  * Whether `copy`, which an operator released, is what a move of the memory with `read` would store as `payload`: complete,
- * shown, for the same people, with its text and with everything else the move takes along. What the mover sets may differ.
+ * shown, for the same people, with its text, its type and everything else the move takes along. What the mover sets may differ.
  */
 function isTheCopy(collection: string, read: Payload, payload: Payload, copy: Payload): boolean {
   const next = applyWriteGuard(collection, payload).payload, value = (v: unknown) => JSON.stringify(inOrder(v ?? null));
   return copy.quarantine_status === "released" && !isRetired(copy) && copy.status !== "superseded" && !isUnfinished(copy) && mayGet(copy, read)
-    && (read.pinned !== true || copy.pinned === true) && copy.content === next.content
+    && (read.pinned !== true || copy.pinned === true) && copy.content === next.content && value(copy.type) === value(next.type)
     && compared(read).every(([k, v]) => REVIEWED.has(k) || value(payload[k]) !== value(v) || value(copy[k]) === value(next[k]));
 }
-/** The copy is there since its release: what is left of the move is to remove the source, as it was read. The copy is not touched. */
-async function finishMove(deps: StoreDeps, from: Place & { read: Payload }): Promise<void> {
+/**
+ * The copy is there since its release. It gets the dates this move would set (`payload`), so that it is kept as long as a
+ * new copy would be, and nothing else of it changes. Only when it is read back with them is the source removed, as it was read.
+ */
+async function finishMove(deps: StoreDeps, from: Place & { read: Payload }, to: Place & { read: Payload }, payload: Payload): Promise<void> {
+  const dates = Object.fromEntries(["expires_at", "retention_expires"].filter((k) => (to.read[k] ?? null) !== (payload[k] ?? null)).map((k) => [k, payload[k] ?? null]));
+  if (Object.keys(dates).length > 0) await deps.changePayload!(to.collection, to.id, dates, { must: [wholeAsRead(to.read), isOrLacks(to.read, COPIED_BY), { is_empty: { key: UNFINISHED } }, ...stillWithin(from.read)] });
+  const copy = (await deps.getPoint(to.collection, to.id) as { payload?: Payload } | null)?.payload;
+  if (!copy || isUnfinished(copy) || !sameEntry(copy, { ...to.read, ...dates })) throw new Error("the released copy was changed or removed meanwhile: the memory stays where it is");
   if (!(await removeAsRead(deps, from.collection, from.id, from.read))) throw new Error("the memory was changed, pinned or hidden while it was moved: it stays, and so does its released copy");
 }
-const otherCopy = (collection: string, id: PointId): string => `a copy that was reviewed is in ${collection} already (${normalizePointId(id)}), but it is hidden, or not the same as the memory is now`;
+const otherCopy = (collection: string, id: PointId): string => `a copy that was reviewed is in ${collection} already (${normalizePointId(id)}), but it is hidden, or not the same as this move would store now`;
 
 /** Before a copy is started. */
 async function noDeleteAtWork(deps: StoreDeps): Promise<void> {
@@ -251,9 +258,9 @@ async function noDeleteAtWork(deps: StoreDeps): Promise<void> {
  * Throws when the store cannot make sure of that: a copy somebody else made meanwhile would be written over. Throws
  * HeldBack, and nothing is written, when the write screen would hold the text and a copy or a held text is there already.
  * `from`, for a move: when the copy that is there was released by an operator and is the one the move would make
- * (isTheCopy), nothing is written either, the source is removed, and the answer is "changed".
+ * (isTheCopy), finishMove does the rest, and the answer is "finished": there is nothing to settle.
  */
-export async function storeOver(deps: StoreDeps, collection: string, id: PointId, vector: number[], payload: Payload, mark?: string, from?: Place & { read: Payload }): Promise<"made" | "changed" | false> {
+export async function storeOver(deps: StoreDeps, collection: string, id: PointId, vector: number[], payload: Payload, mark?: string, from?: Place & { read: Payload }): Promise<"made" | "changed" | "finished" | false> {
   if (await isBeingDeleted(deps, id, payload)) return false;
   await noDeleteAtWork(deps);
   payload = { ...await withoutDeletedPreviews(deps, payload), [COPIED_BY]: mark ?? randomUUID() };
@@ -266,8 +273,8 @@ export async function storeOver(deps: StoreDeps, collection: string, id: PointId
     if (!hides && await deps.getPoint(QUARANTINED, id).catch(noQuarantine(QUARANTINED))) throw new HeldBack(inQuarantine(id));
     if (released) {
       if (!isTheCopy(collection, from.read, payload, there!)) throw new HeldBack(otherCopy(collection, id));
-      await finishMove(deps, from);
-      return "changed";
+      await finishMove(deps, from, { collection, id, read: there! }, payload);
+      return "finished";
     }
     if (there && !hides && !isUnfinished(there)) throw new HeldBack(`the one that is in ${collection} already is left as it is`);
   }
@@ -297,8 +304,8 @@ export async function storeOver(deps: StoreDeps, collection: string, id: PointId
 /**
  * Store a copy under a new id, UNFINISHED until settleCopy, and return that id. False, and nothing is written, when the memory is being deleted; throws DeleteRunning while another one is.
  * `from.collection`, for a move: HeldBack when a copy of the same text of this memory waits in quarantine already. When an
- * operator released one into `to.collection` and it is the one the move would make (isTheCopy), nothing is written, the
- * source is removed, and the id of that copy is returned. HeldBack too when it is not, and another would be held.
+ * operator released one into `to.collection` and it is the one the move would make (isTheCopy), finishMove does the rest and
+ * the id of that copy is returned: another id than `to.id` says that there is nothing to settle. HeldBack too when it is not, and another would be held.
  */
 export async function storeNew(deps: StoreDeps, from: { collection?: string; id: PointId; read: Payload }, to: { collection: string; id: PointId; mine: string }, vector: number[], payload: Payload): Promise<PointId | false> {
   if (await isBeingDeleted(deps, from.id, from.read)) return false;
@@ -313,7 +320,7 @@ export async function storeNew(deps: StoreDeps, from: { collection?: string; id:
     const reviewed = await copies(to.collection, { key: "quarantine_status", match: { any: ["released", "quarantined"] } });
     const done = reviewed.find((c) => isTheCopy(to.collection, from.read, payload, c.payload ?? {}));
     if (done) {
-      await finishMove(deps, { collection: from.collection, id: from.id, read: from.read });
+      await finishMove(deps, { collection: from.collection, id: from.id, read: from.read }, { collection: to.collection, id: done.id, read: done.payload ?? {} }, payload);
       return done.id;
     }
     if (lands && reviewed.length > 0) throw new HeldBack(otherCopy(to.collection, reviewed[0].id));

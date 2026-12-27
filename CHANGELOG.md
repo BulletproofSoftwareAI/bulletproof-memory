@@ -48,8 +48,10 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stays as well, and while the copy waits for review, a repeated run with the same text adds no second quarantine entry.
   `POST /memory/move` answers `held` each time, not only the first.
 - **After a held copy is released, the next run of the same move finishes it.** This holds for the cycle, `tier_transfer`, `memory_prune`
-  and `memory_promote`: the released copy is kept as it is and the original is removed. When the two differ by then, or the copy is
-  hidden or visible to more people, both stay and no further copy is held.
+  and `memory_promote`: the original is removed, and the released copy only gets the expiry dates this run would set. Both stay, and
+  no further copy is held, when the original would be held again and the copy is not the same any more, is hidden or is visible to more
+  people. An original that was edited to a text the screen allows moves normally. One with `supersedes`, `previously` or
+  `supersession_pending` stays beside its released copy, because a held copy does not keep these fields; nothing is lost.
 - **The answer to a reject says when the original is still stored** (`still_stored`), and in which collection.
 - **A summary that the write screen holds for review is reported as held.** `memory_summarize`, and `memory_organize` with `summarize`, answer
   `result: "held"` with a `held_id`; before, they named a `summary_id` that was not in long-term memory.
