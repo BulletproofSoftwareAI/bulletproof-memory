@@ -83,6 +83,7 @@ const PLACES: Entry[] = [
   { file: "frontier-capabilities.ts", read: 'scrollPoints("memories_warm", undefined, 100)', why: "only counts a recall on a similar memory" },
   { file: "frontier-capabilities.ts", read: 'searchPoints("claude_memories", emb, 1, 0.85)', why: "only counts a recall on it" },
   ...["memories_hot", "memories_warm", "claude_memories", "memories_cold"].map((c) => ({ file: "frontier-capabilities.ts", read: `scrollPoints("${c}", undefined, 1)`, why: "only the number of points" })),
+  ...["getPoint(collection, newId)", "getPoint(COLLECTIONS.LONG_TERM, summaryId)"].map((read) => ({ file: "index.ts", read, why: "only whether the summary just written is there, or is held" })),
   { file: "frontier-capabilities.ts", read: 'getPoint("claude_memories", ltId)', why: "only the pin of the copy about to be replaced; the write is conditional" },
   { file: "frontier-capabilities.ts", read: "getPoint(fromCollection, memoryId)", why: "only whether it is still there after the move" },
   { file: "memory-enhancements.ts", read: "getPoint(collection, candidateId))", why: "only whether it is still there after the move" },
