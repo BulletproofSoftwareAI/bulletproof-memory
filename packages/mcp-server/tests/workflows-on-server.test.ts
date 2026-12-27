@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { noteEntry, noteId } from "../src/deletion-note.js";
-import { ABSTRACTION, answering, COMPACTION, CONSOLIDATION, loadWorkflow as load, PRUNING, REHYDRATION, runWorkflow as run, serve, TRANSFER, workflowFile as file, type Bridge, type Options } from "./helpers/workflow-run.js";
+import { ABSTRACTION, answering, COMPACTION, CONSOLIDATION, loadWorkflow as load, PRUNING, REHYDRATION, runNode, runWorkflow as run, serve, TRANSFER, workflowFile as file, type Bridge, type Options } from "./helpers/workflow-run.js";
 import { callTool, createQdrantStub, OLLAMA_URL, QDRANT_URL, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
 type Json = Record<string, any>;
@@ -88,6 +88,54 @@ describe("what each workflow has the server do", () => {
     [{ pinned: true }, { quarantine_status: "quarantined" }, { retired_by_rollback: "rb" }, { unfinished_until: "2999-01-01T00:00:00Z" }].forEach((x, i) => Object.assign(q.col(LT).get(id(i))!, x));
     await runWorkflow(COMPACTION);
     expect([0, 1, 2, 3, 4].map((i) => q.col(LT).has(id(i)))).toEqual([true, true, true, true, false]);
+  });
+  /** `count` memories from id `from` on, one a day from `day` on, with these texts. */
+  const days = (from: number, count: number, day: number, content: (i: number) => string, more: Json = {}) => { for (let i = 0; i < count; i++) q.col(LT).set(id(from + i), mem({ content: content(i), created_at: new Date(Date.UTC(2024, 0, 1 + day + i)).toISOString(), ...more })); };
+  const made = () => [...q.col(LT).values()].filter((p) => p.is_compacted === true && p.source_count > 0);
+  it("compaction keeps the whole text of every memory it takes out", async () => {
+    const text = (i: number) => (i % 2 ? `short ${i}` : `${i} `.padEnd(199, "y") + "!"), words = Array.from({ length: 60 }, (_, i) => text(i));
+    days(0, 60, 0, text);
+    await runWorkflow(COMPACTION);
+    const [sum] = made(), left = [...q.col(LT).values()].map((p) => p.content);
+    expect(sum.content).toBe(`[COMPACTED: 30 fact memories from p]\n\n${words.slice(0, 30).map((t, i) => `${i + 1}. ${t}`).join("\n\n")}`);
+    expect(words.filter((t) => !left.some((x) => x.includes(t)))).toEqual([]);
+  });
+  it("compaction leaves a memory of more than 200 characters as it is", async () => {
+    days(0, 60, 0, (i) => (i < 5 ? `${i} `.padEnd(201, "y") : `fact ${i}`));
+    await runWorkflow(COMPACTION);
+    expect([0, 1, 2, 3, 4, 5].map((i) => q.col(LT).has(id(i)))).toEqual([true, true, true, true, true, false]);
+    expect(made()[0].source_ids).toEqual(Array.from({ length: 27 }, (_, i) => id(5 + i)));
+  });
+  it("compaction never takes a summary of an earlier compaction, by its mark or by its first line", async () => {
+    days(0, 60, 0, (i) => `fact ${i}`);
+    q.col(LT).get(id(0))!.is_compacted = true;
+    q.col(LT).get(id(1))!.content = "[COMPACTED: 3 fact memories from p]\n\n1. one...\n\n2. two...\n\n3. three...";
+    const before = [0, 1].map((i) => ({ ...q.col(LT).get(id(i)) }));
+    for (let n = 0; n < 4; n++) await runWorkflow(COMPACTION);
+    expect([0, 1].map((i) => q.col(LT).get(id(i)))).toEqual(before);
+    const sums = made();
+    expect([sums.length, sums.filter((p) => p.content.indexOf("[COMPACTED", 1) > 0)]).toEqual([1, []]);
+  });
+  it("compaction counts only what it can take: 50 short memories among long ones and summaries are no reason to begin", async () => {
+    days(0, 50, 0, (i) => `fact ${i}`); days(100, 60, 0, (i) => `${i} `.padEnd(300, "y")); days(200, 60, 0, (i) => `[COMPACTED: 3 fact memories from p]\n\n1. ${i}`);
+    const before = snapshot(), out = await runWorkflow(COMPACTION);
+    expect([snapshot() === before, out["No Compaction Needed"]?.length]).toEqual([true, 1]);
+  });
+  it("compaction finds the short memories behind older long ones, summaries, and more than a page of others", async () => {
+    days(0, 700, 0, (i) => `${i} `.padEnd(300, "y")); days(1000, 700, 0, (i) => `summary ${i}`, { is_compacted: true }); days(5000, 60, 900, (i) => `fact ${i}`);
+    await runWorkflow(COMPACTION);
+    const [sum] = made();
+    expect(sum?.source_ids).toEqual(Array.from({ length: 30 }, (_, i) => id(5000 + i)));
+    expect(q.col(LT).size).toBe(700 + 700 + 30 + 1);
+  });
+  it("a summary cut as version 3.4.1 did it is refused by the server, and the run says why", async () => {
+    days(0, 60, 0, (i) => `${i} `.padEnd(300, "y"));
+    const before = snapshot(), sources = Array.from({ length: 30 }, (_, i) => q.col(LT).get(id(i))!);
+    const text = `[COMPACTED: 30 fact memories from p]\n\n${sources.map((p, i) => `${i + 1}. ${p.content.substring(0, 200)}...`).join("\n\n")}`;
+    const memories = sources.map((payload, i) => ({ id: id(i), payload }));
+    const said = await runNode(COMPACTION, "Store on the Server", { name: "p, fact", summary: text, memories }, bridge, { asked, direct }).catch((e: Error) => e.message);
+    expect(said).toMatch(/^Not compacted: p, fact: refused, because the summary does not hold the whole text of every memory\. Nothing was removed\.$/);
+    expect(snapshot()).toBe(before);
   });
   it("compaction does not mix memories without a project with those of 'global'", async () => {
     for (let i = 0; i < 120; i++) q.col(LT).set(id(i), mem({ content: `fact ${i}`, project: i % 2 ? "global" : undefined }));
@@ -197,11 +245,11 @@ describe("a run in which the server did not do its part ends as failed", () => {
       expect([/Nothing was removed\./.test(String(said)), /It is not known whether the summary was stored and its originals were removed; look for it before you change anything\./.test(String(said))]).toEqual([sure, !sure]);
     } finally { await other?.close(); }
   });
-  it("compaction: a text whose 200th character is half of a pair does not end the run", async () => {
-    for (let i = 0; i < 60; i++) q.col(LT).set(id(i), mem({ content: `${"x".repeat(199)}\u{1F511} and more ${i}`, created_at: new Date(Date.UTC(2025, 0, 1 + i)).toISOString() }));
+  it("compaction: a text that ends in a pair at the 200th character is taken whole", async () => {
+    for (let i = 0; i < 60; i++) q.col(LT).set(id(i), mem({ content: `${"x".repeat(198)}\u{1F511}`, created_at: new Date(Date.UTC(2025, 0, 1 + i)).toISOString() }));
     await runWorkflow(COMPACTION);
     const [stored] = [...q.col(LT).values()].filter((p) => p.is_compacted);
-    expect([stored?.content.includes(`${"x".repeat(199)}...`), /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(String(stored?.content))]).toEqual([true, false]);
+    expect([stored?.content.includes(`${"x".repeat(198)}\u{1F511}\n\n`), /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(String(stored?.content))]).toEqual([true, false]);
   });
   it("compaction: a refused summary does not keep another project waiting either", async () => {
     project(0, "p", false); project(100, "z", false); note(id(3));
@@ -215,13 +263,13 @@ describe("a run in which the server did not do its part ends as failed", () => {
   });
   it.each(["", "x"])("compaction: a long summary is stored whole, and only its first 6,000 characters are embedded, without half a pair at the end (%j)", async (shift) => {
     // Every text is a row of pairs behind the same start: with one of the two shifts the 6,000th character is the first half of a pair.
-    for (let i = 0; i < 100; i++) q.col(LT).set(id(i), mem({ content: `${shift}${"\u{1F511}".repeat(110)}${i}`, created_at: new Date(Date.UTC(2025, 0, 1 + i)).toISOString() }));
+    for (let i = 0; i < 100; i++) q.col(LT).set(id(i), mem({ content: `${shift}${"\u{1F511}".repeat(98)}${i}`, created_at: new Date(Date.UTC(2025, 0, 1 + i)).toISOString() }));
     q.ollamaBodies.length = 0;
     await runWorkflow(COMPACTION);
     const sent = asked.find((a) => a.path === "/memory/derive")!.body.text as string, [stored] = [...q.col(LT).values()].filter((p) => p.is_compacted);
     halves.add(/[\uD800-\uDBFF]$/.test(sent.slice(0, 6000)));
     if (shift) expect(halves.has(true), "one of the two texts has half a pair at 6,000").toBe(true);
-    expect(sent.length).toBeGreaterThan(10_000);
+    expect(sent.length).toBeGreaterThan(9_500);
     expect(stored.content).toBe(sent);
     const embedded = q.ollamaBodies.map((b: any) => String(b.prompt ?? b.input ?? "")).filter((t) => t.startsWith("[COMPACTED"));
     expect(embedded.length).toBeGreaterThan(0);

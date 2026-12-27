@@ -123,9 +123,9 @@ describe("POST /memory/move", () => {
 });
 
 describe("POST /memory/derive", () => {
-  const texts = ["one thing", "another thing", "a third thing"];
+  const texts = ["one thing", "another thing", "a third thing"], WHOLE = "1. one thing\n\n2. another thing\n\n3. a third thing";
   const src = (list: string[] = [A, B, C]) => list.map((x, i) => ({ id: x, content_sha256: sha(texts[i]) }));
-  const derive = (kind: string, more: Json = {}) => post("/memory/derive", { ...RUN, kind, text: "all three things together", sources: src(), ...more });
+  const derive = (kind: string, more: Json = {}) => post("/memory/derive", { ...RUN, kind, text: WHOLE, sources: src(), ...more });
   const fill = (c: string, more: Json[] = [{}, {}, {}]) => { [A, B, C].forEach((x, i) => q.col(c).set(x, mem({ content: texts[i], ...more[i] }))); };
   it("compaction stores the summary with the strictest of its sources, then takes the originals out", async () => {
     fill(LT, [{ sensitivity: "public", polarity: "preference" }, { sensitivity: "restricted" }, { polarity: "constraint", gov_approval_status: "pending_review" }]);
@@ -133,7 +133,7 @@ describe("POST /memory/derive", () => {
     expect([r.status, r.json], r.text).toEqual([200, { result: "stored", id: expect.any(String), removed: [A, B, C], kept: [] }]);
     expect([...q.col(LT).keys()]).toEqual([r.json.id]);
     const p = q.col(LT).get(r.json.id)!;
-    expect(p).toMatchObject({ content: "all three things together", is_compacted: true, tier: "long_term", type: "fact", project: "p", source_ids: [A, B, C], source_count: 3, sensitivity: "restricted", polarity: "constraint", gov_approval_status: "pending_review", provenance_status: "generated", can_use_as_instruction: false });
+    expect(p).toMatchObject({ content: WHOLE, is_compacted: true, tier: "long_term", type: "fact", project: "p", source_ids: [A, B, C], source_count: 3, sensitivity: "restricted", polarity: "constraint", gov_approval_status: "pending_review", provenance_status: "generated", can_use_as_instruction: false });
     expect(p.unfinished_until).toBeUndefined();
     expect(audits("workflow_derive")[0].details).toMatchObject({ kind: "compaction", result: "stored", ...RUN });
     expect(JSON.stringify(audits("workflow_derive"))).not.toMatch(/thing/);
@@ -164,9 +164,31 @@ describe("POST /memory/derive", () => {
   });
   it("goes through the write screen: a held text takes no original out", async () => {
     fill(LT);
-    const r = await derive("compaction", { text: INJECTION });
+    const r = await derive("compaction", { text: `${WHOLE}\n\n${INJECTION}` });
     expect(r.json, r.text).toEqual({ result: "held", id: expect.any(String), removed: [], kept: [A, B, C] });
     expect([q.col(LT).size, q.col(Q).get(r.json.id)?.unfinished_until]).toEqual([3, undefined]);
+  });
+  it("compaction is refused when the text leaves something of a source out, and every original stays", async () => {
+    const long = `${"x".repeat(210)} and the end`, cut = (t: string) => `${t.slice(0, 200)}...`;
+    fill(LT); q.col(LT).get(B)!.content = long;
+    const before = JSON.stringify([...q.col(LT)]), sources = src().map((s) => (s.id === B ? { ...s, content_sha256: sha(long) } : s));
+    // The words that version 3.4.1 of the workflow sent.
+    const r = await derive("compaction", { sources, text: [texts[0], long, texts[2]].map((t, i) => `${i + 1}. ${cut(t)}`).join("\n\n") });
+    expect([r.status, r.json], r.text).toEqual([200, { result: "refused", reason: "text_left_out" }]);
+    expect([JSON.stringify([...q.col(LT)]), q.col(Q).size]).toEqual([before, 0]);
+    expect(audits("workflow_derive")[0].details).toMatchObject({ result: "refused", text_left_out: true });
+    expect((await derive("compaction", { sources, text: [texts[0], long, texts[2]].join("\n\n") })).json).toMatchObject({ result: "stored", removed: [A, B, C] });
+  });
+  it("compaction: a source counts as whole when only the write screen changed it", async () => {
+    const credential = ["AKIA", "ABCDEFGHIJKLMNOP"].join(""), text = `the old one was ${credential}, now gone`;
+    fill(LT); q.col(LT).get(B)!.content = text;
+    const r = await derive("compaction", { sources: src().map((s) => (s.id === B ? { ...s, content_sha256: sha(text) } : s)), text: [texts[0], text, texts[2]].join("\n\n") });
+    expect(r.json, r.text).toMatchObject({ result: "stored", removed: [A, B, C] });
+    expect(q.col(LT).get(r.json.id)!.content).not.toContain(credential);
+  });
+  it("a principle need not hold its sources: they stay", async () => {
+    fill("learnings");
+    expect((await derive("principle", { text: "what they have in common" })).json).toMatchObject({ result: "stored", removed: [] });
   });
   it("keeps an original that was edited or pinned while the summary was stored", async () => {
     fill(LT);

@@ -59,8 +59,8 @@ describe("compaction: both node copies identical (finding 9)", () => {
     expect(b).toEqual(a);
     expect(a.id).toBe(nodeId);
   });
-  it("no node of the workflow stores or removes a memory itself", () => {
-    for (const nodes of [wf.nodes, wf.activeVersion.nodes] as Json[][]) expect(nodes.filter((n) => /collections\//.test(JSON.stringify(n.parameters))).map((n) => n.name)).toEqual(["Get All Memories", "Team Mode Check"]);
+  it("no node of the workflow stores or removes a memory itself: these three read", () => {
+    for (const nodes of [wf.nodes, wf.activeVersion.nodes] as Json[][]) expect(nodes.filter((n) => /collections\//.test(JSON.stringify(n.parameters))).map((n) => n.name)).toEqual(["Get All Memories", "Check Compaction Threshold", "Team Mode Check"]);
   });
 });
 
@@ -119,7 +119,7 @@ describe("compaction: the stored payload", () => {
     const p = await summaryOf([{ polarity: "constraint", provenance_status: "user_confirmed" }, { polarity: "directive", gov_approval_status: "pending_review", source: "user" }, { provenance_status: "imported" }]);
     expect(p).toMatchObject({ polarity: "constraint", polarity_source: "derived", provenance_status: "generated", gov_approval_status: "pending_review",
       type: "decision", project: "proj-t7", tier: "long_term", is_compacted: true, source_count: 30, source_ids: Array.from({ length: 30 }, (_, i) => id(i)), created_at: expect.any(String) });
-    expect(p.content.startsWith("[COMPACTED: 30 decision memories from proj-t7]\n\n1. fact 0...\n\n2. fact 1...")).toBe(true);
+    expect(p.content.startsWith("[COMPACTED: 30 decision memories from proj-t7]\n\n1. fact 0\n\n2. fact 1\n\n")).toBe(true);
   });
   it("H2: requires_user_confirmation is there and denies the boost; only the literal true counts", async () => {
     const p = await summaryOf([{ polarity: "constraint", provenance_status: "user_confirmed", requires_user_confirmation: true }, { polarity: "directive", provenance_status: "user_confirmed" }]);

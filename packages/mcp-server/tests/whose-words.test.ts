@@ -276,7 +276,7 @@ describe("a text of a workflow whose source is deleted meanwhile", () => {
     const { _storeDepsForTests } = await import("../src/index.js") as any;
     ids.forEach((x, i) => q.col(LT).set(x, mem(texts[i])));
     return deriveText({ ...q.deps(), log: () => {}, audit: async () => "entry", ..._storeDepsForTests } as any,
-      { workflow: "w", version: "3.1.0", kind: "compaction", text: "all three things", sources: ids.map((x, i) => ({ id: x, content_sha256: createHash("sha256").update(texts[i]).digest("hex") })) } as any);
+      { workflow: "w", version: "3.1.0", kind: "compaction", text: texts.join(", "), sources: ids.map((x, i) => ({ id: x, content_sha256: createHash("sha256").update(texts[i]).digest("hex") })) } as any);
   };
   it("is refused before anything is stored", async () => {
     const writes: string[] = [];

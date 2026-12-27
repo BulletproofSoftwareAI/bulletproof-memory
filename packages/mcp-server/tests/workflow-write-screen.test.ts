@@ -52,22 +52,22 @@ const mem = (id: string, content: string, extra: Json = {}) => ({
 
 describe("compaction: quarantined memories are never compacted", () => {
   for (const copy of COPIES) {
-    it(`${copy}: Identify Clusters leaves a quarantined memory out (it is neither summarised nor archived)`, async () => {
+    it(`${copy}: a quarantined memory is left out of the clusters (it is neither summarised nor archived)`, async () => {
       const memories = [
         mem("m1", "a"), mem("m2", "b"), mem("m3", "c"), mem("m4", "d", { quarantine_status: "quarantined" }),
         mem("m5", "e"), mem("m6", "f"), mem("m7", "g"), mem("m8", "h"),
+        ...Array.from({ length: 52 }, (_, i) => mem(`n${i}`, `later ${i}`, { created_at: "2026-02-01T00:00:00Z" })),
       ];
-      const clusters = await run(node(COMPACTION, copy, "Identify Clusters").parameters.jsCode, {
-        input: { projects: [{ project: "p", memories }] },
+      const choose = async (points: Json[]) => run(node(COMPACTION, copy, "Identify Clusters").parameters.jsCode, {
+        input: await run(node(COMPACTION, copy, "Check Compaction Threshold").parameters.jsCode, { input: { result: { points } } }),
       });
+      const clusters = await choose(memories);
       const ids = clusters.flatMap((c: Json) => c.memories.map((m: Json) => m.id));
       expect(ids.length).toBeGreaterThan(0); // not vacuous
       expect(ids).not.toContain("m4");
       // A released memory is compacted like any other.
       const released = memories.map((m) => (m.id === "m4" ? { ...m, payload: { ...m.payload, quarantine_status: "released" } } : m));
-      const again = await run(node(COMPACTION, copy, "Identify Clusters").parameters.jsCode, {
-        input: { projects: [{ project: "p", memories: released }] },
-      });
+      const again = await choose(released);
       expect(again.flatMap((c: Json) => c.memories.map((m: Json) => m.id))).toContain("m4");
     });
   }

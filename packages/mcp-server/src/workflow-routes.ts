@@ -96,17 +96,18 @@ const EMBEDDED_CHARS = 6000;
 /** Never ends between the two halves of a character. */
 const startOf = (text: string): string => text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(EMBEDDED_CHARS - 1)) ? EMBEDDED_CHARS - 1 : EMBEDDED_CHARS);
 
-export type DeriveResult = ({ result: "stored" | "held"; id: string; removed: string[]; kept: string[] } | { result: "refused" }) & { audit_entry_missing?: true };
+export type DeriveResult = ({ result: "stored" | "held"; id: string; removed: string[]; kept: string[] } | { result: "refused"; /** Only for a text that replaces its sources and does not have the whole text of each. */ reason?: "text_left_out" }) & { audit_entry_missing?: true };
 
 /**
- * Stores the text only when every source is still what the caller read. A refusal does not say which one it was, or why.
+ * Stores the text only when every source is still what the caller read. A refusal does not say which one it was, or what happened to it.
  * `fixedId`: the id this text has for exactly these texts of these sources. A run that repeats an earlier one then finds its text, and stores no second one.
  * Sources go only while the stored text is the one of this request: another text (the model worded it anew, or its owner edited
- * it) may not have what they say, so the request is refused and they stay.
+ * it) may not have what they say, so the request is refused and they stay. The same for a text without the whole text of every
+ * source: copies of the workflow before 3.4.2 cut each to 200 characters, and may still run in somebody's n8n.
  */
 export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof deriveSchema>>, fixedId?: string): Promise<DeriveResult> {
   const kind = KINDS[req.kind], ids = req.sources.map((s) => normalizePointId(s.id));
-  const done = async (r: DeriveResult): Promise<DeriveResult> => { const entry = await deps.audit("workflow_derive", { kind: req.kind, source_ids: ids, ...("id" in r ? { memory_id: r.id, removed_ids: r.removed } : {}), result: r.result, workflow: req.workflow, version: req.version }); return entry ? r : { ...r, audit_entry_missing: true }; };
+  const done = async (r: DeriveResult): Promise<DeriveResult> => { const entry = await deps.audit("workflow_derive", { kind: req.kind, source_ids: ids, ...("id" in r ? { memory_id: r.id, removed_ids: r.removed } : {}), result: r.result, ...("reason" in r ? { text_left_out: true } : {}), workflow: req.workflow, version: req.version }); return entry ? r : { ...r, audit_entry_missing: true }; };
   const sources: Array<{ id: string; read: Payload }> = [];
   for (const [i, id] of ids.entries()) {
     const p = await read(deps, kind.from, id);
@@ -118,7 +119,8 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
   if (fixedId && await read(deps, "memory_quarantine", id)) return done({ result: "held", id, removed: [], kept: kind.replaces ? ids : [] });
   const there = fixedId ? await read(deps, kind.to, id) : null;
   // As the write screen stores it: it may mask a credential.
-  const text = applyWriteGuard(kind.to, { content: req.text }).payload.content;
+  const stored = (content: unknown): string => applyWriteGuard(kind.to, { content }).payload.content as string, text = stored(req.text);
+  if (kind.replaces && !sources.every((s) => text.includes(stored(s.read.content)))) return done({ result: "refused", reason: "text_left_out" });
   if (there && await isAvailable(deps, id, there)) return done(kind.replaces && there.content !== text ? { result: "refused" } : { result: "stored", id, ...await removeSources() });
   // It is there, but out of use, or its owner took it back from this group: it is left alone. One that was not finished is made again.
   if (fixedId && (there ? !isUnfinished(there) : await asSystem(() => read(deps, kind.to, id)) !== null)) return done({ result: "refused" });
