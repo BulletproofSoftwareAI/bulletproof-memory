@@ -1,4 +1,4 @@
-// The scheduled workflows that read trajectories and benchmark runs find what they need in the records as
+// The scheduled workflows that read trajectories, benchmark runs and the audit log find what they need in the records as
 // the server itself writes them: the records here are stored by calls of the server's own tools. Each published workflow
 // runs from its start to its end, for one person and in team mode.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { cleanEnvironment, createStore, put, restoreEnvironment, serve as start,
 import { loadWorkflow, runWorkflow, serve, type Bridge } from "./helpers/workflow-run.js";
 
 type Json = Record<string, any>;
-const SKILLS = "memory-skill-discovery.json", TRAILS = "memory-stigmergy-auto-reinforce-daily-430am.json", BENCHMARKS = "memory-benchmark-regression.json";
+const SKILLS = "memory-skill-discovery.json", TRAILS = "memory-stigmergy-auto-reinforce-daily-430am.json", BENCHMARKS = "memory-benchmark-regression.json", REPORT = "memory-compliance-report.json";
 const KEY = randomBytes(24).toString("hex"), WORKFLOWS = randomBytes(24).toString("hex");
 let store: Store;
 const mode: Record<string, { server: Server; bridge: Bridge; settings: Json }> = {};
@@ -26,7 +26,7 @@ const audits = (action: string): Json[] => all("audit_log").filter((p) => p.acti
 const ago = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
 
 it("the draft and the published version of these workflows have the same code", () => {
-  for (const name of [SKILLS, TRAILS, BENCHMARKS]) {
+  for (const name of [SKILLS, TRAILS, BENCHMARKS, REPORT]) {
     const wf = loadWorkflow(name), code = (nodes: Json[]) => nodes.map((n) => [n.name, n.parameters]);
     expect(code(wf.nodes)).toEqual(code(wf.activeVersion.nodes));
   }
@@ -92,5 +92,45 @@ describe.each(["one person", "team mode"])("%s", (which) => {
     for (const n of [1, 2]) put(store, "benchmark_runs", uuid(n), { ...whose, timestamp: ago(n), avg_steps: n === 1 ? 30 : 20, avg_cost: n === 1 ? 1 : 2, completion_rate: 0.9 });
     await run(BENCHMARKS);
     expect(found()).toEqual([["steps_to_completion", 50]]);
+  });
+
+  const governed = ["store", "recall", "classify", "POLICY_DENY", "TRUST_DENY", "DATA_CLASSIFICATION", "episode_start", "episode_complete", "learning_store", "procedure_capture", "benchmark_record", "expire"];
+  /** More entries than one page holds, copies of one that the server wrote; most of the actions that count come last. */
+  const longLog = async (): Promise<void> => {
+    await trajectory(["Read"]);
+    const [entry] = audits("store"), log = store.col("audit_log");
+    log.clear();
+    for (let i = 1; i <= 5200; i++) log.set(uuid(i), { ...entry, action: "recall", timestamp: ago(i % 2 === 0 ? 40 : 2) });
+    governed.forEach((action, i) => log.set(uuid(9000 + i), { ...entry, action, timestamp: ago(1) }));
+    log.set(uuid(9999), { ...entry, action: "too_old", timestamp: ago(31) });
+  };
+  const report = (): Json => { const list = all("compliance_trends"); expect(list).toHaveLength(1); return list[0]; };
+  it("the compliance report counts the whole log of the period", async () => {
+    await longLog();
+    await run(REPORT);
+    expect(report()).toMatchObject({ compliance_score: 100, total_events: 2612, governed_actions_missing: [], partial: false });
+    expect(report().action_breakdown).toEqual({ ...Object.fromEntries(governed.map((a) => [a, 1])), recall: 2601 });
+    expect(audits("compliance_report_generated")[0].details).toMatchObject({ score: 100, events: 2612, missing: [], partial: false });
+  });
+  it.each(["a page fails", "the time runs out"])("the compliance report says that it is partial, and gives no score, when %s", async (why) => {
+    await longLog();
+    const inner = globalThis.fetch, fails = why === "a page fails";
+    let pages = 0;
+    globalThis.fetch = (async (url: any, init?: RequestInit) => {
+      if (String(url).endsWith("/audit_log/points/scroll") && !String(init?.body).includes("owner") && ++pages === 2 && fails) return new Response("{}", { status: 500 });
+      return inner(url, init);
+    }) as typeof fetch;
+    // With no time at all the first page is still read.
+    try { await run(REPORT, fails ? {} : { N8N_RUNNERS_TASK_TIMEOUT: "0.000001" }); } finally { globalThis.fetch = inner; }
+    expect(report()).toMatchObject({ partial: true, compliance_score: null, governed_actions_missing: null });
+    expect(report().partial_note).toMatch(/could not be read to its end/);
+    expect(audits("compliance_report_generated")[0].details).toMatchObject({ partial: true, score: null, missing: null });
+  });
+  it("the compliance report is not made when the log cannot be read at all", async () => {
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init?: RequestInit) => (String(url).endsWith("/audit_log/points/scroll") && !String(init?.body).includes("owner")
+      ? new Response("{}", { status: 500 }) : inner(url, init))) as typeof fetch;
+    try { await expect(run(REPORT)).rejects.toBeDefined(); } finally { globalThis.fetch = inner; }
+    expect(all("compliance_trends")).toEqual([]);
   });
 });

@@ -59,7 +59,7 @@ of them there. Times below are in the n8n container's timezone, `GENERIC_TIMEZON
 
 | Workflow | ~Time | Purpose |
 |----------|-------|---------|
-| `memory-compliance-report` | 1st of the month, 09:00 | Generate a compliance report |
+| `memory-compliance-report` | 1st of the month, 09:00 | Generate a compliance report from the whole audit log of the past 30 days. If the log cannot be read to its end, the report says `partial` and has no score |
 
 ## Webhook-only helpers (not scheduled)
 

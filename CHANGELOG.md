@@ -20,6 +20,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   before it of the same suite and agent. Reports use the server's names (`steps_to_completion`, `cost_per_task`).
 - **Skill discovery and the daily tool trails read the trajectories as the server stores them.** Both looked for the tools under other
   names and so found nothing. They take the tools from the steps, and the trails take the task and the success from the record.
+- **The monthly compliance report counts the whole audit log of the period.** It read the first 5000 entries only, whatever their
+  date, so the score could be too low. When the log cannot be read to its end, the report says `partial` and gives no score.
+- **The benchmark check, skill discovery and compliance report for one person: the version that is imported is the current one.** The
+  files had an older copy there, which sent its requests in another way than all other workflows do. For these fixes, update the
+  memory server and import the workflows again (`bash workflows/import-workflows.sh`).
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
