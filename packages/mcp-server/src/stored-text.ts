@@ -211,11 +211,29 @@ export class HeldBack extends Error {
   constructor(where: string) { super(`The write screen holds the copy back: ${where}. The memory stays where it is, and nothing was moved`); }
 }
 const inQuarantine = (id: PointId): string => `it is in quarantine (${normalizePointId(id)}) until an operator reviews it`;
-/** Whether the write screen would put this text, which is not held yet, into quarantine. */
-const wouldHold = (collection: string, payload: Payload): boolean => {
+/** Whether a store of this memory would land in quarantine: the write screen holds it, or it is held where it is. */
+const landsInQuarantine = (collection: string, payload: Payload): boolean => {
   const screened = applyWriteGuard(collection, payload);
-  return !isQuarantined(payload) && (screened.blocked || isQuarantined(screened.payload));
+  return screened.blocked || isQuarantined(screened.payload);
 };
+
+/** What the review of a copy sets on it, and a time the consolidation sets on a memory that stays the same. */
+const REVIEWED = new Set(["guard", "quarantine_status", "released_by", "released_at", "released_content_sha256", "released_via", "release_screen", "release_note", "can_use_as_instruction", "requires_user_confirmation", "last_consolidated"]);
+/**
+ * Whether `copy`, which an operator released, is what a move of the memory with `read` would store as `payload`: complete,
+ * shown, for the same people, with its text and with everything else the move takes along. What the mover sets may differ.
+ */
+function isTheCopy(collection: string, read: Payload, payload: Payload, copy: Payload): boolean {
+  const next = applyWriteGuard(collection, payload).payload, value = (v: unknown) => JSON.stringify(inOrder(v ?? null));
+  return copy.quarantine_status === "released" && !isRetired(copy) && copy.status !== "superseded" && !isUnfinished(copy) && mayGet(copy, read)
+    && (read.pinned !== true || copy.pinned === true) && copy.content === next.content
+    && compared(read).every(([k, v]) => REVIEWED.has(k) || value(payload[k]) !== value(v) || value(copy[k]) === value(next[k]));
+}
+/** The copy is there since its release: what is left of the move is to remove the source, as it was read. The copy is not touched. */
+async function finishMove(deps: StoreDeps, from: Place & { read: Payload }): Promise<void> {
+  if (!(await removeAsRead(deps, from.collection, from.id, from.read))) throw new Error("the memory was changed, pinned or hidden while it was moved: it stays, and so does its released copy");
+}
+const otherCopy = (collection: string, id: PointId): string => `a copy that was reviewed is in ${collection} already (${normalizePointId(id)}), but it is hidden, or not the same as the memory is now`;
 
 /** Before a copy is started. */
 async function noDeleteAtWork(deps: StoreDeps): Promise<void> {
@@ -232,17 +250,26 @@ async function noDeleteAtWork(deps: StoreDeps): Promise<void> {
  * With `mark`, "made" says for certain that this caller made the copy, which is UNFINISHED until settleCopy.
  * Throws when the store cannot make sure of that: a copy somebody else made meanwhile would be written over. Throws
  * HeldBack, and nothing is written, when the write screen would hold the text and a copy or a held text is there already.
+ * `from`, for a move: when the copy that is there was released by an operator and is the one the move would make
+ * (isTheCopy), nothing is written either, the source is removed, and the answer is "changed".
  */
-export async function storeOver(deps: StoreDeps, collection: string, id: PointId, vector: number[], payload: Payload, mark?: string): Promise<"made" | "changed" | false> {
+export async function storeOver(deps: StoreDeps, collection: string, id: PointId, vector: number[], payload: Payload, mark?: string, from?: Place & { read: Payload }): Promise<"made" | "changed" | false> {
   if (await isBeingDeleted(deps, id, payload)) return false;
   await noDeleteAtWork(deps);
   payload = { ...await withoutDeletedPreviews(deps, payload), [COPIED_BY]: mark ?? randomUUID() };
   delete payload[UNFINISHED];
   const unfinished = { ...payload, [UNFINISHED]: unfinishedUntil() };
   let there = (await deps.getPoint(collection, id) as { payload?: Payload } | null)?.payload;
-  if (mark && wouldHold(collection, payload)) {
-    if (await deps.getPoint(QUARANTINED, id).catch(noQuarantine(QUARANTINED))) throw new HeldBack(inQuarantine(id));
-    if (there && !isUnfinished(there)) throw new HeldBack(`the one that is in ${collection} already is left as it is`);
+  if (mark && landsInQuarantine(collection, payload)) {
+    // A source that is held where it is hides the copy that is there (below), and adds nothing to the quarantine.
+    const released = from && there?.quarantine_status === "released", hides = there && !released && isQuarantined(payload);
+    if (!hides && await deps.getPoint(QUARANTINED, id).catch(noQuarantine(QUARANTINED))) throw new HeldBack(inQuarantine(id));
+    if (released) {
+      if (!isTheCopy(collection, from.read, payload, there!)) throw new HeldBack(otherCopy(collection, id));
+      await finishMove(deps, from);
+      return "changed";
+    }
+    if (there && !hides && !isUnfinished(there)) throw new HeldBack(`the one that is in ${collection} already is left as it is`);
   }
   if (!there && mark) {
     if (!(await deps.createPoint?.(collection, id, vector, unfinished))) throw new Error("copying a memory needs Qdrant 1.16 or later, or its version could not be read; nothing was copied");
@@ -268,23 +295,33 @@ export async function storeOver(deps: StoreDeps, collection: string, id: PointId
 }
 
 /**
- * Store a copy under a new id, UNFINISHED until settleCopy. False, and nothing is written, when the memory is being deleted; throws DeleteRunning while another one is.
- * For a "move": HeldBack when a copy of the same text of this memory waits in quarantine already.
+ * Store a copy under a new id, UNFINISHED until settleCopy, and return that id. False, and nothing is written, when the memory is being deleted; throws DeleteRunning while another one is.
+ * `from.collection`, for a move: HeldBack when a copy of the same text of this memory waits in quarantine already. When an
+ * operator released one into `to.collection` and it is the one the move would make (isTheCopy), nothing is written, the
+ * source is removed, and the id of that copy is returned. HeldBack too when it is not, and another would be held.
  */
-export async function storeNew(deps: StoreDeps, from: { id: PointId; read: Payload }, to: { collection: string; id: PointId; mine: string }, vector: number[], payload: Payload, how?: "move"): Promise<boolean> {
+export async function storeNew(deps: StoreDeps, from: { collection?: string; id: PointId; read: Payload }, to: { collection: string; id: PointId; mine: string }, vector: number[], payload: Payload): Promise<PointId | false> {
   if (await isBeingDeleted(deps, from.id, from.read)) return false;
   await noDeleteAtWork(deps);
-  if (how === "move" && deps.scrollPoints && wouldHold(to.collection, payload)) {
-    const [waits] = await deps.scrollPoints(QUARANTINED, { must: [
-      { key: "original_id", match: { value: normalizePointId(from.id) } }, { key: "quarantined_from", match: { value: to.collection } },
-      { key: "content", match: { value: applyWriteGuard(to.collection, payload).payload.content } }, { is_empty: { key: UNFINISHED } },
-    ] }, 1).catch((err: unknown) => noQuarantine(QUARANTINED)(err) ?? []) as Array<{ id: PointId }>;
+  if (from.collection && deps.scrollPoints) {
+    const lands = landsInQuarantine(to.collection, payload);
+    const copies = async (collection: string, ...must: Payload[]) => await deps.scrollPoints!(collection, { must: [{ key: "original_id", match: { value: normalizePointId(from.id) } }, ...must] }, 100)
+      .catch((err: unknown) => { if (isMissingCollection(err)) return []; throw err; }) as Array<{ id: PointId; payload?: Payload }>;
+    const [waits] = lands ? await copies(QUARANTINED, { key: "quarantined_from", match: { value: to.collection } },
+      { key: "content", match: { value: applyWriteGuard(to.collection, payload).payload.content } }, { is_empty: { key: UNFINISHED } }) : [];
     if (waits) throw new HeldBack(inQuarantine(waits.id));
+    const reviewed = await copies(to.collection, { key: "quarantine_status", match: { any: ["released", "quarantined"] } });
+    const done = reviewed.find((c) => isTheCopy(to.collection, from.read, payload, c.payload ?? {}));
+    if (done) {
+      await finishMove(deps, { collection: from.collection, id: from.id, read: from.read });
+      return done.id;
+    }
+    if (lands && reviewed.length > 0) throw new HeldBack(otherCopy(to.collection, reviewed[0].id));
   }
   // A copy is for the same people as its source.
   if (currentViewer().team) payload = { ...withoutOwner(payload), ...(from.read.project === undefined ? {} : { project: from.read.project }), ...ownerOf(from.read) };
   await deps.storePoint(to.collection, to.id, vector, { ...await withoutDeletedPreviews(deps, payload), [COPIED_BY]: to.mine, [UNFINISHED]: unfinishedUntil() });
-  return true;
+  return to.id;
 }
 
 /**

@@ -1353,7 +1353,7 @@ Respond with a JSON object:
           transferred_from: "hot",
           transfer_reason: movedForRecalls(recallCount, Math.round(ageHours)),
           transferred_at: new Date().toISOString(),
-        }, mark).then(orStays, stays);
+        }, mark, { collection: "memories_hot", id: hot.id, read: payload }).then(orStays, stays);
         if (!stored) continue; // the target has another text under this id
 
         if (!(await settleCopy(this.deps, { collection: "memories_hot", id: hot.id, read: payload }, { collection: "memories_warm", id: warmId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
@@ -1404,7 +1404,7 @@ Respond with a JSON object:
           transferred_from: "warm",
           transfer_reason: movedForAge(Math.round(ageDays)),
           transferred_at: new Date().toISOString(),
-        }, mark).then(orStays, stays);
+        }, mark, { collection: "memories_warm", id: warm.id, read: payload }).then(orStays, stays);
         if (!stored) continue; // the target has another text under this id
 
         if (!(await settleCopy(this.deps, { collection: "memories_warm", id: warm.id, read: payload }, { collection: "claude_memories", id: ltId, wrote: mark, ...(stored === "made" ? { mine: mark } : {}) }, "move").catch(stays))) continue;
@@ -1496,7 +1496,7 @@ Respond with a JSON object:
     }
 
     // Store in destination
-    const newId = toTier === "pruned" ? memoryId : this.deps.generateUUID();
+    let newId = toTier === "pruned" ? memoryId : this.deps.generateUUID();
     const copy = {
       ...payload,
       tier: toTier,
@@ -1511,9 +1511,11 @@ Respond with a JSON object:
     let mine: string | undefined = mark;
     const deleted = () => new Error(`Memory ${memoryId} not found: it is being deleted, and nothing was moved`);
     if (toTier !== "pruned") {
-      if (!(await storeNew(this.deps, { id: memoryId, read: payload }, { collection: toCollection, id: newId, mine: mark }, vector, copy, "move"))) throw deleted();
+      const id = await storeNew(this.deps, { collection: fromCollection, id: memoryId, read: payload }, { collection: toCollection, id: newId, mine: mark }, vector, copy);
+      if (id === false) throw deleted();
+      if (id !== newId) [newId, mine] = [String(id), undefined]; // the copy an operator released
     } else {
-      const stored = await storeOver(this.deps, toCollection, newId, vector, copy, mark);
+      const stored = await storeOver(this.deps, toCollection, newId, vector, copy, mark, { collection: fromCollection, id: memoryId, read: payload });
       if (!stored) throw new Error(`Memory ${memoryId} was not moved: ${toCollection} has another text under this id${currentViewer().team ? ", or a copy that more people can see" : ""}, or it was changed meanwhile`);
       mine = stored === "made" ? mark : undefined;
     }

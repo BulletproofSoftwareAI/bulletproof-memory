@@ -5920,12 +5920,13 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
 
     // Store in destination. The new id records the source (copyLineage), so an
     // erasure of the source id also finds this copy, even if the delete below fails.
-    const newId = generateUUID();
+    const made = generateUUID();
     const mark = generateUUID();
-    if (isUnfinished(point.payload) || !(await storeNew(storeDeps, { id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) }, "move"))) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
+    const newId = !isUnfinished(point.payload) && await storeNew(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: made, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) });
+    if (newId === false) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
 
     // Delete from source, unless the write screen put the copy into quarantine: then the source stays (HeldBack).
-    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, "move"))) {
+    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, ...(newId === made ? { mine: mark } : {}) }, "move"))) { // else it is the copy an operator released
       if (!(await getPoint(sourceCollection, memory_id))) throw new Error("Memory not found: it was deleted or moved by another job meanwhile, and nothing was promoted");
       throw new Error("The memory was changed, pinned or hidden meanwhile: it stays where it is, and nothing was promoted. Try again");
     }

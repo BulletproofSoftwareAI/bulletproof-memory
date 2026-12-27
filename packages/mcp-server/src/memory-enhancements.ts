@@ -1128,7 +1128,7 @@ export class PruningEngine {
     const retentionExpires = new Date(Date.now() + this.COLD_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
     // Store in cold collection with pruning metadata
-    const coldId = this.deps.generateUUID();
+    const newId = this.deps.generateUUID();
     const coldPayload: Record<string, unknown> = {
       ...(original.payload || {}),
       ...copyLineage(original.payload, candidateId),
@@ -1155,10 +1155,13 @@ export class PruningEngine {
       throw new Error(`Memory ${candidateId} has no stored vector and re-embedding failed; not pruned`);
     }
     const mark = this.deps.generateUUID();
-    if (isUnfinished(original.payload) || !(await storeNew(this.deps, { id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, vector, coldPayload, "move"))) throw new Error(`Memory ${candidateId} not found: it is being moved or deleted by another job, and nothing was pruned`);
+    const stored = !isUnfinished(original.payload) && await storeNew(this.deps, { collection, id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: newId, mine: mark }, vector, coldPayload);
+    if (stored === false) throw new Error(`Memory ${candidateId} not found: it is being moved or deleted by another job, and nothing was pruned`);
+
+    const coldId = String(stored); // the new one, or the copy an operator released
 
     // Delete from original collection
-    if (!(await settleCopy(this.deps, { collection, id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, "move"))) {
+    if (!(await settleCopy(this.deps, { collection, id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, ...(coldId === newId ? { mine: mark } : {}) }, "move"))) {
       if (!(await this.deps.getPoint(collection, candidateId))) throw new Error(`Memory ${candidateId} not found: it was deleted or moved by another job meanwhile, and nothing was pruned`);
       throw new Error(`Memory ${candidateId} was changed, pinned or hidden while it was pruned: it stays, and nothing was pruned`);
     }

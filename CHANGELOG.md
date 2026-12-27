@@ -21,6 +21,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   For one person it reads all stored runs, also more than 500, and reports the same two runs once.
 - **Skill discovery and the daily tool trails read the trajectories as the server stores them.** Both looked for the tools under other
   names and so found nothing. They take the tools from the steps, and the trails take the task and the success from the record.
+  A run reads only the first trajectories the store returns, 100 for the trails and 200 for skill discovery, which need not be the newest.
 - **The monthly compliance report counts the whole audit log of the period.** It read the first 5000 entries only, whatever their
   date, so the score could be too low. When the log cannot be read to its end, the report says `partial` and gives no score.
 - **The benchmark check, skill discovery and compliance report for one person: the version that is imported is the current one.** The
@@ -44,7 +45,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A memory whose copy the write screen holds for review stays where it is.** The consolidation cycle (hot to warm, warm to long-term),
   `tier_transfer` and `memory_prune` removed the original although its copy was only in quarantine. Now nothing counts as moved, and the
   answer says that the copy is held; the cycle counts it under `not_moved`. A copy that is already in the next tier under the same id
-  stays as well, and a repeated run adds no second quarantine entry. `POST /memory/move` answers `held` each time, not only the first.
+  stays as well, and while the copy waits for review, a repeated run with the same text adds no second quarantine entry.
+  `POST /memory/move` answers `held` each time, not only the first.
+- **After a held copy is released, the next run of the same move finishes it.** This holds for the cycle, `tier_transfer`, `memory_prune`
+  and `memory_promote`: the released copy is kept as it is and the original is removed. When the two differ by then, or the copy is
+  hidden or visible to more people, both stay and no further copy is held.
+- **The answer to a reject says when the original is still stored** (`still_stored`), and in which collection.
 - **A summary that the write screen holds for review is reported as held.** `memory_summarize`, and `memory_organize` with `summarize`, answer
   `result: "held"` with a `held_id`; before, they named a `summary_id` that was not in long-term memory.
 - **Daily tool trails and skill discovery for one person: a repeated run stores nothing twice.** A trajectory that has its trail and a pattern
