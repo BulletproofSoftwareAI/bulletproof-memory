@@ -139,8 +139,9 @@ Categories:
   DRM canary, permission review, identity/NHI lifecycle, red-team scan, self-assessment,
   semantic diff, formal-verify, compliance dashboard, LLM abstraction, skill discovery,
   benchmark regression.
-- **Every 6 hours:** compaction (summarises the oldest half of each type in a project with
-  more than 50 memories and deletes the originals; pinned memories are skipped).
+- **Every 6 hours:** compaction (puts the oldest half of the short memories of each type, in a project with more than
+  50 of them, into one summary that has their whole text, and deletes the originals; memories of more than
+  200 characters, earlier summaries and pinned memories are skipped).
 - **Monthly:** compliance report.
 - **Webhook-only helpers:** gateway, agent-output visual formatter.
 

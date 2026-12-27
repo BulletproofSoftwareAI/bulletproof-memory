@@ -7,6 +7,50 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 3.4.2 — 2026-12-27 Compaction keeps whole texts, and the TTL sweep deletes
+
+### Before you update
+
+- **Compaction up to 3.4.1 shortened memories.** It put the first 200 characters of each memory into a summary and deleted the originals.
+  The update cannot bring these texts back. They may still be in a backup from before, or as a copy in another tier: `memories_warm`,
+  `memories_cold` or the Postgres cold tier. Copies that pruning made in `memories_cold` go after 90 days. The summaries begin with `[COMPACTED:`.
+- **The TTL sweep deletes for the first time.** Its first run after the import, at 03:00 UTC, deletes everything that is past its
+  `expires_at`, also what has piled up since the installation: memories stored as `sensitive` (90 days) or `restricted` (1 hour), scratch
+  entries, and memories promoted to short-term. Before you import the workflows, make a backup and pin what is to stay (`pin_memory`).
+- **Then update, and import the workflows after it.** First follow "Upgrades" in `docs/ADMINISTRATOR.md` with `v=v3.4.2`: it gives you the
+  new workflow files and the new images. The update alone does not change what runs in n8n. For that, run in the same checkout:
+
+  ```bash
+  bash workflows/import-workflows.sh
+  docker compose restart n8n
+  ```
+
+  The import switches on all imported workflows, also those you had turned off by hand: turn them off again in the n8n UI. In team
+  mode, those that must stay off stay off, and the recall canary has to be switched on again (`init/seed-canary-fixtures.sh`).
+- Until the import, the server refuses the old compaction whenever it would shorten a memory. That run ends as failed and deletes nothing.
+  Its message says that a memory was changed, pinned or removed meanwhile.
+
+### Not tested
+
+- A real Qdrant server and a real n8n: the tests for these fixes use stand-ins for both. They run the two workflows along their connections.
+
+### Fixed
+
+- **Compaction never shortens a text.** It takes only memories of at most 200 characters and puts their whole text into the summary.
+  Longer memories stay as they are, and a summary of an earlier compaction is not compacted again. Only memories that can be compacted
+  count for the limits (more than 50 in a project, 5 of a type), and all of `claude_memories` is read, not the first 1,000. This holds in
+  team mode too.
+- **The server refuses a compaction that leaves out text.** `POST /memory/derive` with `compaction` answers `refused` with
+  `reason: "text_left_out"` when the text does not hold the whole text of every memory it replaces. Nothing is stored or deleted.
+- **The TTL sweep deletes expired memories.** The loop in the workflow was connected to the wrong output, so each run ended before it read
+  anything. It now goes through its seven collections, page by page. Memories that are pinned, held for review, retired, not settled or
+  being deleted stay, and so does one that was edited, pinned or given another date since it was read. A run whose delete fails ends as failed.
+  Copies in the warm, hot and cold tiers are not looked at.
+- **Forgetting a promoted memory leaves a later entry that uses the same key.** A scratch entry written after the promotion, under
+  the same key, was deleted along with the promoted memory. It now stays, with its text elsewhere. This holds for `memory_forget` and
+  the dashboard. When one of the two dates is missing or cannot be read, the entry is still deleted, so that no copy is left behind.
+- **Federation sync leaves out records that are not settled yet**, as it leaves out retired ones.
+
 ## 3.4.1 — 2026-12-26 Moves, held copies and team-mode fixes from a second scan
 
 ### Before you update
