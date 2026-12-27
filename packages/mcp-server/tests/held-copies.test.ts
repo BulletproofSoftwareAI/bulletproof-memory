@@ -35,6 +35,31 @@ describe("a merge", () => {
   });
 });
 
+describe("a summary", () => {
+  const calls = [
+    ["of a cluster", "memory_organize", { operation: "cluster", action: "summarize", query: "q", min_cluster_size: 2 }],
+    ["of named memories", "memory_summarize", { memory_ids: [uuid(1), uuid(2)], tier: "long_term" }],
+  ] as const;
+  for (const [name, tool, args] of calls) {
+    both(`${name} that is held says so: %s`, async (_n, team) => {
+      await start(team);
+      [HELD, "the second original"].forEach((t, i) => put(b.store, MAIN, uuid(i + 1), memory(team, t)));
+      const answer = (await b.server.call(tool, args)).json;
+      expect(answer).toMatchObject({ success: false, result: "held" });
+      expect(answer.summary_id).toBeUndefined();
+      expect(b.store.col(QUARANTINE).get(answer.held_id)?.content).toContain(HELD);
+      expect([...b.store.col(MAIN).keys()]).toEqual([uuid(1), uuid(2)]);
+    });
+    both(`${name} that is stored has its id: %s`, async (_n, team) => {
+      await start(team);
+      ["the first original", "the second original"].forEach((t, i) => put(b.store, MAIN, uuid(i + 1), memory(team, t)));
+      const answer = (await b.server.call(tool, args)).json;
+      expect(answer.success).toBe(true);
+      expect(b.store.col(MAIN).has(answer.summary_id)).toBe(true);
+    });
+  }
+});
+
 describe("a promotion", () => {
   const promote = async (team: boolean, content: string) => {
     await start(team);

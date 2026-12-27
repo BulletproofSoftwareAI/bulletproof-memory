@@ -5967,6 +5967,12 @@ server.tool(
 // source carries it, and requires_user_confirmation when any source has it
 // (review H2: a merge must not launder away the boost denial).
 
+/** The answer for a summary the write screen has put into quarantine: it is not where it was asked for. */
+const heldSummary = (id: string, more: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify({
+  success: false, ...more, result: "held", held_id: id,
+  error: "The summary is not stored in its tier: the write screen holds it in quarantine until an operator reviews it (memory_quarantine list), or another job removed it. All originals stay as they are.",
+}, null, 2) }] });
+
 export function buildSummaryPayload(input: {
   summary: string;
   memory_ids: string[];
@@ -6110,6 +6116,8 @@ server.tool(
           throw new Error("every source was erased while the summary was being written; nothing was kept");
         }
       }
+
+      if (!(await getPoint(collection, newId))) return heldSummary(newId, heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {});
 
       // Optionally delete originals (commented out for safety)
       // await deletePoints(collection, memory_ids);
@@ -7228,6 +7236,7 @@ server.tool(
               heldBack.push(...held);
               members = members.filter((c) => !held.includes(normalizePointId(c.id)));
             }
+            if (!(await getPoint(COLLECTIONS.LONG_TERM, summaryId))) return heldSummary(summaryId, { action: "summarize", ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}) });
 
             return {
               content: [{

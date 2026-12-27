@@ -44,6 +44,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `tier_transfer` and `memory_prune` removed the original although its copy was only in quarantine. Now nothing counts as moved, and the
   answer says that the copy is held; the cycle counts it under `not_moved`. A copy that is already in the next tier under the same id
   stays as well, and a repeated run adds no second quarantine entry. `POST /memory/move` answers `held` each time, not only the first.
+- **A summary that the write screen holds for review is reported as held.** `memory_summarize`, and `memory_organize` with `summarize`, answer
+  `result: "held"` with a `held_id`; before, they named a `summary_id` that was not in long-term memory.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
