@@ -1396,10 +1396,13 @@ Respond with a JSON object:
         const keepPin = existing?.payload?.pinned === true
           ? { pinned: true, pinned_at: existing.payload.pinned_at ?? null }
           : {};
+        // The same text without an expiry date here outlives the warm copy: it must not take over that copy's date.
+        const noDate = existing?.payload && existing.payload.content === content && !existing.payload.expires_at ? { expires_at: null } : {};
         const mark = this.deps.generateUUID();
         const stored = await storeOver(this.deps, "claude_memories", ltId, emb, {
           ...payload,
           ...keepPin,
+          ...noDate,
           tier: "long_term",
           transferred_from: "warm",
           transfer_reason: movedForAge(Math.round(ageDays)),

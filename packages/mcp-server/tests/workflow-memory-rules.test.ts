@@ -107,6 +107,22 @@ describe("exact dedup", () => {
     await cycle();
     expect(q.col(LT).size).toBe(3);
   });
+  it.each([["the richer copy", A], ["the other copy", B]])("does not count %s when it has an expiry date: what outlives it must stay", async (_n, x) => {
+    q.col(LT).get(x)!.expires_at = "2999-01-01T00:00:00Z";
+    const r = await cycle();
+    expect([q.col(LT).size, r.deleted[LT], r.errors]).toEqual([3, 0, []]);
+  });
+  it("still removes one of two copies without a date beside one that has a date", async () => {
+    q.col(LT).set(S, { content: SAME, tags: ["x", "y", "z"], created_at: OLD, expires_at: "2999-01-01T00:00:00Z" });
+    await cycle();
+    expect([...q.col(LT).keys()].sort()).toEqual([A, C, S].sort());
+  });
+  it.each(["payload", "delete"])("removes nothing when the one that stays was given an expiry date meanwhile (%s)", async (at) => {
+    let done = false;
+    q.onChange = (c, op) => { if (!done && c === LT && op === at) { done = true; q.col(LT).get(at === "payload" ? A : B)!.expires_at = "2999-01-01T00:00:00Z"; } };
+    await cycle();
+    expect([done, q.col(LT).size]).toEqual([true, 3]);
+  });
   it.each([["edited", { content: "edited" }], ["pinned", { pinned: true }]])("leaves one that was %s meanwhile, and says so", async (_n, change) => {
     let done = false;
     q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; Object.assign(q.col(LT).get(B)!, change); } };

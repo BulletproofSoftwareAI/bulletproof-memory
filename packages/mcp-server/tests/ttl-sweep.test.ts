@@ -56,6 +56,12 @@ describe("the TTL sweep, along its connections", () => {
     await sweep();
     expect(q.col(LT).size).toBe(1100);
   });
+  it.each([["newer", "2019-02-01T00:00:00.000Z"], ["older", "2018-01-01T00:00:00.000Z"]])("after the exact dedup, the copy without a date is still there when the one with a date is %s", async (_n, created_at) => {
+    q.col(LT).set(A, mem({ sensitivity: "sensitive", created_at })).set(B, { content: "one", created_at: OLD, sensitivity: "internal" });
+    await runWorkflow("memory-exact-dedup-daily-2am.json", { url: "http://127.0.0.1:1", key: "k", close: async () => {} });
+    await sweep();
+    expect([...q.col(LT).keys()]).toEqual([B]);
+  });
   it("a collection that does not exist does not end the run", async () => {
     q.missing.add("short_term_memory"); q.col(LAST).set(A, mem());
     await sweep();

@@ -57,7 +57,7 @@ async function send(o: Json, opts: Options): Promise<any> {
 const items = (list: any): Json[] => (Array.isArray(list) ? list : [list]).map((x: Json) => ("json" in x ? x : { json: x }));
 /** Runs a published workflow along its connections. A node without output ends its branch, as in n8n. */
 export async function runWorkflow(name: string, bridge: Bridge, opts: Options = {}): Promise<Record<string, Json[]>> {
-  const wf = loadWorkflow(name).activeVersion as Json, out: Record<string, Json[]> = {}, batches: Record<string, Json[]> = {};
+  const file = loadWorkflow(name), wf = (file.activeVersion ?? file) as Json, out: Record<string, Json[]> = {}, batches: Record<string, Json[]> = {};
   const $env = { QDRANT_API_KEY: "k", GOVERNANCE_API_KEY: bridge.key, MEMORY_SERVER_URL: bridge.url, ...opts.env };
   const step = async (n: Json, input: Json[]): Promise<void> => {
     await opts.before?.(n.name);
