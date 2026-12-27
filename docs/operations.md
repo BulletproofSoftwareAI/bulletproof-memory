@@ -16,7 +16,7 @@ of them there. Times below are in the n8n container's timezone, `GENERIC_TIMEZON
 |----------|-------|---------|
 | `memory-contradiction-check` | 01:00 | Flag contradictory memories |
 | `memory-daily-conflict-resolver` | 01:30 | Resolve flagged conflicts |
-| `memory-exact-dedup` | 02:00 | Remove exact-duplicate memories |
+| `memory-exact-dedup` | 02:00 | Remove exact-duplicate memories (those with an expiry date are left alone) |
 | `memory-predictive-pattern-extraction` | 02:00 | Mine predictive patterns |
 | `memory-ttl-sweep` | 03:00 UTC | Deletes what is past its `expires_at` from `claude_memories`, `short_term_memory` and `working_memory`. It leaves `learnings`, `procedures`, `trajectories` and `episodes` alone: an `expires_at` there deletes nothing. Memories that are pinned, held, retired, not settled or being deleted stay, and so does one that was edited, pinned or given another date since it was read. Copies in `memories_warm`, `memories_hot`, `memories_cold` and the Postgres cold tier are not looked at. A run that cannot read a collection or delete from it ends as failed. Until 3.4.1 it ended without deleting anything |
 | `memory-hippocampal-consolidation` | 03:00 | Reads long-term memories (`claude_memories`) and copies each, under the same id, to `memories_warm` (accessed 2+ times, older than 24 h) or `memories_cold` (never accessed, older than 7 days; a copy it makes has no `retention_expires`, so cold-tier expiry never deletes it, and one that pruning made before keeps its expiry), then sets `tier`/`tiered_at` on the original. The server copies; a copy in warm keeps `pinned`, a pinned memory is not copied to cold. Deletes nothing |

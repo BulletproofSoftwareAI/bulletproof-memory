@@ -25,7 +25,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Learnings, procedures, trajectories and episodes are not swept.** They cannot be pinned, and their tools go on returning them after
   the date. An `expires_at` on one of them deletes nothing, also when its text was classified `restricted`: delete it yourself if it has to go.
 - **Then update, and import the workflows after it.** First follow "Upgrades" in `docs/ADMINISTRATOR.md` with `v=v3.4.2`: it gives you the
-  new workflow files and the new images. The update alone does not change what runs in n8n. For that, run in the same checkout:
+  new workflow files and the new images. Three workflows work differently: compaction, the TTL sweep and exact dedup. The update alone
+  does not change what runs in n8n. For that, run in the same checkout:
 
   ```bash
   bash workflows/import-workflows.sh
@@ -34,18 +35,25 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   The import switches on all imported workflows, also those you had turned off by hand: turn them off again in the n8n UI. In team
   mode, those that must stay off stay off, and the recall canary has to be switched on again (`init/seed-canary-fixtures.sh`).
+- **Do not switch on the new TTL sweep with the old exact dedup.** The old one can keep the copy with an expiry date and delete the one
+  without, and the sweep then deletes the last one. The import above replaces both.
 - Until the import, the server refuses the old compaction whenever it would shorten a memory or take one with an expiry date.
   That run ends as failed and deletes nothing. Its message says that a memory was changed, pinned or removed meanwhile.
 
 ### Not tested
 
-- A real Qdrant server and a real n8n: the tests for these fixes use stand-ins for both. They run the two workflows along their connections.
+- A real Qdrant server and a real n8n: the tests for these fixes use stand-ins for both. They run the three workflows along their connections.
 
 ### Known limits
 
 - Raising the sensitivity of a memory in the dashboard gives it no expiry date, and no earlier one.
 - A summary from an earlier compaction can hold the text of memories that had an expiry date. It has none itself, so the sweep leaves it.
 - Tier transfer can copy an expired memory from `memories_warm` back to `claude_memories`. It is there until the next sweep.
+- `memory_organize` with `merge` puts memories with an expiry date into one without a date, and deletes them. Their text then stays past it.
+- Lowering the sensitivity of a memory changes the level and the date in `claude_memories` only. Copies in the warm and hot tiers keep the
+  old ones, and the consolidation cycle can bring the old level back with a warm copy (not the date).
+- Exact dedup no longer removes a duplicate that has an expiry date, also when both have one. In `claude_memories` it stays until that
+  date; in the warm and hot tiers, which the sweep does not look at, it stays longer.
 - When the TTL sweep cannot read a collection, the run ends there as failed. The collections after it wait for the next day.
 
 ### Fixed
@@ -57,6 +65,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   holds in team mode too.
 - **Compaction leaves memories with an expiry date alone.** The summary has no date, so their text would have stayed past it. The server
   refuses such a request too. A text with a broken character no longer stops the compaction of the others.
+- **Exact dedup leaves memories with an expiry date alone.** Of two copies of a text it could keep the one with a date and delete the one
+  without; past the date, none was left. It now compares only copies without a date, and deletes nothing when the copy that stays is given
+  one during the run.
+- **The consolidation cycle does not bring an expiry date back.** When it moves a warm copy over a long-term memory with the same text and no
+  date, the memory stays without one.
 - **Lowering the sensitivity of a memory in the dashboard changes its expiry date**, in team mode too. It gets the date that a new memory
   of that level gets: none for `internal` and `public`, 90 days from now for `sensitive`. Until now it kept the date of the higher level.
 - **The server refuses a compaction that leaves out text.** `POST /memory/derive` with `compaction` answers `refused` with
