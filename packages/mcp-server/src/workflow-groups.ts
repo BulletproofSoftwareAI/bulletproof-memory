@@ -108,7 +108,11 @@ export const REPORTS = [
 const figure = z.union([amount, z.boolean(), z.null(), id, z.array(id).max(200)]);
 const name = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
 const figures = z.record(name, z.union([figure, z.record(name, amount)])).refine((d) => Object.keys(d).length <= 30);
-const METRICS = ["completion_rate", "avg_steps", "avg_cost", "error_rate", "governance_compliance"] as const;
+/** The dimensions of a benchmark run; the last two are the names that older copies of the workflow send. */
+const METRICS = [
+  "completion_rate", "steps_to_completion", "cost_per_task", "error_rate", "governance_compliance", "memory_utilization", "time_to_completion_ms",
+  "avg_steps", "avg_cost",
+] as const;
 const auditEntry = (action: string, details: Payload, now: string): Payload => ({ action, timestamp: now, session_id: "n8n-workflow", sensitivity: "internal", details, [CONTENT_FREE]: true });
 
 const WRITES: Readonly<Record<string, Write>> = Object.freeze({

@@ -290,7 +290,7 @@ export function createQdrantStub(): QdrantStub {
       if (url.startsWith(`${OLLAMA_URL}/`)) {
         s.ollamaBodies.push(body ?? {});
         s.onEmbed?.();
-        return s.embedDown ? json({ error: "down" }, 500) : json({ embedding: new Array(s.size).fill(0.01) });
+        return s.embedDown ? json({ error: "down" }, 500) : json(/\/api\/embed$/.test(url) ? { embeddings: [new Array(s.size).fill(0.01)] } : { embedding: new Array(s.size).fill(0.01) });
       }
       try {
         return json(qdrant(init?.method ?? "GET", url, body));

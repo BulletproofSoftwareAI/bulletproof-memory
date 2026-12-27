@@ -1,0 +1,67 @@
+// The scheduled workflows that read benchmark runs find what they need in the records as
+// the server itself writes them: the records here are stored by calls of the server's own tools. Each published workflow
+// runs from its start to its end, for one person and in team mode.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
+import { cleanEnvironment, createStore, put, restoreEnvironment, serve as start, uuid, type Server, type Store } from "./helpers/two-people.js";
+import { loadWorkflow, runWorkflow, serve, type Bridge } from "./helpers/workflow-run.js";
+
+type Json = Record<string, any>;
+const BENCHMARKS = "memory-benchmark-regression.json";
+const KEY = randomBytes(24).toString("hex"), WORKFLOWS = randomBytes(24).toString("hex");
+let store: Store;
+const mode: Record<string, { server: Server; bridge: Bridge; settings: Json }> = {};
+beforeAll(async () => {
+  cleanEnvironment();
+  store = createStore(); store.install();
+  for (const [name, settings] of Object.entries({ "one person": {}, "team mode": { BPM_PERSON: "ann", BPM_WORKFLOW_KEY: WORKFLOWS } })) {
+    const server = await start({ GOVERNANCE_API_KEY: KEY, ...settings });
+    mode[name] = { server, bridge: await serve(server.idx as any, KEY), settings };
+  }
+}, 60_000);
+afterAll(async () => { for (const m of Object.values(mode)) { await m.bridge.close(); await m.server.close(); } store.restore(); restoreEnvironment(); });
+beforeEach(() => store.empty());
+const all = (collection: string): Json[] => Object.values(store.dump()[collection] ?? {});
+const audits = (action: string): Json[] => all("audit_log").filter((p) => p.action === action);
+const ago = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
+
+it("the draft and the published version of these workflows have the same code", () => {
+  for (const name of [BENCHMARKS]) {
+    const wf = loadWorkflow(name), code = (nodes: Json[]) => nodes.map((n) => [n.name, n.parameters]);
+    expect(code(wf.nodes)).toEqual(code(wf.activeVersion.nodes));
+  }
+});
+
+describe.each(["one person", "team mode"])("%s", (which) => {
+  const whose = which === "one person" ? {} : { owner: "ann", owner_assurance: "self-declared", visibility: "private", project: "alpha" };
+  const call = async (tool: string, args: Json): Promise<void> => { const r = await mode[which].server.call(tool, args); expect(r.isError, r.text).toBe(false); };
+  const run = (name: string, more: Json = {}) => runWorkflow(name, mode[which].bridge, { env: { ...mode[which].settings, ...more } });
+  const GOOD = { passed: true, duration_ms: 100, steps_used: 10, cost: 1, errors: 1 }, BAD = { passed: false, duration_ms: 300, steps_used: 20, cost: 3, errors: 3 };
+  const benchmark = async (result: Json, agent = "builder", suite = "nightly"): Promise<void> => {
+    await call("benchmark_suite", { operation: "run", agent_id: agent, suite_name: suite, test_results: [{ name: "t", ...result }, { name: "u", ...GOOD }] });
+    await new Promise((r) => setTimeout(r, 5)); // two runs have two times
+  };
+  const found = () => audits("BENCHMARK_REGRESSION").flatMap((a) => a.details.regressions).map((r: Json) => [r.metric, r.change_pct]);
+  it("the benchmark check reports what got worse, whichever direction that is", async () => {
+    await benchmark(GOOD);
+    await benchmark(BAD);
+    await run(BENCHMARKS);
+    expect(found()).toEqual(expect.arrayContaining([["completion_rate", -50], ["steps_to_completion", 50], ["cost_per_task", 100], ["error_rate", 100], ["time_to_completion_ms", 100]]));
+  });
+  it("the benchmark check reports nothing when all got better, or for a run of another agent or suite", async () => {
+    await benchmark(BAD);
+    await benchmark(GOOD);
+    await run(BENCHMARKS);
+    await benchmark(BAD, "another agent");
+    await run(BENCHMARKS);
+    await benchmark(BAD, "builder", "another suite");
+    await run(BENCHMARKS);
+    expect(all("benchmark_runs")).toHaveLength(4);
+    expect(found()).toEqual([]);
+  });
+  it("the benchmark check still reads the older fields", async () => {
+    for (const n of [1, 2]) put(store, "benchmark_runs", uuid(n), { ...whose, timestamp: ago(n), avg_steps: n === 1 ? 30 : 20, avg_cost: n === 1 ? 1 : 2, completion_rate: 0.9 });
+    await run(BENCHMARKS);
+    expect(found()).toEqual([["steps_to_completion", 50]]);
+  });
+});

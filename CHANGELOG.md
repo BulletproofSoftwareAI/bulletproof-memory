@@ -15,6 +15,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other memories of teammates. The private earlier wording of a memory that stays is now left as it is, and the answer does not name it.
 - **Team mode with a project prefix in the access policy: paging and search answer as if hidden records did not exist.** The start of the
   next page is always a record the person may see, and hidden records no longer shorten an ordered page or a search.
+- **The weekly benchmark check reads the runs as the server stores them.** It looked for the numbers under other names and so never
+  reported anything. It now covers all seven dimensions, knows for each whether more is better, and compares a run with the one
+  before it of the same suite and agent. Reports use the server's names (`steps_to_completion`, `cost_per_task`).
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
