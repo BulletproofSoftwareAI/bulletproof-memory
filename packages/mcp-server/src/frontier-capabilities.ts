@@ -1511,7 +1511,7 @@ Respond with a JSON object:
     let mine: string | undefined = mark;
     const deleted = () => new Error(`Memory ${memoryId} not found: it is being deleted, and nothing was moved`);
     if (toTier !== "pruned") {
-      if (!(await storeNew(this.deps, { id: memoryId, read: payload }, { collection: toCollection, id: newId, mine: mark }, vector, copy))) throw deleted();
+      if (!(await storeNew(this.deps, { id: memoryId, read: payload }, { collection: toCollection, id: newId, mine: mark }, vector, copy, "move"))) throw deleted();
     } else {
       const stored = await storeOver(this.deps, toCollection, newId, vector, copy, mark);
       if (!stored) throw new Error(`Memory ${memoryId} was not moved: ${toCollection} has another text under this id${currentViewer().team ? ", or a copy that more people can see" : ""}, or it was changed meanwhile`);

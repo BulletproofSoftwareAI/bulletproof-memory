@@ -5922,15 +5922,13 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
     // erasure of the source id also finds this copy, even if the delete below fails.
     const newId = generateUUID();
     const mark = generateUUID();
-    if (isUnfinished(point.payload) || !(await storeNew(storeDeps, { id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) }))) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
+    if (isUnfinished(point.payload) || !(await storeNew(storeDeps, { id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) }, "move"))) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
 
-    // Delete from source, unless the write screen put the copy into quarantine: then the source stays.
-    const held = !(await getPoint(destCollection, newId));
-    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, held ? "copy" : "move"))) {
+    // Delete from source, unless the write screen put the copy into quarantine: then the source stays (HeldBack).
+    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, "move"))) {
       if (!(await getPoint(sourceCollection, memory_id))) throw new Error("Memory not found: it was deleted or moved by another job meanwhile, and nothing was promoted");
       throw new Error("The memory was changed, pinned or hidden meanwhile: it stays where it is, and nothing was promoted. Try again");
     }
-    if (held) throw new Error(`The write screen holds the copy back: it is in quarantine (${newId}) until an operator reviews it. The memory stays in ${from_tier}, and nothing was promoted`);
 
     return {
       content: [{

@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQdrantStub, OLLAMA_URL, QDRANT_URL, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 import { settleCopy, storeOver, type StoreDeps } from "../src/stored-text.js";
+import { REASONS } from "../src/workflow-routes.js";
 
 const A = "00000000-0000-4000-8000-000000000951";
 const LT = "claude_memories", WARM = "memories_warm", HELD = "memory_quarantine";
@@ -80,6 +81,28 @@ describe("a copy over one that is there passes the write screen", () => {
     q.col(WARM).set(A, { ...held, updated_at: at(2) });
     expect(await storeOver(deps, WARM, A, VEC, held)).toBe("changed");
     expect([(q.col(WARM).get(A) as Json).quarantine_status, q.col(HELD).size]).toEqual(["quarantined", 0]);
+  });
+});
+
+describe("a text the write screen holds back, for a copy with a mark", () => {
+  const source = { content: INJECTION, type: "fact", created_at: at(1), updated_at: at(9) };
+  const there = { ...source, updated_at: at(2) };
+  const HOT = "memories_hot";
+  it("a recall that brings a memory back to hot leaves the memory and the hot copy", async () => {
+    q.col(LT).set(A, source);
+    q.col(HOT).set(A, there);
+    const { _defaultRecallWritesForTests: writes } = await import("../src/index.js");
+    await writes.upsertHot({ id: A, vector: VEC, payload: { ...source, tier: "hot" }, from: LT, read: source }).catch(() => {});
+    expect([q.col(LT).get(A), q.col(HOT).get(A), q.col(HELD).size]).toEqual([source, there, 0]);
+  });
+  it("a workflow's move answers held, each time, and nothing is lost", async () => {
+    const { moveMemories } = await import("../src/workflow-routes.js");
+    const move = () => moveMemories({ ...deps, generateEmbedding: async () => VEC, audit: async () => true, log: () => {} }, { workflow: "w", version: "1", move: "warm_to_long_term", items: [{ id: A, reason: REASONS[0] }] });
+    q.col(WARM).set(A, source);
+    for (const _run of [1, 2]) {
+      expect((await move()).results).toEqual([{ id: A, result: "refused", reason: "held" }]);
+      expect([q.col(WARM).get(A), q.col(LT).size, q.col(HELD).size]).toEqual([source, 0, 1]);
+    }
   });
 });
 

@@ -1155,7 +1155,7 @@ export class PruningEngine {
       throw new Error(`Memory ${candidateId} has no stored vector and re-embedding failed; not pruned`);
     }
     const mark = this.deps.generateUUID();
-    if (isUnfinished(original.payload) || !(await storeNew(this.deps, { id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, vector, coldPayload))) throw new Error(`Memory ${candidateId} not found: it is being moved or deleted by another job, and nothing was pruned`);
+    if (isUnfinished(original.payload) || !(await storeNew(this.deps, { id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, vector, coldPayload, "move"))) throw new Error(`Memory ${candidateId} not found: it is being moved or deleted by another job, and nothing was pruned`);
 
     // Delete from original collection
     if (!(await settleCopy(this.deps, { collection, id: candidateId, read: original.payload ?? {} }, { collection: ENHANCEMENT_COLLECTIONS.COLD, id: coldId, mine: mark }, "move"))) {

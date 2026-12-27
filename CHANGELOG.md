@@ -40,6 +40,10 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are in no address and no access log. `GET /api/my-sessions` only lists the sessions.
 - **Team mode: a delete by the id a memory had before finds its row in the Postgres cold tier too.**
 - **A repeated rollback request also retires what is still live in the Postgres cold tier**, for example after Postgres did not answer the first time.
+- **A memory whose copy the write screen holds for review stays where it is.** The consolidation cycle (hot to warm, warm to long-term),
+  `tier_transfer` and `memory_prune` removed the original although its copy was only in quarantine. Now nothing counts as moved, and the
+  answer says that the copy is held; the cycle counts it under `not_moved`. A copy that is already in the next tier under the same id
+  stays as well, and a repeated run adds no second quarantine entry. `POST /memory/move` answers `held` each time, not only the first.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
