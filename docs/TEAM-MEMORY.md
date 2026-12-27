@@ -144,8 +144,9 @@ mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then
 What a person stored with their own key is switched with that key: `memory_share` is one of the tools of `POST /tools/call`.
 
 `"sign_in": true` in an entry says that its key is for a person signing in to a program such as the
-dashboard. It needs `person` and `key_env`. Only such a key may confirm a memory as guidance or release
-one from quarantine, so an assistant cannot approve what it wrote: give it an entry of its own.
+dashboard. It needs `person` and `key_env`. Only such a key may confirm a memory as guidance, or release
+or reject one in quarantine (the operator may decide there too), so an assistant cannot approve what it wrote: give it an
+entry of its own.
 
 Or one stdio server per person on a shared store (`self-declared`): set `BPM_PERSON` in each
 launch configuration; `integrations/claude-code/mcp-stdio.sh` passes it on. **Set every server and hook on a shared store to team mode.** One that is not
@@ -176,6 +177,7 @@ A group that fails does not stop the others: the run ends as failed, with a coun
 
 The workflows need `BPM_WORKFLOW_KEY`, the same value for the memory server and n8n and for nothing else. It
 opens a fixed list of calls: list the groups, read the records of one group, and store, move or report for that group.
+While the server cannot use the access policy, the key opens nothing (403): the policy says who is in the team.
 The server stamps the owner itself. What the audit log gets, always without a text:
 
 | Call | Entry | Without the entry |
@@ -309,6 +311,10 @@ A person signs in with the key whose entry in the access policy has `"sign_in": 
 They see their own memories and the shared ones they may read, each with a label that says who sees
 it, and their own past sessions. They can edit, confirm, delete, share and take back what their
 grants and the rule above allow. The memory server decides that at every request.
+
+**A move to another tier** follows the same rule. A copy that is there already and that more can see than the memory keeps
+its text, and the memory stays where it is: the workflow's answer says `target_differs`, and the record of a consolidation
+counts it in `not_moved`.
 
 **An edit** of the text also changes the owner's copies in other tiers and in Postgres that had the same text and that the
 person who edits sees. The answer lists them in `copies_changed`. These copies keep their text, and `copies_unchanged` and

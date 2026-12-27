@@ -191,7 +191,7 @@ describe("the workflows about agents and runs", () => {
     await run(BENCHMARKS);
     const found = all("audit_log").filter((p) => JSON.stringify(p).includes("change_pct"));
     expect(found.map(whose).sort()).toEqual(activeMarks);
-    for (const p of found) expect(JSON.stringify(p)).toContain('"metric":"avg_cost","current":3,"previous":2,"change_pct":50');
+    for (const p of found) expect(JSON.stringify(p)).toContain('"metric":"cost_per_task","current":3,"previous":2,"change_pct":50');
     nothingCrossed();
   });
 

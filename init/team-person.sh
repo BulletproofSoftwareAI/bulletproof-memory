@@ -58,7 +58,10 @@ def clear_leftovers(folders):
 
 def setting(env, name):
     found = re.findall(rf"^{name}=(.*)$", env, re.M)
-    return found[-1].strip().strip("\"'").strip() if found else ""
+    value = found[-1].strip() if found else ""
+    # As Compose reads the line: a comment starts at a # after a space, but not inside quotes.
+    quoted = re.fullmatch(r"""(["'])(.*?)\1(?:\s+#.*)?""", value)
+    return (quoted[2] if quoted else re.split(r"\s#", value)[0].strip().strip("\"'")).strip()
 
 
 def with_setting(env, name, value):
@@ -98,7 +101,10 @@ def main(args):
     first = not os.path.exists(policy_file)
     if first:
         # With a policy file BPM_ACCESS_DEFAULT no longer counts: the assistant's stdio session gets the same rights by name.
-        grants = ["agent"] if setting(env, "BPM_ACCESS_DEFAULT").lower() == "agent" else ["admin"]
+        default = setting(env, "BPM_ACCESS_DEFAULT").lower() or "admin"
+        if default not in ("admin", "agent"):
+            stop("BPM_ACCESS_DEFAULT in .env must be admin or agent (empty means admin); the memory server refuses any other value too")
+        grants = [default]
         policy = {"version": 1, "name": "team", "stdio_principal": "local", "principals": {"local": {"description": "The assistant's stdio session, with the rights it had before.", "grants": grants}}}
     else:
         try:

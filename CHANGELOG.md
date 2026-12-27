@@ -7,6 +7,73 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 3.4.1 — 2026-12-26 Moves, held copies and team-mode fixes from a second scan
+
+### Before you update
+
+- **Import the workflows again after the server is updated** (`bash workflows/import-workflows.sh`). Four of them changed: the
+  benchmark check, the compliance report, skill discovery and the daily tool trails.
+- **Team mode: a script that releases or rejects held memories needs a person's sign-in key or the operator's.** Another key gets 403.
+- **Team mode: a script that shares over `POST /memory/change` can get 409** when the memory has another text by then. Read it again first.
+- Team mode: `GET /api/my-sessions` of the dashboard ignores search words now and lists the sessions. A search is a `POST` with
+  `{"query": "…"}`, and like every `POST` of a signed-in person it needs the dashboard's `Origin` and the page's `x-bpm-page` header.
+- The stores are not changed by the update.
+
+### Not tested
+
+- A real Qdrant server and a real n8n: the tests for these fixes use stand-ins for both.
+- A delete that runs while a released copy still waits for its move: checked by reading the code only.
+
+### Fixed
+
+- **Team mode: a delete looks only at the earlier wordings of the memories it deletes.** It also went through those of
+  other memories of teammates. The private earlier wording of a memory that stays is now left as it is, and the answer does not name it.
+- **Team mode with a project prefix in the access policy: paging and search answer as if hidden records did not exist.** The start of the
+  next page is always a record the person may see, and hidden records no longer shorten an ordered page or a search.
+- **The weekly benchmark check reads the runs as the server stores them.** It looked for the numbers under other names and so never
+  reported anything. It now covers all seven dimensions, knows for each whether more is better, and compares a run with the one
+  before it of the same suite and agent. Reports use the server's names (`steps_to_completion`, `cost_per_task`).
+  For one person it reads all stored runs, also more than 500, and reports the same two runs once.
+- **Skill discovery and the daily tool trails read the trajectories as the server stores them.** Both looked for the tools under other
+  names and so found nothing. They take the tools from the steps, and the trails take the task and the success from the record.
+  A run reads only the first trajectories the store returns, 100 for the trails and 200 for skill discovery, which need not be the newest.
+- **The monthly compliance report counts the whole audit log of the period.** It read the first 5000 entries only, whatever their
+  date, so the score could be too low. When the log cannot be read to its end, the report says `partial` and gives no score.
+- **The benchmark check, skill discovery and compliance report for one person: the version that is imported is the current one.** The
+  files had an older copy there, which sent its requests in another way than all other workflows do. For these fixes, update the
+  memory server and import the workflows again (`bash workflows/import-workflows.sh`).
+- **Team mode: a move to another tier never gives a text to more people than its memory has.** An older copy there that more can see
+  keeps its text, also when it is shared while the move runs. The memory stays where it is, and the answer or the record says so.
+- **A merge or promotion that the write screen holds for review is reported as held.** `memory_organize` with `merge` answers
+  `result: "held"` and keeps every original; `memory_promote` answers with an error, and the memory stays in its tier.
+- **Team mode: release and reject on `POST /memory/quarantine` need the key a person signs in with, or the operator's.** The record names
+  the person of the key as the actor. A script that decides there with another key of a person gets 403; `list` works as before.
+- **The key of the workflows does nothing while the access policy cannot be used.** The answer is 403 and points to the log of the memory server.
+- **`init/team-person.sh` reads `.env` as Compose does.** A comment after a value is no part of it, and a `BPM_ACCESS_DEFAULT` that is
+  neither `admin`, `agent` nor empty stops the script before anything is changed.
+- **Team mode: sharing and deleting concern the text that was on screen.** A share over `POST /memory/change` is refused with 409 when
+  the memory has another text, also when that text came in while it was being shared. The dashboard's delete now sends the digest too.
+- **The dashboard sends the words of a search in your own past sessions in the body of the request** (`POST /api/my-sessions`), so they
+  are in no address and no access log. `GET /api/my-sessions` only lists the sessions.
+- **Team mode: a delete by the id a memory had before finds its row in the Postgres cold tier too.**
+- **A repeated rollback request also retires what is still live in the Postgres cold tier**, for example after Postgres did not answer the first time.
+- **A memory whose copy the write screen holds for review stays where it is.** The consolidation cycle (hot to warm, warm to long-term),
+  `tier_transfer` and `memory_prune` removed the original although its copy was only in quarantine. Now nothing counts as moved, and the
+  answer says that the copy is held; the cycle counts it under `not_moved`. A copy that is already in the next tier under the same id
+  stays as well, and while the copy waits for review, a repeated run with the same text adds no second quarantine entry.
+  `POST /memory/move` answers `held` each time, not only the first.
+- **After a held copy is released, the next run of the same move finishes it.** This holds for the cycle, `tier_transfer`, `memory_prune`
+  and `memory_promote`: the original is removed, and the released copy only gets the expiry dates this run would set. Both stay, and
+  no further copy is held, when the original would be held again and the copy is not the same any more, is hidden or is visible to more
+  people. An original that was edited to a text the screen allows moves normally. One with `supersedes`, `previously` or
+  `supersession_pending` stays beside its released copy, because a held copy does not keep these fields; nothing is lost.
+- **The answer to a reject says when the original is still stored** (`still_stored`), and in which collection. That is so when the held
+  copy has a new id. A reject still removes every copy with the rejected id, also an original that has the same one.
+- **A summary that the write screen holds for review is reported as held.** `memory_summarize`, and `memory_organize` with `summarize`, answer
+  `result: "held"` with a `held_id`; before, they named a `summary_id` that was not in long-term memory.
+- **Daily tool trails and skill discovery for one person: a repeated run stores nothing twice.** A trajectory that has its trail and a pattern
+  that was proposed before are skipped, and their records keep what changed in them since. In team mode this was so already.
+
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
 ### Before you update

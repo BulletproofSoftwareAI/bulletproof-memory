@@ -10,7 +10,7 @@ import { MOVE_REASONS } from "./program-text.js";
 import { isRetired } from "./rollback.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { COPIED_BY, isUnfinished, asRead, removeAsRead, settleCopy, storeDerived, storeOver, type StoreDeps } from "./stored-text.js";
+import { HeldBack, COPIED_BY, isUnfinished, asRead, removeAsRead, settleCopy, storeDerived, storeOver, type StoreDeps } from "./stored-text.js";
 import { contentDigest, normalizePointId, sourceLineage } from "./erasure.js";
 import { isBeingDeleted } from "./deletion-note.js";
 import { commonProject, derivedFields } from "./memory-enhancements.js";
@@ -69,7 +69,8 @@ async function moveOne(deps: RouteDeps, move: Move, id: string, reason: string):
   const vector = await deps.generateEmbedding(String(payload.content));
   if (!vector) return refused("no_embedding");
   const wrote = randomUUID(), { [COPIED_BY]: _source, ...own } = payload;
-  const stored = await storeOver(deps, move.to, id, vector, { ...own, ...move.fields(new Date(), reason) }, wrote);
+  const stored = await storeOver(deps, move.to, id, vector, { ...own, ...move.fields(new Date(), reason) }, wrote).catch((err: unknown) => { if (err instanceof HeldBack) return "held" as const; throw err; });
+  if (stored === "held") return refused("held");
   if (!stored) return refused("target_differs");
   const settled = await settleCopy(deps, { collection: move.from, id, read: payload }, { collection: move.to, id, wrote, ...(stored === "made" ? { mine: wrote } : {}) }, stored === "made" ? "copy" : "over");
   if (!settled) return refused("changed_meanwhile");

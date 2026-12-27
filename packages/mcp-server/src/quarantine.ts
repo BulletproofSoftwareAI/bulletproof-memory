@@ -298,7 +298,10 @@ export async function rejectQuarantined(
     quarantined_from: q ? q.payload.quarantined_from ?? null : copies.map((c) => c.collection).join(","),
     rules: guardSummary(first).rules, content_sha256: textFingerprint(first.content), removed_from: removedFrom,
   });
-  return { id: req.id, rejected: true, removed_from: removedFrom };
+  // A copy under a new id names the memory it was made from, which may still be where it was.
+  const source = q && q.payload.original_id !== req.id ? q.payload.original_id : undefined;
+  const left = typeof source === "string" ? await deps.liveCopies(source).catch(() => []) : [];
+  return { id: req.id, rejected: true, removed_from: removedFrom, ...(left.length > 0 ? { still_stored: `the memory this was a copy of (${source}) stays in ${left.map((c) => c.collection).join(", ")}` } : {}) };
 }
 
 /**

@@ -301,7 +301,7 @@ import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, fingerprint, textFingerprint } from "./audit-text.js";
 import { CONTENT_FREE, coldFailed, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
-import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
+import { answerPerson, NEEDS_SIGN_IN, PERSON_ROUTES, personOf, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
@@ -348,7 +348,7 @@ import {
   CONSEQUENTIAL_OPERATIONS, authorize, bridgeKeys, bridgePrincipal, loadAccessPolicy, matchBridgeKey,
   operatorPrincipal, stdioPrincipal, teamRefusal, toolAccessRequest,
   type AccessDecision, type AccessRequest, type Operation, type Principal,
-  WORKFLOW_KEY_ENV,
+  OPERATOR_PRINCIPAL, WORKFLOW_KEY_ENV,
 } from "./access-control.js";
 import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } from "./authz-broker.js";
 // Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
@@ -5920,12 +5920,13 @@ export async function handleMemoryPromote(args: PromoteMemoryArgs, deps: MemoryP
 
     // Store in destination. The new id records the source (copyLineage), so an
     // erasure of the source id also finds this copy, even if the delete below fails.
-    const newId = generateUUID();
+    const made = generateUUID();
     const mark = generateUUID();
-    if (isUnfinished(point.payload) || !(await storeNew(storeDeps, { id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) }))) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
+    const newId = !isUnfinished(point.payload) && await storeNew(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: made, mine: mark }, embedding, { ...newPayload, ...copyLineage(point.payload, memory_id) });
+    if (newId === false) throw new Error("Memory not found: it is being moved or deleted by another job, and nothing was promoted");
 
-    // Delete from source
-    if (!(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, "move"))) {
+    // Delete from source, unless the write screen put the copy into quarantine: then the source stays (HeldBack). Another id: storeNew finished the move with the released copy.
+    if (newId === made && !(await settleCopy(storeDeps, { collection: sourceCollection, id: memory_id, read: point.payload }, { collection: destCollection, id: newId, mine: mark }, "move"))) {
       if (!(await getPoint(sourceCollection, memory_id))) throw new Error("Memory not found: it was deleted or moved by another job meanwhile, and nothing was promoted");
       throw new Error("The memory was changed, pinned or hidden meanwhile: it stays where it is, and nothing was promoted. Try again");
     }
@@ -5966,6 +5967,12 @@ server.tool(
 // provenance (always present, finding 7), the review-queue tag when any
 // source carries it, and requires_user_confirmation when any source has it
 // (review H2: a merge must not launder away the boost denial).
+
+/** The answer for a summary the write screen has put into quarantine: it is not where it was asked for. */
+const heldSummary = (id: string, more: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify({
+  success: false, ...more, result: "held", held_id: id,
+  error: "The summary is not stored in its tier: the write screen holds it in quarantine until an operator reviews it (memory_quarantine list), or another job removed it. All originals stay as they are.",
+}, null, 2) }] });
 
 export function buildSummaryPayload(input: {
   summary: string;
@@ -6110,6 +6117,8 @@ server.tool(
           throw new Error("every source was erased while the summary was being written; nothing was kept");
         }
       }
+
+      if (!(await getPoint(collection, newId))) return heldSummary(newId, heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {});
 
       // Optionally delete originals (commented out for safety)
       // await deletePoints(collection, memory_ids);
@@ -7228,6 +7237,7 @@ server.tool(
               heldBack.push(...held);
               members = members.filter((c) => !held.includes(normalizePointId(c.id)));
             }
+            if (!(await getPoint(COLLECTIONS.LONG_TERM, summaryId))) return heldSummary(summaryId, { action: "summarize", ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}) });
 
             return {
               content: [{
@@ -7301,6 +7311,25 @@ server.tool(
               if (held.length === 0) break;
               heldBack.push(...held);
               mergeable = mergeable.filter((c: any) => !held.includes(normalizePointId(c.id)));
+            }
+
+            // The write screen may have put the merge into quarantine: then nothing replaces the originals.
+            if (!(await getPoint(COLLECTIONS.LONG_TERM, mergedId))) {
+              return {
+                content: [{
+                  type: "text" as const,
+                  text: JSON.stringify({
+                    success: false,
+                    action: "merge",
+                    result: "held",
+                    held_id: mergedId,
+                    memories_merged: 0,
+                    error: "The merged memory is not in long-term memory: the write screen holds it in quarantine until an operator reviews it (memory_quarantine list), or another job removed it. All originals stay as they are.",
+                    ...(heldBack.length > 0 ? { left_out_being_deleted: heldBack } : {}),
+                    pinned_skipped: pinnedSkipped,
+                  }, null, 2),
+                }],
+              };
             }
 
             // Delete the originals. One that was edited, pinned or hidden meanwhile stays, one that is gone
@@ -9617,13 +9646,13 @@ server.tool(
 );
 
 /** Switch a memory of the caller and write the switch to the audit log. */
-async function shareMemory(id: string, visibility: Visibility): Promise<ShareResult & { audit?: string }> {
+async function shareMemory(id: string, visibility: Visibility, seen?: string): Promise<ShareResult & { audit?: string }> {
   const viewer = currentViewer(), caller = currentPrincipal();
   const result = await asSystem(() => switchVisibility({
     getPoint, scrollPoints, changePayload, deletePoints,
     cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
     mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
-  }, viewer, id, visibility));
+  }, viewer, id, visibility, seen));
   if (!result.changed?.length && !result.workflow_results_deleted) return result;
   const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, ...(result.workflow_results_deleted ? { workflow_results_deleted: result.workflow_results_deleted } : {}), complete: result.success }, "internal", result.project);
   return entry === null ? { ...result, audit: "The switch could not be written to the audit log." } : result;
@@ -12915,7 +12944,13 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
       const matched = key ? matchBridgeKey(key, principalKeys.keys) : null;
       if (matched) principal = bridgePrincipal(matched);
     }
-    if (!principal && workflowsKey.matches(presented)) return routeWorkflowRequest(req, res);
+    if (!principal && workflowsKey.matches(presented)) {
+      if (!accessPolicy.error) return routeWorkflowRequest(req, res);
+      // The policy says who is in the team: without it nobody is known to have left.
+      res.writeHead(403);
+      res.end(JSON.stringify({ error: `AccessDenied: the access policy cannot be used, so ${WORKFLOW_KEY_ENV} does nothing; the log of the memory server says why` }));
+      return;
+    }
     if (!principal) {
       res.writeHead(401);
       res.end(JSON.stringify({ error: "Unauthorized" }));
@@ -13186,8 +13221,20 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
         // AMG P2 item 16: release and reject need the quarantine grant; list only reads.
         const quarantineOp: Operation = parsed.data.operation === "list" ? "read" : "quarantine";
         if (!(await requireBridgeAccess(res, principal, { operation: quarantineOp, target: `/memory/quarantine ${parsed.data.operation}`, scope: "none" }))) return;
+        // In team mode a person decides with the key they sign in with, and the record names that person: an assistant
+        // must not release what it wrote (as in ACTION_RULES of person-routes.ts).
+        let request = parsed.data;
+        if (request.operation !== "list" && currentViewer().team && principal.id !== OPERATOR_PRINCIPAL) {
+          const person = principal.signIn === true ? personOf({ principal, viewer: currentViewer(), activeProject: ACTIVE_PROJECT }) : null;
+          if (person === null) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ success: false, error: NEEDS_SIGN_IN }));
+            return;
+          }
+          request = { ...request, actor: person };
+        }
         try {
-          const out = await handleQuarantine(quarantineDeps(), parsed.data, { operator: true, via: "governance-bridge" });
+          const out = await handleQuarantine(quarantineDeps(), request, { operator: true, via: "governance-bridge" });
           res.writeHead(200);
           res.end(JSON.stringify(out));
         } catch (err) {

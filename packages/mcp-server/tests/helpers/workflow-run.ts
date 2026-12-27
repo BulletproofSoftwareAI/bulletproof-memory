@@ -57,7 +57,7 @@ async function send(o: Json, opts: Options): Promise<any> {
 const items = (list: any): Json[] => (Array.isArray(list) ? list : [list]).map((x: Json) => ("json" in x ? x : { json: x }));
 /** Runs a published workflow along its connections. A node without output ends its branch, as in n8n. */
 export async function runWorkflow(name: string, bridge: Bridge, opts: Options = {}): Promise<Record<string, Json[]>> {
-  const wf = loadWorkflow(name).activeVersion as Json, out: Record<string, Json[]> = {};
+  const wf = loadWorkflow(name).activeVersion as Json, out: Record<string, Json[]> = {}, batches: Record<string, Json[]> = {};
   const $env = { QDRANT_API_KEY: "k", GOVERNANCE_API_KEY: bridge.key, MEMORY_SERVER_URL: bridge.url, ...opts.env };
   const step = async (n: Json, input: Json[]): Promise<void> => {
     await opts.before?.(n.name);
@@ -69,6 +69,9 @@ export async function runWorkflow(name: string, bridge: Bridge, opts: Options = 
     if (kind === "code") result = items(await vm.runInNewContext(`(async () => {${p.jsCode}\n})()`, ctx));
     else if (kind === "httpRequest") result = [{ json: await send({ method: p.method, url: value(p.url), body: value(p.jsonBody) }, opts) }];
     else if (kind === "if") { const c = p.conditions.conditions[0], v = value(c.leftValue); branch = (c.operator.operation === "gt" ? v > c.rightValue : v === true) ? 0 : 1; }
+    else if (kind === "splitInBatches") { // one item at a time on the second output; the first one follows when none is left
+      const left = (batches[n.name] ??= [...input]); branch = left.length > 0 ? 1 : 0; result = branch === 1 ? [left.shift()!] : input;
+    }
     else if (kind === "set") result = [{ json: Object.fromEntries(p.assignments.assignments.map((a: Json) => [a.name, value(a.value)])) }];
     else if (kind !== "scheduleTrigger") throw new Error(`no such node in this test: ${n.type}`);
     if (result.length === 0 && n.alwaysOutputData) result = [{ json: {} }];

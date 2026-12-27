@@ -17,7 +17,7 @@ export interface PersonBridge {
   server: Server;
   /** Start the server: with `team`, on an access policy with these principals. */
   start: (team: boolean, env?: Record<string, string>) => Promise<void>;
-  /** One request with the key of `as`: a principal, "operator" or "nobody". */
+  /** One request with the key of `as`: a principal, "operator" or "nobody"; any other value is the key itself. */
   ask: (as: string, path: string, body?: unknown) => Promise<Reply>;
 }
 
@@ -47,7 +47,7 @@ export function personBridge(principals: Record<string, Json>): PersonBridge {
     },
     async ask(as: string, path: string, body?: unknown) {
       const r = await realFetch(`${base}${path}`, {
-        method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", "x-api-key": keys[as] }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", "x-api-key": keys[as] ?? as }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await r.text();
       return { status: r.status, text, json: JSON.parse(text) };

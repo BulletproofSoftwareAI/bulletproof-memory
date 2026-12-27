@@ -283,10 +283,9 @@ describe("a word of a deleted memory", () => {
     "a memory that moves up when it is recalled": async () => { put(LT, { access_count: 9, tier: "long_term", provenance_status: "user_confirmed" }); await callTool("memory_recall", { query: "the door", project: "p" }); await new Promise((r) => setTimeout(r, 60)); },
     "a promotion over an earlier copy": async () => { put("short_term_memory", { updated_at: new Date().toISOString() }); put(LT, { content: `${SAID} as it was` }); await callTool("memory_promote", { memory_id: A, from_tier: "short_term", to_tier: "long_term", type: "fact" }); },
     "a promotion that is held": async () => { put("short_term_memory", { content: `${SAID}. ${HELD}`, updated_at: new Date().toISOString() }); put(LT, { content: `${SAID} as it was` }); await callTool("memory_promote", { memory_id: A, from_tier: "short_term", to_tier: "long_term", type: "fact" }); },
-    "a move that is held, over an earlier copy": async () => {
+    "a move that is held": async () => {
       q.col(LT).delete(A);
       put(HOT, { content: `${SAID}. ${HELD}`, tier: "hot", recall_count: 9, created_at: T, updated_at: new Date().toISOString() });
-      put("memories_warm", { content: `${SAID} as it was`, tier: "warm" });
       q.col("episodes").set(id(970), { content: "something that happened", created_at: old });
       const { _storeDepsForTests } = await import("../src/index.js");
       await new (await mods.front()).HippocampalConsolidation({ ...engine(), ..._storeDepsForTests }).runConsolidationCycle();

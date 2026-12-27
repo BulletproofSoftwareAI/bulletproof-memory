@@ -30,8 +30,8 @@
         return wrap;
     }
 
-    function ask(path) {
-        return fetch(BASE + path).then(function(r) {
+    function ask(path, body) {
+        return fetch(BASE + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}).then(function(r) {
             return r.json().then(function(b) {
                 if (!r.ok) throw new Error(b.error || 'Your past sessions could not be read.');
                 return b;
@@ -43,7 +43,8 @@
 
     function list() {
         var words = query.value.trim();
-        ask('/api/my-sessions' + (words ? '?query=' + encodeURIComponent(words) : '')).then(function(b) {
+        // The words go in the body: a web server's log keeps every address.
+        ask('/api/my-sessions', words ? { query: words } : null).then(function(b) {
             var rows = words
                 ? (b.hits || []).map(function(h) { return { id: h.session_id, turn: h.turn, cells: [h.date, h.project, h.snippet] }; })
                 : (b.sessions || []).map(function(s) { return { id: s.session_id, cells: [s.date, s.project, s.turns] }; });

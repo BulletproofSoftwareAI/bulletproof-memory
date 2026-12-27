@@ -105,6 +105,22 @@ def test_the_page_sends_the_fingerprint_it_was_given(tmp_path, held, press, path
     assert [b.get("content_sha256") for b in sent] == ["the-digest"]
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("team, answer, bodies", [
+    (True, {"status": "ok"}, ["the-digest"]),
+    (True, {"__http_status": 500, "error": "Not begun", "not_started": True}, ["the-digest", "the-digest"]),
+    (True, {"__http_status": 500, "error": "Not finished", "search_unfinished": True}, ["the-digest"]),  # a part of it is gone: the repeat finishes it
+    (False, {"status": "ok"}, []),  # one person: as before
+])
+def test_a_delete_in_a_team_sends_the_fingerprint_until_it_has_begun(tmp_path, team, answer, bodies):
+    row = {"id": "m1", "content": "text", "tags": [], "type": "fact", "content_sha256": "the-digest", **({"sharing": {"text": "Private: only you", "mine": True, "shared": False}} if team else {})}
+    answers = {"__click": True, "__press": ["Delete"], "__yes": 2, "/api/memories?": {"memories": [row], "total": 1, "page": 1, "pages": 1, "total_pages": 1},
+               "/api/": {}, "/api/unfinished-deletes": {"deletes": []}, "/api/memories/m1": answer}
+    out = _run("memories.html", answers, tmp_path)
+    assert [json.loads(s["body"])["content_sha256"] for s in out["sent"] if s["url"].endswith("/api/memories/m1")] == bodies
+    assert out["fetched"].count("/api/memories/m1") == (2 if "error" in answer else 1)
+
+
 def _answers_an_error(env, applied, readable=True):  # noqa: F811
     """Every change of a payload is answered with an error; `applied`: it was made all the same."""
     main, inner, state = env["main"], env["main"].qdrant_request, {"failed": False}

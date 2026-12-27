@@ -14,7 +14,7 @@ import { ALL_ERASURE_COLLECTIONS, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, NOTE_FI
 import { NOTE_COLLECTION, everyPoint, isBeingDeleted } from "./deletion-note.js";
 import { auditKeyConfigured, fingerprintOfDigest, textFingerprint } from "./audit-text.js";
 import { BackendError, safeBackendError } from "./backend-error.js";
-import { contentSha256, isQuarantined } from "./memory-guard.js";
+import { contentSha256, isQuarantined, shownSha256 } from "./memory-guard.js";
 import { asRead, isUnfinished } from "./stored-text.js";
 import { dropWorkflowResults } from "./workflow-results.js";
 import { PRIVATE_MEANS, canSee, isOwner, type Viewer } from "./visibility.js";
@@ -164,8 +164,14 @@ async function deletedAmong(deps: ShareDeps, viewer: Viewer, mine: Rec[]): Promi
   return out;
 }
 
-/** Switch the memory `rawId` of `viewer`. The caller runs this as the system and records what it returns. */
-export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: string, to: Visibility): Promise<ShareResult> {
+/** What `error` says when the memory does not have the text that was looked at. */
+export const ANOTHER_TEXT = "this memory has another text than the one you looked at";
+
+/**
+ * Switch the memory `rawId` of `viewer`. The caller runs this as the system and records what it returns. With `seen`, the
+ * digest of the text somebody looked at, only that text is shared.
+ */
+export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: string, to: Visibility, seen?: string): Promise<ShareResult> {
   const id = normalizePointId(rawId), nothing = (error: string): ShareResult => ({ success: false, error, memory_id: id });
   const changed = new Map<string, Ref>(), failures = new Map<string, { collection: string; id?: string; error: string }>();
   let from: Visibility | undefined, project = "", shown: string[] = [];
@@ -186,6 +192,12 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
       if (errors.length > 0 && !from) throw new Error(`the memory could not be looked up: ${errors[0].error}`);
       if (!from) return nothing(`no memory with id ${id}`);
     }
+    const other = root !== null && seen !== undefined && shownSha256(root.payload) !== seen;
+    if (other) {
+      // The write found another text and was left out.
+      for (const r of copies) if (visibilityOf(r.payload) === "private") changed.delete(keyOf(r));
+      if (changed.size === 0) return nothing(ANOTHER_TEXT);
+    }
     if (root && !from) {
       from = visibilityOf(root.payload);
       project = projectOf(root.payload);
@@ -197,7 +209,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
         if (!(await deps.mayWrite(project))) return nothing(`your access does not allow writing in project ${project}`);
       }
     }
-    const eligible = (r: Rec): boolean => root !== null && known && !deleted.has(r) && r.payload.content === root.payload.content && projectOf(r.payload) === project && !isQuarantined(r.payload) && !isUnfinished(r.payload);
+    const eligible = (r: Rec): boolean => root !== null && !other && known && !deleted.has(r) && r.payload.content === root.payload.content && projectOf(r.payload) === project && !isQuarantined(r.payload) && !isUnfinished(r.payload);
     const todo: Array<{ rec: Rec; fields: Payload }> = [];
     if (to === "project") {
       for (const rec of copies) if (mine(rec) && eligible(rec) && visibilityOf(rec.payload) === "private") {
@@ -219,6 +231,7 @@ export async function switchVisibility(deps: ShareDeps, viewer: Viewer, rawId: s
     if (todo.length === 0 || pass === MAX_PASSES) {
       const incomplete = [...errors, ...todo.map(({ rec }) => failures.get(keyOf(rec)) ?? { ...refOf(rec), error: "it was changed at the same time" })];
       if (root && deleted.has(root)) incomplete.push({ ...refOf(root), error: deleted.get(root) === "unknown" ? NOT_CHECKED : "it was deleted at the same time; what is left of it is private" });
+      if (root && other && !deleted.has(root) && visibilityOf(root.payload) === "private") incomplete.push({ ...refOf(root), error: "it got another text at the same time, which was not shared" });
       // Last, when the sources are private: a workflow that stores a result now sees that itself, and takes it back.
       const results = to === "private" ? await dropWorkflowResults(deps, new Set([id, ...[...copies, ...derived].filter(mine).map((r) => r.id), ...(root ? ownEarlierIds(root.payload) : [])])) : { deleted: 0, errors: [] };
       incomplete.push(...results.errors);

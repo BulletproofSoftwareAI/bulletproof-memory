@@ -31,6 +31,7 @@ export function personOf({ principal, viewer }: Caller): string | null {
   return viewer.team && principal.via === "bridge" && viewer.person?.assurance === "verified" && principal.person?.id === viewer.person.id ? viewer.person.id : null;
 }
 export const NO_PERSON = "This key belongs to no person. Use the key of an entry with \"person\" in the access policy (docs/TEAM-MEMORY.md).";
+export const NEEDS_SIGN_IN = "This needs the key a person signs in with (\"sign_in\" in the access policy). Nothing was changed.";
 
 // ── What a person may do with one memory ────────────────────────────────────
 

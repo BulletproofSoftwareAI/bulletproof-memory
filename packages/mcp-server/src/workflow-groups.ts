@@ -98,6 +98,11 @@ interface Write {
 }
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 const said = (v: unknown, otherwise = ""): string => (typeof v === "string" && v !== "" ? v : otherwise);
+/** What a trajectory says: the server writes a trace, a task_description and an outcome; older records have a list, a task and a status. */
+const chainOf = (p: Payload): string[] => [p.tools_used, (Array.isArray(p.execution_trace) ? p.execution_trace : []).map((s: any) => s?.tool)]
+  .map((v) => list(v).filter((x) => x !== "")).find((l) => l.length > 0) ?? [];
+const taskOf = (p: Payload): string => said(p.task, said(p.task_description)).slice(0, 200);
+const succeeded = (p: Payload): boolean => (p.status ? p.status === "completed" : (p.outcome as any)?.success === true);
 const day = (now: Date): string => now.toISOString().slice(0, 10);
 
 /** The reports of the workflows about one group. Numbers, dates and ids: a text has no place in them. */
@@ -108,7 +113,11 @@ export const REPORTS = [
 const figure = z.union([amount, z.boolean(), z.null(), id, z.array(id).max(200)]);
 const name = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
 const figures = z.record(name, z.union([figure, z.record(name, amount)])).refine((d) => Object.keys(d).length <= 30);
-const METRICS = ["completion_rate", "avg_steps", "avg_cost", "error_rate", "governance_compliance"] as const;
+/** The dimensions of a benchmark run; the last two are the names that older copies of the workflow send. */
+const METRICS = [
+  "completion_rate", "steps_to_completion", "cost_per_task", "error_rate", "governance_compliance", "memory_utilization", "time_to_completion_ms",
+  "avg_steps", "avg_cost",
+] as const;
 const auditEntry = (action: string, details: Payload, now: string): Payload => ({ action, timestamp: now, session_id: "n8n-workflow", sensitivity: "internal", details, [CONTENT_FREE]: true });
 
 const WRITES: Readonly<Record<string, Write>> = Object.freeze({
@@ -168,9 +177,9 @@ const WRITES: Readonly<Record<string, Write>> = Object.freeze({
   },
   trail: {
     to: "pheromone_trails", from: "trajectories", sources: [1, 1], repeat: "keep", fields: z.strictObject({}),
-    key: (_f, [s]) => [s.id], text: (_f, [s]) => `${list(s.payload.tools_used).join(" -> ")} for ${said(s.payload.task).slice(0, 200)}`,
+    key: (_f, [s]) => [s.id], text: (_f, [s]) => `${chainOf(s.payload).join(" -> ")} for ${taskOf(s.payload)}`,
     record: (_f, [s], _g, now) => ({
-      tool_chain: list(s.payload.tools_used), task_context: said(s.payload.task).slice(0, 200), pheromone_strength: s.payload.status === "completed" ? 1 : 0.3,
+      tool_chain: chainOf(s.payload), task_context: taskOf(s.payload), pheromone_strength: succeeded(s.payload) ? 1 : 0.3,
       reinforcement_count: 1, created_at: now, last_reinforced: now, source: "auto_trajectory",
     }),
   },

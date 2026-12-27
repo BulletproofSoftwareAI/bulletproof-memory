@@ -61,6 +61,22 @@ describe("init/team-person.sh add", () => {
     expect([s.denyAll, [...s.grants]]).toEqual([undefined, grants]);
   });
 
+  const withDefault = (value: string): void => writeFileSync(at(".env"), text(".env").replace("BPM_ACCESS_DEFAULT=admin", `BPM_ACCESS_DEFAULT=${value}`));
+  it.each([["agent # reads and writes", ["read", "write"]], ['"agent" # quoted', ["read", "write"]], ["admin\t# all", [...OPERATIONS]]])("reads the line as Compose does (BPM_ACCESS_DEFAULT=%s)", (value, grants) => {
+    withDefault(value);
+    expect(run("add", "alex", "--projects", "website").code).toBe(0);
+    expect([...stdioPrincipal(policy()).grants]).toEqual(grants);
+  });
+
+  it.each(["agnet", "read", "# agent", "agent#1", "'agent # 1'"])("refuses a value the server does not know, and changes nothing (BPM_ACCESS_DEFAULT=%s)", (value) => {
+    withDefault(value);
+    const before = everything(), r = run("add", "alex", "--projects", "website");
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toContain("BPM_ACCESS_DEFAULT");
+    expect(r.out).not.toContain("Traceback");
+    expect(everything()).toEqual(before);
+  });
+
   it("a second person leaves the first one's keys and entries alone", () => {
     run("add", "alex", "--projects", "website");
     const before = keys(), first = policy().principals.get("alex");

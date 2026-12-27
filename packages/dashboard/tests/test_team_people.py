@@ -9,6 +9,7 @@ import importlib
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -498,7 +499,7 @@ def test_one_person_use_has_no_key_form_and_no_new_route(load):
     assert b.sign_in(ANA).status_code == 404
     main.get_request_user = lambda request: "admin"
     for method, path in [("POST", "/logout/everywhere"), ("POST", f"/api/memories/{_uuid(1)}/share"), ("POST", f"/api/memories/{_uuid(1)}/take-back"),
-                         ("POST", "/api/rights"), ("GET", "/api/my-sessions"), ("GET", "/api/my-sessions/x")]:
+                         ("POST", "/api/rights"), ("GET", "/api/my-sessions"), ("POST", "/api/my-sessions"), ("GET", "/api/my-sessions/x")]:
         assert b.send(method, path, {} if method == "POST" else None).status_code == 404, path
     shown = b.get("/memories")
     assert "team.js" not in shown.text and "nonce" not in shown.text and "cache-control" not in shown.headers
@@ -570,11 +571,32 @@ def test_what_is_shown_says_whose_it_is(two):
 def test_past_sessions_are_the_persons_own(two):
     _, _, ana, ben = two
     assert ana.get("/api/my-sessions").json()["sessions"][0]["session_id"] == "s-ana"
-    assert ana.get("/api/my-sessions?query=hello").json()["hits"][0]["snippet"] == "hello"
+    assert ana.send("POST", "/api/my-sessions", {"query": " hello "}).json()["hits"][0]["snippet"] == "hello"
+    for bad in ({}, {"query": ""}, {"query": "x" * 1001}, {"query": 1}, []):
+        assert ana.send("POST", "/api/my-sessions", bad).status_code == 400
     assert ana.get("/api/my-sessions/s-ana").json()["turns"][0]["text"] == "words of ana"
     r = ben.get("/api/my-sessions/s-ana")
     assert r.status_code == 404 and "words" not in r.text
     assert "s-ben" in ben.get("/api/sessions").text and "s-ana" not in ben.get("/api/sessions").text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_page_puts_the_words_of_a_search_in_no_address():
+    page = pathlib.Path(__file__).parents[1] / "app" / "static" / "my-sessions.js"
+    script = """
+const el = () => ({ value: "", style: {}, on: {}, appendChild() {}, replaceChildren() {}, addEventListener(t, f) { this.on[t] = f; } });
+const ids = {}, asked = [];
+globalThis.BASE = "";
+globalThis.document = { createElement: el, getElementById: (id) => (ids[id] ??= el()) };
+globalThis.fetch = async (url, init) => { asked.push([init?.method ?? "GET", url, init?.body ?? null]); return { ok: true, json: async () => ({}) }; };
+(0, eval)(require("node:fs").readFileSync(process.argv[1], "utf8"));
+ids["session-query"].value = " some words ";
+ids["session-search"].on.click();
+console.log(JSON.stringify(asked));
+"""
+    out = subprocess.run(["node", "-e", script, str(page)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [["GET", "/api/my-sessions", None], ["POST", "/api/my-sessions", '{"query":"some words"}']]
 
 
 def test_the_database_tables_stay_refused_and_say_why(two):
