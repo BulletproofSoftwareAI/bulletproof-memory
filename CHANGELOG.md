@@ -7,7 +7,21 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.4.1 — 2026-12-26 Moves, held copies and team-mode fixes from a second scan
+
+### Before you update
+
+- **Import the workflows again after the server is updated** (`bash workflows/import-workflows.sh`). Four of them changed: the
+  benchmark check, the compliance report, skill discovery and the daily tool trails.
+- **Team mode: a script that releases or rejects held memories needs a person's sign-in key or the operator's.** Another key gets 403.
+- **Team mode: a script that shares over `POST /memory/change` can get 409** when the memory has another text by then. Read it again first.
+- A script that searches with `GET /api/my-sessions` must use `POST` now: `GET` ignores the words and lists the sessions.
+- The stores are not changed by the update.
+
+### Not tested
+
+- A real Qdrant server and a real n8n: the tests for these fixes use stand-ins for both.
+- A delete that runs while a released copy still waits for its move: checked by reading the code only.
 
 ### Fixed
 
