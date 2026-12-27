@@ -15,7 +15,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   benchmark check, the compliance report, skill discovery and the daily tool trails.
 - **Team mode: a script that releases or rejects held memories needs a person's sign-in key or the operator's.** Another key gets 403.
 - **Team mode: a script that shares over `POST /memory/change` can get 409** when the memory has another text by then. Read it again first.
-- A script that searches with `GET /api/my-sessions` must use `POST` now: `GET` ignores the words and lists the sessions.
+- Team mode: `GET /api/my-sessions` of the dashboard ignores search words now and lists the sessions. A search is a `POST` with
+  `{"query": "…"}`, and like every `POST` of a signed-in person it needs the dashboard's `Origin` and the page's `x-bpm-page` header.
 - The stores are not changed by the update.
 
 ### Not tested
@@ -66,7 +67,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no further copy is held, when the original would be held again and the copy is not the same any more, is hidden or is visible to more
   people. An original that was edited to a text the screen allows moves normally. One with `supersedes`, `previously` or
   `supersession_pending` stays beside its released copy, because a held copy does not keep these fields; nothing is lost.
-- **The answer to a reject says when the original is still stored** (`still_stored`), and in which collection.
+- **The answer to a reject says when the original is still stored** (`still_stored`), and in which collection. That is so when the held
+  copy has a new id. A reject still removes every copy with the rejected id, also an original that has the same one.
 - **A summary that the write screen holds for review is reported as held.** `memory_summarize`, and `memory_organize` with `summarize`, answer
   `result: "held"` with a `held_id`; before, they named a `summary_id` that was not in long-term memory.
 - **Daily tool trails and skill discovery for one person: a repeated run stores nothing twice.** A trajectory that has its trail and a pattern
