@@ -106,6 +106,17 @@ describe.each(["one person", "team mode"])("%s", (which) => {
     expect(all("benchmark_runs")).toHaveLength(4);
     expect(found()).toEqual([]);
   });
+  it("the benchmark check reports the same two runs once", async () => {
+    await benchmark(GOOD);
+    await benchmark(BAD);
+    await run(BENCHMARKS); await run(BENCHMARKS);
+    expect(audits("BENCHMARK_REGRESSION")).toHaveLength(1);
+  });
+  if (which === "one person") it("the benchmark check finds the last runs also behind the first page", async () => {
+    for (let i = 1; i <= 1100; i++) put(store, "benchmark_runs", uuid(i), { suite_name: "s", agent_id: "a", timestamp: ago(2000 - i), dimensions: { steps_to_completion: i === 1100 ? 30 : 20 } });
+    await run(BENCHMARKS);
+    expect(found()).toEqual([["steps_to_completion", 50]]);
+  });
   it("the benchmark check still reads the older fields", async () => {
     for (const n of [1, 2]) put(store, "benchmark_runs", uuid(n), { ...whose, timestamp: ago(n), avg_steps: n === 1 ? 30 : 20, avg_cost: n === 1 ? 1 : 2, completion_rate: 0.9 });
     await run(BENCHMARKS);
