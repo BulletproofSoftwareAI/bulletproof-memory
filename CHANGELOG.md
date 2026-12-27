@@ -34,6 +34,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The key of the workflows does nothing while the access policy cannot be used.** The answer is 403 and points to the log of the memory server.
 - **`init/team-person.sh` reads `.env` as Compose does.** A comment after a value is no part of it, and a `BPM_ACCESS_DEFAULT` that is
   neither `admin`, `agent` nor empty stops the script before anything is changed.
+- **Team mode: sharing and deleting concern the text that was on screen.** A share over `POST /memory/change` is refused with 409 when
+  the memory has another text, also when that text came in while it was being shared. The dashboard's delete now sends the digest too.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 

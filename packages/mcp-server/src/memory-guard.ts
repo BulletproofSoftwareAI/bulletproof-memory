@@ -241,6 +241,9 @@ function maskDeep(
   return value;
 }
 
+/** The digest of the text the memory list shows: `content`, or `text` on a point without one. */
+export const shownSha256 = (p: Record<string, unknown>): string => contentSha256(p.content === undefined && typeof p.text === "string" ? p.text : p.content);
+
 export function contentSha256(content: unknown): string {
   return createHash("sha256").update(typeof content === "string" ? content : JSON.stringify(content ?? null)).digest("hex");
 }

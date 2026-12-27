@@ -236,6 +236,26 @@ describe("a team", () => {
     expect(audits("visibility_change")).toHaveLength(2);
   });
 
+  it("shares the text that was looked at, and no other text the memory has in another tier", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "private", { content: "the text of the main tier" }));
+    put(b.store, HOT, uuid(1), owned("alice", "private", { content: "the text of the hot tier" }));
+    const before = memories(), a = await change("alice-dashboard", { action: "share", id: uuid(1), content_sha256: sha("the text of the hot tier") });
+    expect(memories()).toEqual(before);
+    expect([a.status, a.json.error]).toEqual([409, expect.stringContaining("another text")]);
+    expect((await change("alice-dashboard", { action: "share", id: uuid(1), content_sha256: sha("the text of the main tier") })).status).toBe(200);
+    expect([main(1).visibility, b.store.col(HOT).get(uuid(1))!.visibility]).toEqual(["project", "private"]);
+  });
+
+  it("does not share a text that the memory gets while it is being shared", async () => {
+    put(b.store, MAIN, uuid(1), owned("alice", "private", { content: "the text on the screen" }));
+    let done = false;
+    b.store.onChange = (c, op) => { if (!done && c === MAIN && op === "payload") { done = true; b.store.col(MAIN).set(uuid(1), owned("alice", "private", { content: "a text of a moment later" })); } };
+    const a = await change("alice-dashboard", { action: "share", id: uuid(1), content_sha256: sha("the text on the screen") });
+    expect(done).toBe(true);
+    expect(main(1)).toMatchObject({ content: "a text of a moment later", visibility: "private" });
+    expect(a.status, a.text).toBe(409);
+  });
+
   it("a store that fails changes nothing and is a fixed text", async () => {
     put(b.store, MAIN, uuid(1), owned("alice", "private"));
     b.store.failing.add(MAIN);

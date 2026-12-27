@@ -14,8 +14,8 @@ import { BackendError } from "./backend-error.js";
 import { COLD_ROWS, copiesOf as familyOf, type CopyRecord } from "./copies.js";
 import { everyPoint } from "./deletion-note.js";
 import { ALL_ERASURE_COLLECTIONS, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, anyFieldSet, isMissingCollection, namedIds, normalizePointId, qdrantPointId } from "./erasure.js";
-import { applyWriteGuard, contentSha256, isQuarantined } from "./memory-guard.js";
-import type { ShareResult, Visibility } from "./memory-share.js";
+import { applyWriteGuard, contentSha256, isQuarantined, shownSha256 } from "./memory-guard.js";
+import { ANOTHER_TEXT, type ShareResult, type Visibility } from "./memory-share.js";
 import { ACTION_RULES, NEEDS_SIGN_IN, NO_PERSON, actionRequests, personOf, pointId, type Action, type Caller, type Reply } from "./person-routes.js";
 import { QUARANTINE_COLLECTION } from "./quarantine.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
@@ -61,7 +61,8 @@ export interface ChangeDeps {
   /** The entry of an edit holds the earlier wording, so it belongs to the memory's owner. Null when it could not be written. */
   openEdit: (details: Payload, read: { id: string; payload: Payload }) => Promise<string | null>;
   closeEdit: (entry: string, stored: boolean) => Promise<void>;
-  share: (id: string, to: Visibility) => Promise<ShareResult & { audit?: string }>;
+  /** With `seen`, only the text with this digest is shared. */
+  share: (id: string, to: Visibility, seen?: string) => Promise<ShareResult & { audit?: string }>;
   /** Whether the caller has a delete of this id on record. */
   known: (id: string) => Promise<boolean>;
   /** memory_forget for one id: its answer. */
@@ -75,8 +76,6 @@ const NOT_FOUND = reply(404, { error: "Memory not found" });
 const OTHER_TEXT = reply(409, { error: "This memory has another text than the one on your screen. Load it again, look, then decide. Nothing was changed." });
 const UNREAD = reply(502, { error: "The memory could not be read; try again. Nothing was changed." });
 const projectOf = (p: Payload): string => (typeof p.project === "string" ? p.project : "");
-/** The digest of the text the memory list shows: `content`, or `text` on a point without one. */
-const shownSha256 = (p: Payload): string => contentSha256(p.content === undefined && typeof p.text === "string" ? p.text : p.content);
 const missing = (err: unknown): boolean => isMissingCollection(err) || (err instanceof BackendError && err.status === 404);
 
 async function read(deps: ChangeDeps, collection: string, id: string): Promise<Payload | null> {
@@ -369,7 +368,8 @@ async function share(deps: ChangeDeps, change: Extract<Change, { action: "share"
     if (copies.length === 0) return NOT_FOUND;
     if (!copies.some((c) => shownSha256(c.payload) === change.content_sha256)) return OTHER_TEXT;
   }
-  const result = await deps.share(id, change.action === "share" ? "project" : "private");
+  const result = change.action === "share" ? await deps.share(id, "project", change.content_sha256) : await deps.share(id, "private");
+  if (result.error === ANOTHER_TEXT) return OTHER_TEXT;
   // Only the owner gets another answer than for a memory that does not exist.
   if (result.error?.startsWith("no memory with id")) return NOT_FOUND;
   if (result.error !== undefined) return reply(/does not allow/.test(result.error) ? 403 : 409, { error: `${result.error[0].toUpperCase()}${result.error.slice(1)}. Nothing was changed.` });
@@ -382,7 +382,7 @@ export async function changeMemory(deps: ChangeDeps, caller: Caller, raw: unknow
   if (!parsed.success) return reply(400, { error: `Invalid request: ${parsed.error.issues.map((i) => i.path.join(".") || i.code).slice(0, 5).join(", ")}` });
   const change = parsed.data, id = normalizePointId(change.id);
   let writing = false;
-  const watched: ChangeDeps = { ...deps, forget: (x) => { writing = true; return deps.forget(x); }, share: (x, to) => { writing = true; return deps.share(x, to); } };
+  const watched: ChangeDeps = { ...deps, forget: (x) => { writing = true; return deps.forget(x); }, share: (...a) => { writing = true; return deps.share(...a); } };
   try {
     switch (change.action) {
       case "edit": return await edit(watched, caller, change, id);

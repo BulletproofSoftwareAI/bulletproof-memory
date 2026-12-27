@@ -9638,13 +9638,13 @@ server.tool(
 );
 
 /** Switch a memory of the caller and write the switch to the audit log. */
-async function shareMemory(id: string, visibility: Visibility): Promise<ShareResult & { audit?: string }> {
+async function shareMemory(id: string, visibility: Visibility, seen?: string): Promise<ShareResult & { audit?: string }> {
   const viewer = currentViewer(), caller = currentPrincipal();
   const result = await asSystem(() => switchVisibility({
     getPoint, scrollPoints, changePayload, deletePoints,
     cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
     mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
-  }, viewer, id, visibility));
+  }, viewer, id, visibility, seen));
   if (!result.changed?.length && !result.workflow_results_deleted) return result;
   const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, ...(result.workflow_results_deleted ? { workflow_results_deleted: result.workflow_results_deleted } : {}), complete: result.success }, "internal", result.project);
   return entry === null ? { ...result, audit: "The switch could not be written to the audit log." } : result;
