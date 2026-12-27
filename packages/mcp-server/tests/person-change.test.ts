@@ -256,6 +256,20 @@ describe("a team", () => {
     expect(a.status, a.text).toBe(409);
   });
 
+  it("does not share another copy that gets the same new text as the memory while it is being shared", async () => {
+    for (const c of [MAIN, HOT]) put(b.store, c, uuid(1), owned("alice", "private", { content: "the text on the screen" }));
+    let done = false;
+    b.store.onChange = (c, op) => {
+      if (done || c !== HOT || op !== "payload") return;
+      done = true;
+      for (const x of [MAIN, HOT]) b.store.col(x).set(uuid(1), { ...b.store.col(x).get(uuid(1))!, content: "a text of a moment later" });
+    };
+    const a = await change("alice-dashboard", { action: "share", id: uuid(1), content_sha256: sha("the text on the screen") });
+    expect(done).toBe(true);
+    expect(main(1).visibility).toBe("project"); // it was shared with the text that was on the screen
+    expect(b.store.col(HOT).get(uuid(1)), a.text).toMatchObject({ content: "a text of a moment later", visibility: "private" });
+  });
+
   it("a store that fails changes nothing and is a fixed text", async () => {
     put(b.store, MAIN, uuid(1), owned("alice", "private"));
     b.store.failing.add(MAIN);

@@ -92,6 +92,20 @@ describe("a private memory and an older copy of it that is shared", () => {
     expect(at(WARM)!.content).toBe(NEWER);
   });
 
+  it("a memory that is taken back and edited just before its copy is settled does not reach the project", async () => {
+    await b.start(true);
+    const { settleCopy, storeOver } = await import("../src/stored-text.js");
+    put(b.store, WARM, ID, shared());
+    const deps = guarded(), read = structuredClone(at(WARM)!), mine = uuid(8);
+    await asAlice(async () => {
+      expect(await storeOver(deps, MAIN, ID, new Array(768).fill(0.01), read, mine)).toBe("made");
+      b.store.col(WARM).set(ID, source());
+      expect(await settleCopy(deps, { collection: WARM, id: ID, read }, { collection: MAIN, id: ID, mine, wrote: mine }, "copy")).toBe(false);
+    });
+    keptPrivate();
+    expect([at(WARM)!.content, at(MAIN)]).toEqual([NEWER, undefined]);
+  });
+
   it("the consolidation leaves it where it is, and its record says so", async () => {
     await b.start(true);
     const { HippocampalConsolidation } = await import("../src/frontier-capabilities.js");

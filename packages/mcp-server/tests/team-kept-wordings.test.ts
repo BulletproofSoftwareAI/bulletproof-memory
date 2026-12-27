@@ -36,6 +36,16 @@ describe("a delete by a teammate", () => {
     expect(r.text).not.toContain(HER_WORDING);
   });
 
+  it("removes the earlier wording of the memory it deletes, and does not rewrite it before", async () => {
+    put(store, EW, HIS_WORDING, wording("bob", HIS, `he wrote that ${TEXT} since May`));
+    const ops: string[] = [];
+    store.onChange = (c, op) => { if (c === EW) ops.push(op); };
+    const r = await bob.call("memory_forget", { mode: "delete", confirm: true, memory_ids: [HIS] });
+    expect(r.isError, r.text).toBe(false);
+    expect(store.col(EW).size).toBe(0);
+    expect(ops).toEqual(["delete"]);
+  });
+
   it("does not say that a part of the text is in one", async () => {
     put(store, EW, HER_WORDING, wording("alice", HERS, "the greenhouse key hangs on a nail"));
     const r = await forget();
