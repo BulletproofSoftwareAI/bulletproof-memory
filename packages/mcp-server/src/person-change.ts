@@ -16,7 +16,7 @@ import { everyPoint } from "./deletion-note.js";
 import { ALL_ERASURE_COLLECTIONS, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, anyFieldSet, isMissingCollection, namedIds, normalizePointId, qdrantPointId } from "./erasure.js";
 import { applyWriteGuard, contentSha256, isQuarantined } from "./memory-guard.js";
 import type { ShareResult, Visibility } from "./memory-share.js";
-import { ACTION_RULES, NO_PERSON, actionRequests, personOf, pointId, type Action, type Caller, type Reply } from "./person-routes.js";
+import { ACTION_RULES, NEEDS_SIGN_IN, NO_PERSON, actionRequests, personOf, pointId, type Action, type Caller, type Reply } from "./person-routes.js";
 import { QUARANTINE_COLLECTION } from "./quarantine.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
 import { asRead, isUnfinished } from "./stored-text.js";
@@ -102,7 +102,7 @@ async function copiesOf(deps: ChangeDeps, id: string): Promise<Copy[]> {
 /** The refusal of an action on these records, or null when the person may do it on all of them. */
 async function refusal(deps: ChangeDeps, caller: Caller, action: Action, payloads: readonly Payload[]): Promise<Reply | null> {
   if (ACTION_RULES[action].signIn && caller.principal.signIn !== true) {
-    return reply(403, { error: "This needs the key a person signs in with (\"sign_in\" in the access policy). Nothing was changed." });
+    return reply(403, { error: NEEDS_SIGN_IN });
   }
   const asked = new Set<string>();
   for (const p of payloads) {

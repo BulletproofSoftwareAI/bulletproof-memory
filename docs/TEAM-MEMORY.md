@@ -144,8 +144,9 @@ mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then
 What a person stored with their own key is switched with that key: `memory_share` is one of the tools of `POST /tools/call`.
 
 `"sign_in": true` in an entry says that its key is for a person signing in to a program such as the
-dashboard. It needs `person` and `key_env`. Only such a key may confirm a memory as guidance or release
-one from quarantine, so an assistant cannot approve what it wrote: give it an entry of its own.
+dashboard. It needs `person` and `key_env`. Only such a key may confirm a memory as guidance, or release
+or reject one in quarantine (the operator may decide there too), so an assistant cannot approve what it wrote: give it an
+entry of its own.
 
 Or one stdio server per person on a shared store (`self-declared`): set `BPM_PERSON` in each
 launch configuration; `integrations/claude-code/mcp-stdio.sh` passes it on. **Set every server and hook on a shared store to team mode.** One that is not
@@ -176,6 +177,7 @@ A group that fails does not stop the others: the run ends as failed, with a coun
 
 The workflows need `BPM_WORKFLOW_KEY`, the same value for the memory server and n8n and for nothing else. It
 opens a fixed list of calls: list the groups, read the records of one group, and store, move or report for that group.
+While the server cannot use the access policy, the key opens nothing (403): the policy says who is in the team.
 The server stamps the owner itself. What the audit log gets, always without a text:
 
 | Call | Entry | Without the entry |

@@ -29,6 +29,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keeps its text, also when it is shared while the move runs. The memory stays where it is, and the answer or the record says so.
 - **A merge or promotion that the write screen holds for review is reported as held.** `memory_organize` with `merge` answers
   `result: "held"` and keeps every original; `memory_promote` answers with an error, and the memory stays in its tier.
+- **Team mode: release and reject on `POST /memory/quarantine` need the key a person signs in with, or the operator's.** The record names
+  the person of the key as the actor. A script that decides there with another key of a person gets 403; `list` works as before.
+- **The key of the workflows does nothing while the access policy cannot be used.** The answer is 403 and points to the log of the memory server.
+- **`init/team-person.sh` reads `.env` as Compose does.** A comment after a value is no part of it, and a `BPM_ACCESS_DEFAULT` that is
+  neither `admin`, `agent` nor empty stops the script before anything is changed.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 

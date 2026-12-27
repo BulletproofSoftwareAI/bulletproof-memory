@@ -301,7 +301,7 @@ import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, fingerprint, textFingerprint } from "./audit-text.js";
 import { CONTENT_FREE, coldFailed, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
-import { answerPerson, PERSON_ROUTES, type Reply } from "./person-routes.js";
+import { answerPerson, NEEDS_SIGN_IN, PERSON_ROUTES, personOf, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
 import { deriveSchema, deriveText, KINDS, moveMemories, MoveSchema } from "./workflow-routes.js";
@@ -348,7 +348,7 @@ import {
   CONSEQUENTIAL_OPERATIONS, authorize, bridgeKeys, bridgePrincipal, loadAccessPolicy, matchBridgeKey,
   operatorPrincipal, stdioPrincipal, teamRefusal, toolAccessRequest,
   type AccessDecision, type AccessRequest, type Operation, type Principal,
-  WORKFLOW_KEY_ENV,
+  OPERATOR_PRINCIPAL, WORKFLOW_KEY_ENV,
 } from "./access-control.js";
 import { brokerDecide, isBrokerConfig, loadBrokerConfig, type BrokerVerdict } from "./authz-broker.js";
 // Whose memories a caller sees (docs/TEAM-MEMORY.md). Off unless a person is configured.
@@ -12936,7 +12936,13 @@ export async function governanceRequestHandler(req: IncomingMessage, res: Server
       const matched = key ? matchBridgeKey(key, principalKeys.keys) : null;
       if (matched) principal = bridgePrincipal(matched);
     }
-    if (!principal && workflowsKey.matches(presented)) return routeWorkflowRequest(req, res);
+    if (!principal && workflowsKey.matches(presented)) {
+      if (!accessPolicy.error) return routeWorkflowRequest(req, res);
+      // The policy says who is in the team: without it nobody is known to have left.
+      res.writeHead(403);
+      res.end(JSON.stringify({ error: `AccessDenied: the access policy cannot be used, so ${WORKFLOW_KEY_ENV} does nothing; the log of the memory server says why` }));
+      return;
+    }
     if (!principal) {
       res.writeHead(401);
       res.end(JSON.stringify({ error: "Unauthorized" }));
@@ -13207,8 +13213,20 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
         // AMG P2 item 16: release and reject need the quarantine grant; list only reads.
         const quarantineOp: Operation = parsed.data.operation === "list" ? "read" : "quarantine";
         if (!(await requireBridgeAccess(res, principal, { operation: quarantineOp, target: `/memory/quarantine ${parsed.data.operation}`, scope: "none" }))) return;
+        // In team mode a person decides with the key they sign in with, and the record names that person: an assistant
+        // must not release what it wrote (as in ACTION_RULES of person-routes.ts).
+        let request = parsed.data;
+        if (request.operation !== "list" && currentViewer().team && principal.id !== OPERATOR_PRINCIPAL) {
+          const person = principal.signIn === true ? personOf({ principal, viewer: currentViewer(), activeProject: ACTIVE_PROJECT }) : null;
+          if (person === null) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ success: false, error: NEEDS_SIGN_IN }));
+            return;
+          }
+          request = { ...request, actor: person };
+        }
         try {
-          const out = await handleQuarantine(quarantineDeps(), parsed.data, { operator: true, via: "governance-bridge" });
+          const out = await handleQuarantine(quarantineDeps(), request, { operator: true, via: "governance-bridge" });
           res.writeHead(200);
           res.end(JSON.stringify(out));
         } catch (err) {
