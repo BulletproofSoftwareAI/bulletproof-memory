@@ -207,6 +207,7 @@ ROUTES: dict[tuple[str, str], str | None] = {
     ("POST", "/api/memories/{memory_id}/take-back"): _NO_PERSON,
     ("POST", "/api/rights"): _NO_PERSON,
     ("GET", "/api/my-sessions"): _NO_PERSON,
+    ("POST", "/api/my-sessions"): _NO_PERSON,
     ("GET", "/api/my-sessions/{session_id}"): _NO_PERSON,
     ("POST", "/logout/everywhere"): _NO_PERSON,
     ("GET", "/api/pg2/tables"): _NO_OWNER,

@@ -2607,10 +2607,22 @@ async def api_rights(request: Request):
 
 
 @app.get("/api/my-sessions")
-async def api_my_sessions(query: str = Query(None, max_length=1000), limit: int = Query(50, ge=1, le=100)):
-    """The person's own past sessions, or the turns of them that hold these words."""
-    query = (query or "").strip()
-    return await _person_answer("/person/read", {"read": "sessions", "limit": limit, **({"query": query} if query else {})})
+async def api_my_sessions(limit: int = Query(50, ge=1, le=100)):
+    """The person's own past sessions."""
+    return await _person_answer("/person/read", {"read": "sessions", "limit": limit})
+
+
+@app.post("/api/my-sessions")
+async def api_search_my_sessions(request: Request, limit: int = Query(50, ge=1, le=100)):
+    """The turns of the person's own past sessions that hold these words. They come in the body: the access log keeps every address."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    query = body.get("query") if isinstance(body, dict) else None
+    if not isinstance(query, str) or not 0 < len(query.strip()) <= 1000:
+        return JSONResponse({"error": "query: 1 to 1000 characters"}, status_code=400)
+    return await _person_answer("/person/read", {"read": "sessions", "limit": limit, "query": query.strip()})
 
 
 @app.get("/api/my-sessions/{session_id}")

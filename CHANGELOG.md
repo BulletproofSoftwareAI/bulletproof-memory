@@ -36,6 +36,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   neither `admin`, `agent` nor empty stops the script before anything is changed.
 - **Team mode: sharing and deleting concern the text that was on screen.** A share over `POST /memory/change` is refused with 409 when
   the memory has another text, also when that text came in while it was being shared. The dashboard's delete now sends the digest too.
+- **The dashboard sends the words of a search in your own past sessions in the body of the request** (`POST /api/my-sessions`), so they
+  are in no address and no access log. `GET /api/my-sessions` only lists the sessions.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 
