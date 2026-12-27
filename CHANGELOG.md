@@ -38,6 +38,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the memory has another text, also when that text came in while it was being shared. The dashboard's delete now sends the digest too.
 - **The dashboard sends the words of a search in your own past sessions in the body of the request** (`POST /api/my-sessions`), so they
   are in no address and no access log. `GET /api/my-sessions` only lists the sessions.
+- **Team mode: a delete by the id a memory had before finds its row in the Postgres cold tier too.**
+- **A repeated rollback request also retires what is still live in the Postgres cold tier**, for example after Postgres did not answer the first time.
 
 ## 3.4.0 — 2026-12-26 Tasks for other agents over the HTTP bridge
 

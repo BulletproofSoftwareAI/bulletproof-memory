@@ -448,7 +448,8 @@ async function planRetire(
   });
   let target = liveOf(ids);
   // On a replay, what is still live: new matches, plus copies of the rollback's ids that are not retired yet.
-  const resumed = prior ? sorted([...found.keys(), ...(await stragglers(deps, target, ids.length))]) : [];
+  const coldLive = prior && deps.cold ? (await deps.cold.select({ ids }, ids.length)).points.map((p) => canonicalId(p.id)) : [];
+  const resumed = prior ? sorted([...found.keys(), ...(await stragglers(deps, target, ids.length)), ...coldLive]) : [];
   if (prior && resumed.length === 0) {
     const state = await retiredState(deps, prior);
     return { rollback_id: prior, dry_run: false, matched: state.size, retired: sorted(state.keys()), copies: copyCounts(state), replayed: true, resumed: [] };

@@ -642,6 +642,47 @@ describe("follow-up review fix: a retry reads its whole selection (Opus review o
 });
 
 describe("rollback module: the Postgres cold tier", () => {
+  it("a repeat after the cold tier failed retires its rows too, also one with other fields than the copy that matched", async () => {
+    const rb = await import("../src/rollback.js");
+    const point: Record<string, unknown> = { content: "poison", source: "tool:web", created_at: IN_WINDOW };
+    const rows = new Map<string, Record<string, unknown>>([[id(20), { content: "poison", created_at: IN_WINDOW }], [id(21), { content: "another", created_at: IN_WINDOW }]]);
+    const live = (v: Record<string, unknown>) => v.status === undefined && v.retired_by_rollback === undefined;
+    const all = () => [...rows].map(([k, v]) => ({ id: k, payload: v }));
+    let down = true, retires = 0;
+    const deps = {
+      collections: ["claude_memories"],
+      scroll: async (_c: string, filter: any) => {
+        const asked = JSON.stringify(filter.must ?? []), carries = /"retired_request_id"|"key":"retired_by_rollback"/.test(asked);
+        return { points: (carries ? !live(point) : live(point)) && !/original_id/.test(JSON.stringify(filter)) ? [{ id: id(20), payload: { ...point } }] : [], truncated: false };
+      },
+      setPayload: async (_c: string, _f: unknown, fields: Record<string, unknown>) => { if (live(point)) Object.assign(point, fields); }, deleteKeys: async () => {},
+      cold: {
+        select: async (p: any) => ({ points: all().filter((r) => live(r.payload) && (!p.source || r.payload.source === p.source) && (!p.ids || p.ids.includes(r.id))), truncated: false }),
+        retire: async (ids: string[], f: Record<string, unknown>) => {
+          if (down) throw new Error("Postgres did not answer");
+          retires++;
+          for (const i of ids) if (rows.has(i) && live(rows.get(i)!)) Object.assign(rows.get(i)!, f);
+          return ids;
+        },
+        linked: async (ids: string[]) => all().filter((r) => ids.includes(r.id)),
+        retiredBy: async (rid: string) => all().filter((r) => r.payload.retired_by_rollback === rid),
+        restore: async () => [],
+      },
+      audit: async () => true, journal: () => {}, now: () => "2026-12-19T00:00:00Z", newId: () => id(99),
+    };
+    const run = () => rb.retireByPredicate(deps, { predicate: { source: "tool:web" }, actor: "a", reason: "r", request_id: "case-cold" });
+    await expect(run()).rejects.toThrow(/failed part-way/);
+    expect([point.status, rows.get(id(20))!.status]).toEqual(["retired", undefined]);
+    down = false;
+    expect(await run()).toMatchObject({ replayed: true, rollback_id: id(99), resumed: [id(20)] });
+    expect(rows.get(id(20))).toMatchObject({ status: "retired", retired_by_rollback: id(99) });
+    expect(rows.get(id(21))!.status).toBeUndefined();
+    // Nothing is left: the next repeat writes nothing.
+    const written = retires;
+    expect(await run()).toMatchObject({ replayed: true, resumed: [] });
+    expect(retires).toBe(written);
+  });
+
   it("retires and restores cold rows, and counts them in the id set", async () => {
     const rb = await import("../src/rollback.js");
     const rows = new Map<string, Record<string, unknown>>([

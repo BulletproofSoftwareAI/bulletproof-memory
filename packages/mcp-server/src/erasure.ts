@@ -50,7 +50,7 @@ import { EARLIER_WORDINGS, OPEN_DELETES, OpenDelete, type OpenDeleteDeps } from 
 import { NOTE_ACTION, NOTE_COLLECTION, everyPoint, isBeingDeleted, noteEntry, partIsGoing, noteId, unfinishedDelete, unfinishedDeletes } from "./deletion-note.js";
 import { dropWorkflowResults } from "./workflow-results.js";
 import { asSystem, canSee, currentViewer, isOwnerField, ownerOf, withoutOwner } from "./visibility.js";
-import { coldPoint, coldPointsWith, coldTierConfigured, deleteColdPoint, rewriteColdPoint } from "./postgres-cold.js";
+import { coldPoint, coldPointsWith, coldRowsLinked, coldTierConfigured, deleteColdPoint, rewriteColdPoint } from "./postgres-cold.js";
 import { createHash } from "node:crypto";
 import { fingerprint, valueFingerprint } from "./audit-text.js";
 import { MAX_TRIES, asRead, removeAsRead, sameEntry, type StoreDeps } from "./stored-text.js";
@@ -673,7 +673,10 @@ export async function knownToCaller(deps: Pick<ErasureDeps, "getPoint" | "scroll
       if (await deps.getPoint(name, qdrantPointId(id)).catch(missingIsNull)) return true;
       if ((await deps.scrollPoints(name, names, 1).catch(missingIsNull))?.length) return true;
     }
-    return (await coldRow(id)) !== null;
+    if (!coldTierConfigured()) return false;
+    const fields = [...COPY_LINK_FIELDS, ...DERIVED_LINK_FIELDS];
+    return (await coldRowsLinked([id], [...fields, SOURCE_LINEAGE])).some((r) => canSee(currentViewer(), r.payload)
+      && (r.id === id || namesId(r.payload, fields, id) || lineageOf(r.payload).some((x) => x.original_ids.map(normalizePointId).includes(id))));
   } catch {
     return true;
   }

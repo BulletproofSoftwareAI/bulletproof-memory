@@ -48,6 +48,42 @@ describe("the undo of a supersession and a row in the cold tier with the same id
   });
 });
 
+describe("a delete by the id a memory had before it was moved to the cold tier", () => {
+  const TEXT = "the zebra keys are under the third flower pot";
+  const NAMES: Array<[string, Json]> = [["original_id", { original_id: A }], ["original_ids", { original_ids: [A] }], ["source_lineage", { source_lineage: [{ id: uuid(3), original_ids: [A] }] }]];
+  const declared = { owner_assurance: "self-declared" };
+  const forget = (): Promise<{ isError: boolean; text: string; json: any }> => b.server.call("memory_forget", { mode: "delete", confirm: true, memory_ids: [A] });
+
+  describe("in a team", () => {
+    beforeEach(() => b.start(false, { BPM_PERSON: "alice" }));
+    it.each(NAMES.slice(0, 2))("finds the person's own row by its %s", async (_field, names) => {
+      cold(B, owned("alice", "private", { content: TEXT, ...names, ...declared }));
+      const { text, json } = await forget();
+      expect(pg.rows.has(B), text).toBe(false);
+      expect(json.success, text).toBe(true);
+    });
+    it.each(NAMES)("does not say that a teammate has a private row that names it in %s", async (_field, names) => {
+      const before = await forget();
+      expect(before.json.failed ?? before.text, before.text).toEqual([A]);
+      cold(B, owned("bob", "private", { content: TEXT, ...names }));
+      expect((await forget()).text).toBe(before.text);
+      expect(pg.rows.get(B)!.content).toBe(TEXT);
+    });
+    it("a row that names another memory is not one of it", async () => {
+      cold(B, owned("alice", "private", { content: TEXT, original_id: uuid(4), ...declared }));
+      expect((await forget()).json.failed).toEqual([A]);
+      expect(pg.rows.has(B)).toBe(true);
+    });
+  });
+
+  it("one person: finds the row as before", async () => {
+    await b.start(false);
+    cold(B, { content: TEXT, project: PROJECT, original_id: A });
+    const answer = await forget();
+    expect(pg.rows.has(B), answer.text).toBe(false);
+  });
+});
+
 describe("promoting a copy of a teammate's private memory", () => {
   const SECRET = "the zebra keys are under the third flower pot";
   beforeEach(() => b.start(false, { BPM_PERSON: "bob" }));
