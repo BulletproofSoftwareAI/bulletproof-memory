@@ -527,7 +527,7 @@ export async function settleCopy(deps: StoreDeps, from: Place & { read: Payload 
       if (await removeAsRead(deps, to.collection, to.id, copy)) return false;
     } else {
       const marks = HIDING_MARKS.filter((k) => now[k]);
-      if (marks.length > 0) await deps.changePayload!(to.collection, to.id, Object.fromEntries(marks.map((k) => [k, now[k]])), asRead(copy));
+      if (marks.length > 0) await deps.changePayload!(to.collection, to.id, Object.fromEntries(marks.map((k) => [k, now[k]])), { must: [asRead(copy), isOrLacks(copy, COPIED_BY)] });
       const after = await at(to);
       if (!after || marks.every((k) => after[k] === now[k])) return false;
     }

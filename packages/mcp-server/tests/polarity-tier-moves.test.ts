@@ -520,11 +520,9 @@ describe("FederationManager.syncCollections", () => {
     expect(w?.payload).toMatchObject({ sync_source: uid(1), sync_target: uid(2) });
   });
 
-  it("a newer local memory updates the existing one with the payload spread", async () => {
-    const { mem, updates } = await sync([{ id: uid(102), score: 0.99, payload: { created_at: "2026-01-01T00:00:00.000Z" } }]);
-    const [u] = updates.filter((x) => x.collection === "claude_memories");
-    expect(u?.ids).toEqual([uid(102)]);
-    expectCarried(u?.payload, mem);
+  it("a similar memory that is there already is not written over", async () => {
+    const { stored, updates } = await sync([{ id: uid(102), score: 0.99, payload: { created_at: "2026-01-01T00:00:00.000Z" } }]);
+    expect([...stored, ...updates].filter((x) => x.collection === "claude_memories")).toEqual([]);
   });
 });
 

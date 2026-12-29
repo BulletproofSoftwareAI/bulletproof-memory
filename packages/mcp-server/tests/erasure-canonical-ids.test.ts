@@ -249,7 +249,7 @@ describe("R8-F2: the erasure checks themselves", () => {
     expect(holding()).toEqual([]);
   });
 
-  it("O13: federation sync over another point records the source, and erasing the source clears it", async () => {
+  it("O13: a federation sync leaves another point as it is, and erasing the source leaves it too", async () => {
     const OTHER = "aaaaaaaa-2222-4ccc-8ddd-0000000000b1";
     const now = new Date().toISOString();
     q.col("claude_memories").set(X, { content: ERASED, federation_scope: "public", jurisdiction: "global", created_at: now });
@@ -260,11 +260,12 @@ describe("R8-F2: the erasure checks themselves", () => {
     q.col("federation_registry").set(cid(801), { type: "federation_instance", federation_id: cid(801), jurisdiction: "us", instance_name: "peer" });
     const { FederationManager } = await import("../src/advanced-memory.js");
     const res = await new FederationManager(q.deps()).syncCollections(cid(801), "public");
-    expect(res.conflicts_resolved).toBe(1);
-    expect(q.col("claude_memories").get(OTHER)?.original_id).toBe(X);
+    const other = { content: "older text", created_at: "2020-01-01T00:00:00.000Z" };
+    expect([res.conflicts_resolved, q.col("claude_memories").get(OTHER)]).toEqual([0, other]);
     const r = await forget([X]);
     expect(r.json?.success, r.text).toBe(true);
     expect(holding()).toEqual([]);
+    expect(q.col("claude_memories").get(OTHER)).toEqual(other);
   });
 
   it("O11: a summary's erasure audit entry holds a digest, never a preview", async () => {

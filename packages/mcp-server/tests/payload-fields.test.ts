@@ -66,7 +66,6 @@ advanced-memory.ts ADVANCED_COLLECTIONS.WORLD_MODEL: observation
 advanced-memory.ts audit:cascading_delete: more.fields
 advanced-memory.ts c: p
 advanced-memory.ts collection: mem.payload
-advanced-memory.ts collection: twin.payload
 constitutional-monitor.ts ASSESSMENT_COLLECTION: assessment
 dx-tooling.ts DX_COLLECTIONS.COMPILED_WORKFLOWS: (results[0] as { payload: CompiledWorkflow }).payload
 earlier-wordings.ts EARLIER_WORDINGS: wording
