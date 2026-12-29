@@ -264,7 +264,7 @@ it("covers what the other tools store for a person", () => {
     return value.startsWith('"') ? value.slice(1, -1) : new RegExp(`const ${value} = "(\\w+)"`).exec(file)![1];
   });
   expect(names.length).toBeGreaterThan(30);
-  expect(names.filter((n) => !HANDED_OVER.includes(n))).toEqual([]);
+  expect(names.filter((n) => !HANDED_OVER.includes(n))).toEqual(["delegation_tokens"]); // a right, not a memory
 });
 
 it("hands over a record of another tool", async () => {

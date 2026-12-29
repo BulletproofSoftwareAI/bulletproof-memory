@@ -11,9 +11,6 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A federation sync no longer writes over another memory.** When a memory was deleted while a sync was running, an older, very similar
-  memory could get its text and then be deleted with it, also when it was pinned. Similar memories now stay as they are, and
-  `conflicts_resolved` in the answer is always 0. The update does not bring back what was lost; a backup from before may still have it.
 - **Moves, merges and deletes work with the memory as it is now.** Restoring from the cold tier, handing over, consolidating and
   repeating a delete could use a record that had changed or been retired in the meantime. The daily exact dedup leaves a copy
   that has links, and one whose id is also in another tier: both copies stay.
@@ -25,10 +22,26 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not stored when one of its sources cannot be read again, and the answer says so. A stored `causal_debug` analysis from before this
   version no longer shows memory texts, nor what the model wrote from them: it does not say which copy was read.
 - **A hand-over to a teammate includes the records of the other tools**, such as self-assessments and causal analyses, so its count can be higher.
+  Delegation tokens are not handed over.
 - **Workflows:** the verify sweep checks the copy it read, the weekly benchmark reads the whole audit log, and the visual formatter
   escapes the text it is given and links only to http, https and mailto addresses. Import the workflow files again to get this.
 - The dashboard says when a person's past sessions could not be read, and `init/seed-canary-fixtures.sh` takes the team settings from
   `.env`. It stops with a message when one of them holds a `$` there.
+
+## 3.5.0 — 2026-12-29 Private memories on your own computer, one backup command
+
+### Before you update
+
+- **From 3.4.2, no workflow has to be imported again:** in the workflow files only the version number is new. From an older version,
+  "Before you update" of 3.4.2 below holds too: back up, pin what is to stay, and import the workflows after the update.
+- The stores are not changed by the update, and the new settings are off until you set them.
+- `init/restore.sh` takes only backups made with `init/backup.sh`. An older backup has no `manifest`, and the script refuses it.
+
+### Fixed
+
+- **A federation sync no longer writes over another memory.** When a memory was deleted while a sync was running, an older, very similar
+  memory could get its text and then be deleted with it, also when it was pinned. Similar memories now stay as they are, and
+  `conflicts_resolved` in the answer is always 0. The update does not bring back what was lost; a backup from before may still have it.
 
 - **The recall hooks of Claude Code read their input on Linux also when it comes through a socket.** Before, they found no
   memories there and did not say so. macOS was not affected.
