@@ -296,7 +296,7 @@ import { changeColdRow, changeColdText, coldMemories, coldRowsLinked,coldTierCon
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
 import { TEAM_SERVER_KEY, registerTeamTools, teamServer } from "./team-client.js";
 import { HOLDS_PRIVATE, NOT_FOR_PROJECT, NO_TAKE_BACK, assertStaysShared, isForProject, notSharedIn, typedText, withMark, withoutMark } from "./shared-only.js";
-import { tablesNotShared } from "./shared-only-tables.js";
+import { postgresSettings, tablesNotShared } from "./shared-only-tables.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
@@ -14045,7 +14045,8 @@ async function main() {
     process.exit(1);
   };
   if (teamSettings.sharedOnly) {
-    if (teamSettings.problem) refuseStart(teamSettings.problem);
+    const problem = teamSettings.problem ?? postgresSettings().problem;
+    if (problem) refuseStart(problem);
     if (STDIO_PRINCIPAL.person) refuseStart("BPM_SHARED_ONLY is on, so the access policy's stdio entry must not name a person: everybody uses this server with a key of their own");
   }
 
@@ -14053,7 +14054,7 @@ async function main() {
 
   const qdrantReady = await waitForQdrant();
   if (teamSettings.sharedOnly) {
-    const found = await notSharedIn({ store: askQdrant, tables: coldTierConfigured() ? tablesNotShared : null }).catch((err: unknown) => refuseStart(`BPM_SHARED_ONLY is on, and the store could not be read to see that it holds no private memory: ${safeBackendError(err)}`));
+    const found = await notSharedIn({ store: askQdrant, tables: postgresSettings().used ? tablesNotShared : null }).catch((err: unknown) => refuseStart(`BPM_SHARED_ONLY is on, and the store could not be read to see that it holds no private memory: ${safeBackendError(err)}`));
     if (found.length > 0) refuseStart(`${HOLDS_PRIVATE} ${found.map((f) => `${f.count} in ${f.place}`).join(", ")}.`);
   }
   if (!qdrantReady) {

@@ -19,7 +19,7 @@ export interface FakePostgres {
   module: Json;
 }
 /** Settings with which the server asks it; the host does not exist, and nothing connects to it. */
-export const PG_SETTINGS = { CLAUDE_MEMORY_PG_HOST: "postgres.invalid", CLAUDE_MEMORY_PG_USER: "u", CLAUDE_MEMORY_PG_DB: "d", CLAUDE_MEMORY_PG_PASSWORD: "p" };
+export const PG_SETTINGS = { CLAUDE_MEMORY_PG_HOST: "postgres.invalid", CLAUDE_MEMORY_PG_PORT: "5432",CLAUDE_MEMORY_PG_USER: "u", CLAUDE_MEMORY_PG_DB: "d", CLAUDE_MEMORY_PG_PASSWORD: "p" };
 
 const text = (r: Row): string | null => r.content ?? r.payload.content ?? null;
 type Condition = (m: RegExpExecArray, id: string, r: Row, p: any[]) => boolean;

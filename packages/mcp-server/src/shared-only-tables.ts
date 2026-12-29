@@ -2,11 +2,23 @@
 //
 // The tables are read from the catalogue, so a new one is looked at from its first day. One with a rule below may hold
 // rows that keep it; every other one must be empty: episodes, transcripts, beliefs, forensics, telemetry and whatever comes next.
-// The schema "public" belongs to n8n, and the server's role cannot read it: init/backup.sh looks there.
+// The schema "public" belongs to n8n, and the server's role cannot read it: it is not looked at, and init/backup.sh leaves it out.
 import { Pool } from "pg";
-import { coldRowsNotShared } from "./postgres-cold.js";
-import { journalPoolConfig } from "./memory-journal.js";
+import { coldPoolConfig, coldRowsNotShared } from "./postgres-cold.js";
+import { configValue } from "./secret-env.js";
 import type { Place } from "./shared-only.js";
+
+/**
+ * Whether this server has a Postgres, or what is wrong with its settings. The parts that write to it have different defaults for
+ * a setting that is left out, so only with all of them given is what is looked at here also what they use.
+ */
+export function postgresSettings(): { used: boolean; problem: string | null } {
+  if (!Object.entries(process.env).some(([name, value]) => name.startsWith("CLAUDE_MEMORY_PG_") && value)) return { used: false, problem: null };
+  const missing = ["HOST", "PORT", "USER", "DB", "PASSWORD"].map((n) => `CLAUDE_MEMORY_PG_${n}`).filter((n) => !configValue(n));
+  if (missing.length > 0) return { used: true, problem: `BPM_SHARED_ONLY is on, and Postgres is set up only in part, so it is not known where private text could be. Missing: ${missing.join(", ")}` };
+  const port = process.env.CLAUDE_MEMORY_PG_PORT!;
+  return { used: true, problem: /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535 ? null : "BPM_SHARED_ONLY is on, and CLAUDE_MEMORY_PG_PORT is not the number of a port" };
+}
 
 type Sql = (text: string) => Promise<{ rows: Array<Record<string, unknown>> }>;
 /** The form of a label, a list of them, a time or a keyed fingerprint (audit-text.ts): no words. */
@@ -43,7 +55,7 @@ export async function rowsNotShared(sql: Sql, cold: () => Promise<number> = cold
 
 /** The same with a connection of its own: these statements read whole tables, and may take longer than a caller waits. */
 export async function tablesNotShared(): Promise<Place[]> {
-  const pool = new Pool({ ...journalPoolConfig(), max: 1, statement_timeout: 120_000, query_timeout: 125_000 });
+  const pool = new Pool({ ...coldPoolConfig(), max: 1, statement_timeout: 120_000, query_timeout: 125_000 });
   pool.on("error", () => {}); // the statement at work fails with it
   try { return await rowsNotShared((text) => pool.query(text)); } finally { await pool.end(); }
 }

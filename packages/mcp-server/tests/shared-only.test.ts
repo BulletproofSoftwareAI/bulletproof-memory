@@ -311,10 +311,41 @@ describe("the start", () => {
     expect(await startAgain(TEAM)).toContain("could not be read");
   });
 
-  it("the command for the backup says the same as the start", async () => {
+  const without = (name: string): Json => Object.fromEntries(Object.entries(PG_SETTINGS).filter(([n]) => n !== name));
+  const PORT = "CLAUDE_MEMORY_PG_PORT";
+  it.each<[string, Json, RegExp]>([
+    ...Object.keys(PG_SETTINGS).map((n): [string, Json, RegExp] => [`without ${n}`, without(n), new RegExp(`Missing: ${n}`)]),
+    ["with an empty name of the database", { ...PG_SETTINGS, CLAUDE_MEMORY_PG_DB: "" }, /Missing: CLAUDE_MEMORY_PG_DB/],
+    ["with the port alone", { [PORT]: "5432" }, /Missing: CLAUDE_MEMORY_PG_HOST, /],
+    ...["0", "65536", "5432x", " 5432", "0x15", "-1"].map((p): [string, Json, RegExp] => [`with the port "${p}"`, { ...PG_SETTINGS, [PORT]: p }, /not the number of a port/]),
+  ])("refuses Postgres settings %s, before it looks at anything", async (_name, env, why) => {
+    const pg = fakePostgres();
+    vi.doMock("pg", () => pg.module);
+    Object.assign(process.env, env);
+    expect(await startAgain(TEAM)).toMatch(why);
+    expect(pg.pools).toEqual([]);
+  });
+
+  it("control: without the setting a server with such settings starts", async () => {
+    vi.doMock("pg", () => fakePostgres().module);
+    Object.assign(process.env, without(PORT));
+    expect(await startAgain({ BPM_TEAM: "on" })).toBeNull();
+  });
+
+  it("looks at one database, the one in the settings", async () => {
+    const pg = fakePostgres();
+    vi.doMock("pg", () => pg.module);
+    Object.assign(process.env, PG_SETTINGS, { [PORT]: "6543" });
+    expect(await startAgain(TEAM)).toBeNull();
+    expect(pg.pools.length).toBeGreaterThan(1);
+    expect(new Set(pg.pools.map((p) => `${p.host}:${p.port}/${p.database}`))).toEqual(new Set(["postgres.invalid:6543/d"]));
+  });
+
+  it("the command for the backup says the same as the start, and needs Postgres", async () => {
     const said: string[] = [], env = { QDRANT_URL: "http://qdrant.invalid" };
     vi.resetModules();
-    Object.assign(process.env, TEAM, env);
+    vi.doMock("pg", () => fakePostgres().module);
+    Object.assign(process.env, TEAM, env, PG_SETTINGS);
     const { check } = await import("../src/shared-only-check.js");
     const real = globalThis.fetch, seen: string[] = [];
     globalThis.fetch = ((to: string, init?: RequestInit) => { seen.push(String(to)); return real(String(to).replace(env.QDRANT_URL, QDRANT_URL), init); }) as typeof fetch;
@@ -325,6 +356,11 @@ describe("the start", () => {
       expect(said.pop()).toContain("1 in session_transcripts");
       b.store.failing.add("memories_warm"); b.store.col("memories_warm");
       expect([await check((l) => said.push(l)), said.pop()]).toEqual([1, "the stores could not be read, so it is not known what they hold"]);
+      b.store.failing.clear(); b.store.col("session_transcripts").clear();
+      delete process.env[PORT];
+      expect([await check((l) => said.push(l)), said.pop()]).toEqual([1, expect.stringContaining(`Missing: ${PORT}`)]);
+      for (const name of Object.keys(PG_SETTINGS)) delete process.env[name];
+      expect([await check((l) => said.push(l)), said.pop()]).toEqual([1, expect.stringContaining("Postgres is not set up here")]);
       process.env.BPM_SHARED_ONLY = "off";
       expect(await check((l) => said.push(l))).toBe(1);
       expect(said.pop()).toContain("BPM_SHARED_ONLY is not on");

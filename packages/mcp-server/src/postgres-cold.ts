@@ -32,7 +32,7 @@ let pool: Pool | null = null;
  */
 export const COLD_QUERY_TIMEOUT_MS = 6_000;
 
-function buildPoolConfig(): PoolConfig {
+export function coldPoolConfig(): PoolConfig {
   const user = readEnv("CLAUDE_MEMORY_PG_USER");
   const database = readEnv("CLAUDE_MEMORY_PG_DB");
   const password = readEnv("CLAUDE_MEMORY_PG_PASSWORD");
@@ -54,7 +54,7 @@ function buildPoolConfig(): PoolConfig {
 
 function getPool(): Pool {
   if (pool === null) {
-    pool = guardPgPool(new Pool(buildPoolConfig()));
+    pool = guardPgPool(new Pool(coldPoolConfig()));
     pool.on("error", (err) => {
       process.stderr.write(`[postgres-cold][pool-error] ${safeBackendError(err)}\n`);
     });
@@ -65,7 +65,7 @@ function getPool(): Pool {
 /** Whether this server has a cold tier in Postgres at all: without one, a read of it would only log an error. */
 export function coldTierConfigured(): boolean {
   if (pool !== null) return true;
-  try { buildPoolConfig(); return true; } catch { return false; }
+  try { coldPoolConfig(); return true; } catch { return false; }
 }
 
 /** Test-only: swap in a poisoned pool for failure-mode testing. */
@@ -75,7 +75,7 @@ export function setPoolForTests(p: Pool | null): void {
 
 /** Test-only: the resolved pool config (where the credentials came from). */
 export function __buildPoolConfigForTests(): PoolConfig {
-  return buildPoolConfig();
+  return coldPoolConfig();
 }
 
 /** Test-only: end the current pool and clear it. */
