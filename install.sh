@@ -33,8 +33,8 @@ bash init/ensure-session-secret.sh .env
 # Scoped Qdrant tokens for n8n and the journal service (compose falls back to the admin key).
 bash init/ensure-qdrant-tokens.sh .env
 # For shared memories only (docs/PRIVATE-MEMORY.md)? Decided once, as compose does: the shell before .env, which is sourced below.
-SHARED_ONLY=no
-if shared_only; then SHARED_ONLY=yes; fi
+INSTALL_FOR_SHARED_ONLY=no
+if shared_only; then INSTALL_FOR_SHARED_ONLY=yes; fi
 
 # 3. Bring up the backends first, so the Postgres roles exist before any service uses them
 say "Starting Qdrant + Postgres"
@@ -60,7 +60,7 @@ fi
 
 # 4c. A server for shared memories only (docs/PRIVATE-MEMORY.md): an image from before BPM_SHARED_ONLY ignores the
 # setting and would take private memories. The running server has to say itself that it has it.
-if [ "$SHARED_ONLY" = yes ]; then
+if [ "$INSTALL_FOR_SHARED_ONLY" = yes ]; then
   say "Starting the memory server alone, to see that it takes shared memories only"
   $DOCKER compose up -d mcp-server
   ANSWER=""
@@ -106,7 +106,7 @@ bash init/seed-canary-fixtures.sh || \
 # backup; integrations/claude-code/install-hooks.sh --uninstall removes them.
 # Never with BPM_SHARED_ONLY: they send the beginning of each prompt to the server of this checkout.
 CLAUDE_HOOKS_NOTE=""
-if [ "$SHARED_ONLY" != no ]; then
+if [ "$INSTALL_FOR_SHARED_ONLY" != no ]; then
   CLAUDE_HOOKS_NOTE="not registered: they would send the beginning of each of your prompts to this server, which is for shared memories only. They belong to the memory on a person's own computer (docs/PRIVATE-MEMORY.md)"
 elif [ "${BPM_CLAUDE_HOOKS:-1}" = "0" ]; then
   CLAUDE_HOOKS_NOTE="skipped (BPM_CLAUDE_HOOKS=0); add them with: bash integrations/claude-code/install-hooks.sh"

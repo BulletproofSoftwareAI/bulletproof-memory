@@ -431,6 +431,12 @@ test("install.sh does not register the hooks when the settings have a SHARED_ONL
   assert.doesNotMatch(r.out, /ran install-hooks/);
   assert.match(r.out, /not registered: they would send/);
 });
+test("install.sh registers the hooks on a normal server whose settings have a SHARED_ONLY of their own", () => {
+  const r = install("install.sh", { dotenv: "BPM_SHARED_ONLY=off\nSHARED_ONLY=off\n", host: { BPM_CLAUDE_HOOKS: "1" } });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /ran install-hooks/);
+  assert.doesNotMatch(r.out, /not registered: they would send/);
+});
 test("install.sh does not ask without BPM_SHARED_ONLY", () => {
   const r = install("install.sh", { dotenv: "BPM_SHARED_ONLY=off\n" });
   assert.equal(r.status, 0, r.out);
