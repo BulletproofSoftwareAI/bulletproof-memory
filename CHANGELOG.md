@@ -7,7 +7,14 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.5.0 — 2026-12-29 Private memories on your own computer, one backup command
+
+### Before you update
+
+- **From 3.4.2, no workflow has to be imported again:** in the workflow files only the version number is new. From an older version,
+  "Before you update" of 3.4.2 below holds too: back up, pin what is to stay, and import the workflows after the update.
+- The stores are not changed by the update, and the new settings are off until you set them.
+- `init/restore.sh` takes only backups made with `init/backup.sh`. An older backup has no `manifest`, and the script refuses it.
 
 ### Fixed
 
