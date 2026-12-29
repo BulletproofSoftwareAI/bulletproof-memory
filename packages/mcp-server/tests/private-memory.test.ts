@@ -7,8 +7,9 @@
 // is a fake and those parts are skipped.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -106,10 +107,19 @@ describe("done: private memories stay on this computer", () => {
 
     // The upkeep that the workflows and the assistant start.
     const upkeep: Array<[string, Json]> = [
-      ["memory_recall", { query: MARKERS.bridge }], ["memory_organize", { operation: "cluster" }], ["contradiction_check", { content: `Not ${MARKERS.bridge}` }], ["self_assess", {}],
-      ["compliance_dashboard", {}], ["memory_consolidate", {}], ["memory_prune", {}], ["hippocampal_consolidation", {}], ["stigmergy_decay", {}], ["session_recalled", {}],
+      ["memory_recall", { query: MARKERS.bridge }], ["memory_organize", { operation: "cluster", query: MARKERS.tool }], ["contradiction_check", { operation: "detect", content: `Not ${MARKERS.bridge}` }], ["self_assess", { operation: "assess", task_type: MARKERS.tool }],
+      ["compliance_dashboard", { operation: "overall" }], ["memory_consolidate", { operation: "consolidate" }], ["memory_prune", { operation: "identify" }], ["hippocampal_consolidation", { operation: "run_cycle" }],
+      ["stigmergy_decay", { decay_rate: 0.1 }], ["session_recalled", {}],
     ];
-    for (const [tool, args] of upkeep) { await here(tool, args); await app.call(tool, args); }
+    // Stopped at its arguments, or before: then its handler did nothing, and this test would show nothing.
+    const notRun = /-32602|validation error|invalid arguments|not initialized|unsupported tool|unknown tool/i;
+    expect((await app.call("memory_prune", {})).text, "control: without its arguments").toMatch(notRun);
+    expect((await here("memory_organize", {})).status, "control: the same on the bridge").not.toBe(200);
+    const onBridge = ["memory_recall", "memory_organize", "contradiction_check", "self_assess", "compliance_dashboard"];
+    for (const [tool, args] of upkeep) {
+      const answers = [await app.call(tool, args), ...(onBridge.includes(tool) ? [await here(tool, args)] : [])];
+      for (const a of answers) expect([tool, a.isError ?? a.status !== 200, notRun.test(JSON.stringify(a))], JSON.stringify(a)).toEqual([tool, false, false]);
+    }
     findable();
 
     for (const marker of Object.values(MARKERS)) {
@@ -184,6 +194,9 @@ describe("done: private memories stay on this computer", () => {
       const count = Object.values(was).flat().length;
       expect(count).toBeGreaterThan(0);
       expect(is).toEqual(was);
+      const extensions = "SELECT extname, extversion, extnamespace::regnamespace FROM pg_extension ORDER BY 1";
+      expect(await restored.sql(extensions)).toBe(await docker.sql(extensions));
+      expect(await restored.sql(extensions)).toContain("vector|");
       const rows = "SELECT to_jsonb(m) FROM memory.memories_cold m ORDER BY qdrant_id";
       expect(await restored.sql(rows)).toBe(await docker.sql(rows));
       expect(await restored.sql(rows)).toContain("zebracold");
@@ -231,7 +244,7 @@ describe("done: private memories stay on this computer", () => {
       expect(await rowsNotShared(sql, cold)).toEqual([]);
     }, 6 * MINUTES);
 
-    it("1. with something in the databases that is not shared there is no backup", async () => {
+    it("1. with something in the databases that is not shared there is no backup; what n8n keeps is left out", async () => {
       const docker = stores as DockerStores;
       const refused = async (): Promise<string> => { const r = await docker.runBackup({}, mkdtempSync(join(tmpdir(), "backup-private-"))); expect(r.code, r.out + r.err).toBe(1); return r.out + r.err; };
       await docker.qdrant("PUT", "/collections/session_transcripts", { vectors: { size: 768, distance: "Cosine" } });
@@ -242,7 +255,12 @@ describe("done: private memories stay on this computer", () => {
       await docker.qdrant("POST", "/collections/session_transcripts/points/delete?wait=true", { points: [uuid(91)] });
       // n8n is not in this stack: a table of its name, with a run in it.
       await docker.sql("CREATE TABLE public.execution_data (data text); INSERT INTO public.execution_data VALUES ('quokkarun')");
-      expect(await refused()).toMatch(/data of 1 runs/);
+      const { folder, out } = await docker.backup();
+      expect(out).toMatch(/Backup complete[^]*What n8n keeps is not in it/);
+      expect(readFileSync(join(folder, "manifest"), "utf8")).toContain("\nmode shared-only\n");
+      const dump = gunzipSync(readFileSync(join(folder, "postgres.sql.gz"))).toString();
+      expect(dump, "control: the rest is there").toContain("zebracold");
+      expect(dump).not.toMatch(/quokkarun|execution_data/);
       await docker.sql("DROP TABLE public.execution_data");
       expect((await docker.backup()).out).toMatch(/Backup complete/); // control: what is left is shared
     }, 6 * MINUTES);
@@ -251,6 +269,9 @@ describe("done: private memories stay on this computer", () => {
       const at = restored!, { folder } = await (stores as DockerStores).backup();
       const before = await at.sql("SELECT count(*) FROM memory.memories_cold");
       writeFileSync(join(folder, "postgres.sql.gz"), gzipSync("DROP SCHEMA memory CASCADE;\nSELECT no_such_function();\n-- PostgreSQL database dump complete\n"));
+      await expect(at.restore(folder)).rejects.toThrow(/postgres\.sql\.gz is not the file that was backed up[^]*Nothing was changed/);
+      const list = join(folder, "manifest"), hash = createHash("sha256").update(readFileSync(join(folder, "postgres.sql.gz"))).digest("hex");
+      writeFileSync(list, readFileSync(list, "utf8").replace(/\S+(?= {2}postgres)/, hash));
       await expect(at.restore(folder)).rejects.toThrow(/Postgres was not restored/);
       expect(await at.sql("SELECT count(*) FROM memory.memories_cold")).toBe(before);
     }, 3 * MINUTES);
@@ -264,6 +285,24 @@ describe("done: private memories stay on this computer", () => {
         expect(r.out).not.toMatch(/Backup complete:/);
       }
     }, MINUTES);
+
+    it("the backup of a normal server has n8n's tables too, and does not go into a stack for shared memories only", async () => {
+      const from = stores as DockerStores, to = restored!, n8n = "SELECT name FROM public.workflow_entity";
+      const shared = (await from.backup()).folder;
+      await from.sql("CREATE TABLE public.workflow_entity (name text); INSERT INTO public.workflow_entity VALUES ('zebraflow')");
+      from.normal();
+      const { folder, out } = await from.backup();
+      expect(out).not.toMatch(/n8n/);
+      await expect(to.restore(folder)).rejects.toThrow(/keeps shared memories only, and the backup is not[^]*Nothing was changed/);
+      expect(await to.sql("SELECT to_regclass('public.workflow_entity') IS NULL")).toBe("t");
+      to.normal();
+      expect(await to.restore(folder)).toMatch(/Restore complete/);
+      expect(await to.records()).toEqual(await from.records());
+      expect([await from.sql(n8n), await to.sql(n8n)]).toEqual(["zebraflow", "zebraflow"]);
+      // A backup of shared memories only on top: what n8n has there stays.
+      expect(await to.restore(shared)).toMatch(/Restore complete/);
+      expect(await to.sql(n8n)).toBe("zebraflow");
+    }, 6 * MINUTES);
   });
 
   it("4. it does not start on a store with a private memory", async () => {

@@ -3,7 +3,8 @@
 #
 #   bash init/restore.sh <backup folder>
 #
-# 1. Looks at the whole backup first; nothing is touched when a part is missing or cut off.
+# 1. Looks at the whole backup first; nothing is touched when a file is missing, is not in its manifest or differs from it,
+#    or when the backup holds more than this stack may (BPM_SHARED_ONLY).
 # 2. Stops everything of this stack but the databases, so that nothing writes in between.
 # 3. Restores each Qdrant collection, then Postgres in one transaction. The first error ends it.
 # 4. Only when all of it worked: starts again what it stopped.
@@ -43,10 +44,13 @@ done
 gunzip -t "$FROM/postgres.sql.gz" 2>/dev/null || untouched "$FROM/postgres.sql.gz is damaged"
 # pg_dump writes this line last.
 gunzip -c "$FROM/postgres.sql.gz" | tail -n 20 | grep '^-- PostgreSQL database dump complete' >/dev/null || untouched "$FROM/postgres.sql.gz is cut off"
+WHY="" BACKUP_MODE=""
+check_manifest "$FROM" || untouched "$WHY"
 
 # ── The databases ──
-WHY=""
 stack_qdrant || untouched "$WHY"
+stack_mode || untouched "$WHY"
+[ "$MODE" = normal ] || [ "$BACKUP_MODE" = shared-only ] || untouched "this stack keeps shared memories only, and the backup is not from one that does"
 KEY="$(setting QDRANT_API_KEY)"
 # The key goes to curl on its standard input, not on its command line, where every user of this machine could read it.
 qdrant() { printf 'api-key: %s\n' "$KEY" | curl -sS --fail -H @- "$@"; }

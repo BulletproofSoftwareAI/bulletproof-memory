@@ -111,6 +111,8 @@ export interface DockerStores extends Stores {
   /** init/backup.sh for this project: the folder it made. */
   backup: () => Promise<{ folder: string; out: string }>;
   runBackup: (env: Record<string, string>, folder: string) => Promise<Run>;
+  /** From now on the memory server of this project says that it runs without BPM_SHARED_ONLY. */
+  normal: () => void;
   /** The documented restore of such a folder into this project. */
   restore: (folder: string) => Promise<string>;
   records: () => Promise<Record<string, Json[]>>;
@@ -146,11 +148,12 @@ export async function dockerStores(): Promise<DockerStores> {
     // The team server is not in a container here: what the script runs in its container runs on this checkout instead.
     const server: Record<string, string> = { QDRANT_URL: url, QDRANT_API_KEY: key, CLAUDE_MEMORY_PG_HOST: pgHost!, CLAUDE_MEMORY_PG_PORT: pgPort!, CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory", CLAUDE_MEMORY_PG_PASSWORD: password, BPM_TEAM: "on", BPM_SHARED_ONLY: "on" };
     const docker = join(dir, "docker");
-    writeFileSync(docker, `#!/bin/sh\ncase "$*" in\n  *"exec -T mcp-server node dist/"*) cd "${PACKAGE}" && ${Object.entries(server).map(([k, v]) => `${k}='${v}'`).join(" ")} exec "${process.execPath}" --import tsx src/shared-only-check.ts ;;\n  *"exec -T mcp-server"*) printf on ;;\n  *) exec docker "$@" ;;\nesac\n`, { mode: 0o700 });
+    writeFileSync(join(dir, "mode"), "on");
+    writeFileSync(docker, `#!/bin/sh\ncase "$*" in\n  *"exec -T mcp-server node dist/"*) cd "${PACKAGE}" && ${Object.entries(server).map(([k, v]) => `${k}='${v}'`).join(" ")} exec "${process.execPath}" --import tsx src/shared-only-check.ts ;;\n  *"exec -T mcp-server"*) printf 'setting=%s' "$(cat "${join(dir, "mode")}")" ;;\n  *" ps --services --status running --status paused"*) echo mcp-server ;;\n  *) exec docker "$@" ;;\nesac\n`, { mode: 0o700 });
     const runBackup = (more: Record<string, string>, folder: string): Promise<Run> => run("bash", ["init/backup.sh", folder], { ...env, HOME: dir, DOCKER: docker, ...more });
     return {
       env: { QDRANT_URL: url, QDRANT_API_KEY: key, OLLAMA_URL: model.url, CLAUDE_MEMORY_PG_HOST: pgHost, CLAUDE_MEMORY_PG_PORT: pgPort, CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory", CLAUDE_MEMORY_PG_PASSWORD: password, STAGE_8_DUAL_WRITE: "true" },
-      qdrant, runBackup,
+      qdrant, runBackup, normal: () => writeFileSync(join(dir, "mode"), ""),
       records: () => records(qdrant),
       sql: async (statement) => (await must(compose(["exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-At", "-U", "memory", "memory"], Buffer.from(statement)))).out.trim(),
       holds: async () => ({
