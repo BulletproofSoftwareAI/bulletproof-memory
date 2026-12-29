@@ -1326,7 +1326,7 @@ export class DataSovereignty {
     // 3. Also delete their sovereignty zone records: every record is read and
     // its memory_id compared in canonical form (records written before 1.1.10
     // hold the id as the caller spelled it).
-    const zoneTargets = new Set(erasures.filter((e) => !e.not_started).map((e) => e.root_id));
+    const zoneTargets = new Set(erasures.filter((e) => !e.not_started && !e.newer_left.includes(e.root_id)).map((e) => e.root_id));
     const zoneRecords = await this.scrollAllPages(ADVANCED_COLLECTIONS.SOVEREIGNTY_ZONES, anyFieldSet(["memory_id"]));
     const zoneIds = zoneRecords
       .filter((z: any) => (typeof z.payload?.memory_id === "string" || typeof z.payload?.memory_id === "number") && zoneTargets.has(normalizePointId(z.payload.memory_id)))

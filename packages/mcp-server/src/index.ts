@@ -7689,7 +7689,7 @@ server.tool(
         const onlyFrom = args.collection ? ` Only ${args.collection} was looked at: the memory may live on in other collections${args.collection === "quarantine" || args.collection === COLLECTIONS.QUARANTINE ? "" : ", held texts in quarantine among them"}, and a move can bring a copy back into this one. The notes of other memories were ${quotes.last_copy.length > 0 ? `not changed, only a conflict_reason about it. No other copy of ${quotes.last_copy.join(", ")} is left, so a later delete can no longer find what quotes it: look at the notes in may_quote, if there are any. The records of causal_debug and self_assess were not searched. To remove a memory everywhere, delete it without \`collection\` from the start` : "not searched for its text, only a conflict_reason about it. To remove it everywhere, delete it without \`collection\`"}.${unread.length > 0 ? ` It did not have the text of ${unread.join(", ")}, so a conflict_reason about it may still quote it too. ${MAY_STILL_QUOTE}` : ""}` : "";
         const more = deleteNotes(results, quotes);
         const onlyRecordMissing = !complete && Object.keys(stillPresent).length === 0 && invalid.length === 0 && errors.every((e) => e.error.startsWith(NOTE_MISSING));
-        const notStarted = results.filter((r) => r.not_started).map((r) => r.root_id), newer = results.filter((r) => r.newer_left).map((r) => r.root_id);
+        const notStarted = results.filter((r) => r.not_started).map((r) => r.root_id), newer = results.some((r) => r.newer_left.length > 0);
         const searchUnfinished = !complete && !onlyRecordMissing && notStarted.length === 0 && Object.keys(stillPresent).length === 0 && invalid.length === 0;
         return {
           content: [{
@@ -7712,7 +7712,6 @@ server.tool(
               ...(Object.keys(summariesDeleted).length > 0 ? { summaries_deleted: summariesDeleted } : {}),
               failed,
               ...(finished.length > 0 ? { finished } : {}),
-              ...(newer.length > 0 ? { newer_left: newer } : {}),
               ...(notStarted.length > 0 ? { not_started: notStarted } : {}),
               ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) || copyMayBeLeft(results) ? {} : { removed: true }), search_unfinished: true } : {}),
               ...(invalid.length > 0 ? { invalid } : {}),
@@ -7723,7 +7722,7 @@ server.tool(
               ...more.fields,
               covers: args.collection ? "Only the collection in searched_only. For everything, delete without `collection`." : DELETE_COVERS,
               message: complete
-                ? `Deleted ${deleted.length} memories. ${finished.length > 0 ? `Finished ${finished.length} earlier delete(s). ` : ""}${newer.length > 0 ? `${NEWER_LEFT} ` : ""}${failed.length} not found.${failed.length > 0 && !args.collection ? " For the ids that were not found, their delete is on record." : ""}${!args.collection && results.some((r) => !r.textKnown() || r.erased.length === 0) ? ` ${MAY_STILL_QUOTE}` : ""}${onlyFrom}${more.text ? ` ${more.text}` : ""}`
+                ? `Deleted ${deleted.length} memories. ${finished.length > 0 ? `Finished ${finished.length} earlier delete(s). ` : ""}${newer ? `${NEWER_LEFT} ` : ""}${failed.length} not found.${failed.length > 0 && !args.collection ? " For the ids that were not found, their delete is on record." : ""}${!args.collection && results.some((r) => !r.textKnown() || r.erased.length === 0) ? ` ${MAY_STILL_QUOTE}` : ""}${onlyFrom}${more.text ? ` ${more.text}` : ""}`
                 : more.fields.merged_to_check
                 ? `INCOMPLETE. ${more.text}${onlyFrom}`
                 : searchUnfinished

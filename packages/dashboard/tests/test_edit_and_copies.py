@@ -334,11 +334,10 @@ def test_an_entry_made_later_under_an_earlier_id_is_another_memory(env):
     lt = _reused(env)
     second, quote = cid(77), f"they wrote: {NEW}"
     lt[second] = {"content": NEW, "original_id": BEFORE, "original_ids": [BEFORE], "created_at": LATER}  # promoted from the later entry
-    env["store"][HOT][BEFORE] = {"content": OLD, "created_at": MADE}  # a real copy, next to it
     env["store"].setdefault("audit_log", {})[cid(78)] = {"action": "note", "timestamp": MADE, "details": {"reason": quote}}
     r = env["delete"]()
     assert r.status_code == 200, r.text
-    assert OLD not in json.dumps(env["store"]) and X not in lt and BEFORE not in env["store"][HOT]
+    assert r.json()["newer_left"] == [BEFORE] and OLD not in json.dumps(env["store"]) and X not in lt
     assert env["store"][WORK][BEFORE]["content"] == NEW and lt[second]["content"] == NEW
     assert env["store"]["audit_log"][cid(78)]["details"]["reason"] == quote
     # No note is left on it either: a note would mark it as being deleted, and stop every move of it.
@@ -361,10 +360,19 @@ def test_a_later_entry_stays_when_the_delete_is_repeated(env, monkeypatch):
     assert OLD not in json.dumps(env["store"]) and env["store"][WORK][BEFORE]["content"] == NEW
 
 
-@pytest.mark.parametrize("dates", [{"entry_made": None}, {"entry_made": "last week"}, {"memory_made": None}, {"memory_made": "last week"}, {"entry_made": MADE}, {"entry_made": "2025-01-01T00:00:00Z"}])
-def test_without_a_later_date_that_can_be_read_it_counts_as_a_copy(env, dates):
+@pytest.mark.parametrize("dates", [{"entry_made": None}, {"entry_made": "last week"}, {"memory_made": None}, {"entry_made": "2025-01-01T00:00:00Z"}])
+def test_an_entry_under_an_earlier_id_with_another_date_stays_and_is_named(env, dates):
     _reused(env, **dates)
-    assert env["delete"]().status_code == 200
+    r = env["delete"]()
+    assert r.status_code == 200 and r.json()["newer_left"] == [BEFORE] and "were not looked for and may remain" in r.json()["note"], r.text
+    assert env["store"][WORK][BEFORE]["content"] == NEW and OLD not in json.dumps(env["store"])
+
+
+@pytest.mark.parametrize("made", [MADE, None])
+def test_an_entry_under_an_earlier_id_with_the_date_of_the_memory_is_a_copy(env, made):
+    _reused(env, entry_made=made, memory_made=made)
+    r = env["delete"]()
+    assert r.status_code == 200 and "newer_left" not in r.json()
     assert BEFORE not in env["store"][WORK] and OLD not in json.dumps(env["store"])
 
 

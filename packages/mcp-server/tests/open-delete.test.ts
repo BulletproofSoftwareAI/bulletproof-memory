@@ -156,7 +156,7 @@ describe("a repeated delete and an unrelated memory that had the same scratch ke
     newer(WARM, B, { original_id: X, created_at: LATE });
     const again = await FORGET(X);
     expect([again.success, again.newer_left, q.col("short_term_memory").has(X), q.col(WARM).has(B), left(), openNotes()], JSON.stringify(again)).toEqual([true, [X], true, true, [], []]);
-    expect(again.message).toContain("Another memory was stored under the same id");
+    expect(again.message).toContain("texts made from the deleted memory under it were not looked for and may remain");
     // The note does not stop the newer one from being moved.
     const { isBeingDeleted } = await import("../src/deletion-note.js");
     expect(await isBeingDeleted(q.deps(), X, q.col("short_term_memory").get(X))).toBe(false);
@@ -164,16 +164,63 @@ describe("a repeated delete and an unrelated memory that had the same scratch ke
     expect([third.success, third.newer_left, q.col("short_term_memory").has(X)]).toEqual([true, undefined, false]);
   });
 
-  it("keeps what was made from it, and what was made from the deleted one goes", async () => {
+  it("keeps everything that names its id, whatever its date, and the answer names the id", async () => {
     old();
-    await firstTry(A);
+    newer("short_term_memory", X);
+    newer(WARM, B, { original_id: X, original_ids: [X, NEW] }); // it had other ids of its own before
+    newer(HOT, NEW);
+    q.col(LT).set(id(921), { content: "a fact about something else", source_ids: [X], project: "p", created_at: LATE });
+    q.col(LT).set(id(922), { content: "a fact with an early date", source_ids: [X], project: "p", created_at: T });
+    const other = () => JSON.stringify([q.col("short_term_memory").get(X), q.col(WARM).get(B), q.col(HOT).get(NEW), q.col(LT).get(id(921)), q.col(LT).get(id(922))]), before = other();
+    const r = await FORGET();
+    expect([r.success, r.newer_left, q.col(LT).has(A), left()], JSON.stringify(r)).toEqual([true, [X], false, []]);
+    expect(other()).toBe(before);
+    expect([...q.col("audit_log").values()].filter((p) => p.action === "delete_started").map((p) => p.details.memory_ids)).toEqual([[A]]);
+  });
+
+  it("stays when only something copied from it still says that it had the id", async () => {
+    old();
+    newer(WARM, B, { source_memory_id: X });
+    q.col(LT).set(id(921), { content: "a fact about something else", source_ids: [X], project: "p", created_at: LATE });
+    const r = await FORGET();
+    expect([r.success, r.newer_left, q.col(WARM).has(B), q.col(LT).get(id(921))?.source_ids], JSON.stringify(r)).toEqual([true, [X], true, [X]]);
+  });
+
+  it("stays when it moved on to an id of its own, and nothing it had before is followed in the repeat", async () => {
+    const Y = id(923);
+    q.col("short_term_memory").set(X, { content: TEXT, type: "fact", project: "p", created_at: T });
+    await firstTry(X);
+    newer("short_term_memory", X, { created_at: LATE, original_id: Y });
+    q.col(HOT).set(Y, { content: "about something else", project: "p", created_at: LATE });
+    q.col(LT).set(id(921), { content: "a fact about something else", source_ids: [Y], project: "p", created_at: LATE });
+    const r = await FORGET(X);
+    expect([r.newer_left, q.col("short_term_memory").has(X), q.col(HOT).has(Y), q.col(LT).get(id(921))?.source_ids], JSON.stringify(r)).toEqual([[X], true, true, [Y]]);
+  });
+
+  it("keeps the finished note of its id as it was", async () => {
+    q.col("short_term_memory").set(X, { content: "an older one", type: "fact", project: "p", created_at: T });
+    expect((await FORGET(X)).success).toBe(true);
+    const note = () => JSON.stringify([...q.col("audit_log").values()].find((p) => p.action === "delete_started" && p.details.memory_id === X)), was = note();
+    old();
     newer("short_term_memory", X, { created_at: LATE });
-    newer(WARM, B, { original_id: X, created_at: LATE });
-    const [F, G] = [id(921), id(922)], lineage = [{ id: B, original_ids: [X] }], after = new Date(Date.parse(LATE) + 1000).toISOString();
-    q.col(LT).set(F, { content: "a fact about something else", source_ids: [X], source_lineage: lineage, project: "p", created_at: after });
-    q.col(LT).set(G, { content: `a fact: ${TEXT}`, source_ids: [X], project: "p", created_at: T });
-    const again = await FORGET();
-    expect([again.success, q.col("short_term_memory").has(X), q.col(WARM).has(B), q.col(LT).get(F)?.source_ids, q.col(LT).has(G), left()], JSON.stringify(again)).toEqual([true, true, true, [X], false, []]);
+    const r = await FORGET();
+    expect([r.success, r.newer_left, note()]).toEqual([true, [X], was]);
+  });
+
+  it.each([["the note of the delete", "audit_log"], ["the collection it is in", "short_term_memory"]])("nothing is removed when %s cannot be read in the repeat", async (_n, broken) => {
+    q.col("short_term_memory").set(X, { content: TEXT, type: "fact", project: "p", created_at: T });
+    q.col(WARM).set(B, { content: TEXT, type: "fact", project: "p", created_at: T, original_id: X });
+    const write = q.failWrite;
+    q.failWrite = (c) => c === WARM;
+    expect((await FORGET(X)).success).not.toBe(true);
+    q.failWrite = write;
+    newer("short_term_memory", X, { created_at: LATE });
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (u: any, i?: any) => (new RegExp(`/${broken}/points(/[0-9a-f-]{36})?$`).test(String(u)) && String(i?.method ?? "GET").toUpperCase() !== "PUT" ? new Response("{}", { status: 500 }) : inner(u, i))) as typeof fetch;
+    const r = await FORGET(X).finally(() => { globalThis.fetch = inner; });
+    expect([r.success, r.not_started, q.col("short_term_memory").has(X), q.col(WARM).has(B)], JSON.stringify(r)).toEqual([false, [X], true, true]);
+    const again = await FORGET(X);
+    expect([again.success, again.newer_left, q.col("short_term_memory").has(X), left()], JSON.stringify(again)).toEqual([true, [X], true, []]);
   });
 
   it("a copy that could not be read in the repeat is not called removed", async () => {
@@ -410,6 +457,7 @@ describe("the internal record of a delete", () => {
   });
   it("cascading_delete says the same", async () => {
     fill();
+    q.col(WARM).delete(COPY); // whether another memory has the id of a copy has to be read before anything goes
     const { DataSovereignty } = await import("../src/advanced-memory.js"), { COPY_MAY_BE_LEFT } = await import("../src/erasure.js"), deps = q.deps();
     const getPoint = async (c: string, x: string) => { if (c === WARM) throw new Error("Service internal error"); return deps.getPoint(c, x); };
     const r = await new DataSovereignty({ ...deps, getPoint } as any).cascadingDelete(A, "eu" as any);

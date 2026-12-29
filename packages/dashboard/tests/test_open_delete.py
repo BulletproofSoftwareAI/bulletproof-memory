@@ -152,27 +152,69 @@ def test_a_repeat_leaves_a_newer_memory_under_the_asked_id(env, monkeypatch):  #
     env["store"][LT][X] = {"content": "about something else", "created_at": LATE}
     env["store"]["memories_warm"][COPY] = {"content": "about something else", "created_at": LATE, "original_id": X}
     again = env["delete"]()
-    assert again.status_code == 200 and "stored under the same id" in again.json()["note"], again.text
-    assert X in env["store"][LT] and COPY in env["store"]["memories_warm"] and not _left(env) and not _open_notes(env)
+    assert again.status_code == 200 and "were not looked for and may remain" in again.json()["note"] and again.json()["newer_left"] == [COPY, X], again.text
+    assert X in env["store"][LT] and COPY in env["store"]["memories_warm"] and not _open_notes(env)
+    # What names only the id is the other memory's by now: the answer says that it may hold the text.
+    assert _left(env) == [f"causal_analysis/{cid(67)}"]
     notes = [p for p in env["store"]["audit_log"].values() if p.get("action") == "delete_started" and p["details"]["memory_id"] == X]
     assert len(notes) == 1 and notes[0]["started_at"] < LATE
     third = env["delete"]()
-    assert third.status_code == 200 and "stored under the same id" not in third.text and X not in env["store"][LT]
+    assert third.status_code == 200 and "newer_left" not in third.json() and X not in env["store"][LT]
 
 
-def test_a_repeat_leaves_what_was_made_from_the_newer_memory(env, monkeypatch):  # noqa: F811
+def _notes(env):  # noqa: F811
+    return {p["details"]["memory_id"]: p for p in env["store"]["audit_log"].values() if p.get("action") == "delete_started"}
+
+
+@pytest.mark.parametrize("link", ["original_id", "source_memory_id"])
+@pytest.mark.parametrize("repeat", [False, True])
+def test_everything_that_names_the_id_of_another_memory_stays_whatever_its_date(env, monkeypatch, repeat, link):  # noqa: F811
     _fill(env)
-    s, key, fact, old_fact = env["store"], cid(70), cid(71), cid(72)
+    s, key, fact, early, had = env["store"], cid(70), cid(71), cid(72), cid(73)
     s[LT][X]["original_id"] = key
-    _first_try(env, monkeypatch)
+    if repeat:
+        _first_try(env, monkeypatch)
+    others = {(HOT, had): {"content": "about something else", "created_at": LATE},
+              ("memories_warm", cid(74)): {"content": "about something else", "created_at": LATE, link: key, "original_ids": [had]},
+              (LT, fact): {"content": "a fact about something else", "source_ids": [key], "created_at": LATER_STILL},
+              (LT, early): {"content": "a fact with an early date", "source_ids": [key], "created_at": T}}
+    for (coll, pid), payload in others.items():
+        s[coll][pid] = dict(payload)
+    r = env["delete"]()
+    assert r.status_code == 200 and r.json()["newer_left"] == [key], r.text
+    assert {k: s[k[0]].get(k[1]) for k in others} == others
+    assert X not in s[LT] and not _left(env)
+
+
+def test_the_finished_note_of_a_reused_id_stays_as_it_was(env):  # noqa: F811
+    _fill(env)
+    s, key = env["store"], cid(70)
+    s[HOT][key] = {"content": "an older one", "created_at": T}
+    assert asyncio.run(env["main"].api_delete_memory(key))["status"] == "ok"
+    was = _notes(env)[key]
+    s[LT][X]["original_id"] = key
     s[HOT][key] = {"content": "about something else", "created_at": LATE}
-    s["memories_warm"][COPY] = {"content": "about something else", "created_at": LATE, "original_id": key}
-    s[LT][fact] = {"content": "a fact about something else", "source_ids": [key], "source_lineage": [{"id": COPY, "original_ids": [key]}], "created_at": LATER_STILL}
-    s[LT][old_fact] = {"content": f"a fact: {TEXT}", "source_ids": [key], "created_at": T}
-    again = env["delete"]()
-    assert again.status_code == 200, again.text
-    assert key in s[HOT] and COPY in s["memories_warm"] and s[LT][fact]["source_ids"] == [key]
-    assert old_fact not in s[LT] and not _left(env)
+    assert env["delete"]().json()["newer_left"] == [key]
+    assert _notes(env)[key] == was and s[HOT][key]["content"] == "about something else"
+
+
+@pytest.mark.parametrize("broken", ["audit_log/points", f"{HOT}/points"])
+def test_nothing_is_removed_when_a_read_for_the_decision_fails(env, monkeypatch, broken):  # noqa: F811
+    _fill(env)
+    again = _refuse(env, monkeypatch, "/memories_warm/points/delete")
+    assert env["delete"]().status_code != 200
+    again()
+    env["store"][LT][X] = {"content": "about something else", "created_at": LATE}
+    main, inner = env["main"], env["main"].qdrant_request
+
+    async def request(method, path, body=None, *a, **k):
+        return REFUSED if path.endswith(f"/{broken}") else await inner(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    r = env["delete"]()
+    assert r.status_code == 500 and r.json()["not_started"] is True, r.text
+    monkeypatch.setattr(main, "qdrant_request", inner)
+    assert X in env["store"][LT] and COPY in env["store"]["memories_warm"]
+    assert env["delete"]().json()["newer_left"] == [X] and X in env["store"][LT] and not _left(env)
 
 
 def test_without_the_record_nothing_is_removed(env, monkeypatch):  # noqa: F811
