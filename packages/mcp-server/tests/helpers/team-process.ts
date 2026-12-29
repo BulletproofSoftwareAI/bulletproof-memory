@@ -84,7 +84,7 @@ export async function stubStores(): Promise<Stores> {
   store.restore();
   const model = await fakeModel();
   const front = await listen(async (req, raw) => {
-    const path = req.url ?? "", c = /^\/collections\/([^/]+)\/points\/search/.exec(path)?.[1];
+    const path = req.url ?? "", c = Object.keys(store.store).find((n) => path.startsWith(`/collections/${n}/points/search`));
     if (c) store.searchHits[c] = [...store.col(c).keys()];
     const r = await inner(`${QDRANT_URL}${path}`, { method: req.method, ...(raw ? { body: raw } : {}) });
     return { status: r.status, text: await r.text() };
