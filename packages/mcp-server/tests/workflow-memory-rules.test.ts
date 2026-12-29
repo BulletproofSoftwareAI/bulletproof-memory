@@ -136,6 +136,15 @@ describe("exact dedup", () => {
     await eraseMemory(A, q.deps(), [...ALL_ERASURE_COLLECTIONS]);
     expect([q.col(LT).has(A), q.col(LT).has(B), listed]).toEqual([false, true, []]);
   });
+  it.each([
+    ["a project and a text that only join to the same", { project: "alpha", content: "beta\u0000gamma", tags: ["x"] }, { project: "alpha\u0000beta", content: "gamma" }],
+    ["a text that ends like the mark of an owner", { content: 'log\u0000["ana",true,false]', tags: ["x"] }, { content: "log", owner: "ana", owner_assurance: "verified", visibility: "private" }],
+  ])("leaves two memories that differ: %s", async (_n, one, other) => {
+    const [X, Y] = [id(921), id(922)];
+    q.col(LT).set(X, { ...one, created_at: OLD }).set(Y, { ...other, created_at: OLD });
+    const r = await cycle();
+    expect([q.col(LT).has(X), q.col(LT).has(Y), q.col(LT).get(X)?.original_ids, q.col(LT).get(Y)?.original_ids, r.deleted[LT]]).toEqual([true, true, undefined, undefined, 1]);
+  });
   it("says so when the one that stays could not take the other off its list", async () => {
     let done = false, writes = 0;
     q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; q.col(LT).get(B)!.content = "edited"; } };

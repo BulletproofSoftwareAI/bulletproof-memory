@@ -41,7 +41,7 @@ of them there. Times below are in the n8n container's timezone, `GENERIC_TIMEZON
 | `memory-hot-rehydration` | Sun 02:00 | The server copies the 20 most used of the first 500 warm memories and the 10 most used of the first 500 cold ones to `memories_hot` |
 | `memory-memory-organize-clusters` | Sun 02:30 | Re-cluster memories |
 | `memory-active-pruning` | Sun 05:00 | Copy stale/low-value memories (superseded, confidence < 0.2, or > 180 days with 0 recalls; not pinned ones) to `memories_cold`; the server copies, with a 90-day `retention_expires`. A copy with the same text that is there already stays as it is, with or without an expiry. Deletes nothing: the original stays in its tier and stays recallable |
-| `memory-benchmark-auto-record` | Sun 06:00 | Record memory-quality benchmarks |
+| `memory-benchmark-auto-record` | Sun 06:00 | Record memory-quality benchmarks. Limit: it reads the whole audit log and keeps the rows of the last seven days in memory |
 | `memory-drm-canary` | Mon 03:00 | DRM canary integrity check |
 | `memory-permission-review` | Mon 06:00 | Review memory permissions |
 | `memory-identity-auto-register` | Mon 07:00 | Register agent identities |
