@@ -169,6 +169,34 @@ describe("exact dedup", () => {
   });
 });
 
+describe("verify sweep", () => {
+  it("asks for the warm copy, and leaves one that was verified in the last 30 days", async () => {
+    const wf = load("memory-memory-verify-sweep-daily-630am.json"), call = nodes(wf).find((n) => n.name === "Call Memory Verify")!.parameters.jsonBody;
+    q.col("memories_warm").set(A, { content: "one", created_at: OLD }).set(B, { content: "two", created_at: OLD, last_verified_date: new Date().toISOString() });
+    const old = await run(wf, "Filter Old Memories", (await run(wf, "Scroll Warm Memories", {}))[0]);
+    expect(old.map((m) => m.memory_id)).toEqual([A]);
+    expect(JSON.parse(vm.runInNewContext(call.slice(3, -2), { $json: old[0] }))).toEqual({ tool: "memory_verify", args: { memory_id: A, collection: "memories_warm" } });
+  });
+});
+
+describe("the visual formatter", () => {
+  const html = async (body: Json) => {
+    const wf = load("agent-output-visual-formatter.json");
+    return (await run(wf, "Generate HTML", (await run(wf, "Classify Content", { body }))[0]))[0].html as string;
+  };
+  const EVIL = `<img src=x onerror="alert('1')">`;
+  it("puts what it gets into the page as text", async () => {
+    const page = await html({ title: EVIL, agent: EVIL, markdown: `# ${EVIL}\nsome ${EVIL} **bold ${EVIL}**\n- ${EVIL}\n## ${EVIL}\n| ${EVIL} | b |\n|---|---|\n| ${EVIL} | c |\n` });
+    expect(page).not.toMatch(/<img|onerror="/);
+    expect(page.split("&#60;img src=x onerror=&#34;alert(&#39;1&#39;)&#34;&#62;")).toHaveLength(11);
+  });
+  it("makes a link of a web or mail address only", async () => {
+    const link = async (url: string) => (await html({ markdown: `see [here](${url})` })).match(/<a href="([^"]*)"/)?.[1];
+    expect([await link("https://example.com/?a=1&b=2"), await link("http://example.com"), await link("mailto:a@example.com")]).toEqual(["https://example.com/?a=1&#38;b=2", "http://example.com", "mailto:a@example.com"]);
+    for (const url of ["javascript:alert`1`", "JavaScript:alert`1`", " javascript:alert`1`", "data:text/html,x", "vbscript:x", `https://a/" onclick="x`, "https://a/**b** onclick=x"]) expect(await link(url), url).toBeUndefined();
+  });
+});
+
 describe("daily conflict resolver", () => {
   const wf = load("memory-daily-conflict-resolver-130am.json"), TEXT = "the vault code of the north door is blue";
   const resolve = async (actions: Json[], between: () => void = () => {}) => {

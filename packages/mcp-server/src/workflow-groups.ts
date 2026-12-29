@@ -218,7 +218,7 @@ const WriteSchema = z.strictObject({
 /** Tool arguments, word for word what the workflows need. `prune` only proposes: dry_run cannot be turned off. */
 const TOOLS: Readonly<Record<string, z.ZodType>> = Object.freeze({
   contradiction_check: z.strictObject({ operation: z.literal("detect"), content: words(20_000) }),
-  memory_verify: z.strictObject({ memory_id: id }),
+  memory_verify: z.strictObject({ memory_id: id, collection: z.literal("memories_warm").optional() }),
   memory_organize: z.union([
     z.strictObject({ operation: z.literal("cluster"), query: words(500) }),
     z.strictObject({ operation: z.literal("prune"), criteria: z.strictObject({ older_than_days: amount.min(1), score_below: amount.optional(), access_count_below: amount.optional() }) }),
