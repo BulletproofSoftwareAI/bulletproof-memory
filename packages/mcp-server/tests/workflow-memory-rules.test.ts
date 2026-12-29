@@ -129,12 +129,34 @@ describe("exact dedup", () => {
     q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; Object.assign(q.col(LT).get(B)!, change); } };
     const r = await cycle();
     expect([done, q.col(LT).size, r.deleted[LT], r.errors.length]).toEqual([true, 3, 0, 1]);
-    expect(r.errors[0]).toMatch(new RegExp(`${B}.*${A}.*lists it as replaced`));
+    expect(r.errors[0]).toMatch(new RegExp(`${B}.*${A}`));
+    // It is still a memory, so the one that stays does not list it as replaced: a delete of that one leaves it.
+    const listed = q.col(LT).get(A)?.original_ids ?? [];
+    const { eraseMemory, ALL_ERASURE_COLLECTIONS } = await import("../src/erasure.js");
+    await eraseMemory(A, q.deps(), [...ALL_ERASURE_COLLECTIONS]);
+    expect([q.col(LT).has(A), q.col(LT).has(B), listed]).toEqual([false, true, []]);
+  });
+  it("says so when the one that stays could not take the other off its list", async () => {
+    let done = false, writes = 0;
+    q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; q.col(LT).get(B)!.content = "edited"; } };
+    q.failWrite = (c, op) => c === LT && op === "payload" && ++writes > 1;
+    const r = await cycle();
+    expect([q.col(LT).has(B), q.col(LT).get(A)?.original_ids, r.errors]).toEqual([true, [B], [expect.stringMatching(new RegExp(`${B}.*${A}.*lists it as replaced`))]]);
+  });
+  it("takes off its list only the copy that stayed", async () => {
+    const D = id(905);
+    q.col(LT).set(D, { content: SAME, created_at: PAST });
+    let done = false;
+    q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; q.col(LT).get(B)!.pinned = true; } };
+    const r = await cycle();
+    const gone = [B, D].filter((x) => !q.col(LT).has(x));
+    expect([gone.length, q.col(LT).get(A)?.original_ids, r.errors.length]).toEqual([1, gone, 1]);
   });
   it("names both copies when the delete fails, and the next run removes the one that stayed", async () => {
     q.failWrite = (c, op) => c === LT && op === "delete";
     const r = await cycle();
     expect([r.deleted[LT], q.col(LT).has(B), r.errors]).toEqual([0, true, [expect.stringMatching(new RegExp(`${B}.*${A}`))]]);
+    expect(q.col(LT).get(A)?.original_ids ?? []).toEqual([]); // it is seen to be still there, so it is not listed as replaced
     q.failWrite = () => false;
     expect([(await cycle()).errors, q.col(LT).has(B), q.col(LT).get(A)?.original_ids]).toEqual([[], false, [B]]);
   });

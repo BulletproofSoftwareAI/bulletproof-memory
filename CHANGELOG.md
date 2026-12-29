@@ -15,7 +15,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repeating a delete could use a record that had changed or been retired in the meantime. The daily exact dedup leaves a copy
   that has links, one whose id is also in another memory collection that n8n may read, and both copies when the one that would stay
   has no readable date (counted as `undated`). When a removal fails or one of the two was changed meanwhile, its report names both
-  ids; the copy that stays may then list the other as replaced already.
+  ids. A copy that is seen to be still there is taken off the list of those the other one replaced; the report says when that list
+  may still name it.
 - **A delete leaves an id alone that another memory has now**, such as a scratch key that was used again: that memory, and whatever
   names the id. The answer lists these ids in `newer_left`, in the dashboard too. What was made from the old memory under such an id
   is not looked for and may remain. This is decided by the creation date before anything is removed. A delete that is a repeat, or
