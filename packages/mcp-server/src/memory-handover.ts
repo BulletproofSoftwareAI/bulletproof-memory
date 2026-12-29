@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { PERSON_ID } from "./access-control.js";
 import { ALL_ERASURE_COLLECTIONS, CONTENT_FREE } from "./erasure.js";
 import { QDRANT_COLLECTIONS } from "./store-init.js";
+import { WRITE_TARGETS } from "./workflow-groups.js";
 
 type Json = Record<string, any>;
 export interface Counts { shared: number; private: number }
@@ -25,8 +26,8 @@ export interface Handover { from: string; to: string; includePrivate: boolean }
 export class HandoverRefused extends Error {}
 
 const AUDIT = "audit_log";
-/** Every collection whose records name an owner. The audit log keeps saying who did what. */
-export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name)])];
+/** Every collection whose records name an owner, those the workflows write included. The audit log keeps saying who did what. */
+export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name), ...WRITE_TARGETS.filter((c) => c !== AUDIT)])];
 
 /** The Postgres tables with an owner. A past session is always private: it has no column and no field that shares it. */
 const SHARED_ROW = "(payload->>'visibility' = 'project' AND coalesce(payload->>'project', '') <> '')";

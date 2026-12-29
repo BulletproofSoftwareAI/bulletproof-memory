@@ -36,6 +36,9 @@ export interface MemoryEnhancementDeps {
   changePayload?: StoreDeps["changePayload"];
   changeVector?: StoreDeps["changeVector"];
   guard: NonNullable<StoreDeps["guard"]>;
+  /** Reads the sources of a derived text again in every tier, and makes the record of a delete (stored-text.ts). */
+  readAll?: StoreDeps["readAll"];
+  createCollection?: StoreDeps["createCollection"];
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   /** Supersede the other copies of a memory with it (supersession.ts). */
   updateCopies?: SupersessionDeps["updateCopies"];
@@ -130,6 +133,8 @@ export interface ConsolidationResult {
   heuristics: ExtractedItem[];
   /** Sources that were being deleted: what was made from them was not kept. Run it again for the rest. */
   held_back?: string[];
+  /** Ids of what the write screen holds in quarantine: not in the lists above. */
+  held_in_quarantine?: string[];
   /** Principles and heuristics that were not stored: the model did not say which sources, and those it saw are of several projects. */
   not_stored_sources_unclear?: number;
   edges_created: number;
@@ -612,6 +617,8 @@ export class AbstractionEngine {
 
   /** Sources found to be deleted during this run. */
   private heldBack: string[] = [];
+  /** What the write screen put into quarantine during this run. */
+  private quarantined: string[] = [];
   private unclear = 0;
 
   /**
@@ -675,6 +682,7 @@ No other text.`;
               this.heldBack.push(...held);
               return await this.extractFacts(episodes.filter((e) => !held.includes(normalizePointId(e.id))));
             }
+            if (!(await this.deps.getPoint("claude_memories", id))) { this.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
 
             // Create derived_from edges to source episodes
             for (const ep of episodes) {
@@ -769,6 +777,7 @@ No other text.`;
               ...derived,
             }, sourceFacts.map((f) => ({ id: f.id, read: f as unknown as Record<string, unknown> })));
             if (held.length > 0) { this.heldBack.push(...held); continue; }
+            if (!(await this.deps.getPoint("claude_memories", id))) { this.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
 
             // Create derived_from edges
             for (const srcId of sourceIds) {
@@ -862,6 +871,7 @@ No other text.`;
               ...(project ? { project } : {}),
             }, sourcePrinciples.map((p) => ({ id: p.id, read: p as unknown as Record<string, unknown> })));
             if (held.length > 0) { this.heldBack.push(...held); continue; }
+            if (!(await this.deps.getPoint(ENHANCEMENT_COLLECTIONS.HEURISTICS, id))) { this.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
 
             // Create derived_from edges
             for (const srcId of sourceIds) {
@@ -904,6 +914,7 @@ No other text.`;
   async consolidate(episodes: SourceEpisode[]): Promise<ConsolidationResult> {
     let edgesCreated = 0;
     this.heldBack = [];
+    this.quarantined = [];
     this.unclear = 0;
 
     // Step 1: Extract facts from episodes
@@ -927,7 +938,7 @@ No other text.`;
     });
 
     const held_back = [...new Set(this.heldBack)];
-    return { facts, principles, heuristics, edges_created: edgesCreated, ...(held_back.length > 0 ? { held_back } : {}), ...(this.unclear > 0 ? { not_stored_sources_unclear: this.unclear } : {}) };
+    return { facts, principles, heuristics, edges_created: edgesCreated, ...(held_back.length > 0 ? { held_back } : {}), ...(this.quarantined.length > 0 ? { held_in_quarantine: this.quarantined } : {}), ...(this.unclear > 0 ? { not_stored_sources_unclear: this.unclear } : {}) };
   }
 }
 

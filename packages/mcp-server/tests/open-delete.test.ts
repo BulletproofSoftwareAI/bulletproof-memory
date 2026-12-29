@@ -98,6 +98,50 @@ describe("a delete that is disturbed at one request and then repeated", () => {
   }, 170_000);
 });
 
+// What only the first attempt could still read, or had done already, is on record for the repeat.
+describe("a disturbed delete that is repeated leaves the text nowhere", () => {
+  const summary = (of: string) => q.col(LT).set(SUM, { content: `[Summary of 2 memories]\n\n1. ${TEXT}\n\n2. another memory`, project: "p", created_at: T, source_ids: [of, B], summarized_from: [of, B] });
+  /** The n-th scroll of a collection fails; or, without one, the process dies at the n-th write. */
+  const cases: Array<[string, string | null, string[], () => void]> = [
+    ["in a summary that names only the id the memory had before", LT, [A], () => {
+      q.col(LT).set(A, { content: TEXT, type: "fact", project: "p", created_at: T, original_id: COPY });
+      summary(COPY);
+    }],
+    ["in an analysis of a summary", null, [A], () => {
+      q.col(LT).set(A, { content: TEXT, type: "fact", project: "p", created_at: T });
+      summary(A);
+      q.col("causal_analysis").set(id(913), { memories_available_not_recalled: [{ id: SUM, relevance_score: 1 }], divergence_assessment: `the ${WORD} would have helped` });
+    }],
+    ["in a note about the other memory of the call", WARM, [A, B], () => {
+      q.col(LT).set(A, { content: "another memory", type: "fact", project: "p", created_at: T });
+      q.col(LT).set(B, { content: TEXT, type: "fact", project: "p", created_at: T });
+      q.col(WARM).set(NEW, { content: "a third memory", project: "p", created_at: T, conflict_related_id: B, conflict_reason: `the other one says ${TEXT}` });
+    }],
+  ];
+  it.each(cases)("%s (scrolls of %s)", async (_n, scrolls, ids, prepare) => {
+    const bad: string[] = [];
+    let n = 1;
+    for (let came = true; came && n < 200; n++) {
+      q.restore(); q = createQdrantStub(); q.install();
+      prepare();
+      const forget = () => FORGET(A, { memory_ids: ids });
+      let answer: Json | undefined, count = 0;
+      if (scrolls) {
+        q.failScroll = (c) => c === scrolls && ++count === n;
+        answer = await forget();
+        q.failScroll = null;
+        came = count >= n;
+      } else ({ answer, came } = await disturbed(forget, "the process dies", n));
+      if (answer?.success === true && left().length > 0) bad.push(`${n}: success with ${left()}`);
+      const again = [];
+      for (const x of ids) again.push((await FORGET(x)).success);
+      if (left().length > 0) bad.push(`${n}: after the repeats, which said ${again}: ${left()}`);
+    }
+    expect(bad).toEqual([]);
+    expect(n).toBeGreaterThan(5);
+  }, 170_000);
+});
+
 describe("a cascading delete", () => {
   it("is disturbed at every write and repeated: success only when the text is nowhere", async () => {
     const bad: string[] = [];

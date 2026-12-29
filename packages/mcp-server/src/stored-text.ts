@@ -36,8 +36,8 @@ export interface StoreDeps {
   scrollPoints?: (collection: string, filter?: any, limit?: number, offset?: any) => Promise<unknown[]>;
   /** What follows from the write screen (index.ts storeDeps). Without it a text that is held back is an error, and nothing is written. */
   guard?: {
-    /** Puts a text the screen holds back into quarantine and removes the point, as it was `read`; false when that changed meanwhile, and then nothing is held. */
-    hold: (collection: string, id: any, vector: number[], payload: Payload, read: Payload) => Promise<boolean>;
+    /** Puts a text the screen holds back into quarantine and removes the point, as it was `read` and while `also` holds; false when that changed meanwhile, and then nothing is held. */
+    hold: (collection: string, id: any, vector: number[], payload: Payload, read: Payload, also?: Payload[]) => Promise<boolean>;
     /** Reports the decision on a text that was stored. */
     report: (collection: string, id: any, screened: GuardedPayload) => void;
   };
@@ -164,7 +164,7 @@ export async function changeStored(deps: StoreDeps, collection: string, id: Poin
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
     const held = vector ?? await deps.generateEmbedding?.(String(next.content ?? ""));
     if (!deps.guard || !held) throw new Error("a text the write screen holds back could not be put into quarantine");
-    return deps.guard.hold(collection, id, held, next, read);
+    return deps.guard.hold(collection, id, held, next, read, also);
   }
   const text = canonicalizeIdFields(collection, screened.payload);
   const vectors = read.content !== text.content; // the same text keeps its own
@@ -190,13 +190,13 @@ export async function changeStored(deps: StoreDeps, collection: string, id: Poin
  * Remove a point only while it is exactly as it was `read`: the whole entry, the marks that hide it, and COPIED_BY, so
  * that nobody has written over it since; and not pinned since. True when it is gone. Every write of a copy leaves a new
  * COPIED_BY, so two movers never remove each other's work: what one relies on is no longer what the other read.
- * `mark`: the COPIED_BY it has by now, when this caller put it there after the read.
+ * `mark`: the COPIED_BY it has by now, when this caller put it there after the read. `also`: more that must still hold.
  *
  * Text in it of a memory whose own delete is not finished is first put on the record of that delete (leaveTexts).
  *
  * Not seen: a field the entry did not have, added in the moment between the read here and the removal.
  */
-export async function removeAsRead(deps: Pick<StoreDeps, "getPoint" | "deletePoints"> & Partial<Pick<StoreDeps, "storePoint" | "createCollection">>, collection: string, id: PointId, read: Payload | undefined, mark?: string): Promise<boolean> {
+export async function removeAsRead(deps: Pick<StoreDeps, "getPoint" | "deletePoints"> & Partial<Pick<StoreDeps, "storePoint" | "createCollection">>, collection: string, id: PointId, read: Payload | undefined, mark?: string, also: Payload[] = []): Promise<boolean> {
   await leaveTexts(deps, normalizePointId(id), read ?? {});
   const now = await deps.getPoint(collection, id) as { payload?: Payload } | null;
   if (!now) return true;
@@ -207,6 +207,7 @@ export async function removeAsRead(deps: Pick<StoreDeps, "getPoint" | "deletePoi
     ...must,
     typeof by === "string" ? { key: COPIED_BY, match: { value: by } } : { is_empty: { key: COPIED_BY } },
     ...(read?.pinned === true ? [] : [{ must_not: [{ key: "pinned", match: { value: true } }] }]),
+    ...also,
   ] });
   return (await deps.getPoint(collection, id)) === null;
 }

@@ -793,14 +793,24 @@ export async function eraseMemory(
     if ([...own].some(([cid, ids]) => ids.has(k) && isLater(k, made.get(cid)?.[0] ?? -Infinity))) reused.add(k);
     return reused.has(k);
   };
+  /** Keeps when this copy was made, and the ids its memory had before it was moved. */
+  const learn = (pid: string, payload: Record<string, unknown> | undefined): void => {
+    const at = Date.parse(String(payload?.created_at)), was = made.get(pid) ?? [Infinity, -Infinity];
+    made.set(pid, Number.isNaN(at) ? [-Infinity, Infinity] : [Math.min(was[0], at), Math.max(was[1], at)]);
+    for (const k of ownEarlierIds(payload)) (own.get(pid) ?? own.set(pid, new Set()).get(pid)!).add(k);
+  };
+  /** A collection whose links could not be read: another memory in it may have an earlier id of this one by now. */
+  let linksUnread = false;
   const indexCopies = async (): Promise<LinkIndex> => {
     const index: LinkIndex = new Map();
+    linksUnread = false;
     for (const c of collections) {
       const byId = new Map<string, Set<string>>();
-      for (const p of (await scanLinked(c, COPY_LINK_FIELDS, [COPIED_IDS, ...COPY_MARKS, "created_at"])) ?? []) {
-        const pid = normalizePointId(p.id), at = Date.parse(String(p.payload?.created_at)), was = made.get(pid) ?? [Infinity, -Infinity];
-        made.set(pid, Number.isNaN(at) ? [-Infinity, Infinity] : [Math.min(was[0], at), Math.max(was[1], at)]);
-        for (const k of ownEarlierIds(p.payload)) (own.get(pid) ?? own.set(pid, new Set()).get(pid)!).add(k);
+      const linked = await scanLinked(c, COPY_LINK_FIELDS, [COPIED_IDS, ...COPY_MARKS, "created_at"]);
+      if (!linked) linksUnread = true;
+      for (const p of linked ?? []) {
+        const pid = normalizePointId(p.id);
+        learn(pid, p.payload);
         for (const k of namedIds(p.payload, COPY_LINK_FIELDS)) (byId.get(k) ?? byId.set(k, new Set()).get(k)!).add(pid);
       }
       index.set(c.name, byId);
@@ -890,7 +900,14 @@ export async function eraseMemory(
           for (let tries = 0; point; tries++) {
             if (tries >= MAX_TRIES) throw new Error("it kept changing while it was deleted; repeat the delete");
             const payload: Record<string, unknown> = point.payload ?? {};
-            await open.keep(reused.has(id) ? [] : [id], textsOf(id, payload)); // before it is gone
+            const onRecord = reused.has(id) ? [] : [id];
+            // An id it had before that the scan did not show: only this point says it, so it is on record before the point goes.
+            if (ownEarlierIds(payload).some((k) => !own.get(id)?.has(k))) {
+              if (linksUnread) throw new Error("the ids it had before could not be compared with those of other memories, so it was not deleted; repeat the delete");
+              learn(id, payload);
+              for (const k of earlierIds(id)) if (!(await isReused(k))) onRecord.push(k);
+            }
+            await open.keep(onRecord, textsOf(id, payload)); // before it is gone
             await handOver(c, id, payload);
             const text = payload.content;
             if (typeof text === "string") (contents.get(id) ?? contents.set(id, new Set()).get(id)!).add(text);
@@ -1026,7 +1043,7 @@ export async function eraseMemory(
       // on record whole, `along`, so that what quotes it is named.
       const last = (plan.removed ?? []).filter((x) => x.content && !old.has(x.content)).map(sectionText);
       if (plan.kind === "delete" && !plan.removed?.length) { const { id, content, texts } = payloadText(pid, payload); last.push({ id, content, texts, along: true }); }
-      if (last.length > 0) await open.keep([], last, [pid]);
+      await open.keep([], last, [pid]); // its id too: records about it may quote the erased text
       if (plan.kind === "delete" || alsoGone.size > 0) await handOver(c, pid, payload, target, plan.kind === "delete" ? undefined : alsoGone);
       const next = plan.kind === "rewrite" ? plan.content : null;
       // An attempt before this one may have given the points above another text.
@@ -2437,6 +2454,10 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
   deps = stillAtWork(deps, () => results.map((r) => r.open));
   // A collection the erasure already failed on is reported once, not scanned again.
   const readable = collections.filter((c) => !results.some((r) => r.errors.some((e) => e.collection_name === c.name)));
+  // What it may have there of the other memories of this call was not looked for either: their deletes stay open.
+  for (const c of collections) if (!readable.includes(c)) for (const r of results) {
+    if (!r.errors.some((e) => e.collection_name === c.name)) r.errors.push({ collection: c.label, collection_name: c.name, id: r.root_id, error: "this collection could not be read, so it was not searched for the erased text; repeat the delete" });
+  }
   const finished = new Set<ErasureResult>(), toCheck = new Set<string>(), used = new Set<string>();
   for (let round = 0, again = false; round < 2 || again; round++) {
     if (round >= MAX_ROUNDS) { out.errors.push({ collection: OPEN_DELETES, id: "*", error: "other deletes of the same memory kept adding to the search; repeat the delete" }); break; }

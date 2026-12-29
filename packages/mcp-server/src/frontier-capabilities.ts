@@ -18,6 +18,7 @@ import { derivedPolarityFields } from "./polarity.js";
 import { copyLineage, normalizePointId } from "./erasure.js";
 import { isUnfinished, removeAsRead, settleCopy, storeDerived, storeNew, storeOver, type StoreDeps } from "./stored-text.js";
 import { isRetired } from "./rollback.js";
+import { isQuarantined } from "./memory-guard.js";
 import { promptFence } from "./prompt-fence.js";
 import { currentViewer } from "./visibility.js";
 
@@ -36,6 +37,9 @@ export interface FrontierDeps {
   changePayload?: StoreDeps["changePayload"];
   changeVector?: StoreDeps["changeVector"];
   guard: NonNullable<StoreDeps["guard"]>;
+  /** Reads the sources of a derived text again in every tier, and makes the record of a delete (stored-text.ts). */
+  readAll?: StoreDeps["readAll"];
+  createCollection?: StoreDeps["createCollection"];
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -1166,7 +1170,7 @@ export class HippocampalConsolidation {
 
     // Phase 2: Extraction - Use LLM to extract facts and patterns from episodes
     cycle.current_phase = "extraction";
-    let toRead = recentEpisodes.slice(0, 20);
+    let toRead = recentEpisodes.filter((e) => !isQuarantined(e.payload)).slice(0, 20);
     for (let again = toRead.length > 0; again;) {
       again = false;
       const fence = promptFence("episode record");

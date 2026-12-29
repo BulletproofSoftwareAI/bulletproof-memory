@@ -16,6 +16,7 @@ import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-pr
 import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
+import { isQuarantined } from "./memory-guard.js";
 import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
@@ -59,6 +60,9 @@ export interface AdvancedMemoryDeps {
   changePayload?: StoreDeps["changePayload"];
   changeVector?: StoreDeps["changeVector"];
   guard: NonNullable<StoreDeps["guard"]>;
+  /** Reads the sources of a derived text again in every tier, and makes the record of a delete (stored-text.ts). */
+  readAll?: StoreDeps["readAll"];
+  createCollection?: StoreDeps["createCollection"];
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -969,7 +973,7 @@ export class SelfAssessment {
     if (!embedding) return [];
 
     // Search trajectories for failures
-    const failedTrajectories = await this.deps.searchPoints(
+    const failedTrajectories = (await this.deps.searchPoints(
       "trajectories",
       embedding,
       20,
@@ -981,15 +985,15 @@ export class SelfAssessment {
           { key: "status", match: { value: "failed" } },
         ],
       }
-    ) as any[];
+    ) as any[]).filter((t) => !isQuarantined(t.payload)); // held in place by an earlier version
 
     // Also search learnings for error-related entries
-    const errorLearnings = await this.deps.searchPoints(
+    const errorLearnings = (await this.deps.searchPoints(
       "learnings",
       embedding,
       10,
       0.4
-    ) as any[];
+    ) as any[]).filter((l) => !isQuarantined(l.payload));
 
     // Aggregate error patterns
     const patternMap = new Map<string, { count: number; lastOccurred: string; mitigation: string; ids: string[] }>();

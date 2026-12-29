@@ -1417,6 +1417,8 @@ export interface StoreContext {
   trace?: GuardTraceEntry[];
   /** The write changes this stored point: when it is held in quarantine, the point goes only as it was read, and else nothing is saved. */
   read?: Record<string, unknown>;
+  /** With `read`: more that must still hold for the point to go. */
+  also?: Record<string, unknown>[];
 }
 
 /** A write the guard policy blocks: nothing was stored. The message names findings, never content. */
@@ -1479,7 +1481,7 @@ const storeDeps: StoreDeps & Required<Pick<StoreDeps, "guard">> = {
   },
   changeVector: (c, id, vector, only) => qdrantRequest("PUT", `/collections/${c}/points/vectors?wait=true`, { points: [{ id, vector }], update_filter: only }).then(() => {}),
   guard: {
-    hold: (c, id, vector, payload, read) => storePointLanded(c, id, vector, payload, { read }).then(() => true, (err: unknown) => {
+    hold: (c, id, vector, payload, read, also) => storePointLanded(c, id, vector, payload, { read, also }).then(() => true, (err: unknown) => {
       if (err instanceof Error && err.message === CHANGED_MEANWHILE) return false;
       throw err;
     }),
@@ -1506,7 +1508,7 @@ async function rewriteStored(collection: string, id: string, read: Record<string
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
     const embedding = vector ?? await generateEmbedding(String(next.name ?? next.task ?? ""));
     if (!embedding) throw new Error("Failed to generate embedding");
-    await storePointLanded(collection, id, embedding, next, { read });
+    await storePointLanded(collection, id, embedding, next, { read, also });
     return "held";
   }
   const { payload } = screened;
@@ -1640,7 +1642,7 @@ async function holdText(collection: string, id: string | number, vector: number[
     // An earlier copy of this id in the target must not keep serving: the new
     // content replaces it, as the upsert would have.
     if (ctx.read) {
-      if (!(await removeAsRead(storeDeps, collection, id, ctx.read))) throw new Error(CHANGED_MEANWHILE);
+      if (!(await removeAsRead(storeDeps, collection, id, ctx.read, undefined, ctx.also))) throw new Error(CHANGED_MEANWHILE);
     } else await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
       points: [qdrantPointId(normalizePointId(id))],
     }).catch((err: unknown) => {
@@ -1733,6 +1735,9 @@ async function searchPoints(
   // A copy that its mover has not settled yet is not a memory (stored-text.ts UNFINISHED): its source is still there.
   return (result.result || []).filter((p) => !isUnfinished((p as { payload?: unknown }).payload));
 }
+
+/** For what a tool shows of a search: a record held in place by an earlier version (quarantine.ts) is not read. */
+const readable = (hits: unknown[]): unknown[] => hits.filter((p) => !isQuarantined((p as { payload?: unknown }).payload));
 
 // The point-id shapes Qdrant accepts: a UUID or an unsigned integer. Anything
 // else is answered 400 ("not a valid point ID"), which would arrive as a throw.
@@ -3102,7 +3107,7 @@ export async function resolveAnchor(
   const searcher = opts?.searcher
     ?? ((vec, limit, threshold, filter) => searchPoints(COLLECTIONS.LONG_TERM, vec, limit, threshold, filter) as Promise<any[]>);
   try {
-    const hits = await searcher(queryEmbedding, 1, ANCHOR_MIN_SIM, projectFilter);
+    const hits = await searcher(queryEmbedding, 1, ANCHOR_MIN_SIM, notRetiredFilter(projectFilter)); // recall does not show a retired one
     const top = hits?.[0];
     if (!top || typeof top.id !== "string") return null;
     return { id: top.id, score: top.score ?? 0, tier: "long_term", payload: top.payload ?? {} };
@@ -4901,7 +4906,7 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
     const [fresh, warm] = await Promise.all([getColdRow(id), getPoint(COLLECTIONS.WARM, id, false) as Promise<{ payload?: Record<string, unknown> } | null>]);
     if (!fresh || fresh.content !== row.content) return; // erased or edited meanwhile
     const warmPayload = {
-      ...carryRetirement(row.payload, [fresh.payload, warm?.payload ?? null]),
+      ...carryRetirement(fresh.payload, [fresh.payload, warm?.payload ?? null]), // the row as it is now: it may have been taken back, replaced or pinned since
       tier: "warm",
       promoted_from: "cold",
       promoted_at,
@@ -5024,11 +5029,11 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
           const graphCandidates = await buildGraphFirstCandidates(route.anchorId, activeProjectScope, {
             timeBounds: { createdAfter: args.created_after, lastAccessedAfter: args.last_accessed_after },
           });
-          if (graphCandidates.length > 0) {
+          if (graphCandidates.some((r) => !isRetired(r.payload))) {
             merged = graphCandidates.map((r) => ({ ...r }));   // already {id,score,payload,tier,graph_distance}
             strategy = "graph-first";
           }
-          // empty graph set → leave merged null → vector-first fallback (§5.5)
+          // empty graph set, or only retired memories → leave merged null → vector-first fallback (§5.5)
         } catch (err) {
           console.warn(`[graph-first] fail-open: ${rawErrorMessage(err).slice(0, 200)}`);
           // The fallback is transparent to the RESULTS (AC3) but must not be transparent to
@@ -6307,7 +6312,7 @@ server.tool(
           const embedding = await generateEmbedding(args.query);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          const results = await searchPoints(COLLECTIONS.EPISODES, embedding, args.limit || 5, 0.3);
+          const results = readable(await searchPoints(COLLECTIONS.EPISODES, embedding, args.limit || 5, 0.3));
 
           return {
             content: [{
@@ -6416,7 +6421,7 @@ server.tool(
           const filter = must.length > 0
             ? { must, should: projectShould }
             : { should: projectShould };
-          const results = await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 5, 0.3, filter);
+          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 5, 0.3, filter));
 
           return {
             content: [{
@@ -6440,7 +6445,7 @@ server.tool(
           const filter = args.agent
             ? { must: [{ key: "agent", match: { value: args.agent } }], should: projectShould2 }
             : { should: projectShould2 };
-          const results = await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 3, 0.4, filter) as any[];
+          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 3, 0.4, filter)) as any[];
 
           if (results.length === 0) {
             return {
@@ -6678,7 +6683,7 @@ server.tool(
           const filterObj = procMust.length > 0
             ? { must: procMust, should: procProjectShould }
             : { should: procProjectShould };
-          const results = await searchPoints(COLLECTIONS.PROCEDURES, embedding, args.limit || 3, 0.5, filterObj);
+          const results = readable(await searchPoints(COLLECTIONS.PROCEDURES, embedding, args.limit || 3, 0.5, filterObj));
 
           return {
             content: [{
@@ -6924,13 +6929,13 @@ server.tool(
               { key: "project", match: { value: "global" } },
             ],
           };
-          const results = await searchPoints(
+          const results = readable(await searchPoints(
             COLLECTIONS.TRAJECTORIES,
             embedding,
             args.limit || 3,
             0.6,
             trajProjectFilter
-          ) as any[];
+          )) as any[];
 
           if (results.length === 0) {
             return {
@@ -10057,7 +10062,7 @@ server.tool(
             for (const epId of args.episode_ids) {
               try {
                 const ep = await getPoint("episodes", epId) as { payload?: Record<string, unknown> } | null;
-                if (ep?.payload) {
+                if (ep?.payload && !isQuarantined(ep.payload)) {
                   const content = (ep.payload.task as string) || (ep.payload.content as string) || "";
                   const learnings = (ep.payload.learnings as string[]) || [];
                   const fullContent = learnings.length > 0
@@ -10074,6 +10079,7 @@ server.tool(
             }, args.max_episodes || 20) as Array<{ id: string; payload?: Record<string, unknown> }>;
 
             for (const ep of recentEpisodes) {
+              if (isQuarantined(ep.payload)) continue;
               const content = (ep.payload?.task as string) || (ep.payload?.content as string) || "";
               const learnings = (ep.payload?.learnings as string[]) || [];
               const fullContent = learnings.length > 0
@@ -10112,6 +10118,7 @@ server.tool(
                 heuristics: result.heuristics.map(h => ({ id: h.id, content: h.content, sources: h.source_ids.length })),
                 edges_created: result.edges_created,
                 ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.held_in_quarantine ? { held_in_quarantine: result.held_in_quarantine, held_note: "The write screen holds these in quarantine until an operator reviews them (memory_quarantine list), or another job removed them. Nothing was made from them." } : {}),
                 ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),
             }],
@@ -14208,7 +14215,7 @@ async function main() {
     await ensureCollection(ENHANCEMENT_COLLECTIONS.COLD);
 
     const enhancementDeps = {
-      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard,
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, readAll: storeDeps.readAll, createCollection: storeDeps.createCollection,
       generateEmbedding,
       storePoint,
       scrollPoints,
@@ -14309,7 +14316,7 @@ async function main() {
     await ensureCollection(ADVANCED_COLLECTIONS.WORLD_MODEL);
 
     const advancedDeps = {
-      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, rewriteStored,
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, readAll: storeDeps.readAll, createCollection: storeDeps.createCollection, rewriteStored,
       generateEmbedding,
       storePoint,
       scrollPoints,
@@ -14403,7 +14410,7 @@ async function main() {
     await ensureCollection(FRONTIER_COLLECTIONS.META_AGENT);
 
     const frontierDeps = {
-      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard,
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, readAll: storeDeps.readAll, createCollection: storeDeps.createCollection,
       generateEmbedding,
       storePoint,
       scrollPoints,

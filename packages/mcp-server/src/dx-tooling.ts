@@ -822,6 +822,8 @@ Output format: JSON with keys "findings" (array of strings), "severity" ("low"|"
 // REQ-EVO-032: Causal Reasoning Debugger
 // ============================================================================
 
+const NOT_SHOWN = "(not shown: a memory it was written from is deleted or not available)";
+
 export class CausalDebugger {
   private readonly deps: DxToolingDeps;
 
@@ -843,11 +845,13 @@ export class CausalDebugger {
 
     // Get the memories that were in context at the decision point
     const memoriesInContext: Array<{ id: string; content: string; score: number }> = [];
+    const reads = new Map<string, Record<string, unknown>>(); // each as it was read, for storeDerived below
     for (const memId of params.recalled_memory_ids) {
       const filter = { must: [{ key: "id_str", match: { value: memId } }] };
       const points = await this.deps.scrollPoints(collection, filter, 1);
       if (points.length > 0 && this.deps.mayShow((points[0] as { payload: Record<string, unknown> }).payload)) {
         const p = points[0] as { payload: Record<string, unknown> };
+        reads.set(memId, p.payload);
         memoriesInContext.push({
           id: memId,
           content: (p.payload.content as string) || "",
@@ -861,7 +865,8 @@ export class CausalDebugger {
       params.query_used,
       params.recalled_memory_ids,
       collection,
-      20
+      20,
+      reads
     );
 
     // Generate divergence assessment using LLM
@@ -922,7 +927,8 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
       const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => rest);
       const gone = await storeDerived(this.deps.storeDeps, { collection: DX_COLLECTIONS.CAUSAL_ANALYSIS, id: analysisId }, embedding,
         { ...analysis, memories_in_context: ids(memoriesInContext), memories_available_not_recalled: ids(alternativeMemories) },
-        [...memoriesInContext, ...alternativeMemories].map((m) => ({ id: m.id, read: undefined })));
+        // Without who may see it: the analysis has the caller's own words, so it stays the caller's.
+        [...memoriesInContext, ...alternativeMemories].map((m) => { const { visibility: _visibility, ...read } = reads.get(m.id) ?? {}; return { id: m.id, read }; }));
       if (gone.length > 0) analysis.left_out_being_deleted = gone;
     }
 
@@ -938,13 +944,14 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
   }
 
   /**
-   * Find memories that existed but weren't recalled for a given query.
+   * Find memories that existed but weren't recalled for a given query. `reads` gets the payload of each.
    */
   async findAlternativeMemories(
     query: string,
     excludeIds: string[],
     collection: string = "claude_memories",
-    limit: number = 20
+    limit: number = 20,
+    reads?: Map<string, Record<string, unknown>>
   ): Promise<Array<{ id: string; content: string; relevance_score: number }>> {
     const embedding = await this.deps.generateEmbedding(query);
     if (!embedding) return [];
@@ -956,6 +963,7 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
       const point = r as { id: string; score: number; payload: Record<string, unknown> };
       const pointId = point.payload?.id_str as string || point.id;
       if (!excludeIds.includes(pointId) && this.deps.mayShow(point.payload ?? {})) {
+        reads?.set(pointId, point.payload ?? {});
         alternatives.push({
           id: pointId,
           content: (point.payload?.content as string) || "",
@@ -968,7 +976,10 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     return alternatives;
   }
 
-  /** A stored analysis with the texts its memories have now. A text stored by an earlier version is not used. */
+  /**
+   * A stored analysis with the texts its memories have now. A text stored by an earlier version is not used, and what the
+   * model wrote from them only while each of them may be shown: it may quote any of them.
+   */
   private async withTexts(stored: CausalAnalysis): Promise<CausalAnalysis> {
     const { [COPIED_BY]: _mark, ...analysis } = stored as CausalAnalysis & Record<string, unknown>;
     const lists = [stored.memories_in_context ?? [], stored.memories_available_not_recalled ?? []];
@@ -977,7 +988,8 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
       const text = texts.get(normalizePointId(m.id));
       return { ...m, content: text === null ? "(deleted)" : text ?? "(not available)" };
     });
-    return { ...(analysis as unknown as CausalAnalysis), memories_in_context: filled(stored.memories_in_context ?? []), memories_available_not_recalled: filled(stored.memories_available_not_recalled ?? []) };
+    const written = lists.flat().every((m) => typeof texts.get(normalizePointId(m.id)) === "string") ? {} : { divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN };
+    return { ...(analysis as unknown as CausalAnalysis), ...written, memories_in_context: filled(stored.memories_in_context ?? []), memories_available_not_recalled: filled(stored.memories_available_not_recalled ?? []) };
   }
 
   /**
@@ -1024,7 +1036,7 @@ ${fence.notice}
 Decision context:
 ${fence.wrap(params.decision_context)}
 
-${originalAnalysis ? `Original outcome:\n${fence.wrap(originalAnalysis.counterfactual_outcome)}` : ""}
+${originalAnalysis && originalAnalysis.counterfactual_outcome !== NOT_SHOWN ? `Original outcome:\n${fence.wrap(originalAnalysis.counterfactual_outcome)}` : ""}
 
 Alternative memory state (${counterfactualMemories.length} memories):
 ${counterfactualMemories.map((m) => `- ${fence.wrap(m.content, 200)}`).join("\n")}
