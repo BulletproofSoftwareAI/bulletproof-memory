@@ -315,7 +315,7 @@ test("formatter: one person needs no key; in team mode a person's own key, and n
  *  `broken`: "import", or the id of a workflow whose state cannot be set. */
 /** What n8n has once team mode is set up: the workflows' key, and no history. */
 const READY = { BPM_WORKFLOW_KEY: "k".repeat(32), WEBHOOK_API_KEY: "hook", EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none", EXECUTIONS_DATA_SAVE_ON_ERROR: "none", EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false", EXECUTIONS_DATA_PRUNE_HARD_DELETE_INTERVAL: "1" };
-function install(script, { host = {}, container = {}, dotenv = "", broken = "", ready = READY }) {
+function install(script, { host = {}, container = {}, dotenv = "", broken = "", ready = READY, server = "" }) {
   const tmp = mkdtempSync(join(tmpdir(), "bpm-team-install-"));
   try {
     const repo = join(tmp, "a repo"), bin = join(tmp, "bin"), log = join(tmp, "set.log");
@@ -325,6 +325,7 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
     cpSync(new URL("../install.sh", dir), join(repo, "install.sh"));
     writeFileSync(join(repo, ".env"), dotenv);
     for (const f of ["ensure-secrets", "ensure-session-secret", "ensure-qdrant-tokens", "init-pg-roles", "run-init", "seed-canary-fixtures"]) exe(join(repo, "init", f + ".sh"), `echo "ran ${f}"`);
+    cpSync(new URL("../init/stack-lib.sh", dir), join(repo, "init", "stack-lib.sh"));
     exe(join(bin, "sleep"), "exit 0");
     const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n") + "\ntheirOwn1|A workflow of the user's own";
     // n8n 2.45.7 on Postgres 16 writes these lines of its log to the same output as the list.
@@ -334,6 +335,8 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
     const inside = Object.entries({ BPM_TEAM: "", BPM_PERSON: "", ...ready, ...container }).map(([k, v]) => k + "='" + v + "'").join(" ");
     exe(join(bin, "docker"), [
       'if [ "$1 $2" = "compose ps" ]; then case "$*" in *Health*) echo healthy ;; *) echo id ;; esac; exit 0; fi',
+      '[ "$1" = compose ] && echo "$*" | cut -c1-60 >> "' + join(tmp, "compose.log") + '"',
+      'case "$*" in "compose exec -T mcp-server node"*) echo "' + server + '" ;; esac',
       '[ "$1" = exec ] || exit 0',
       'shift 2',
       'case "$1" in node) shift 2; exec env ' + inside + ' node "' + join(repo, "workflows", "prepare-import.mjs") + '" "' + join(repo, "workflows") + '" ;; psql) echo p ;; *) exec env ' + inside + ' "$@" ;; esac',
@@ -342,7 +345,8 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
       env: { PATH: bin + ":" + process.env.PATH, HOME: tmp, TMPDIR: tmp, DOCKER: join(bin, "docker"), BPM_CLAUDE_HOOKS: "0", ...host } });
     const set = Object.fromEntries(readFileSync(log, "utf8").trim().split("\n").map((l) => l.replace("--id=", "").split(" --active=")));
     const imported = existsSync(join(tmp, "imported")) ? files.map((f) => JSON.parse(readFileSync(join(tmp, "imported", f), "utf8")).settings) : [];
-    return { others: Object.keys(set).filter((id) => id && !files.some((f) => read(f).id === id)), imported, status: r.status, out: r.stdout + r.stderr, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
+    const compose = existsSync(join(tmp, "compose.log")) ? readFileSync(join(tmp, "compose.log"), "utf8").trim().split("\n") : [];
+    return { compose, others: Object.keys(set).filter((id) => id && !files.some((f) => read(f).id === id)), imported, status: r.status, out: r.stdout + r.stderr, active: files.filter((f) => set[read(f).id] === "true"), inactive: files.filter((f) => set[read(f).id] === "false") };
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 const refusing = files.filter((f) => RULE[f.slice(0, -5)] === REFUSES);
@@ -378,6 +382,33 @@ for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n"
     assert.doesNotMatch(r.out, /Team mode/);
   });
 }
+
+const SHARED = { BPM_TEAM: "on", BPM_SHARED_ONLY: "on" };
+for (const value of ["on", "ON ", "true"]) {
+  test("install.sh goes on when the running server says it takes shared memories only: " + value, () => {
+    const r = install("install.sh", { dotenv: `BPM_TEAM=on\nBPM_SHARED_ONLY=${value}\n`, container: SHARED, server: "shared-only" });
+    assert.equal(r.status, 0, r.out);
+    const at = (what) => r.compose.findIndex((c) => c === what || (what.endsWith("node") && c.startsWith(what)));
+    assert.ok(at("compose up -d mcp-server") >= 0 && at("compose up -d mcp-server") < at("compose exec -T mcp-server node"), r.compose.join("\n"));
+    assert.ok(at("compose exec -T mcp-server node") < at("compose up -d"), r.compose.join("\n"));
+    assert.deepEqual([r.active, r.inactive], [[], files]);
+  });
+  for (const [server, why] of [["takes-private", /image does not know it/], ["", /did not say that it takes shared memories only/]]) {
+    test(`install.sh ends when the running server does not say so (${server || "no answer"}): ${value}`, () => {
+      const r = install("install.sh", { dotenv: `BPM_TEAM=on\nBPM_SHARED_ONLY=${value}\n`, container: SHARED, server });
+      assert.notEqual(r.status, 0);
+      assert.match(r.out, why);
+      assert.ok(!r.compose.includes("compose up -d"), "the rest is not started");
+      assert.equal(r.compose.at(-1), "compose stop mcp-server n8n dashboard");
+      assert.deepEqual([r.active, r.inactive, r.imported], [[], [], []]);
+    });
+  }
+}
+test("install.sh does not ask without BPM_SHARED_ONLY", () => {
+  const r = install("install.sh", { dotenv: "BPM_SHARED_ONLY=off\n" });
+  assert.equal(r.status, 0, r.out);
+  assert.ok(!r.compose.some((c) => c.includes("mcp-server")), r.compose.join("\n"));
+});
 
 test("lines of n8n's log are not taken for workflows", () => {
   for (const how of [{}, { container: { BPM_TEAM: "on" } }]) {

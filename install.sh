@@ -7,6 +7,9 @@ set -euo pipefail
 cd -P -- "$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd -P)"
 
 DOCKER="${DOCKER:-docker}"
+ROOT="$PWD"
+# shellcheck source=init/stack-lib.sh
+. init/stack-lib.sh
 
 say() { printf "\n\033[1m==> %s\033[0m\n" "$1"; }
 die() { printf "\n\033[31mERROR: %s\033[0m\n" "$1" >&2; exit 1; }
@@ -50,6 +53,26 @@ done
 if [ "${BPM_PG_ROLES:-1}" != "0" ]; then
   say "Creating the Postgres roles (init/init-pg-roles.sh)"
   bash init/init-pg-roles.sh --compose .env
+fi
+
+# 4c. A server for shared memories only (docs/PRIVATE-MEMORY.md): an image from before BPM_SHARED_ONLY ignores the
+# setting and would take private memories. The running server has to say itself that it has it.
+if shared_only; then
+  say "Starting the memory server alone, to see that it takes shared memories only"
+  $DOCKER compose up -d mcp-server
+  ANSWER=""
+  for i in $(seq 1 60); do
+    # shellcheck disable=SC2016 # the variables are the container's
+    ANSWER="$($DOCKER compose exec -T mcp-server node -e 'fetch(`http://127.0.0.1:${process.env.GOVERNANCE_HTTP_PORT || 5681}/governance/health`, { headers: { "x-api-key": process.env.GOVERNANCE_API_KEY || "" } }).then((r) => r.json()).then((h) => { console.log(h.shared_only === true ? "shared-only" : h.ok === true ? "takes-private" : ""); }).catch(() => {})' </dev/null 2>/dev/null || true)"
+    echo "   [$i] ${ANSWER:-no answer yet}"
+    [ -z "$ANSWER" ] || break
+    sleep 5
+  done
+  if [ "$ANSWER" != "shared-only" ]; then
+    $DOCKER compose stop mcp-server n8n dashboard || true
+    [ "$ANSWER" != "takes-private" ] || die "BPM_SHARED_ONLY is set, but the memory server in this release's image does not know it and would take private memories. It was stopped. Use a release whose image has it (docs/PRIVATE-MEMORY.md)."
+    die "BPM_SHARED_ONLY is set, but the memory server did not say that it takes shared memories only. It was stopped. Its log has the reason: docker compose logs mcp-server"
+  fi
 fi
 
 say "Starting the rest of the stack (docker compose up -d)"
