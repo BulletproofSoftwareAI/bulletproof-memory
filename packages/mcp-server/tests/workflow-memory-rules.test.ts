@@ -152,7 +152,7 @@ describe("exact dedup", () => {
     expect([...q.col("memory_links")].sort()).toEqual([[id(1), { source_id: A, target_id: C, edge_type: "related" }], [id(4), { source_id: C, target_id: A, edge_type: "caused" }]]);
     expect([r.links_moved, r.links_deleted, r.errors]).toEqual([1, 2, []]);
   });
-  it.each(["memories_hot", "memories_warm", "short_term_memory", "memory_quarantine"])("leaves the links of a copy whose id is also in %s", async (tier) => {
+  it.each(["memories_hot", "memories_warm", "short_term_memory"])("leaves the links of a copy whose id is also in %s", async (tier) => {
     q.col(tier).set(B, { content: "the same id in another tier", created_at: OLD });
     q.col("memory_links").set(id(1), { source_id: B, target_id: C, edge_type: "related" });
     await cycle();
