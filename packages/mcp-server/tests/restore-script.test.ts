@@ -32,6 +32,7 @@ beforeEach(async () => {
     req.on("data", (d) => { raw += String(d); }).on("end", () => {
       const name = ["claude_memories", "earlier_wordings"].find((n) => req.url === `/collections/${n}/snapshots/upload?priority=snapshot`);
       if (req.headers["api-key"] !== "made-up") { res.writeHead(401); res.end(); return; }
+      if (!name && req.url?.includes("/snapshots/upload")) writeFileSync(join(dir, "calls"), "unexpected upload\n", { flag: "a" });
       if (name) writeFileSync(join(dir, "calls"), `upload ${name} ${raw.includes(`SNAPSHOT ${name}`)}\n`, { flag: "a" });
       if (name === refuse) { res.writeHead(500); res.end('{"status":{"error":"no"}}'); return; }
       res.end(answer);
