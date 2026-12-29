@@ -129,17 +129,27 @@ describe("exact dedup", () => {
     q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; Object.assign(q.col(LT).get(B)!, change); } };
     const r = await cycle();
     expect([done, q.col(LT).size, r.deleted[LT], r.errors.length]).toEqual([true, 3, 0, 1]);
-    expect(q.col(LT).get(A)?.original_ids).toBeUndefined(); // else a delete of A would remove B
+    expect(r.errors[0]).toMatch(new RegExp(`${B}.*${A}.*lists it as replaced`));
   });
-  it("lists no copy that is still there when the delete fails", async () => {
+  it("names both copies when the delete fails, and the next run removes the one that stayed", async () => {
     q.failWrite = (c, op) => c === LT && op === "delete";
     const r = await cycle();
-    expect([r.errors.length, r.deleted[LT], q.col(LT).has(B), q.col(LT).get(A)?.original_ids]).toEqual([1, 0, true, undefined]);
+    expect([r.deleted[LT], q.col(LT).has(B), r.errors]).toEqual([0, true, [expect.stringMatching(new RegExp(`${B}.*${A}`))]]);
+    q.failWrite = () => false;
+    expect([(await cycle()).errors, q.col(LT).has(B), q.col(LT).get(A)?.original_ids]).toEqual([[], false, [B]]);
   });
-  it("says so when the copy that stays could not record the one that went", async () => {
+  it("removes nothing when the copy that stays could not record the other, and names both", async () => {
     q.failWrite = (c, op) => c === LT && op === "payload";
     const r = await cycle();
-    expect([q.col(LT).get(A)?.content, q.col(LT).has(B), r.deleted[LT], r.errors]).toEqual([SAME, false, 1, [expect.stringContaining(`${B} was removed, but ${A} could not record that`)]]);
+    expect([q.col(LT).has(A), q.col(LT).has(B), r.deleted[LT], r.errors]).toEqual([true, true, 0, [expect.stringMatching(new RegExp(`${B}.*${A}`))]]);
+  });
+  it("names the pair that was changed also when the run ends with an error at the next pair", async () => {
+    const [D, E] = [id(911), id(912)];
+    q.col(LT).set(D, { content: "a second pair", tags: ["x"], created_at: OLD }).set(E, { content: "a second pair", created_at: OLD });
+    q.failRead = (c) => { if (c === "memories_cold") q.col(LT).get(A)!.content = "edited"; return false; };
+    q.failWrite = (c, op) => c === LT && op === "delete";
+    const r = await cycle();
+    expect([q.col(LT).size, r.errors]).toEqual([5, [expect.stringMatching(new RegExp(`${B}.*${A}`)), expect.stringMatching(new RegExp(`${E}.*${D}`))]]);
   });
   /** The store, with something that happens right after the removal of B. */
   const after = (then: () => void) => async (o: Json) => { const r = await request(o); if (String(o.url).includes(`/${LT}/points/delete`)) then(); return r; };
@@ -147,11 +157,6 @@ describe("exact dedup", () => {
     const [r] = await run(wf, "Dedup Cycle", {}, {}, after(then));
     expect(q.col(LT).has(B)).toBe(false);
     expect(r.errors).toEqual([expect.stringMatching(new RegExp(`^${LT}: .*${B}.*${A}`))]);
-  });
-  it("gives the ids of the removed copy to no later memory with the id of the one that stays, and names both", async () => {
-    const later = { content: SAME, created_at: "2026-12-01T00:00:00Z" };
-    const [r] = await run(wf, "Dedup Cycle", {}, {}, after(() => q.col(LT).set(A, { ...later })));
-    expect([q.col(LT).get(A), r.errors]).toEqual([later, [expect.stringContaining(`${B} was removed, but ${A} could not record that`)]]);
   });
   it("removes nothing when a later memory has the id of the one that stays", async () => {
     q.failRead = (c) => { if (c === "memories_cold") q.col(LT).set(A, { content: SAME, created_at: "2026-12-01T00:00:00Z" }); return false; };
@@ -237,6 +242,26 @@ describe.each([["the same one", ["5"]], ["one of those before", ["5", "6"]]])("a
     for (const v of [{ nodes: wf.nodes }, wf.activeVersion]) {
       asked = 0;
       await expect(run(v, node, { result: { points: [], next_page_offset: "4" } }, {}, again)).rejects.toThrow(/same page twice/);
+    }
+  });
+});
+
+describe("weekly benchmark", () => {
+  it("keeps no old row while it reads the log, and counts those of the last seven days on every page", async () => {
+    const wf = load("memory-benchmark-auto-record-weekly-sun-6am.json"), events: string[] = [];
+    const row = (n: number, timestamp: string) => ({ id: n, get payload() { events.push(`row ${n}`); return { timestamp, action: "store" }; } });
+    const now = new Date().toISOString();
+    for (const v of [{ nodes: wf.nodes }, wf.activeVersion]) {
+      events.length = 0;
+      const [r] = await run(v, "Compute Weekly Metrics", { result: { points: [row(1, OLD), row(2, now)], next_page_offset: 3 } }, {}, async (o: Json) => {
+        const { offset } = JSON.parse(o.body);
+        events.push(`page ${offset}`);
+        return { result: offset === 3 ? { points: [row(3, OLD), row(4, now)], next_page_offset: 5 } : { points: [row(5, OLD)], next_page_offset: null } };
+      });
+      expect([r.total_operations, r.stores]).toEqual([2, 2]);
+      expect(events.indexOf("row 1")).toBeLessThan(events.indexOf("page 3"));
+      expect(events.indexOf("row 3")).toBeLessThan(events.indexOf("page 5"));
+      expect(["row 1", "row 3", "row 5"].map((x) => events.filter((e) => e === x).length)).toEqual([1, 1, 1]);
     }
   });
 });
