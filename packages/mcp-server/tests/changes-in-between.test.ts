@@ -620,6 +620,21 @@ describe("a copy whose source is edited while it is stored", () => {
   });
 });
 
+it("a copy that somebody else replaced with the same text does not get the marks that hide the source", async () => {
+  const read = { content: TEXT, created_at: OLD }, theirs = { ...read, pinned: true, copied_by: "theirs" };
+  q.col(LT).set(A, read).set(B, { ...read, pinned: true, copied_by: "mine", unfinished_until: "2999-01-01T00:00:00.000Z" });
+  // The copy is finished, then the source is hidden, then the copy is replaced just before it gets the mark.
+  let writes = 0;
+  q.onChange = (c, op) => {
+    if (c !== LT || op !== "payload") return;
+    writes++;
+    if (writes === 1) q.col(LT).set(A, { ...read, retired_by_rollback: "rb-1" });
+    if (writes === 2) q.col(LT).set(B, theirs);
+  };
+  expect(await settleCopy(q.deps(), { collection: LT, id: A, read }, { collection: LT, id: B, mine: "mine" }, "copy")).toBe(false);
+  expect([writes, q.col(LT).get(B)]).toEqual([2, theirs]);
+});
+
 describe("a sync that finds an older, similar memory", () => {
   const sync = async (deleted: boolean) => {
     const d = q.deps(), node = { type: "federation_instance", federation_id: id(991), jurisdiction: "eu" };
