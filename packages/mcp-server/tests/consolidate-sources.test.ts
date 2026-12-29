@@ -40,6 +40,18 @@ describe("a source whose older copy in another tier is retired while the model a
     expect(r.held_back).toEqual([uuid(2)]);
     expect([...b.store.col(MAIN).values()].map((p) => p.source_episode_ids)).toEqual([[uuid(1)]]);
   });
+  it("is named with the fact that was stored just before", async () => {
+    answer = () => JSON.stringify(["a first fact", "a second fact"]);
+    const inner = globalThis.fetch;
+    let stored = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PUT" && String(input).includes(`/collections/${MAIN}/points`) && ++stored === 2) put(b.store, WARM, uuid(2), { content: "an older wording", retired_by_rollback: "rb-1", status: "retired" });
+      return inner(input, init);
+    }) as typeof fetch;
+    const r = await consolidate();
+    expect([r.facts, r.held_back, r.made_from_held_back, texts(MAIN)]).toEqual([[], [uuid(2)], [...b.store.col(MAIN).keys()], ["a first fact"]]);
+    expect(r.made_from_held_back_note).toContain("still there");
+  });
   it("is left out by the consolidation cycle", async () => {
     expect((await cycle()).held_back).toEqual([uuid(2)]);
     expect([...b.store.col(WARM).values()].filter((p) => p.source_episode_ids).map((p) => p.source_episode_ids)).toEqual([[uuid(1)]]);

@@ -75,12 +75,46 @@ describe("a source that cannot be used any more", () => {
   const EP = id(601), OTHER = id(602), episodes = [{ id: EP, content: "an episode", project: "p" }, { id: OTHER, content: "another episode", project: "p" }];
   const reading = (readAll: (ids: string[]) => Promise<Json[]>, ollamaGenerate?: (prompt: string) => Promise<string>): any => ({ ...q.deps(), readAll,
     ollamaGenerate: ollamaGenerate ?? (async (prompt: string) => (prompt.includes('"facts"') ? JSON.stringify({ facts: ["the first fact"] }) : prompt.includes("JSON array of strings") ? JSON.stringify(["the first fact"]) : "[]")) });
-  const held = async (ids: string[]) => ids.filter((x) => x === EP).map((x) => ({ id: x, payload: { quarantine_status: "quarantined" } }));
+  const there = async (ids: string[]): Promise<Json[]> => ids.map((x) => ({ id: x, payload: {} }));
+  const held = async (ids: string[]) => ids.map((x) => ({ id: x, payload: x === EP ? { quarantine_status: "quarantined" } : {} }));
+  /** The first text is stored, and then EP is put into quarantine. */
+  const heldLater = () => { let reads = 0; return (ids: string[]) => (reads++ === 0 ? there(ids) : held(ids)); };
   const broken = async () => { throw new Error("the store does not answer"); };
 
   it("is left out when it was put into quarantine meanwhile", async () => {
     const r = await new AbstractionEngine(reading(held)).consolidate(episodes);
     expect([r.held_back, r.facts.map((f) => f.source_ids)]).toEqual([[EP], [[OTHER]]]);
+  });
+  it("is left out when it is not found again", async () => {
+    const r = await new AbstractionEngine(reading(async (ids) => (await there(ids)).filter((x) => x.id !== EP))).consolidate(episodes);
+    expect([r.held_back, r.facts.map((f) => f.source_ids), [...q.col("claude_memories").values()].map((p) => p.source_episode_ids)]).toEqual([[EP], [[OTHER]], [[OTHER]]]);
+  });
+  it("ends the facts when one was stored before, and the answer names that one: nothing more is made from it", async () => {
+    const prompts: string[] = [];
+    const r = await new AbstractionEngine(reading(heldLater(), async (p) => { prompts.push(p); return JSON.stringify(["the first fact", "the second fact", "the third fact"]); })).consolidate(episodes);
+    expect([r.facts, r.principles, r.held_back, r.made_from_held_back, prompts.length]).toEqual([[], [], [EP], [...q.col("claude_memories").keys()], 1]);
+    expect([...q.col("claude_memories").values()].map((p) => p.content)).toEqual(["the first fact"]);
+  });
+  it("ends the extraction of a cycle when one was stored before, and the answer names that one", async () => {
+    for (const x of [EP, OTHER]) q.col("episodes").set(x, { content: `episode ${x}`, created_at: new Date().toISOString() });
+    const prompts: string[] = [];
+    const r = await new HippocampalConsolidation(reading(heldLater(), async (p) => { prompts.push(p); return p.includes('"facts"') ? JSON.stringify({ facts: ["the first fact", "the second fact"] }) : "[]"; })).runConsolidationCycle();
+    const stored = [...q.col("memories_warm").entries()].filter(([, p]) => p.source_episode_ids);
+    expect([r.extractions, r.held_back, r.made_from_held_back, stored.map(([, p]) => p.content), prompts.filter((p) => p.includes('"facts"')).length]).toEqual([1, [EP], stored.map(([x]) => x), ["the first fact"], 1]);
+  });
+  it("is said when the store stops after a text was stored: facts, principles and heuristics, and the others are still made", async () => {
+    said = { principle: [{ principle: "a first principle", source_indices: [0, 1] }, { principle: "a second principle", source_indices: [1, 2] }], heuristic: [{ heuristic: "a rule of thumb", source_indices: [0, 1] }] };
+    const deps = { ...(engine() as any).deps, storePoint: async (c: string, ...rest: any[]) => { if (c === "memory_links") await broken(); return (q.deps() as any).storePoint(c, ...rest); } };
+    const r = await new AbstractionEngine(deps).consolidate(episodes);
+    expect([r.facts.length, r.principles.length, r.heuristics.length, r.not_stored_errors]).toEqual([3, 2, 1, undefined]);
+    expect(r.stored_with_errors).toEqual([...r.facts, ...r.principles, ...r.heuristics].map((x) => ({ id: x.id, error: "the store does not answer" })));
+  });
+  it("is said when it cannot be read whether the write screen holds the stored text, which is then not used further", async () => {
+    const read = new Map<string, number>(), inner = (q.deps() as any).getPoint;
+    const getPoint = async (c: string, x: string) => { if (c === "claude_memories") { read.set(x, (read.get(x) ?? 0) + 1); if (read.get(x) === 3) await broken(); } return inner(c, x); };
+    const r = await new AbstractionEngine({ ...reading(there), getPoint }).consolidate(episodes);
+    expect([r.facts, r.stored_with_errors]).toEqual([[], [...q.col("claude_memories").keys()].map((x) => ({ id: x, error: "the store does not answer" }))]);
+    expect(r.stored_with_errors).toHaveLength(1);
   });
   it("stops the text, and the answer says so, when it cannot be read: facts", async () => {
     const r = await new AbstractionEngine(reading(broken)).consolidate(episodes);

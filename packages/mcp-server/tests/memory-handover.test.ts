@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/memory-handover-cli.js";
 import { HANDED_OVER, type HandoverDeps } from "../src/memory-handover.js";
+import { EARLIER_WORDINGS } from "../src/open-delete.js";
 import { WRITE_TARGETS } from "../src/workflow-groups.js";
 import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/two-people.js";
 import { QDRANT_URL } from "./helpers/qdrant-erasure-stub.js";
@@ -265,6 +266,13 @@ it("covers what the other tools store for a person", () => {
   });
   expect(names.length).toBeGreaterThan(30);
   expect(names.filter((n) => !HANDED_OVER.includes(n))).toEqual(["delegation_tokens"]); // a right, not a memory
+});
+
+it("hands over what a memory said before an edit", async () => {
+  store.missing.delete(EARLIER_WORDINGS);
+  put(store, EARLIER_WORDINGS, SHARED, mem("alex", "private"));
+  expect(await go("--from", "alex", "--to", "bob", "--include-private", "--confirm", "5")).toBe(0);
+  expect(owner(EARLIER_WORDINGS, SHARED)).toBe("bob");
 });
 
 it("hands over a record of another tool", async () => {

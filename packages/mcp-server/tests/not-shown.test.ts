@@ -61,10 +61,11 @@ describe("a causal analysis", () => {
   };
   const QUOTE = `the agent did not know that ${TEXT}`;
   it.each<[string, Json | null, Json, boolean]>([
-    ["it is there", {}, { collection: LT }, true],
-    ["it is deleted", null, { collection: LT }, false],
-    ["it is held", { quarantine_status: "quarantined" }, { collection: LT }, false],
+    ["it is there", {}, { collection: LT, point: A }, true],
+    ["it is deleted", null, { collection: LT, point: A }, false],
+    ["it is held", { quarantine_status: "quarantined" }, { collection: LT, point: A }, false],
     ["the reference does not say which copy it was", {}, {}, false],
+    ["the reference does not say which point it was", {}, { collection: LT }, false],
   ])("shows what the model wrote from a memory only while that copy may be shown: %s", async (_name, there, ref, shown) => {
     const memory = { content: TEXT, type: "fact", project: "p" };
     if (there) q.col(LT).set(A, { ...memory, ...there });
@@ -77,16 +78,31 @@ describe("a causal analysis", () => {
     expect([o.divergence_assessment === QUOTE, o.counterfactual_outcome === QUOTE, o.memories_in_context[0].content === TEXT, prompts.join().includes(TEXT)]).toEqual(Array(4).fill(shown));
     expect(JSON.stringify(r)).not.toContain("another copy");
   });
-  it("stores with each memory the collection it was read from", async () => {
+  it("stores with each memory the collection and the point it was read from", async () => {
     q.col("memories_warm").set(A, { content: TEXT, type: "fact", project: "p", id_str: A });
     q.searchHits.memories_warm = [A, B];
     q.col("memories_warm").set(B, { content: "the other", type: "fact", project: "p" });
     const d = await debuggerWith({});
     const made = await d.analyzeDecision({ decision_point: "a door", recalled_memory_ids: [A], query_used: "door", outcome: "opened", collection: "memories_warm" });
     const [stored] = [...q.col("causal_analysis").values()] as Json[];
-    expect([...stored.memories_in_context, ...stored.memories_available_not_recalled]).toEqual([expect.objectContaining({ id: A, collection: "memories_warm" }), expect.objectContaining({ id: B, collection: "memories_warm" })]);
+    expect([...stored.memories_in_context, ...stored.memories_available_not_recalled]).toEqual([expect.objectContaining({ id: A, collection: "memories_warm", point: A }), expect.objectContaining({ id: B, collection: "memories_warm", point: B })]);
     const o = (await d.runCounterfactual({ original_analysis_id: made.id, include_memory_ids: [], exclude_memory_ids: [], decision_context: "x" })).original_analysis!;
     expect([o.memories_in_context[0].content, o.memories_available_not_recalled[0].content]).toEqual([TEXT, "the other"]);
+  });
+  it("follows the point that was read when the memory is named by another id", async () => {
+    const memory = { type: "fact", project: "p", created_at: "2026-01-01T00:00:00.000Z" };
+    const analyze = async (more: Json = {}) => (await debuggerWith(more)).analyzeDecision({ decision_point: "a door", recalled_memory_ids: ["note-7"], query_used: "door", outcome: "opened" }) as Promise<Json>;
+    q.col(LT).set(A, { ...memory, id_str: "note-7", content: TEXT });
+    const made = await analyze();
+    q.store[LT] = new Map([[B, { ...memory, id_str: "note-7", content: "of another point" }], ...q.col(LT)]);
+    const again = (await (await debuggerWith({})).runCounterfactual({ original_analysis_id: made.id, include_memory_ids: [], exclude_memory_ids: [], decision_context: "x" })).original_analysis!;
+    expect(again.memories_in_context.map((m) => [m.id, m.content])).toEqual([["note-7", TEXT]]);
+    q.col(LT).delete(B); q.col("causal_analysis").clear();
+    const r = await analyze({ ollamaGenerate: async () => {
+      expect((await callTool("memory_forget", { mode: "delete", memory_ids: [A], confirm: true })).json?.success).toBe(true);
+      return JSON.stringify({ divergence_assessment: QUOTE, counterfactual_outcome: QUOTE });
+    } });
+    expect([r.left_out_being_deleted, q.col("causal_analysis").size, JSON.stringify(r).includes(TEXT)]).toEqual([["note-7"], 0, false]);
   });
   it("is not stored from a copy of a memory that is deleted while the model writes", async () => {
     const memory = { content: TEXT, type: "fact", project: "p", created_at: "2026-01-01T00:00:00.000Z" };

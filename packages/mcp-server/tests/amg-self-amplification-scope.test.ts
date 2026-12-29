@@ -60,7 +60,11 @@ function installStub(): void {
     const collection = m ? decodeURIComponent(m[1]) : null;
     calls.push({ method, path, collection, body });
     if (/\/points\/search$/.test(path)) return json({ result: collection ? searchHits[collection] ?? [] : [] });
-    if (/\/points\/scroll$/.test(path)) return json({ result: { points: [], next_page_offset: null } });
+    if (/\/points\/scroll$/.test(path)) { // by id: as a read of the points
+      const ids = body?.filter?.must?.[0]?.has_id;
+      const found = ids ? (await (await fetch(url.replace("/scroll", ""), { method: "POST", body: JSON.stringify({ ids }) })).json()).result : [];
+      return json({ result: { points: found, next_page_offset: null } });
+    }
     if (method === "POST" && collection && /^\/collections\/[^/]+\/points$/.test(path)) {
       const found = (body?.ids ?? []).filter((id: string) => points[collection]?.[id])
         .map((id: string) => ({ id, payload: points[collection][id], ...(body?.with_vector ? { vector: new Array(768).fill(0.01) } : {}) }));
@@ -343,6 +347,7 @@ describe("items 9 and 10: memory_organize never merges or summarizes across proj
 
   it("control: a one-project merge runs and the merged memory carries the project", async () => {
     searchHits.claude_memories = [mem(1, "alpha one", { project: "alpha" }), mem(2, "alpha two", { project: "alpha" })];
+    points.claude_memories = Object.fromEntries(searchHits.claude_memories.map((h) => [h.id, h.payload])); // what a search finds is there
     const idx = await load();
     const res = await callTool(idx, "memory_organize", cluster("merge"));
     await settle();

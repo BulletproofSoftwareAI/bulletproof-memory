@@ -303,7 +303,7 @@ import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks,
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, fingerprint, textFingerprint, labelOrFingerprint } from "./audit-text.js";
-import { CONTENT_FREE, coldFailed, copyMayBeLeft, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { CONTENT_FREE, NEWER_LEFT, coldFailed, copyMayBeLeft, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, NEEDS_SIGN_IN, PERSON_ROUTES, personOf, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
@@ -7689,7 +7689,7 @@ server.tool(
         const onlyFrom = args.collection ? ` Only ${args.collection} was looked at: the memory may live on in other collections${args.collection === "quarantine" || args.collection === COLLECTIONS.QUARANTINE ? "" : ", held texts in quarantine among them"}, and a move can bring a copy back into this one. The notes of other memories were ${quotes.last_copy.length > 0 ? `not changed, only a conflict_reason about it. No other copy of ${quotes.last_copy.join(", ")} is left, so a later delete can no longer find what quotes it: look at the notes in may_quote, if there are any. The records of causal_debug and self_assess were not searched. To remove a memory everywhere, delete it without \`collection\` from the start` : "not searched for its text, only a conflict_reason about it. To remove it everywhere, delete it without \`collection\`"}.${unread.length > 0 ? ` It did not have the text of ${unread.join(", ")}, so a conflict_reason about it may still quote it too. ${MAY_STILL_QUOTE}` : ""}` : "";
         const more = deleteNotes(results, quotes);
         const onlyRecordMissing = !complete && Object.keys(stillPresent).length === 0 && invalid.length === 0 && errors.every((e) => e.error.startsWith(NOTE_MISSING));
-        const notStarted = results.filter((r) => r.not_started).map((r) => r.root_id);
+        const notStarted = results.filter((r) => r.not_started).map((r) => r.root_id), newer = results.filter((r) => r.newer_left).map((r) => r.root_id);
         const searchUnfinished = !complete && !onlyRecordMissing && notStarted.length === 0 && Object.keys(stillPresent).length === 0 && invalid.length === 0;
         return {
           content: [{
@@ -7712,6 +7712,7 @@ server.tool(
               ...(Object.keys(summariesDeleted).length > 0 ? { summaries_deleted: summariesDeleted } : {}),
               failed,
               ...(finished.length > 0 ? { finished } : {}),
+              ...(newer.length > 0 ? { newer_left: newer } : {}),
               ...(notStarted.length > 0 ? { not_started: notStarted } : {}),
               ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) || copyMayBeLeft(results) ? {} : { removed: true }), search_unfinished: true } : {}),
               ...(invalid.length > 0 ? { invalid } : {}),
@@ -7722,7 +7723,7 @@ server.tool(
               ...more.fields,
               covers: args.collection ? "Only the collection in searched_only. For everything, delete without `collection`." : DELETE_COVERS,
               message: complete
-                ? `Deleted ${deleted.length} memories. ${finished.length > 0 ? `Finished ${finished.length} earlier delete(s). ` : ""}${failed.length} not found.${failed.length > 0 && !args.collection ? " For the ids that were not found, their delete is on record." : ""}${!args.collection && results.some((r) => !r.textKnown() || r.erased.length === 0) ? ` ${MAY_STILL_QUOTE}` : ""}${onlyFrom}${more.text ? ` ${more.text}` : ""}`
+                ? `Deleted ${deleted.length} memories. ${finished.length > 0 ? `Finished ${finished.length} earlier delete(s). ` : ""}${newer.length > 0 ? `${NEWER_LEFT} ` : ""}${failed.length} not found.${failed.length > 0 && !args.collection ? " For the ids that were not found, their delete is on record." : ""}${!args.collection && results.some((r) => !r.textKnown() || r.erased.length === 0) ? ` ${MAY_STILL_QUOTE}` : ""}${onlyFrom}${more.text ? ` ${more.text}` : ""}`
                 : more.fields.merged_to_check
                 ? `INCOMPLETE. ${more.text}${onlyFrom}`
                 : searchUnfinished
@@ -10121,6 +10122,8 @@ server.tool(
                 edges_created: result.edges_created,
                 ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired, held in quarantine or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
                 ...(result.held_in_quarantine ? { held_in_quarantine: result.held_in_quarantine, held_note: "The write screen holds these in quarantine until an operator reviews them (memory_quarantine list), or another job removed them. Nothing was made from them." } : {}),
+                ...(result.made_from_held_back ? { made_from_held_back: result.made_from_held_back, made_from_held_back_note: "These were stored just before a memory in held_back was found to be one. They are still there, and nothing more was made from them. Look at them, and delete those that say what it said." } : {}),
+                ...(result.stored_with_errors ? { stored_with_errors: result.stored_with_errors, stored_with_errors_note: "These were stored, and then the store did not answer: a link to a source may be missing. One that is not in the lists above was not used further, and may be held in quarantine." } : {}),
                 ...(result.not_stored_errors ? { not_stored_errors: result.not_stored_errors, not_stored_errors_note: "Some texts were not stored, as the store did not answer. Run it again." } : {}),
                 ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),

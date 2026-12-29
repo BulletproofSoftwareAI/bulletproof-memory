@@ -355,10 +355,10 @@ export async function storeNew(deps: StoreDeps, from: { collection?: string; id:
  * Store a text built from memories (a summary, a merge, an extracted fact) under a new id. Every such text goes through
  * here. It is UNFINISHED, so shown to nobody, until the notes of all its sources have been looked at again: a delete
  * that began before has its note there, and one that begins later finds this point. The sources themselves are read
- * again too: one that was retired or put into quarantine meanwhile counts as deleted, and when one is no longer shared
+ * again too: one that is not found, or was retired or put into quarantine meanwhile, counts as deleted, and when one is no longer shared
  * the text is not either.
  *
- * Returns the ids of the sources that are retired, held in quarantine or being deleted: then nothing is kept, and the
+ * Returns the ids of the sources that are gone, retired, held in quarantine or being deleted: then nothing is kept, and the
  * caller builds it from the others or says that it was held back. [] when it is stored. Throws when a note, a source or
  * the point cannot be read; then nothing is kept either.
  */
@@ -369,9 +369,10 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
   if (currentViewer().team) {
     payload = { ...withoutOwner(payload), ...(project === null ? {} : { project, visibility: "project" }) };
   }
-  const deleted = async (now: ReadonlyArray<{ id: string; payload: Payload }> = []) => {
+  const deleted = async (now?: ReadonlyArray<{ id: string; payload: Payload }>) => {
     const out: string[] = [], hidden = (p: Payload | undefined) => isRetired(p) || isQuarantined(p);
-    for (const s of sources) if (hidden(s.read) || now.some((r) => r.id === normalizePointId(s.id) && hidden(r.payload)) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
+    const gone = (id: PointId) => { const rows = now?.filter((r) => r.id === normalizePointId(id)); return rows !== undefined && (rows.length === 0 || rows.some((r) => hidden(r.payload))); };
+    for (const s of sources) if (hidden(s.read) || gone(s.id) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
     return out;
   };
   const before = await deleted();
@@ -381,10 +382,10 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
   const places = [to.collection, QUARANTINED]; // the write screen may have held it
   try {
     const ids = [...new Set(sources.map((s) => normalizePointId(s.id)))];
-    const now = deps.readAll && ids.length > 0 ? await asSystem(() => deps.readAll!(ids)) : [];
+    const now = deps.readAll && ids.length > 0 ? await asSystem(() => deps.readAll!(ids)) : undefined;
     const after = await deleted(now);
     // Who takes a source back after this read finds the text, and takes it back too (memory-share.ts).
-    const shared = project !== null && ids.every((id) => now.some((r) => r.id === id)) && sharedAudience(now.map((r) => r.payload)) === project;
+    const shared = project !== null && now !== undefined && sharedAudience(now.map((r) => r.payload)) === project;
     const release = (at: string) => { const change = () => deps.changePayload!(at, to.id, { [UNFINISHED]: null, ...(project !== null && !shared ? { visibility: "private" } : {}) }, { must: [mine] }); return project !== null && !shared ? asSystem(change) : change(); };
     for (const collection of places) {
       const at = async () => (await deps.getPoint(collection, to.id).catch(noQuarantine(collection)) as { payload?: Payload } | null)?.payload;

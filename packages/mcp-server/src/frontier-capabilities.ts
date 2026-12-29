@@ -200,8 +200,10 @@ export interface ConsolidationCycle {
   /** Memories that were due and stay for the next run, and why the last of them was refused. */
   not_moved?: number;
   not_moved_reason?: string;
-  /** Episodes that are retired, held in quarantine or being deleted: nothing extracted from them was kept, and the others were read again. */
+  /** Episodes that are retired, held in quarantine or being deleted: what was extracted from them was not kept, except for `made_from_held_back`. */
   held_back?: string[];
+  /** Ids of what was stored just before one of its episodes was found to be in `held_back`. It is still there. */
+  made_from_held_back?: string[];
   /** Extracted items that were not stored, and why the last of them was not. */
   not_stored?: number;
   not_stored_reason?: string;
@@ -1211,56 +1213,44 @@ Respond with a JSON object:
 }`;
 
         const extractionRaw = await this.deps.ollamaGenerate(extractionPrompt);
-        if (extractionRaw) {
+        let extracted: { facts?: unknown; patterns?: unknown; decisions?: unknown } = {};
+        try { extracted = JSON.parse(extractionRaw?.match(/\{[\s\S]*\}/)?.[0] ?? "{}"); } catch { /* not JSON: nothing was extracted */ }
+
+        // Store extracted items as warm memories
+        const stored: string[] = [];
+        for (const item of [extracted.facts, extracted.patterns, extracted.decisions].flatMap((list) => (Array.isArray(list) ? list : []))) {
+          if (typeof item !== "string" || item.length < 5) continue;
+          const memId = this.deps.generateUUID();
+          let held: string[];
           try {
-            const jsonMatch = extractionRaw.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-              const extracted = JSON.parse(jsonMatch[0]);
-              const allItems = [
-                ...(Array.isArray(extracted.facts) ? extracted.facts : []),
-                ...(Array.isArray(extracted.patterns) ? extracted.patterns : []),
-                ...(Array.isArray(extracted.decisions) ? extracted.decisions : []),
-              ];
-              cycle.extractions = allItems.length;
-
-              // Store extracted items as warm memories
-              for (const item of allItems) {
-                if (typeof item !== "string" || item.length < 5) continue;
-                const emb = await this.deps.generateEmbedding(item);
-                if (!emb) continue;
-
-                const memId = this.deps.generateUUID();
-                const held = await storeDerived(this.deps, { collection: "memories_warm", id: memId }, emb, {
-                  content: item,
-                  type: "fact",
-                  tier: "warm",
-                  source: CONSOLIDATION_SOURCE,
-                  consolidation_cycle_id: id,
-                  source_episode_ids: extractedFrom,
-                  created_at: new Date().toISOString(),
-                  recall_count: 0,
-                  // No tagged sources: `generated`, no polarity, no gov field.
-                  ...derivedPolarityFields([], "llm"),
-                }, toRead.filter((e) => extractedFrom.includes(String(e.id))).map((e) => ({ id: e.id, read: e.payload }))).catch((err: unknown) => {
-                  cycle.not_stored = (cycle.not_stored ?? 0) + 1;
-                  cycle.not_stored_reason = err instanceof Error ? err.message : String(err);
-                  return null;
-                });
-                if (!held) { cycle.extractions--; continue; }
-                if (held.length > 0) {
-                  // An episode is being deleted, and every item was made from all of them: again, from the others.
-                  cycle.held_back = [...(cycle.held_back ?? []), ...held];
-                  cycle.extractions = 0;
-                  toRead = toRead.filter((e) => !held.includes(normalizePointId(e.id)));
-                  again = toRead.length > 0;
-                  break;
-                }
-              }
-            }
-          } catch {
-            // Parse failure, continue
+            const emb = await this.deps.generateEmbedding(item);
+            if (!emb) continue;
+            held = await storeDerived(this.deps, { collection: "memories_warm", id: memId }, emb, {
+              content: item,
+              type: "fact",
+              tier: "warm",
+              source: CONSOLIDATION_SOURCE,
+              consolidation_cycle_id: id,
+              source_episode_ids: extractedFrom,
+              created_at: new Date().toISOString(),
+              recall_count: 0,
+              // No tagged sources: `generated`, no polarity, no gov field.
+              ...derivedPolarityFields([], "llm"),
+            }, toRead.filter((e) => extractedFrom.includes(String(e.id))).map((e) => ({ id: e.id, read: e.payload })));
+          } catch (err) {
+            cycle.not_stored = (cycle.not_stored ?? 0) + 1;
+            cycle.not_stored_reason = err instanceof Error ? err.message : String(err);
+            continue;
           }
+          if (held.length === 0) { stored.push(memId); continue; }
+          // An episode is gone, and every item is made from all of them: again, from the others. Not once something was stored; the answer names that.
+          cycle.held_back = [...(cycle.held_back ?? []), ...held];
+          toRead = toRead.filter((e) => !held.includes(normalizePointId(e.id)));
+          again = stored.length === 0 && toRead.length > 0;
+          if (stored.length > 0) cycle.made_from_held_back = stored;
+          break;
         }
+        cycle.extractions = stored.length;
       }
     }
     cycle.phases_completed.push("extraction");

@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { PERSON_ID } from "./access-control.js";
 import { ALL_ERASURE_COLLECTIONS, CONTENT_FREE } from "./erasure.js";
+import { EARLIER_WORDINGS } from "./open-delete.js";
 import { QDRANT_COLLECTIONS } from "./store-init.js";
 import { WRITE_TARGETS } from "./workflow-groups.js";
 
@@ -35,7 +36,7 @@ const TOOL_RECORDS = [
   "session_recordings", "sovereignty_zones", "swarm_runs", "task_specialization", "temporal_plans", "workflow_flows", "workflow_optimizations", "world_model",
 ];
 /** Every collection whose records name an owner, those the workflows write included. The audit log keeps saying who did what. */
-export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name), ...WRITE_TARGETS.filter((c) => c !== AUDIT), ...TOOL_RECORDS])];
+export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name), ...WRITE_TARGETS.filter((c) => c !== AUDIT), ...TOOL_RECORDS, EARLIER_WORDINGS])];
 
 /** The Postgres tables with an owner. A past session is always private: it has no column and no field that shares it. */
 const SHARED_ROW = "(payload->>'visibility' = 'project' AND coalesce(payload->>'project', '') <> '')";

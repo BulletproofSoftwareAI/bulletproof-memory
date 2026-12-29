@@ -181,18 +181,23 @@ describe("a summary that is being stored while its source changes", () => {
 });
 
 describe("a text made from shared memories, when one of them is not there any more", () => {
-  it.each([[[uuid(1), uuid(2)], "project"], [[uuid(1)], "private"], [[], "private"]])("sources found again: %j", async (found, visibility) => {
+  const shared = mem("alice", "project"), FIRST = { id: uuid(1), payload: shared }, SECOND = { id: uuid(2), payload: shared };
+  it.each<[string, Json[], string[], Json | null]>([
+    ["both", [FIRST, SECOND], [], { visibility: "project" }], ["both, one of them private now", [FIRST, { ...SECOND, payload: mem("alice", "private") }], [], { visibility: "private" }],
+    ["one", [FIRST], [uuid(2)], null], ["none", [], [uuid(1), uuid(2)], null],
+  ])("found again: %s", async (_n, found, gone, stored) => {
     const { storeDerived } = await import("../src/stored-text.js"), { withViewerSource } = await import("../src/visibility.js"); // of one module graph
     let written: Json | null = null;
-    const alice: Viewer = { team: true, person: { id: "alice", assurance: "self-declared" }, projects: ["*"] }, read = mem("alice", "project");
-    await withViewerSource(() => alice, () => storeDerived({
+    const alice: Viewer = { team: true, person: { id: "alice", assurance: "self-declared" }, projects: ["*"] }, read = shared;
+    const left = await withViewerSource(() => alice, () => storeDerived({
       getPoint: async (c: string) => (c === MAIN && written ? { payload: written } : null),
       storePoint: async (_c: string, _id: any, _v: number[], p: Json) => { written = { ...p }; },
-      deletePoints: async () => {}, scrollPoints: async () => [],
-      readAll: async () => (found as string[]).map((id) => ({ id, payload: read })),
+      deletePoints: async () => { written = null; }, scrollPoints: async () => [],
+      readAll: async () => found as any,
       changePayload: async (_c: string, _id: any, fields: Json) => { written = { ...written, ...fields }; },
     }, { collection: MAIN, id: uuid(5) }, [1], { content: "made" }, [{ id: uuid(1), read }, { id: uuid(2), read }]));
-    expect(written).toMatchObject({ visibility });
+    expect(left).toEqual(gone);
+    if (stored) expect(written).toMatchObject(stored); else expect(written).toBeNull();
   });
 });
 

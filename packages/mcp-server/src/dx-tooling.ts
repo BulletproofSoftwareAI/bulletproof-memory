@@ -14,7 +14,7 @@
 import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorBenchmarkRuns } from "./postgres-mirror.js";
-import { isPointId, normalizePointId, qdrantPointId } from "./erasure.js";
+import { normalizePointId, qdrantPointId } from "./erasure.js";
 import { maskCredentials } from "./memory-guard.js";
 import { promptFence } from "./prompt-fence.js";
 import { COPIED_BY, isUnfinished, storeDerived, type StoreDeps } from "./stored-text.js";
@@ -823,6 +823,8 @@ Output format: JSON with keys "findings" (array of strings), "severity" ("low"|"
 
 const NOT_SHOWN = "(not shown: a memory it was written from is deleted or not available)";
 const NOT_AVAILABLE = "(not available)";
+/** The id a memory is named by -> the point it was read from, and what that held: another point may have the same id_str. */
+type Reads = Map<string, { point: string; read: Record<string, unknown> }>;
 
 export class CausalDebugger {
   private readonly deps: DxToolingDeps;
@@ -845,13 +847,13 @@ export class CausalDebugger {
 
     // Get the memories that were in context at the decision point
     const memoriesInContext: Array<{ id: string; content: string; score: number }> = [];
-    const reads = new Map<string, Record<string, unknown>>(); // each as it was read, for storeDerived below
+    const reads: Reads = new Map();
     for (const memId of params.recalled_memory_ids) {
       const filter = { must: [{ key: "id_str", match: { value: memId } }] };
       const points = await this.deps.scrollPoints(collection, filter, 1);
       if (points.length > 0 && this.deps.mayShow((points[0] as { payload: Record<string, unknown> }).payload)) {
-        const p = points[0] as { payload: Record<string, unknown> };
-        reads.set(memId, p.payload);
+        const p = points[0] as { id: string | number; payload: Record<string, unknown> };
+        reads.set(memId, { point: normalizePointId(p.id), read: p.payload });
         memoriesInContext.push({
           id: memId,
           content: (p.payload.content as string) || "",
@@ -923,16 +925,18 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     const embeddingText = `causal analysis ${params.decision_point} ${params.query_used}`;
     const embedding = await this.deps.generateEmbedding(embeddingText);
     if (embedding) {
-      // Ids and their collection only: the texts are looked up when the analysis is read (withTexts). The assessment was written from them.
-      const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => ({ ...rest, collection }));
+      // Only the ids, the collection and the point that was read: the texts are looked up when the analysis is read (withTexts). The assessment was written from them.
+      const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => ({ ...rest, collection, point: reads.get(rest.id)?.point }));
       const gone = await storeDerived(this.deps.storeDeps, { collection: DX_COLLECTIONS.CAUSAL_ANALYSIS, id: analysisId }, embedding,
         { ...analysis, memories_in_context: ids(memoriesInContext), memories_available_not_recalled: ids(alternativeMemories) },
-        // Without who may see it: the analysis has the caller's own words, so it stays the caller's.
-        [...memoriesInContext, ...alternativeMemories].map((m) => { const { visibility: _visibility, ...read } = reads.get(m.id) ?? {}; return { id: m.id, read }; }));
+        // Without who may see it: the analysis has the caller's own words, so it stays the caller's. Who takes access to a
+        // memory back while the model writes comes too late for this answer; withTexts looks again each time it is read.
+        [...reads.values()].map((m) => { const { visibility: _visibility, ...read } = m.read; return { id: m.point, read }; }));
       if (gone.length > 0) {
-        const without = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => gone.includes(normalizePointId(m.id)) ? { ...m, content: NOT_AVAILABLE } : m);
+        const isGone = (id: string) => gone.includes(reads.get(id)?.point ?? "");
+        const without = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => isGone(m.id) ? { ...m, content: NOT_AVAILABLE } : m);
         Object.assign(analysis, {
-          left_out_being_deleted: gone, divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN,
+          left_out_being_deleted: [...reads.keys()].filter(isGone), divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN,
           memories_in_context: without(memoriesInContext), memories_available_not_recalled: without(alternativeMemories),
         });
       }
@@ -950,14 +954,14 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
   }
 
   /**
-   * Find memories that existed but weren't recalled for a given query. `reads` gets the payload of each.
+   * Find memories that existed but weren't recalled for a given query. `reads` gets each as it was read.
    */
   async findAlternativeMemories(
     query: string,
     excludeIds: string[],
     collection: string = "claude_memories",
     limit: number = 20,
-    reads?: Map<string, Record<string, unknown>>
+    reads?: Reads
   ): Promise<Array<{ id: string; content: string; relevance_score: number }>> {
     const embedding = await this.deps.generateEmbedding(query);
     if (!embedding) return [];
@@ -968,8 +972,8 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     for (const r of results) {
       const point = r as { id: string; score: number; payload: Record<string, unknown> };
       const pointId = point.payload?.id_str as string || point.id;
-      if (!excludeIds.includes(pointId) && this.deps.mayShow(point.payload ?? {})) {
-        reads?.set(pointId, point.payload ?? {});
+      if (!excludeIds.includes(pointId) && !alternatives.some((a) => a.id === pointId) && this.deps.mayShow(point.payload ?? {})) {
+        reads?.set(pointId, { point: normalizePointId(point.id), read: point.payload ?? {} });
         alternatives.push({
           id: pointId,
           content: (point.payload?.content as string) || "",
@@ -983,17 +987,16 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
   }
 
   /**
-   * A stored analysis with the texts its memories have now, each from the collection it was read from: another copy can have
+   * A stored analysis with the texts its memories have now, each from the point it was read from: another copy can have
    * another text. A text stored by an earlier version is not used, and what the model wrote from them only while each of them
-   * may be shown: it may quote any of them. An earlier version did not store the collection either: then none is shown.
+   * may be shown: it may quote any of them. An earlier version did not store which point that was: then none is shown.
    */
   private async withTexts(stored: CausalAnalysis): Promise<CausalAnalysis> {
     const { [COPIED_BY]: _mark, ...analysis } = stored as CausalAnalysis & Record<string, unknown>;
     let all = true;
-    const textNow = async ({ id, collection }: { id: string; collection?: unknown }): Promise<string> => {
-      const where = [{ key: "id_str", match: { value: id } }, ...(isPointId(normalizePointId(id)) ? [{ has_id: [qdrantPointId(normalizePointId(id))] }] : [])];
-      const found = typeof collection !== "string" ? [] : await this.deps.scrollPoints(collection, { should: where }, 10).catch(() => []) as Array<{ payload?: Record<string, unknown> }>;
-      const text = found.length > 0 && found.every((p) => p.payload && this.deps.mayShow(p.payload)) ? found[0].payload!.content : undefined;
+    const textNow = async ({ collection, point }: { id: string; collection?: unknown; point?: unknown }): Promise<string> => {
+      const found = typeof collection !== "string" || typeof point !== "string" ? [] : await this.deps.scrollPoints(collection, { must: [{ has_id: [qdrantPointId(point)] }] }, 1).catch(() => []) as Array<{ payload?: Record<string, unknown> }>;
+      const text = found[0]?.payload && this.deps.mayShow(found[0].payload) ? found[0].payload.content : undefined;
       if (typeof text === "string") return maskCredentials(text).text;
       all = false;
       return NOT_AVAILABLE;
