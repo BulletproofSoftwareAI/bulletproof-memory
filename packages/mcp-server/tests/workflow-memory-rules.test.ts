@@ -128,6 +128,35 @@ describe("exact dedup", () => {
     q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; Object.assign(q.col(LT).get(B)!, change); } };
     const r = await cycle();
     expect([done, q.col(LT).size, r.deleted[LT], r.errors.length]).toEqual([true, 3, 0, 1]);
+    expect(q.col(LT).get(A)?.original_ids).toEqual([]); // else a delete of A would remove B
+  });
+  it("takes back only the ids of the copies that stay, also when the delete fails", async () => {
+    q.col(LT).get(A)!.original_ids = [C];
+    q.col(LT).get(B)!.original_ids = [id(905)];
+    q.col(LT).set(S, { content: SAME, created_at: OLD });
+    let done = false;
+    q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; q.col(LT).get(B)!.pinned = true; } };
+    await cycle();
+    expect([q.col(LT).has(B), q.col(LT).has(S), q.col(LT).get(A)?.original_ids]).toEqual([true, false, [C, S]]);
+    q.col(LT).set(S, { content: SAME, created_at: OLD });
+    q.col(LT).get(A)!.original_ids = [C];
+    delete q.col(LT).get(B)!.pinned;
+    q.failWrite = (c, op) => c === LT && op === "delete";
+    const r = await cycle();
+    expect([r.errors.length, q.col(LT).has(S), q.col(LT).get(A)?.original_ids]).toEqual([1, true, [C]]);
+  });
+  it("moves the links of the copy that went to the one that stays", async () => {
+    const link = (n: number, source_id: string, target_id: string, edge_type = "related") => q.col("memory_links").set(id(n), { source_id, target_id, edge_type });
+    link(1, B, C); link(2, C, B, "caused"); link(3, A, B); link(4, C, A, "caused");
+    const r = await cycle();
+    expect([...q.col("memory_links")].sort()).toEqual([[id(1), { source_id: A, target_id: C, edge_type: "related" }], [id(4), { source_id: C, target_id: A, edge_type: "caused" }]]);
+    expect([r.links_moved, r.links_deleted, r.errors]).toEqual([1, 2, []]);
+  });
+  it.each(["memories_hot", "memories_warm", "short_term_memory", "memory_quarantine"])("leaves the links of a copy whose id is also in %s", async (tier) => {
+    q.col(tier).set(B, { content: "the same id in another tier", created_at: OLD });
+    q.col("memory_links").set(id(1), { source_id: B, target_id: C, edge_type: "related" });
+    await cycle();
+    expect([q.col(LT).has(B), q.col("memory_links").get(id(1))]).toEqual([false, { source_id: B, target_id: C, edge_type: "related" }]);
   });
   it("removes nothing when the one that stays was edited or removed meanwhile", async () => {
     for (const gone of [false, true]) {
