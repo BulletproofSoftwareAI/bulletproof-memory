@@ -148,7 +148,8 @@ write; start it in a project directory or set `CLAUDE_PROJECT`. The default stay
 switch it later with `memory_share`. Private means
 hidden from teammates, not encrypted: whoever runs the memory server, and anyone with the store's
 keys or a backup, can read it. Without these settings nothing changes. [Team memory](docs/TEAM-MEMORY.md) says how to set it up, what
-happens to the memories you already have, and what it does not guarantee.
+happens to the memories you already have, and what it does not guarantee. To keep private memories off
+the team's server, run one on each person's computer: [Private memory](docs/PRIVATE-MEMORY.md).
 
 `./install.sh` also registers the recall hooks (prompt-time recall and project-memory loading) in
 Claude Code's user `settings.json` when Claude Code is installed; `BPM_CLAUDE_HOOKS=0` skips that.

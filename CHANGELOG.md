@@ -15,6 +15,36 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory could get its text and then be deleted with it, also when it was pinned. Similar memories now stay as they are, and
   `conflicts_resolved` in the answer is always 0. The update does not bring back what was lost; a backup from before may still have it.
 
+### Private memories on your own computer
+
+- **New set-up: private memories stay on each person's computer, and a team server keeps the shared ones only.** Everything is off
+  until you set it; without the new settings nothing changes. [Private memory](docs/PRIVATE-MEMORY.md) says how to set it up, what
+  the team server sees, and what this does not protect against.
+- **Team server: `BPM_SHARED_ONLY=on`.** It takes a memory only when it is stored for a named project, and refuses anything else
+  before the text goes to a model, a log or the store. A shared memory cannot be made private again there, only deleted. The server
+  does not start on a store that holds a private memory, so use a new installation and set it before the first install.
+- **Your own computer: `BPM_TEAM_SERVER_URL` and `BPM_TEAM_SERVER_KEY`.** With both there are three more tools. `team_search`
+  searches this computer and the team server; the words of the search go there. `team_share` shows you the exact text and the
+  project, and sends it only after your yes; an app that cannot show the question cannot share. `team_forget` deletes a shared
+  memory. They are not in `contracts/mcp-tools-v1.json`, which describes a default install.
+- **The key sheet of `init/team-person.sh` says where the assistant key belongs**: not in the hooks' settings when the person has
+  a memory server of their own. The hooks would send every session's summary to the team server.
+
+### Backups
+
+- **`bash init/backup.sh` backs up Qdrant and Postgres in one command**, and says whether the backup is complete.
+  "Backups" in `docs/ADMINISTRATOR.md` now has the restore of both.
+
+### Not tested
+
+- The question of `team_share` was tested with the MCP library's own client, not in Claude Code, Codex or another app.
+- The restore was tested with Qdrant and Postgres and the memory server, without n8n's tables and the journal service.
+
+### Known limits
+
+- An `Elicitation` hook that you install can answer the question for you, and an assistant with a shell can send text without this program.
+- An existing team store cannot be changed to `BPM_SHARED_ONLY`.
+
 ## 3.4.2 — 2026-12-27 Compaction keeps whole texts, and the TTL sweep deletes
 
 ### Before you update
