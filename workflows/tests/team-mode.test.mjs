@@ -399,8 +399,8 @@ for (const [dotenv, said] of [["BPM_TEAM=on\n", /^==> Team mode: the canary fixt
   });
 }
 
-for (const line of ["BPM_TEAM=${MODE}", 'BPM_PERSON="$WHO"', "BPM_SHARED_ONLY=$X # me", 'BPM_TEAM="off # $MODE"', "BPM_TEAM='off # $MODE' # me"]) {
-  test("the canary script stops at a $ in .env, unless the shell has the value: " + line, () => {
+for (const line of ["BPM_TEAM=${MODE}", 'BPM_PERSON="$WHO"', "BPM_SHARED_ONLY=$X # me", 'BPM_TEAM="off # $MODE"', "BPM_TEAM='off # $MODE' # me", 'BPM_PERSON="ana\\" # $MODE"', 'BPM_PERSON="ana\\"b"']) {
+  test("the canary script stops at a $ or an escaped quote in .env, unless the shell has the value: " + line, () => {
     const tmp = mkdtempSync(join(tmpdir(), "canary-")), name = line.split("=")[0];
     try {
       writeFileSync(join(tmp, ".env"), line + "\n");

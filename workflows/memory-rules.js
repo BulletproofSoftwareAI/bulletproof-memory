@@ -14,7 +14,7 @@ const plainId = (v) => {
 async function deleteNotes(ids) {
   const notes = new Map(), wanted = new Set(ids.map(plainId)), all = [...wanted];
   for (let i = 0; i < all.length; i += 200) {
-    for (let offset = null; ;) {
+    for (let offset = null, seen = new Set(); ;) {
       const body = { limit: 1000, with_payload: true, with_vector: false, filter: { must: [
         { key: 'action', match: { value: 'delete_started' } }, { key: 'details.memory_ids', match: { any: all.slice(i, i + 200) } } ] } };
       if (offset !== null) body.offset = offset;
@@ -26,6 +26,8 @@ async function deleteNotes(ids) {
       }
       offset = page.next_page_offset ?? null;
       if (offset === null) break;
+      if (seen.has(offset)) throw new Error('Qdrant gave the same page twice: the notes of deletes could not be read to their end.');
+      seen.add(offset);
     }
   }
   return notes;

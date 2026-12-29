@@ -29,8 +29,8 @@ from_env_file() {
 }
 for name in BPM_TEAM BPM_PERSON BPM_SHARED_ONLY; do
   [ -z "${!name+set}" ] || continue
-  case "$(from_env_file "$name")" in *'$'*)
-    echo "$name in .env holds a \$, which this script does not resolve. Set $name in the shell and run this script again. Nothing was seeded." >&2
+  case "$(from_env_file "$name")" in *'$'*|*\\)
+    echo "$name in .env holds a \$ or a \\\", which this script does not resolve. Set $name in the shell and run this script again. Nothing was seeded." >&2
     exit 1 ;;
   esac
 done

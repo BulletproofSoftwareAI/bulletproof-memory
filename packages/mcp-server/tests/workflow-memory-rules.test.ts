@@ -156,7 +156,12 @@ describe("exact dedup", () => {
   it("removes nothing when a later memory has the id of the one that stays", async () => {
     q.failRead = (c) => { if (c === "memories_cold") q.col(LT).set(A, { content: SAME, created_at: "2026-12-01T00:00:00Z" }); return false; };
     const r = await cycle();
-    expect([q.col(LT).has(B), r.deleted[LT], r.errors.length]).toEqual([true, 0, 1]);
+    expect([q.col(LT).has(B), r.deleted[LT], r.errors]).toEqual([true, 0, [expect.stringMatching(new RegExp(`${B}.*${A}`))]]);
+  });
+  it.each([["no date", undefined], ["a date that cannot be read", "yesterday"]])("leaves both copies, and counts them, when the one that would stay has %s", async (_n, created_at) => {
+    q.col(LT).get(A)!.created_at = created_at;
+    const r = await cycle();
+    expect([q.col(LT).size, q.col(LT).get(A)?.original_ids, r.deleted[LT], r.undated, r.errors]).toEqual([3, undefined, 0, 1, []]);
   });
   it.each([["original_id", { original_id: 0 }], ["original_ids", { original_ids: [0] }]])("knows 0 as an id: %s", async (_n, had) => {
     Object.assign(q.col(LT).get(B)!, had);
@@ -221,6 +226,11 @@ describe.each([["the same one", ["5"]], ["one of those before", ["5", "6"]]])("a
   it("exact dedup says so and removes nothing", async () => {
     const [r] = await run(load("memory-exact-dedup-daily-2am.json"), "Dedup Cycle", {}, {}, again);
     expect(r.errors[0]).toMatch(/same page twice/);
+  });
+  it("exact dedup says so and removes nothing when it is the list of the delete notes", async () => {
+    q.col(LT).set(A, { content: "twice", created_at: OLD }).set(B, { content: "twice", created_at: OLD });
+    const [r] = await run(load("memory-exact-dedup-daily-2am.json"), "Dedup Cycle", {}, {}, (o: Json) => (String(o.url).includes("/audit_log/") ? again(o) : request(o)));
+    expect([q.col(LT).size, r.errors]).toEqual([2, [expect.stringMatching(/same page twice/)]]);
   });
   it.each(["Compute Weekly Metrics", "Team Mode Check"])("weekly benchmark, %s: ends with an error", async (node) => {
     const wf = load("memory-benchmark-auto-record-weekly-sun-6am.json");
