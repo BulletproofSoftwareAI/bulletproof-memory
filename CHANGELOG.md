@@ -23,10 +23,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Team server: `BPM_SHARED_ONLY=on`.** It takes a memory only when it is stored for a named project, and refuses anything else
   before the text goes to a model, a log or the store. That holds for every key and every caller. A shared memory cannot be made
   private again there, only deleted. The server does not start when Qdrant or Postgres holds something that is private, or that was
-  written without this setting, so use a new installation and set it before the first install. `install.sh` stops when the
-  server's image does not know the setting.
-- **What such a server does not do.** All shipped n8n workflows are off there, so nothing expires, moves between tiers or is summarised by
-  itself. Held memories are answered with a reason from a fixed list and without a note, and the operator's key cannot answer them.
+  written without this setting, so use a new installation and set it before the first install. It does not start either when only some
+  of the Postgres settings are there. `install.sh` stops when the server's image does not know the setting, and does not register the
+  recall hooks of Claude Code there, as they send the beginning of each prompt.
+- **What such a server does not do.** All shipped n8n workflows are off there, so their regular tier transfer, summaries and sweep of
+  expired memories are missing. A recall still deletes expired memories that it meets, and can move memories to another tier. Held memories are answered with a reason from a fixed list and without a note, and the operator's key cannot answer them.
 - **Your own computer: `BPM_TEAM_SERVER_URL` and `BPM_TEAM_SERVER_KEY`.** With both there are three more tools. `team_search`
   searches this computer and the team server; the words of the search go there. `team_share` shows you the exact text and the
   project, and sends it only after your yes; an app that cannot show the question cannot share. `team_forget` deletes a shared
@@ -37,9 +38,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Backups
 
 - **`bash init/backup.sh` backs up Qdrant and Postgres in one command**, and says whether the backup is complete. It ends
-  when `QDRANT_URL` names another Qdrant than the one of the stack.
-- **`bash init/restore.sh <folder>` restores both.** It ends at the first error, and starts nothing that writes unless all of
-  it was restored.
+  when `QDRANT_URL` names another Qdrant than the one of the stack, or when Docker works on another machine. A file `manifest` in the
+  backup holds the SHA-256 of each part. With `BPM_SHARED_ONLY` the backup leaves out what n8n keeps: import the workflows and enter
+  the n8n credentials again after a restore on a new stack.
+- **`bash init/restore.sh <folder>` restores both.** It changes nothing when the backup does not match its manifest or has none, or when
+  a stack with `BPM_SHARED_ONLY` gets a backup made without it. It ends at the first error, and starts nothing that writes unless
+  all of it was restored.
 
 ### Workflow import
 
@@ -55,6 +59,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - An `Elicitation` hook that you install can answer the question for you, and an assistant with a shell can send text without this program.
 - An existing team store cannot be changed to `BPM_SHARED_ONLY`.
+- Behind one address all team servers must run with `BPM_SHARED_ONLY`: the check and the request after it are two requests.
 
 ## 3.4.2 — 2026-12-27 Compaction keeps whole texts, and the TTL sweep deletes
 

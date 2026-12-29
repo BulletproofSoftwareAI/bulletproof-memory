@@ -143,11 +143,14 @@ You see `Backup complete:` and the new folder, by default in `~/.bulletproof-mem
 ```text
 2026-01-31-030000/qdrant/<collection>-2026-01-31.snapshot     one file per collection
 2026-01-31-030000/postgres.sql.gz
+2026-01-31-030000/manifest                                    kind of server, and the SHA-256 of each file
 ```
 
 If anything fails, the exit status is not 0 and the folder keeps `.partial` at the end of its name: that is not a
-backup. Both databases are always those of this stack: when `QDRANT_URL` is set to another Qdrant, the command ends. On a server
-with `BPM_SHARED_ONLY` it also checks that they hold shared memories only ([Private memory](PRIVATE-MEMORY.md#backups)).
+backup. Both databases are always those of this stack: when `QDRANT_URL` is set to another Qdrant, the command ends. Run it on
+the machine of the stack: a Docker on another machine (`DOCKER_HOST` or a Docker context with `tcp://` or `ssh://`) is refused, by the
+restore too. On a server with `BPM_SHARED_ONLY` it also checks that they hold shared memories only, and leaves out what n8n keeps
+([Private memory](PRIVATE-MEMORY.md#backups)). When the running memory server does not say whether it has that setting, there is no backup.
 The two databases are read one after the other, so a memory stored in between can be in one and not in the other.
 The command deletes no older backups. `.env` is not in it: keep that file in a safe place as well. Without its
 `N8N_ENCRYPTION_KEY`, for example, n8n cannot read its stored credentials.
@@ -161,7 +164,8 @@ databases must be running:
 bash init/restore.sh ~/.bulletproof-memory/backups/2026-01-31-030000
 ```
 
-It looks at the whole backup first, and changes nothing when a part is missing or cut off. Then it stops everything of this
+It looks at the whole backup first, and changes nothing when the manifest is missing, a file in it is missing or differs, or there is a
+snapshot that is not in it. A stack with `BPM_SHARED_ONLY` takes only a backup that was made with that setting. Then it stops everything of this
 stack but the databases, restores each Qdrant collection, then Postgres in one transaction, and starts again what it
 stopped. You see `Restore complete:`.
 

@@ -58,6 +58,13 @@ owner, is refused.
 3. People reach the memory server (port 5681, on `127.0.0.1` only) through an HTTPS proxy with a certificate that their
    computers trust. The key and the texts go over this connection, so do not publish the port without encryption.
 
+   **One address must lead to one server, or to several that all run with `BPM_SHARED_ONLY`.** The question whether a server takes
+   shared memories only, and the request after it, are two requests. If a proxy sends the second one to a server without the setting,
+   that one gets the text. So change all servers behind the address before people connect.
+
+`install.sh` does not register the recall hooks of Claude Code on such a server, also not with `BPM_CLAUDE_HOOKS=1`: they would
+send the beginning of each prompt typed on that machine to it. They belong to the memory on a person's own computer.
+
 The server then
 
 - stores a memory only when the call says `visibility: "project"` and names the project. Anything else is refused
@@ -65,15 +72,17 @@ The server then
 - lets nobody make a shared memory private again. Delete it instead;
 - closes, for every key and also for a program inside its container, all other tools and addresses that take a text. Reading,
   searching, editing and deleting shared memories go on working, also in the dashboard;
-- leaves every workflow of n8n switched off. So the upkeep they do is missing: tier transfer, clean-up of duplicates, summaries,
-  expiry dates and the weekly checks. Delete by hand what is out of date. Workflows of your own are not looked at;
+- leaves every workflow of n8n switched off. So their upkeep is missing: the regular tier transfer, clean-up of duplicates,
+  summaries, the sweep of expired memories and the weekly checks. A recall still deletes expired memories that it meets, and can move
+  memories to another tier. Delete by hand what is out of date. Workflows of your own are not looked at;
 - keeps no typed words about its work. In the logs and the audit a project's name appears only when it looks like a
   label, else as a fingerprint. The answer to a held memory carries one of the reasons `unsafe`, `untrue`, `duplicate`,
   `not_for_the_team` or `other`, and no note;
 - does not start when team mode is off, when `BPM_PERSON` is set, when the setting has another value than `on` or
-  `off`, or when its stores hold something that may be private.
+  `off`, when only some of the Postgres settings (`CLAUDE_MEMORY_PG_HOST`, `_PORT`, `_USER`, `_DB` and `_PASSWORD`) are there or the
+  port is not a number, or when its stores hold something that may be private. The shipped `docker-compose.yml` sets all five.
 
-For that last check it reads every record of every Qdrant collection, and every table of Postgres but n8n's own:
+For that last check it reads every record of every Qdrant collection, and every table of Postgres outside the schema `public`:
 
 - a memory must be shared: a named project, an owner, visible to the project. That holds in every tier;
 - every record in Qdrant must have been written with this setting on: also past sessions, earlier wordings, audit entries and
@@ -81,8 +90,9 @@ For that last check it reads every record of every Qdrant collection, and every 
 - the audit, search and journal tables of Postgres may hold labels, times and fingerprints, and no free text. Every other table
   must be empty.
 
-It then names the places and the numbers, not the texts. **Once you run the server without the setting, it does not start
-with it again.** It does not look into the old snapshots that Qdrant keeps, the graph database of the optional profile `graph`,
+It then names the places and the numbers, not the texts. **Never run the server without the setting, not even for a short
+time.** What it writes then usually keeps it from starting with the setting again, but not every such run leaves something that the
+check finds. It does not look into the schema `public`, where n8n keeps workflows, their runs and credentials, the old snapshots that Qdrant keeps, the graph database of the optional profile `graph`,
 the files of the journal service and the proof log, or container logs from before.
 
 It cannot tell whether a shared text says something private. The words of a search go to its embedding model and are
@@ -121,5 +131,11 @@ The backup of the team server holds the shared memories, the backup of your comp
 `bash init/backup.sh`, on its own machine: [Backups](ADMINISTRATOR.md#backups). Nobody else has a copy of your private
 memories, so without a backup of your own they are gone when your disk is.
 
-On the team server the command makes the check of the start before and after it copies the databases, and looks for kept runs
-of n8n. If it finds something, or cannot look, there is no backup. The memory server must be running for this.
+On the team server the command makes the check of the start before and after it copies the databases. If it finds something, or
+cannot look, there is no backup. The memory server must be running for this, and Postgres must be set up in it.
+
+**What n8n keeps is not in that backup.** The check does not look into the schema `public`, so the command leaves it out. After a
+restore on a new stack, import the workflows with `bash workflows/import-workflows.sh` and enter the n8n credentials again.
+
+Such a stack takes back only a backup that was made with `BPM_SHARED_ONLY` on. The backup says so itself, in its file `manifest`. That
+protects against a mix-up, not against somebody who changes the files on purpose.
