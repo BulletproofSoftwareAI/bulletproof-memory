@@ -99,6 +99,14 @@ def test_the_records_of_the_tools_lose_the_texts_of_the_deleted_one(env):  # noq
     assert OLD.lower() not in json.dumps(env["store"]).lower() and "empty the cache" not in json.dumps(env["store"])
 
 
+def test_a_tool_record_that_names_the_point_beside_another_id_loses_the_text(env):  # noqa: F811
+    env["store"][LT][X].update(content=OLD)
+    env["store"]["causal_analysis"] = {C: {**_analysis(), "memories_available_not_recalled": [{"id": "note-7", "point": X, "content": OLD}]}}
+    r = env["delete"]()
+    assert r.status_code == 200 and r.json()["tool_records_stripped"] == 1, r.text
+    assert OLD not in json.dumps(env["store"])
+
+
 def test_a_short_text_that_is_the_same_is_left_and_its_record_named(env):  # noqa: F811
     env["store"][LT][X]["resolution"] = "timeout"
     env["store"]["self_assessments"] = {G: _assessment("timeout")}

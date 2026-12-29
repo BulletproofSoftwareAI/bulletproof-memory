@@ -140,6 +140,65 @@ describe("a repeated delete and an unrelated memory that had the same scratch ke
     expect((await FORGET()).success).toBe(true);
     expect([q.col(LT).has(A), q.col(WARM).has(B), left()]).toEqual([false, true, []]);
   });
+
+  const LATE = new Date(Date.now() + 60_000).toISOString();
+  /** A first try that removes the memory and does not finish the search in the other records. */
+  const firstTry = async (x: string) => {
+    q.failScroll = (c) => c === "causal_analysis";
+    expect((await FORGET(x)).success).not.toBe(true);
+    q.failScroll = null;
+  };
+
+  it("stays when it is stored under the asked id itself, and can be deleted after that", async () => {
+    q.col("short_term_memory").set(X, { content: TEXT, type: "fact", project: "p", created_at: T });
+    await firstTry(X);
+    newer("short_term_memory", X, { created_at: LATE });
+    newer(WARM, B, { original_id: X, created_at: LATE });
+    const again = await FORGET(X);
+    expect([again.success, again.newer_left, q.col("short_term_memory").has(X), q.col(WARM).has(B), left(), openNotes()], JSON.stringify(again)).toEqual([true, [X], true, true, [], []]);
+    expect(again.message).toContain("Another memory was stored under the same id");
+    // The note does not stop the newer one from being moved.
+    const { isBeingDeleted } = await import("../src/deletion-note.js");
+    expect(await isBeingDeleted(q.deps(), X, q.col("short_term_memory").get(X))).toBe(false);
+    const third = await FORGET(X);
+    expect([third.success, third.newer_left, q.col("short_term_memory").has(X)]).toEqual([true, undefined, false]);
+  });
+
+  it("keeps what was made from it, and what was made from the deleted one goes", async () => {
+    old();
+    await firstTry(A);
+    newer("short_term_memory", X, { created_at: LATE });
+    newer(WARM, B, { original_id: X, created_at: LATE });
+    const [F, G] = [id(921), id(922)], lineage = [{ id: B, original_ids: [X] }], after = new Date(Date.parse(LATE) + 1000).toISOString();
+    q.col(LT).set(F, { content: "a fact about something else", source_ids: [X], source_lineage: lineage, project: "p", created_at: after });
+    q.col(LT).set(G, { content: `a fact: ${TEXT}`, source_ids: [X], project: "p", created_at: T });
+    const again = await FORGET();
+    expect([again.success, q.col("short_term_memory").has(X), q.col(WARM).has(B), q.col(LT).get(F)?.source_ids, q.col(LT).has(G), left()], JSON.stringify(again)).toEqual([true, true, true, [X], false, []]);
+  });
+
+  it("a copy that could not be read in the repeat is not called removed", async () => {
+    const bad: string[] = [];
+    let n = 1;
+    for (let came = true; came; n++) {
+      q.restore(); q = createQdrantStub(); q.install();
+      old(); q.col(HOT).set(X, { content: TEXT, type: "fact", project: "p", created_at: T });
+      const inner = globalThis.fetch, no = () => new Response("{}", { status: 500 });
+      globalThis.fetch = (async (u: any, i?: any) => (String(u).includes(`/${HOT}/points/delete`) ? no() : inner(u, i))) as typeof fetch;
+      expect((await FORGET()).success).not.toBe(true);
+      let count = 0;
+      globalThis.fetch = (async (u: any, i?: any) => {
+        const read = String(u).includes(`/${HOT}/points`) && !/\/points\/(delete|payload|vectors|scroll)/.test(String(u)) && `${u}${i?.body ?? ""}`.includes(X);
+        return read && ++count === n ? no() : inner(u, i);
+      }) as typeof fetch;
+      const again = await FORGET();
+      globalThis.fetch = inner;
+      came = count >= n;
+      if (again.removed === true && q.col(HOT).has(X)) bad.push(`${n}: ${JSON.stringify(again).slice(0, 300)}`);
+      if ((await FORGET()).success !== true || left().length > 0) bad.push(`${n}: left ${left()}`);
+    }
+    expect(bad).toEqual([]);
+    expect(n).toBeGreaterThan(4);
+  });
 });
 
 // What only the first attempt could still read, or had done already, is on record for the repeat.

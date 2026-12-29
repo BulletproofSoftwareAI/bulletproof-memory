@@ -135,6 +135,46 @@ def test_a_repeat_leaves_an_unrelated_memory_that_had_the_same_scratch_key_later
     assert incomplete > 5
 
 
+LATE, LATER_STILL = "2999-01-01T00:00:00Z", "2999-01-02T00:00:00Z"
+
+
+def _first_try(env, monkeypatch):  # noqa: F811
+    """A first try that removes the memory and does not finish the search in the other records."""
+    again = _refuse(env, monkeypatch, "/causal_analysis/points/scroll")
+    assert env["delete"]().status_code != 200
+    again()
+
+
+def test_a_repeat_leaves_a_newer_memory_under_the_asked_id(env, monkeypatch):  # noqa: F811
+    _fill(env)
+    _first_try(env, monkeypatch)
+    assert X not in env["store"][LT]
+    env["store"][LT][X] = {"content": "about something else", "created_at": LATE}
+    env["store"]["memories_warm"][COPY] = {"content": "about something else", "created_at": LATE, "original_id": X}
+    again = env["delete"]()
+    assert again.status_code == 200 and "stored under the same id" in again.json()["note"], again.text
+    assert X in env["store"][LT] and COPY in env["store"]["memories_warm"] and not _left(env) and not _open_notes(env)
+    notes = [p for p in env["store"]["audit_log"].values() if p.get("action") == "delete_started" and p["details"]["memory_id"] == X]
+    assert len(notes) == 1 and notes[0]["started_at"] < LATE
+    third = env["delete"]()
+    assert third.status_code == 200 and "stored under the same id" not in third.text and X not in env["store"][LT]
+
+
+def test_a_repeat_leaves_what_was_made_from_the_newer_memory(env, monkeypatch):  # noqa: F811
+    _fill(env)
+    s, key, fact, old_fact = env["store"], cid(70), cid(71), cid(72)
+    s[LT][X]["original_id"] = key
+    _first_try(env, monkeypatch)
+    s[HOT][key] = {"content": "about something else", "created_at": LATE}
+    s["memories_warm"][COPY] = {"content": "about something else", "created_at": LATE, "original_id": key}
+    s[LT][fact] = {"content": "a fact about something else", "source_ids": [key], "source_lineage": [{"id": COPY, "original_ids": [key]}], "created_at": LATER_STILL}
+    s[LT][old_fact] = {"content": f"a fact: {TEXT}", "source_ids": [key], "created_at": T}
+    again = env["delete"]()
+    assert again.status_code == 200, again.text
+    assert key in s[HOT] and COPY in s["memories_warm"] and s[LT][fact]["source_ids"] == [key]
+    assert old_fact not in s[LT] and not _left(env)
+
+
 def test_without_the_record_nothing_is_removed(env, monkeypatch):  # noqa: F811
     _fill(env)
     again = _refuse(env, monkeypatch, f"/{OPEN}/points?wait")
