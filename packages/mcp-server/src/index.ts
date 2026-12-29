@@ -294,6 +294,7 @@ import {
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
 import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldRowsNotShared,coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
+import { TEAM_SERVER_KEY, registerTeamTools, teamServer } from "./team-client.js";
 import { HOLDS_PRIVATE, NOT_FOR_PROJECT, NO_TAKE_BACK, assertStaysShared, isForProject, notSharedIn } from "./shared-only.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
@@ -9682,6 +9683,15 @@ server.tool(
     }
   }
 );
+
+// A person's own computer with a team server (docs/PRIVATE-MEMORY.md). Without the two settings, or with
+// unusable ones, the tools do not exist. A local access policy gives them to principals with `admin` only.
+{
+  const settings = teamServer({ ...process.env, GOVERNANCE_API_KEY }, readNamedSecret(TEAM_SERVER_KEY));
+  const problem = settings && "problem" in settings ? settings.problem : settings && teamSettings.team ? "they are for a person's own computer, and this server is in team mode" : null;
+  if (problem) console.error(`Team server settings: ${problem}. The team tools are off.`);
+  else if (settings && !("problem" in settings)) registerTeamTools(server, settings, { recall: (query, limit) => handleMemoryRecall(RecallMemorySchema.parse({ query, limit })) });
+}
 
 server.tool(
   "memory_supersede",

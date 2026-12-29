@@ -100,8 +100,11 @@ export function restoreEnvironment(): void {
   for (const k of TOUCHED) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
 }
 
-/** A server with its own module graph, started with these settings. */
-export async function serve(env: Record<string, string>): Promise<Server> {
+/** The person at the app, asked by the server (MCP elicitation). */
+export type Person = (question: { message: string; requestedSchema?: unknown }) => Promise<Json>;
+
+/** A server with its own module graph, started with these settings. Without a `person`, its app cannot show a question. */
+export async function serve(env: Record<string, string>, person?: Person): Promise<Server> {
   vi.resetModules();
   process.env.PROOF_STATE_DIR = mkdtempSync(join(tmpdir(), "two-people-proof-")); // a server signs with its own state
   const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
@@ -117,7 +120,8 @@ export async function serve(env: Record<string, string>): Promise<Server> {
   // The start of production, engines included, on this transport instead of stdin and stdout.
   transport = serverT;
   await idx.start();
-  const client = new Client({ name: "two-people", version: "0.0.0" });
+  const client = new Client({ name: "two-people", version: "0.0.0" }, person ? { capabilities: { elicitation: {} } } : {});
+  if (person) client.setRequestHandler((await import("@modelcontextprotocol/sdk/types.js")).ElicitRequestSchema, (r) => person(r.params as Parameters<Person>[0]) as never);
   await client.connect(clientT);
   return {
     idx,
