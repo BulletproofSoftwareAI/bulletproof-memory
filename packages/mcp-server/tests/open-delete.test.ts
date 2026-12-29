@@ -98,6 +98,50 @@ describe("a delete that is disturbed at one request and then repeated", () => {
   }, 170_000);
 });
 
+describe("a repeated delete and an unrelated memory that had the same scratch key later", () => {
+  const X = id(920), LATER = "2026-02-01T00:00:00.000Z";
+  const old = () => q.col(LT).set(A, { content: TEXT, type: "fact", project: "p", created_at: T, original_id: X });
+  const newer = (c: string, x: string, more: Json = {}) => q.col(c).set(x, { content: "about something else", type: "fact", project: "p", created_at: LATER, ...more });
+
+  it("stays when the collection it is in could not be listed the first time", async () => {
+    const bad: string[] = [];
+    let incomplete = 0;
+    for (let n = 1, count = n; count >= n; n++) {
+      q.restore(); q = createQdrantStub(); q.install();
+      old(); newer(WARM, B, { original_id: X });
+      count = 0;
+      q.failScroll = (c) => c === WARM && ++count === n;
+      if ((await FORGET()).success !== true) incomplete++;
+      q.failScroll = null;
+      const again = await FORGET();
+      if (!q.col(WARM).has(B)) bad.push(`${n}: the other memory is lost`);
+      if (left().length > 0) bad.push(`${n}: left ${left()} | ${JSON.stringify(again).slice(0, 200)}`);
+    }
+    expect(bad).toEqual([]);
+    expect(incomplete).toBeGreaterThan(0);
+  });
+
+  it("stays when it could not be read the first time", async () => {
+    old(); newer("short_term_memory", X);
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (u: any, i?: any) => (/short_term_memory\/points(\/[0-9a-f-]{36})?$/.test(String(u)) && String(i?.method ?? "GET").toUpperCase() !== "PUT" ? new Response("{}", { status: 500 }) : inner(u, i))) as typeof fetch;
+    const first = await FORGET().finally(() => { globalThis.fetch = inner; });
+    expect(first.success).not.toBe(true);
+    expect((await FORGET()).success).toBe(true);
+    expect([q.col(LT).has(A), q.col("short_term_memory").has(X), left()]).toEqual([false, true, []]);
+  });
+
+  it("stays when it was made after the first try", async () => {
+    old();
+    q.failScroll = (c) => c === "audit_log"; // the search in the other records does not finish
+    expect((await FORGET()).success).not.toBe(true);
+    q.failScroll = null;
+    newer(WARM, B, { original_id: X, created_at: new Date(Date.now() + 60_000).toISOString() });
+    expect((await FORGET()).success).toBe(true);
+    expect([q.col(LT).has(A), q.col(WARM).has(B), left()]).toEqual([false, true, []]);
+  });
+});
+
 // What only the first attempt could still read, or had done already, is on record for the repeat.
 describe("a disturbed delete that is repeated leaves the text nowhere", () => {
   const summary = (of: string) => q.col(LT).set(SUM, { content: `[Summary of 2 memories]\n\n1. ${TEXT}\n\n2. another memory`, project: "p", created_at: T, source_ids: [of, B], summarized_from: [of, B] });

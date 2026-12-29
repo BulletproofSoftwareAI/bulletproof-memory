@@ -3121,6 +3121,7 @@ _COPY_MAY_BE_LEFT = "The delete is incomplete: a memory collection could not be 
 
 # erasure.ts TEXT_GONE, INSEPARABLE
 _TEXT_GONE = "The memory is gone, but quotes of it in other records could not be looked for: an earlier delete stopped before it had read the text, one with `collection` removed the last copy, or another delete of it finished at the same time, and the text is nowhere now. Search the memories for words from it and delete what you find. This delete is closed, and this is said only once"
+_NOT_COMPARED = "the ids it had before could not be compared with those of other memories, so it was not deleted; repeat the delete"
 _INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete"
 # The same while it is not known whether the others still exist: then nobody is told to delete the text.
 _INSEPARABLE_NOT_READ = "this text was merged from several memories and does not show which part is from the deleted one, and it could not be read whether the other memories still exist, so nothing was removed from it. Repeat the delete"
@@ -3399,6 +3400,8 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     until = {}  # an id a memory of this delete had before it was moved -> when that memory was made
     reused = set()  # earlier ids that another memory has, or was moved from: a note on one would stop that memory too
 
+    links_unread = False  # a collection could not be read: another memory in it may have an earlier id of this one by now
+
     def earlier_ids(pid) -> set:
         for k in own.get(pid, ()):
             until[k] = max(until.get(k, -math.inf), made_at[pid][1])
@@ -3408,7 +3411,7 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         """A copy keeps the date of its memory. What was made later under an earlier id (a scratch key that was used
         again), or was copied from that, is another memory. Without a readable date on both sides it counts as a copy,
         and goes (erasure.ts isLater)."""
-        return at is not None and at > until.get(k, math.inf) and k not in roots
+        return at is not None and at > until.get(k, math.inf) and k != root
 
     def mine(pid, point):
         """The point, or None when it is another memory that has this earlier id now."""
@@ -3419,11 +3422,14 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         return {c for c in by_id.get(pid, ()) if not is_later(pid, made_at[c][0])}
 
     async def is_reused(k) -> bool:
-        if k in reused or k not in until or k in roots:
+        nonlocal links_unread
+        if k in reused or k not in until or k == root:
             return k in reused
         for coll in collections:
             got = await _store_request("POST", f"/collections/{coll}/points", {"ids": [_qid(k)], "with_payload": True, "with_vector": False})
-            point = None if _qdrant_error(got) else (got.get("result") or [None])[0]  # one that cannot be read counts as a copy; drain reports it
+            err = _qdrant_error(got)
+            links_unread = links_unread or (err or "missing") != "missing"
+            point = None if err else (got.get("result") or [None])[0]
             if point and mine(k, point) is None:
                 reused.add(k)
         if any(k in ids and is_later(k, made_at[c][0]) for c, ids in own.items()):
@@ -3432,11 +3438,13 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
 
     async def index_copies():
         """collection -> canonical id named as a source -> the canonical ids of the copies naming it."""
-        index = {}
+        nonlocal links_unread
+        index, links_unread = {}, False
         for coll in collections:
             pts, err = await _scan_all(coll, _any_field_set(COPY_LINK_FIELDS), [*COPY_LINK_FIELDS, COPIED_IDS, *_COPY_MARKS, "created_at"])
             if err:
                 fail(coll, root, err)
+                links_unread = True
             by_id = {}
             for p in pts or []:
                 pid = _normalize_id(p["id"])
@@ -3465,6 +3473,9 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
                 # It goes only as it was read: the text of an edit in between is searched for too.
                 for _ in range(_MAX_TRIES if point else 0):
                     payload = point.get("payload") or {}
+                    if links_unread and _own_earlier_ids(payload):
+                        fail(coll, pid, _NOT_COMPARED)
+                        break
                     try:
                         await open_.keep([] if pid in reused else [pid], texts_of(pid, payload))  # before it is gone
                         await hand_over(coll, pid, payload)
@@ -3747,6 +3758,8 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
             made = [_time_of((p.get("payload") or {}).get("created_at")) for p in [await read(coll, pid) for coll in collections] if p] if pid != root else []
             if pid != root and not any(m is not None and since is not None and m > since for m in made):
                 roots.append(pid)
+                if since is not None:
+                    until[pid] = since  # what was made under it after that delete began is another memory
     doomed |= set(roots)
     todo, moved = list(roots), set()
     while todo:
@@ -3759,6 +3772,11 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
     before = {k for by_id in first.values() for k, ids in by_id.items() if k not in doomed and ids & doomed}
     before = {k for k in before if all(by_id.get(k, set()) <= doomed for by_id in first.values())}
     before |= moved
+    for pid in sorted(moved | set(roots)):
+        await is_reused(pid)
+    # Nothing goes on record that may be another memory's id: a repeat would delete that one.
+    if links_unread and moved:
+        return await not_started(doomed, StoreReadError(_NOT_COMPARED))
     for pid in sorted((moved | set(roots)) - {root}):
         if not await is_reused(pid):
             await note(pid)

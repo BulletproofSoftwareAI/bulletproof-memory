@@ -98,6 +98,43 @@ def _refuse(env, monkeypatch, part):  # noqa: F811
     return lambda: monkeypatch.setattr(main, "qdrant_request", inner)
 
 
+def test_a_repeat_leaves_an_unrelated_memory_that_had_the_same_scratch_key_later(env, monkeypatch):  # noqa: F811
+    main, inner, key, later = env["main"], env["main"].qdrant_request, cid(70), "2026-02-01T00:00:00Z"
+    bad, incomplete = [], 0
+    for coll, pid, payload in (("memories_warm", B, {"original_id": key}), ("short_term_memory", key, {}), ("made later", B, {"original_id": key})):
+        n = count = 0
+        while count >= n:
+            n, count = n + 1, 0
+            _fill(env)
+            for c in (HOT, "memories_warm"):
+                env["store"][c].clear()
+            env["store"][LT] = {X: {"content": TEXT, "created_at": T, "original_id": key}}
+            at = "memories_warm" if coll == "made later" else coll
+            other = {"content": "about something else", "created_at": later, **payload}
+            if coll != "made later":
+                env["store"].setdefault(at, {})[pid] = other
+
+            async def request(method, path, body=None, *a, **k):
+                nonlocal count
+                if "/points" in path and not re.search(r"/points/(delete|payload|vectors)", path) and method != "PUT" and (coll == "made later" or f"/{at}/" in path):
+                    count += 1
+                    if count == n:
+                        return REFUSED
+                return await inner(method, path, body, *a, **k)
+            monkeypatch.setattr(main, "qdrant_request", request)
+            incomplete += env["delete"]().status_code != 200
+            monkeypatch.setattr(main, "qdrant_request", inner)
+            if coll == "made later":
+                env["store"][at][pid] = {**other, "created_at": "2999-01-01T00:00:00Z"}
+            env["delete"]()
+            if pid not in env["store"][at]:
+                bad.append(f"{coll} {n}: the other memory is lost")
+            if _left(env):
+                bad.append(f"{coll} {n}: left {_left(env)}")
+    assert bad == []
+    assert incomplete > 5
+
+
 def test_without_the_record_nothing_is_removed(env, monkeypatch):  # noqa: F811
     _fill(env)
     again = _refuse(env, monkeypatch, f"/{OPEN}/points?wait")
