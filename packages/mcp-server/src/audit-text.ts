@@ -49,6 +49,8 @@ const AUDIT_VOCABULARY_KEYS = new Set([
 const LABEL_LIST_KEYS = new Set(["operations", "collections_searched", "degraded", "removed_from", "quarantined_from", "broker_decisions", "collection"]);
 // A kept value must also look like a label, id, time or digest, never prose: a
 // caller cannot smuggle text in by choosing a metadata-shaped key.
+/** A name a caller chose, for a record without text: kept while it has the form of a label. */
+export const labelOrFingerprint = (name: string): string => (name === "" || VOCABULARY_VALUE.test(name) ? name : fingerprint(name));
 const VOCABULARY_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.:+\-]{0,127}$/;
 /** The bridge's own entries name the workflow that asked, and a workflow's name has spaces. */
 const WORKFLOW_ACTIONS = new Set([

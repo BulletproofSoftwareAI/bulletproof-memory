@@ -19,7 +19,7 @@ type Json = Record<string, any>;
 const WORKFLOWS = "w".repeat(40), ON = { BPM_SHARED_ONLY: "on", BPM_WORKFLOW_KEY: WORKFLOWS }, MARKER = "quokka-seventeen";
 const b = personBridge({
   alice: { grants: ["read", "write", "verify", "forget", "all_projects"], person: "alice" },
-  "alice-dashboard": { grants: DASHBOARD, person: "alice", sign_in: true },
+  "alice-dashboard": { grants: [...DASHBOARD, "quarantine"], person: "alice", sign_in: true },
   bob: { grants: ["read", "write"], person: "bob" },
   local: { grants: ["read", "write", "verify", "forget", "admin", "all_projects"] }, // the server's own session, which has no person
 });
@@ -142,6 +142,27 @@ describe("what the bridge refuses", () => {
     expect(reached(MARKER)).toEqual([]);
   });
 
+  it("what a person types when deciding on a held memory: no note, and a reason only from the list", async () => {
+    const held = (): void => put(b.store, "memory_quarantine", uuid(7), owned("alice", "project", { quarantine_status: "pending" }));
+    const decide = (as: string, body: Json): Promise<Reply> => b.ask(as, "/memory/quarantine", { id: uuid(7), actor: `${MARKER} actor`, ...body });
+    held();
+    // The operator has no person, so no name can be typed in for one.
+    expect((await decide("operator", { operation: "reject", reason: "duplicate" })).text).toContain("no person is known for this caller");
+    {
+      const note = await decide("alice-dashboard", { operation: "release", note: `${MARKER} note` }), reason = await decide("alice-dashboard", { operation: "reject", reason: `${MARKER} reason` });
+      expect([note.status, note.json.error]).toEqual([400, "This server keeps shared memories only, so a release takes no note. Nothing was done."]);
+      expect([reason.status, reason.json.error]).toEqual([400, "This server keeps shared memories only, so a reason is one of: unsafe, untrue, duplicate, not_for_the_team, other. Nothing was done."]);
+    }
+    expect(b.store.col("memory_quarantine").get(uuid(7))).toMatchObject({ quarantine_status: "pending" });
+    const done = await decide("alice-dashboard", { operation: "reject", reason: "duplicate" });
+    expect(done.status, done.text).toBe(200);
+    expect(JSON.stringify(b.store.dump().audit_log)).toContain("duplicate");
+    held();
+    const released = await decide("alice-dashboard", { operation: "release", content_sha256: sha(owned("alice", "project").content) });
+    expect(released.status, released.text).toBe(200);
+    expect(reached(MARKER)).toEqual([]);
+  });
+
   it("the last look at a write: a private record does not get into the store by any other way", async () => {
     const write = (payload: Json): Promise<unknown> => b.server.idx._runAsStdioPrincipalForTests(async () => {
       const { asSystem } = await import("../src/visibility.js");
@@ -171,6 +192,20 @@ describe("what keeps working", () => {
   it("the health answer says what kind of server it is", async () => {
     expect((await b.ask("alice", "/governance/health")).json).toMatchObject({ team: true, shared_only: true });
   });
+});
+
+it.each<[string, Json, boolean]>([["with the setting", ON, false], ["control: without it", {}, true]])("the words of a project's name in the audit log and the record of a search, %s", async (_name, env, kept) => {
+  const pg = fakePostgres(), project = `my ${MARKER} diary`;
+  vi.doMock("pg", () => pg.module);
+  Object.assign(process.env, PG_SETTINGS);
+  await b.start(true, env as Record<string, string>);
+  expect((await tool("alice", "memory_recall", { query: "deploy", project })).status).toBe(200);
+  const trace = (): any => pg.calls.find((c: any) => JSON.stringify(c).includes("INSERT INTO audit.recall_trace"));
+  await vi.waitFor(() => expect(trace()).toBeDefined());
+  expect(JSON.stringify(trace()).includes(MARKER)).toBe(kept);
+  await b.server.idx.logAudit("test_entry", {}, "internal", project);
+  const written = pg.calls.filter((c: any) => /^\s*INSERT/.test(c.sql)); // a search itself names the project
+  expect(JSON.stringify([written, b.store.dump().audit_log]).includes(MARKER)).toBe(kept);
 });
 
 it("control: a team server without the setting takes a private memory, and makes a shared one private", async () => {

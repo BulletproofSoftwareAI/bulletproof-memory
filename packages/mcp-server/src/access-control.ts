@@ -484,7 +484,7 @@ const TEAM_REFUSED_ROUTES: ReadonlySet<string> = new Set(["/memory/rollback"]);
  *   memory_share         sharing only
  *   memory_recall, rag_search, /person/read   reads: the words of a search, never kept as text
  *   /memory/change       what a person does with a shared memory, which stays shared
- *   /memory/quarantine   held shared memories, decided by a person who signed in, or the operator
+ *   /memory/quarantine   held shared memories, decided by a person who signed in (shared-only.ts typedText)
  * The others take no text. The scheduled workflows are closed as a whole (workflow-groups.ts):
  * they write new texts and notes with nobody there to confirm them.
  */

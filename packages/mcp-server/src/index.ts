@@ -295,13 +295,13 @@ import {
 import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldRowsNotShared,coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
 import { TEAM_SERVER_KEY, registerTeamTools, teamServer } from "./team-client.js";
-import { HOLDS_PRIVATE, NOT_FOR_PROJECT, NO_TAKE_BACK, assertStaysShared, isForProject, notSharedIn } from "./shared-only.js";
+import { HOLDS_PRIVATE, NOT_FOR_PROJECT, NO_TAKE_BACK, assertStaysShared, isForProject, notSharedIn, typedText } from "./shared-only.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
-import { auditDetails, auditVectorText, fingerprint, textFingerprint } from "./audit-text.js";
+import { auditDetails, auditVectorText, fingerprint, textFingerprint, labelOrFingerprint } from "./audit-text.js";
 import { CONTENT_FREE, coldFailed, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, NEEDS_SIGN_IN, PERSON_ROUTES, personOf, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
@@ -2342,6 +2342,7 @@ export async function logAudit(
   try {
     const id = generateUUID();
     const ts = new Date().toISOString();
+    if (teamSettings.sharedOnly) project = labelOrFingerprint(project); // a caller types it
     // What a memory said before an edit is kept for its delete. When that fails, there is no entry: an edit without one is not saved.
     const edited = namedIds(details, ["memory_id"])[0], wording = wordingOf(action, details, ts, read.find((r) => normalizePointId(r.id) === edited)?.payload);
     if (wording) await asSystem(() => keepWording({ storePoint, createCollection }, id, wording));
@@ -5338,7 +5339,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       fireAndForget(() => writes.writeTrace({
         trace_id,
         query: args.query,
-        project: args.include_all_projects ? "all" : (args.project || ACTIVE_PROJECT),
+        project: args.include_all_projects ? "all" : teamSettings.sharedOnly ? labelOrFingerprint(args.project || ACTIVE_PROJECT) : (args.project || ACTIVE_PROJECT),
         strategy,
         results: (finalResults as any[]).slice(0, 50).map((r, i) => ({
           memory_id: r.id,
@@ -13249,6 +13250,12 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
             return;
           }
           request = { ...request, actor: person };
+        }
+        const typed = teamSettings.sharedOnly && request.operation !== "list" ? typedText(request) : null;
+        if (typed !== null) {
+          res.writeHead(400);
+          res.end(JSON.stringify({ success: false, error: typed }));
+          return;
         }
         try {
           const out = await handleQuarantine(quarantineDeps(), request, { operator: true, via: "governance-bridge" });

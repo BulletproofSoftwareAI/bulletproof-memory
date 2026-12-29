@@ -25,6 +25,15 @@ export const HOLDS_PRIVATE = "BPM_SHARED_ONLY is on, but the store holds memorie
 export const isForProject = (args: { visibility?: unknown; project?: unknown }): boolean =>
   args.visibility === "project" && typeof args.project === "string" && args.project.trim() !== "";
 
+/** The reasons a held memory can be rejected with here: the audit log keeps them as they are. */
+export const REJECT_CODES = ["unsafe", "untrue", "duplicate", "not_for_the_team", "other"] as const;
+/** Why this decision on a held memory would leave typed text on the server, or null. */
+export function typedText(request: { operation: string; note?: string; reason?: string }): string | null {
+  if (request.note !== undefined) return "This server keeps shared memories only, so a release takes no note. Nothing was done.";
+  if (request.operation === "reject" && !(REJECT_CODES as readonly unknown[]).includes(request.reason)) return `This server keeps shared memories only, so a reason is one of: ${REJECT_CODES.join(", ")}. Nothing was done.`;
+  return null;
+}
+
 /** Where memories are: also those held for review, and all tiers. */
 const MEMORIES: ReadonlySet<string> = new Set(ALL_ERASURE_COLLECTIONS.map((c) => c.name));
 const DECIDES = ["owner", "visibility", "project"];
