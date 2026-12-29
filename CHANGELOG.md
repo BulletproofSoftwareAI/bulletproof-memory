@@ -7,7 +7,13 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.5.1 — 2026-12-29 Moves, merges and deletes work with the memory as it is now
+
+### Before you update
+
+- **Import the workflow files again after the update**; that is where the changes of the daily dedup and the other workflows are.
+  Back up first. From a version before 3.4.2, "Before you update" of 3.4.2 below holds too.
+- The stores are not changed by the update.
 
 ### Fixed
 
@@ -34,7 +40,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A hand-over to a teammate includes the records of the other tools**, such as self-assessments and causal analyses, and what
   a memory said before an edit, so its count can be higher. Delegation tokens are not handed over.
 - **Workflows:** the verify sweep checks what has the id in the warm tier when its call arrives, the weekly benchmark reads the whole
-  audit log, and the visual formatter escapes the text it is given and links only to http, https and mailto addresses. Import the workflow files again to get this.
+  audit log, and the visual formatter escapes the text it is given and links only to http, https and mailto addresses.
 - The dashboard says when a person's past sessions could not be read, and `init/seed-canary-fixtures.sh` takes the team settings from
   `.env`. It stops with a message when one of them holds a `$` or an escaped quote there, and a `#` between quotes begins no comment.
 
