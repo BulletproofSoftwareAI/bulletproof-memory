@@ -179,8 +179,10 @@ export function registerTeamTools(server: McpServer, team: TeamServer, deps: Tea
       const masked = ready.masked.length > 0 ? { masked: ready.masked } : {};
       if (answer.kind === "refused") return said({ shared: false, error: "Nothing was shared: the team server refused it.", ...refusedAnswer(answer) }, true);
       if (answer.kind === "lost") return said({ shared: "unknown", error: `The text may have been shared: the team server gave no clear answer (${answer.why}). Search with team_search first; share it again only when it is not there.`, ...masked }, true);
-      const result = parsed(toolText(answer.json)), stored = answer.json.isError !== true && (result as Json | null)?.success === true;
-      if (!stored) return said({ shared: false, error: "The team server did not store the text. Search with team_search before you share it again.", team_server: { note: OTHERS, said: result }, ...masked }, true);
+      const result = parsed(toolText(answer.json)), { success, id } = (result ?? {}) as Json;
+      // Only the id of the memory says that it is stored. Without one nobody knows, whoever wrote this answer.
+      const confirmed = answer.json.isError !== true && success === true && typeof id === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+      if (!confirmed) return said({ shared: "unknown", error: "The text may have been shared: the team server did not confirm it with the id of a memory. Search with team_search first; share it again only when it is not there.", team_server: { note: OTHERS, said: result }, ...masked }, true);
       return said({ shared: true, project: args.project, ...masked, team_server: { note: OTHERS, said: result } });
     }
   );

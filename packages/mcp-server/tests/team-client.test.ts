@@ -11,7 +11,7 @@ type Json = Record<string, any>;
 const KEY = "k".repeat(16) + "0123456789abcdef", TOOLS = ["team_forget", "team_search", "team_share"];
 const TEXT = "The release branch is cut on Thursdays.\nAsk \"ops\" first \u2014 caf\u00e9.";
 const yes: Person = async () => ({ action: "accept", content: { share: true } });
-const stored = { content: [{ type: "text", text: JSON.stringify({ success: true, memory_id: uuid(9) }) }] };
+const stored = { content: [{ type: "text", text: JSON.stringify({ success: true, id: uuid(9) }) }] };
 
 let store: Store, app: Server | undefined, http: HttpServer, url = "", logged: string[];
 let got: Array<{ url: string; headers: IncomingHttpHeaders; raw: string; body: Json }>;
@@ -199,7 +199,20 @@ describe("team_share", () => {
     reply = answer(403, { error: "no write here" });
     expect((await share()).json).toMatchObject({ shared: false, error: expect.stringMatching(/refused/), team_server: { status: 403, note: expect.stringMatching(/data/), said: "no write here" } });
     reply = answer(200, { isError: true, content: [{ type: "text", text: "store is full" }] });
-    expect((await share()).json).toMatchObject({ shared: false, team_server: { note: expect.stringMatching(/data/), said: "store is full" } });
+    expect((await share()).json).toMatchObject({ shared: "unknown", team_server: { note: expect.stringMatching(/data/), said: "store is full" } });
+  });
+
+  const says = (value: unknown, more: Json = {}): Json => ({ content: [{ type: "text", text: JSON.stringify(value) }], ...more });
+  it.each<[string, unknown]>([
+    ["nothing", {}], ["a list", []], ["no text", { content: [] }], ["null", says(null)], ["a page", { content: [{ type: "text", text: "<html>" }] }], ["success without an id", says({ success: true })],
+    ["an id that is none", says({ success: true, id: "stored" })], ["an id without success", says({ id: uuid(9) })], ["an id in an error", says({ success: true, id: uuid(9) }, { isError: true })], ["no success", says({ success: false, error: "no" })],
+  ])("an answer without the confirmation is never told as \"not shared\": %s", async (_name, body) => {
+    await open(yes);
+    reply = answer(200, body);
+    const r = await share();
+    expect(got).toHaveLength(1);
+    expect(r.json, r.text).toMatchObject({ shared: "unknown", error: expect.stringMatching(/may have been shared/) });
+    expect(r.text).not.toMatch(/did not store|Nothing was shared/);
   });
 });
 
