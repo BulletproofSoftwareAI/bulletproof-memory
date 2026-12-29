@@ -4,7 +4,7 @@
 //
 //   memory_store            before the text goes anywhere (isForProject)
 //   making one private      memory_share and /memory/change take_back (NO_TAKE_BACK)
-//   what else takes a text  closed for people's keys (access-control.ts SHARED_ONLY_OPEN)
+//   what else takes a text  closed for every caller (access-control.ts SHARED_ONLY_OPEN)
 //   every write             a last look at what goes to the store (assertStaysShared)
 //   the start               not on a store with anything that was not written with the setting on, or that is private
 //                           (notSharedIn, shared-only-tables.ts); the backup asks the same (shared-only-check.ts)

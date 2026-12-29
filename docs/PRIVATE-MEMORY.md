@@ -33,6 +33,8 @@ also sends a digest of each session to the model provider, as before ([Team memo
 - An app that cannot show the question cannot share. The question is MCP elicitation.
 - If the answer of the team server gets lost, the tool says that the text may have been shared. It does not try again
   by itself: search first, then decide. A text can be there twice.
+- Before each of the three, your computer asks the team server whether it takes shared memories only. One that does not say
+  so, also because it is older, gets no words, no text and no id.
 - Without a connection `team_search` returns the memories of this computer and says so.
 - What comes from the team was written by other people. It is marked as data, and the assistant is told not to follow
   instructions in it. That is a request to the model, not a barrier.
@@ -50,7 +52,9 @@ owner, is refused.
    ```
 
    With `BPM_SHARED_ONLY` set later, the test memories of the installation are already there, and the server does not start.
-2. Install, then add the people: [Team memory](TEAM-MEMORY.md#setting-it-up), steps 1 and 3.
+2. Run `./install.sh`. It starts the memory server first and goes on only when that server says that it takes shared
+   memories only. An image from before this setting ignores it: the installation then stops, and you need a release that has it.
+   `docker compose up -d` alone does not check this. Then add the people: [Team memory](TEAM-MEMORY.md#setting-it-up), steps 1 and 3.
 3. People reach the memory server (port 5681, on `127.0.0.1` only) through an HTTPS proxy with a certificate that their
    computers trust. The key and the texts go over this connection, so do not publish the port without encryption.
 
@@ -59,11 +63,27 @@ The server then
 - stores a memory only when the call says `visibility: "project"` and names the project. Anything else is refused
   before the text goes to a model, a log or the store;
 - lets nobody make a shared memory private again. Delete it instead;
-- closes, for people's keys, all other tools and addresses that take a text. Reading, searching, editing and deleting
-  shared memories go on working, also in the dashboard;
-- leaves the memory gateway and the visual formatter in n8n switched off;
+- closes, for every key and also for a program inside its container, all other tools and addresses that take a text. Reading,
+  searching, editing and deleting shared memories go on working, also in the dashboard;
+- leaves every workflow of n8n switched off. So the upkeep they do is missing: tier transfer, clean-up of duplicates, summaries,
+  expiry dates and the weekly checks. Delete by hand what is out of date. Workflows of your own are not looked at;
+- keeps no typed words about its work. In the logs and the audit a project's name appears only when it looks like a
+  label, else as a fingerprint. The answer to a held memory carries one of the reasons `unsafe`, `untrue`, `duplicate`,
+  `not_for_the_team` or `other`, and no note;
 - does not start when team mode is off, when `BPM_PERSON` is set, when the setting has another value than `on` or
-  `off`, or when the store holds a memory that is private or belongs to nobody.
+  `off`, or when its stores hold something that may be private.
+
+For that last check it reads every record of every Qdrant collection, and every table of Postgres but n8n's own:
+
+- a memory must be shared: a named project, an owner, visible to the project. That holds in every tier;
+- every record in Qdrant must have been written with this setting on: also past sessions, earlier wordings, audit entries and
+  held memories. The server marks what it writes;
+- the audit, search and journal tables of Postgres may hold labels, times and fingerprints, and no free text. Every other table
+  must be empty.
+
+It then names the places and the numbers, not the texts. **Once you run the server without the setting, it does not start
+with it again.** It does not look into the old snapshots that Qdrant keeps, the graph database of the optional profile `graph`,
+the files of the journal service and the proof log, or container logs from before.
 
 It cannot tell whether a shared text says something private. The words of a search go to its embedding model and are
 not kept; only a fingerprint of them is logged.
@@ -100,3 +120,6 @@ That right also covers what teammates shared in the person's projects.
 The backup of the team server holds the shared memories, the backup of your computer your private ones. Each is made with
 `bash init/backup.sh`, on its own machine: [Backups](ADMINISTRATOR.md#backups). Nobody else has a copy of your private
 memories, so without a backup of your own they are gone when your disk is.
+
+On the team server the command makes the check of the start before and after it copies the databases, and looks for kept runs
+of n8n. If it finds something, or cannot look, there is no backup. The memory server must be running for this.

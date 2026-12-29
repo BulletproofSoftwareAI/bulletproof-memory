@@ -171,7 +171,7 @@ workflow one group at a time, so no summary, prompt or report mixes what differe
 - **Expiry, exact dedup and trail decay** go by date, use, or an identical text of the same owner and visibility. Exact dedup leaves memories with an expiry date alone.
 - **The memory gateway** answers with the rights of the caller, who sends their own bridge key in `x-api-key`
   instead of `WEBHOOK_API_KEY`. Someone limited to certain projects cannot use its document search
-  (`rag_search`, 403). The formatter needs the caller's own key too. With `BPM_SHARED_ONLY=on` both are switched off.
+  (`rag_search`, 403). The formatter needs the caller's own key too. With `BPM_SHARED_ONLY=on` every shipped workflow is switched off.
 - **`memory-semantic-diff` stays off.** It would compare the texts of several people.
 
 Where the access policy names the people, someone who is no longer in it gets no summaries, reports or moves; only expiry, exact dedup and trail

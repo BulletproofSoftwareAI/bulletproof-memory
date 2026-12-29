@@ -146,39 +146,30 @@ You see `Backup complete:` and the new folder, by default in `~/.bulletproof-mem
 ```
 
 If anything fails, the exit status is not 0 and the folder keeps `.partial` at the end of its name: that is not a
-backup. The two databases are read one after the other, so a memory stored in between can be in one and not in the other.
+backup. Both databases are always those of this stack: when `QDRANT_URL` is set to another Qdrant, the command ends. On a server
+with `BPM_SHARED_ONLY` it also checks that they hold shared memories only ([Private memory](PRIVATE-MEMORY.md#backups)).
+The two databases are read one after the other, so a memory stored in between can be in one and not in the other.
 The command deletes no older backups. `.env` is not in it: keep that file in a safe place as well. Without its
 `N8N_ENCRYPTION_KEY`, for example, n8n cannot read its stored credentials.
 
 ### Restore
 
-Into a new installation of the same version, or over the one you have. **A restore replaces what is there now.** Stop what
-writes, and leave the databases running:
+Into a new installation of the same version, or over the one you have. **A restore replaces what is there now.** The
+databases must be running:
 
 ```bash
-docker compose stop mcp-server dashboard n8n memory-journal
-backup=~/.bulletproof-memory/backups/2026-01-31-030000
+bash init/restore.sh ~/.bulletproof-memory/backups/2026-01-31-030000
 ```
 
-Qdrant, every collection:
+It looks at the whole backup first, and changes nothing when a part is missing or cut off. Then it stops everything of this
+stack but the databases, restores each Qdrant collection, then Postgres in one transaction, and starts again what it
+stopped. You see `Restore complete:`.
 
-```bash
-key=$(grep '^QDRANT_API_KEY=' .env | cut -d= -f2)
-for f in "$backup"/qdrant/*.snapshot; do
-  name=$(basename "$f" | sed -E 's/-[0-9]{4}-[0-9]{2}-[0-9]{2}\.snapshot$//')
-  curl -fsS -X POST "http://127.0.0.1:6333/collections/$name/snapshots/upload?priority=snapshot" \
-    -H "api-key: $key" -F "snapshot=@$f" || echo "NOT RESTORED: $name"
-done
-```
+The first error ends it, and the exit status is not 0. The programs that write then stay stopped, because the two databases may
+not belong together. Do not start them: correct the cause and run the same command again. When it succeeds after that, start the rest
+with `docker compose up -d`.
 
-Each collection answers `"result":true`. With another `QDRANT_PORT`, use that instead of 6333. A collection that is not in
-the backup stays as it is. Postgres, all or nothing:
-
-```bash
-gunzip -c "$backup/postgres.sql.gz" | docker compose exec -T postgres \
-  sh -c 'psql -q -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" "$POSTGRES_DB"'
-docker compose up -d
-```
+Stop programs of your own that write to these databases before. A collection that is not in the backup stays as it is.
 
 Over an installation that went on after the backup, the `memory-journal` service then reports `tampered` with
 `journal truncated`: its anchor file, in the volume `memory_journal_state`, knows later entries than the restored journal.
