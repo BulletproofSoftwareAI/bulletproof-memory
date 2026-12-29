@@ -39,6 +39,20 @@ if [ -n "$WANTED" ] && [ -z "$TEAM" ]; then
   echo "  docker compose restart n8n" >&2
   exit 1
 fi
+# A server for shared memories only (docs/PRIVATE-MEMORY.md): the workflows that take a text from
+# a caller stay inactive, as n8n would keep the text, and the caller's key, for a while. Any
+# value but "off" counts as on, as in the server.
+ONLY_SHARED='s=$(printf %s "${BPM_SHARED_ONLY:-}" | tr -d "[:space:]" | tr "[:upper:]" "[:lower:]")
+  case "$s" in ""|off) ;; *) echo shared ;; esac'
+SHARED_WANTED="$(BPM_SHARED_ONLY="${BPM_SHARED_ONLY-$(from_env_file BPM_SHARED_ONLY)}" sh -c "$ONLY_SHARED")"
+SHARED="$($DOCKER exec "$N8N_CONTAINER" sh -c "$ONLY_SHARED")"
+if [ -n "$SHARED_WANTED" ] && [ -z "$SHARED" ]; then
+  echo "ERROR: BPM_SHARED_ONLY is set here, but the running n8n container does not have it yet. Nothing was changed. Run these, in this order:" >&2
+  echo "  docker compose up -d" >&2
+  echo "  bash workflows/import-workflows.sh" >&2
+  echo "  docker compose restart n8n" >&2
+  exit 1
+fi
 # In team mode the workflows need their own key, and a kept run would hold everybody's memory
 # text. Only the names of what is missing leave the container.
 if [ -n "$TEAM" ]; then
@@ -120,10 +134,19 @@ if [ -n "$TEAM" ]; then
   if [ "$IMPORT_STATUS" -eq 0 ]; then
     echo "==> Team mode: the shipped workflows keep no runs. Off, as it would compare the texts of several people: ${#INACTIVE[@]} workflow (docs/TEAM-MEMORY.md)"
     INACTIVE+=("$(id_of "$(dirname -- "$0")/memory-drm-canary-weekly-mon-3am.json")")
-    echo "==> Team mode: the recall canary stays inactive until its fixtures are shared: MEMORY_PERSON_KEY=<a person's key> bash init/seed-canary-fixtures.sh"
+    if [ -z "$SHARED" ]; then
+      echo "==> Team mode: the recall canary stays inactive until its fixtures are shared: MEMORY_PERSON_KEY=<a person's key> bash init/seed-canary-fixtures.sh"
+    fi
   else
     echo "==> Team mode: all ${#INACTIVE[@]} shipped workflows are switched off until an import succeeds. Restart n8n to stop those that are loaded: docker compose restart n8n"
   fi
+fi
+
+if [ -n "$SHARED" ] && [ "$IMPORT_STATUS" -eq 0 ]; then
+  for name in claude-memory-gateway agent-output-visual-formatter; do
+    INACTIVE+=("$(id_of "$(dirname -- "$0")/$name.json")")
+  done
+  echo "==> Shared memories only: the memory gateway and the visual formatter are off, as n8n would keep the text a caller sends, and the recall canary with them. Restart n8n to stop those that are loaded: docker compose restart n8n"
 fi
 
 [ "$IMPORT_STATUS" -ne 0 ] || echo "==> Activating imported workflows (also those you had switched off by hand)"

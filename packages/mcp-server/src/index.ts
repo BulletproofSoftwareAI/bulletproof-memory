@@ -292,8 +292,9 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldRowsNotShared,coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
+import { HOLDS_PRIVATE, NOT_FOR_PROJECT, NO_TAKE_BACK, assertStaysShared, isForProject, notSharedIn } from "./shared-only.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
@@ -1254,6 +1255,7 @@ async function sendQdrantRequest(
   path: string,
   body?: unknown
 ): Promise<unknown> {
+  if (teamSettings.sharedOnly) assertStaysShared(method, path, body);
   // A collection name taken from a tool argument goes into this path unencoded. Refuse any
   // collection segment that is not a plain name, and any fragment, so no argument can steer
   // the request to another collection or endpoint (e.g. "memory%5Fquarantine/points#").
@@ -1329,7 +1331,7 @@ const gatewayRequest = createGatewayRequest({
 export async function checkAccess(principal: Principal, req: AccessRequest): Promise<AccessDecision & { broker?: BrokerVerdict[] }> {
   let decision: AccessDecision & { broker?: BrokerVerdict[] } = authorize(principal, req);
   const viewer = viewerOf(principal, teamSettings);
-  const refusal = viewer.team && decision.allowed ? teamRefusal(principal, viewer.person !== null, req) : null;
+  const refusal = viewer.team && decision.allowed ? teamRefusal(principal, viewer.person !== null, req, viewer.sharedOnly) : null;
   if (refusal !== null) decision = { ...decision, allowed: false, reason: refusal };
   const consequential = decision.needed.filter((op) => CONSEQUENTIAL_OPERATIONS.has(op));
   if (decision.allowed && brokerConfig !== null && consequential.length > 0) {
@@ -3460,6 +3462,8 @@ export interface MemoryStoreDeps {
 
 export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemoryStoreDeps = {}) {
   try {
+    // First of all, so that a text that is not for a project reaches no model, log or store.
+    if (teamSettings.sharedOnly && !isForProject(rawArgs)) return jsonResult({ success: false, error: NOT_FOR_PROJECT }, true);
     if (rawArgs.visibility !== undefined && !teamSettings.team) {
       return { content: [{ type: "text" as const, text: JSON.stringify({ success: false, error: `${TEAM_OFF} Memory NOT stored: leave visibility out to store it as before.` }, null, 2) }], isError: true };
     }
@@ -9650,6 +9654,7 @@ server.tool(
 /** Switch a memory of the caller and write the switch to the audit log. */
 async function shareMemory(id: string, visibility: Visibility, seen?: string): Promise<ShareResult & { audit?: string }> {
   const viewer = currentViewer(), caller = currentPrincipal();
+  if (viewer.sharedOnly && visibility === "private") return { success: false, error: NO_TAKE_BACK, memory_id: id };
   const result = await asSystem(() => switchVisibility({
     getPoint, scrollPoints, changePayload, deletePoints,
     cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
@@ -13098,7 +13103,7 @@ async function routeGovernanceRequest(req: IncomingMessage, res: ServerResponse,
     if (req.method === "GET" && req.url === "/governance/health") {
       void movesHealth().catch(() => ({ ok: false, detail: STORE_UNREAD })).then((moves) => {
         res.writeHead(200);
-        res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves, team: teamSettings.team }));
+        res.end(JSON.stringify({ ok: true, proof_engine: !!proofEngine, moves, team: teamSettings.team, ...(teamSettings.sharedOnly ? { shared_only: true } : {}) }));
       });
       return;
     }
@@ -14009,9 +14014,23 @@ async function main() {
     throw err;
   }
 
+  // A server for shared memories only starts with nothing it cannot keep that promise with.
+  const refuseStart = (reason: string): never => {
+    console.error(`${SERVER_NAME}: refusing to start: ${reason}`);
+    process.exit(1);
+  };
+  if (teamSettings.sharedOnly) {
+    if (teamSettings.problem) refuseStart(teamSettings.problem);
+    if (STDIO_PRINCIPAL.person) refuseStart("BPM_SHARED_ONLY is on, so the access policy's stdio entry must not name a person: everybody uses this server with a key of their own");
+  }
+
   const transport = new StdioServerTransport();
 
   const qdrantReady = await waitForQdrant();
+  if (teamSettings.sharedOnly) {
+    const found = await notSharedIn({ store: sendQdrantRequest, cold: coldTierConfigured() ? coldRowsNotShared : null }).catch((err: unknown) => refuseStart(`BPM_SHARED_ONLY is on, and the store could not be read to see that it holds no private memory: ${safeBackendError(err)}`));
+    if (found.length > 0) refuseStart(`${HOLDS_PRIVATE} ${found.map((f) => `${f.count} in ${f.place}`).join(", ")}.`);
+  }
   if (!qdrantReady) {
     console.error("WARNING: Qdrant unavailable after retries. Starting in degraded mode — memory tools will fail until Qdrant is reachable.");
   }

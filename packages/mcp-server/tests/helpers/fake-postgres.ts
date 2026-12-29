@@ -48,6 +48,7 @@ const CONDITIONS: Array<[RegExp, Condition]> = [
   [/^payload->>'(\w+)' IS NOT NULL$/, (m, _id, r) => r.payload[m[1]] != null],
   [/^payload->>'(\w+)' IS DISTINCT FROM '(\w+)'$/, (m, _id, r) => r.payload[m[1]] !== m[2]],
   [/^payload->>'(\w+)' <> ''$/, (m, _id, r) => r.payload[m[1]] != null && r.payload[m[1]] !== ""],
+  [/^payload->>'(\w+)' = ''$/, (m, _id, r) => r.payload[m[1]] === ""],
   [/^false$/, () => false],
 ];
 /** The parts of a condition between this word, without those inside brackets. */
@@ -100,6 +101,7 @@ export function fakePostgres(): FakePostgres {
           else throw new Error(`fake Postgres: unknown update ${sql}`);
         }
       }
+      if (/^\s*SELECT count\(\*\)/.test(sql)) return answer([{ n: hit.length }]);
       return answer(hit.map(([id, r]) => ({ id, qdrant_id: id, content: r.content, stored: r.payload.content ?? null, payload: structuredClone(r.payload) })));
     },
   };
