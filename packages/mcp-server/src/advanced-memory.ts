@@ -14,8 +14,7 @@
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
 import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
-import { COPIED_BY, isOrLacks, isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
-import { audienceOf, currentViewer, staysWithin } from "./visibility.js";
+import { isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
 import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
@@ -441,6 +440,7 @@ export interface SyncResult {
   target_id: string;
   memories_sent: number;
   memories_received: number;
+  /** Always 0: a sync writes over no other memory. Kept for programs that read it. */
   conflicts_resolved: number;
   jurisdiction_blocked: number;
   sync_completed_at: string;
@@ -560,7 +560,6 @@ export class FederationManager {
     let jurisdictionBlocked = 0;
     let memoriesSent = 0;
     let memoriesReceived = 0;
-    let conflictsResolved = 0;
 
     // Scope filter: determine which scope levels to sync
     const scopeHierarchy: FederationScope[] = ["public", "team", "instance", "private"];
@@ -631,7 +630,7 @@ export class FederationManager {
       const existingEmb = await this.deps.generateEmbedding(existingContent);
       if (!existingEmb) continue;
 
-      // A retired memory is no target: its text is what an undo brings back.
+      // A retired memory does not count: its text is what an undo brings back.
       const near = (await this.deps.searchPoints(
         collection,
         existingEmb,
@@ -640,30 +639,10 @@ export class FederationManager {
         notRetiredFilter()
       ) as any[]).filter((e) => e.score > 0.95 && !isRetired(e.payload));
 
-      if (near.length > 0) {
-        // One is written over the other only when the same people see both: a private text never lands in a shared
-        // record. In team mode both also belong to the same person: nobody loses their wording to a teammate's. The write
-        // looks again at the owner and the audience. Without such a record there is nothing to merge, and this memory is
-        // in the collection already.
-        const team = currentViewer().team;
-        const twin = near.find((r) => audienceOf(r.payload) === audienceOf(memPayload) && (!team || staysWithin(r.payload, memPayload)));
-        if (!twin) continue;
-        // Conflict: use latest timestamp wins
-        const existingTs = twin.payload?.updated_at || twin.payload?.created_at || "";
-        const localTs = memPayload.updated_at || memPayload.created_at || "";
-        if (localTs > existingTs) {
-          // The target point now holds this memory's text: it records the source.
-          const intoOther = normalizePointId(twin.id) !== normalizePointId(mem.id);
-          const read = twin.payload ?? {};
-          const wrote = this.deps.generateUUID();
-          const next = { ...read, ...syncPayload, expires_at: memPayload.expires_at ?? null, [COPIED_BY]: wrote, ...(intoOther ? copyOfLiving(memPayload, mem.id) : {}) };
-          if (await this.deps.rewriteStored!(collection, String(twin.id), read, next, existingEmb, ["visibility", "owner", "owner_assurance", "project"].map((k) => isOrLacks(read, k))) === true) { // else edited or shared meanwhile (that stays), or held in quarantine
-            if (intoOther) await settleCopy(this.deps, { collection, id: mem.id, read: memPayload }, { collection, id: twin.id, wrote }, "over");
-            conflictsResolved++;
-          }
-        }
-      } else {
-        // New memory - store it
+      // Source and target are the same collection, so a memory finds itself here. Another one that is only similar is never
+      // written over: when this memory was deleted meanwhile, that one would be lost with it.
+      if (near.length === 0) {
+        // Not found by its text - store a copy
         const newId = this.deps.generateUUID();
         const mine = this.deps.generateUUID();
         if (!(await storeNew(this.deps, { id: mem.id, read: memPayload }, { collection, id: newId, mine }, existingEmb, { ...syncPayload, ...copyOfLiving(memPayload, mem.id) }).catch(notStartedYet))) continue;
@@ -685,7 +664,7 @@ export class FederationManager {
       target_id: targetFederationId,
       memories_sent: memoriesSent,
       memories_received: memoriesReceived,
-      conflicts_resolved: conflictsResolved,
+      conflicts_resolved: 0,
       jurisdiction_blocked: jurisdictionBlocked,
       sync_completed_at: now,
     };

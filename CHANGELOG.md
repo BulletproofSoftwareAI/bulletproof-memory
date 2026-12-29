@@ -7,6 +7,14 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A federation sync no longer writes over another memory.** When a memory was deleted while a sync was running, an older, very similar
+  memory could get its text and then be deleted with it, also when it was pinned. Similar memories now stay as they are, and
+  `conflicts_resolved` in the answer is always 0. The update does not bring back what was lost; a backup from before may still have it.
+
 ## 3.4.2 — 2026-12-27 Compaction keeps whole texts, and the TTL sweep deletes
 
 ### Before you update

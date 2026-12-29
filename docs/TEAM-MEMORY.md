@@ -394,10 +394,6 @@ through it: it keeps counts for up to a minute (names of projects for five), and
   Nor does it reach a quote in the wording that a memory of another person had before an edit: that wording is private to its
   owner, and stays in `earlier_wordings` until that memory is deleted.
   If a delete could not finish, the person who started it has to repeat it.
-- **A take-back during a federation sync.** A sync merges two very similar memories only when the same people see both and
-  both belong to the same person. When the owner takes one back between the sync listing it and writing it, the other,
-  which is still shared, can get its text, which was already shared. Repeat the take-back after the sync: that makes the
-  other one private too.
 - **Hashes of a deleted text stay.** The journal, and the audit entries in Postgres from before 3.3.0, keep SHA-256
   hashes of memory texts, without a key, also after a full delete. The text cannot be read from
   them, but whoever can read these tables can check whether a guessed text was the deleted one.

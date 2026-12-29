@@ -620,25 +620,21 @@ describe("a copy whose source is edited while it is stored", () => {
   });
 });
 
-describe("a sync that replaces an older copy", () => {
-  const sync = async () => {
+describe("a sync that finds an older, similar memory", () => {
+  const sync = async (deleted: boolean) => {
     const d = q.deps(), node = { type: "federation_instance", federation_id: id(991), jurisdiction: "eu" };
     q.col(LT).set(A, { content: TEXT, created_at: OLD, updated_at: "2026-12-02" });
     q.col(LT).set(B, { content: OTHER, created_at: OLD, updated_at: "2026-12-01" });
     const f = new FederationManager({
-      ...d, searchPoints: async () => [{ id: B, score: 0.99, payload: { ...q.col(LT).get(B)! } }],
+      ...d, searchPoints: async () => { if (deleted) q.col(LT).delete(A); return [{ id: B, score: 0.99, payload: { ...q.col(LT).get(B)! } }]; },
       scrollPoints: async (c: string) => (c === "federation_registry" ? [{ payload: node }] : [{ id: A, payload: { ...q.col(LT).get(A)! } }]),
       getPoint: async (c: string, x: string) => (c === "federation_registry" ? { payload: node } : d.getPoint(c, x)),
     } as any);
     return f.syncCollections(id(992), "private");
   };
-  it("leaves it when it was edited meanwhile", async () => {
-    before(LT, "payload", () => q.col(LT).set(B, { content: EDIT, updated_at: "2026-12-03" }));
-    expect([(await sync()).conflicts_resolved, q.col(LT).get(B)?.content]).toEqual([0, EDIT]);
-  });
-  it("hides it when the source is hidden meanwhile", async () => {
-    before(LT, "payload", () => q.col(LT).set(A, { ...q.col(LT).get(A)!, retired_by_rollback: "rb-1" }));
-    expect([(await sync()).conflicts_resolved, q.col(LT).get(B)]).toEqual([1, expect.objectContaining({ content: TEXT, retired_by_rollback: "rb-1" })]);
+  it.each([["", false], [", also when the source is deleted meanwhile", true]])("leaves it as it is%s", async (_n, deleted) => {
+    expect((await sync(deleted)).conflicts_resolved).toBe(0);
+    expect([q.col(LT).get(B), q.col(LT).has(A), q.col(LT).size]).toEqual([{ content: OTHER, created_at: OLD, updated_at: "2026-12-01" }, !deleted, deleted ? 1 : 2]);
   });
 });
 

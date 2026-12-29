@@ -33,7 +33,7 @@ const sync = (whose: Json = {}) => async (): Promise<Json> => {
   expect(a.isError, a.text).toBe(false);
   return a.json;
 };
-const merged = (whose: Json = {}) => async (): Promise<void> => { expect((await sync(whose)()).conflicts_resolved).toBe(1); };
+const synced = (whose: Json = {}) => async (): Promise<void> => { expect((await sync(whose)()).conflicts_resolved).toBe(0); };
 const release = async (): Promise<void> => {
   const { items } = (await b.ask("operator", "/memory/quarantine", { operation: "list" })).json;
   const r = await b.ask("operator", "/memory/quarantine", { operation: "release", id: items[0].id, actor: "op", content_sha256: items[0].content_sha256 });
@@ -82,9 +82,9 @@ const WRITERS: Record<string, Writer> = {
   "a release over a copy that is there": { in: MAIN, from: [[WARM, dated({ content: HELD, last_consolidated: daysAgo(1) })]], run: async (date) => {
     await cycle(); put(b.store, MAIN, X, memory({ content: HELD, ...(date ? { expires_at: date } : {}) })); await release();
   }, then: { quarantine_status: "released" } },
-  "a federation sync, near text": { in: MAIN, id: OTHER, from: [[MAIN, dated()]], there: memory(OLDER), run: merged(), then: { content: TEXT } },
-  "a federation sync, the same text": { in: MAIN, id: OTHER, from: [[MAIN, dated()]], there: memory({ created_at: daysAgo(60) }), run: merged(), then: { sync_source: uuid(91) } },
-  "a federation sync in team mode, near text": { in: MAIN, id: OTHER, team: true, from: [[MAIN, dated(alices)]], there: memory({ ...alices, ...OLDER }), run: merged(alices), then: { content: TEXT } },
+  "a federation sync, near text": { in: MAIN, id: OTHER, from: [[MAIN, dated()]], there: memory(OLDER), run: synced(), then: { content: NEAR } },
+  "a federation sync, the same text": { in: MAIN, id: OTHER, from: [[MAIN, dated()]], there: memory({ created_at: daysAgo(60) }), run: synced(), then: { sync_source: undefined } },
+  "a federation sync in team mode, near text": { in: MAIN, id: OTHER, team: true, from: [[MAIN, dated(alices)]], there: memory({ ...alices, ...OLDER }), run: synced(alices), then: { content: NEAR } },
 };
 
 describe("a record that is there keeps its later date, or none, and outlives the TTL sweep", () => {
@@ -109,18 +109,18 @@ describe("a record that is there keeps its later date, or none, and outlives the
     await cycle();
     expect([1, 2].map((n) => b.store.col(MAIN).get(uuid(n))?.expires_at ?? null)).toEqual([LATER, null]);
   });
-  it.each([["the cycle", X], ["a federation sync", OTHER]])("a date that a person sets while %s writes is not overwritten", async (_n, id) => {
+  it("a date that a person sets while the cycle writes is not overwritten", async () => {
     await b.start(false);
-    put(b.store, MAIN, id, memory({ created_at: daysAgo(60), expires_at: LATER }));
-    if (id === X) put(b.store, WARM, X, memory({ last_consolidated: daysAgo(1) })); else put(b.store, MAIN, X, memory());
+    put(b.store, MAIN, X, memory({ created_at: daysAgo(60), expires_at: LATER }));
+    put(b.store, WARM, X, memory({ last_consolidated: daysAgo(1) }));
     const chosen = "2999-01-01T00:00:00.000Z";
     let once = false;
-    b.store.onChange = (c, op, body) => { if (c === MAIN && op === "payload" && !once && body?.payload?.copied_by) { once = true; setDate(MAIN, id, chosen); } };
+    b.store.onChange = (c, op, body) => { if (c === MAIN && op === "payload" && !once && body?.payload?.copied_by) { once = true; setDate(MAIN, X, chosen); } };
     // The source has no date, so the target would lose its own. A later write is a new read: only this one is looked at.
     const during: unknown[] = [];
     const { fetch } = globalThis;
-    globalThis.fetch = (async (...a: Parameters<typeof fetch>) => { const r = await fetch(...a); if (once && during.length === 0) during.push(b.store.col(MAIN).get(id)?.expires_at); return r; }) as typeof fetch;
-    try { if (id === X) await cycle(); else await sync()(); } finally { globalThis.fetch = fetch; }
+    globalThis.fetch = (async (...a: Parameters<typeof fetch>) => { const r = await fetch(...a); if (once && during.length === 0) during.push(b.store.col(MAIN).get(X)?.expires_at); return r; }) as typeof fetch;
+    try { await cycle(); } finally { globalThis.fetch = fetch; }
     expect(during).toEqual([chosen]);
   });
 });
