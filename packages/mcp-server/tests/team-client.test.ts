@@ -15,7 +15,7 @@ const stored = { content: [{ type: "text", text: JSON.stringify({ success: true,
 
 let store: Store, app: Server | undefined, http: HttpServer, url = "", logged: string[];
 let got: Array<{ url: string; headers: IncomingHttpHeaders; raw: string; body: Json }>;
-let reply: (res: ServerResponse) => void;
+let reply: (res: ServerResponse) => void, health: (res: ServerResponse) => void, asked = 0;
 const answer = (status: number, json: unknown) => (res: ServerResponse): void => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(json)); };
 
 beforeEach(async () => {
@@ -26,11 +26,13 @@ beforeEach(async () => {
   store = createStore(); store.install();
   const stores = globalThis.fetch;
   globalThis.fetch = ((to: string, init?: RequestInit) => (String(to).startsWith(url) ? realFetch : stores)(to, init)) as typeof fetch;
-  got = []; reply = answer(200, stored);
+  got = []; reply = answer(200, stored); health = answer(200, { ok: true, team: true, shared_only: true }); asked = 0;
   http = createServer((req, res) => {
     const parts: Buffer[] = [];
     req.on("data", (d) => parts.push(d)).on("end", () => {
       const raw = Buffer.concat(parts).toString("utf8");
+      // Asked first by every tool; it says nothing about the person's text.
+      if (req.method === "GET" && req.url === "/governance/health" && raw === "") { asked++; health(res); return; }
       got.push({ url: req.url ?? "", headers: req.headers, raw, body: raw ? JSON.parse(raw) : null });
       reply(res);
     });
@@ -198,6 +200,34 @@ describe("team_share", () => {
     expect((await share()).json).toMatchObject({ shared: false, error: expect.stringMatching(/refused/), team_server: { status: 403, note: expect.stringMatching(/data/), said: "no write here" } });
     reply = answer(200, { isError: true, content: [{ type: "text", text: "store is full" }] });
     expect((await share()).json).toMatchObject({ shared: false, team_server: { note: expect.stringMatching(/data/), said: "store is full" } });
+  });
+});
+
+describe("a server that does not say it takes shared memories only", () => {
+  const calls: Array<[string, Json]> = [["team_search", { query: "a word of mine", project: "alpha" }], ["team_share", { content: TEXT, project: "alpha" }], ["team_forget", { memory_id: uuid(5) }]];
+  const servers: Array<[string, (res: ServerResponse) => void, RegExp]> = [
+    ["an older version", answer(200, { ok: true, team: true }), /shared memories only/],
+    ["the setting as a word", answer(200, { ok: true, shared_only: "true" }), /shared memories only/],
+    ["the setting off", answer(200, { ok: true, shared_only: false }), /shared memories only/],
+    ["a key it does not know", answer(401, { error: "no" }), /refused the key/],
+    ["a page that is no JSON", (res) => { res.writeHead(200); res.end("<html>"); }, /not reached/],
+    ["a redirect", (res) => { res.writeHead(302, { location: "/login" }); res.end(); }, /redirect/],
+    ["no answer", (res) => { res.destroy(); }, /not reached/],
+  ];
+  it.each(calls.flatMap(([tool, args]) => servers.map(([name, how, why]) => [tool, name, args, how, why] as const)))("%s, %s: nothing is sent, and it says why", async (tool, _name, args, how, why) => {
+    const person = vi.fn(yes);
+    await open(person); health = how;
+    const r = await app!.call(tool, args);
+    expect(r.text).toMatch(why);
+    expect(r.text).toMatch(/was not sent|Nothing was/);
+    expect(r.isError).toBe(tool !== "team_search");
+    expect([asked, got.length, person.mock.calls.length]).toEqual([1, 0, 0]);
+  });
+
+  it("team_share looks again after the yes: the server may have changed while the person was reading", async () => {
+    await open(async () => { health = answer(200, { ok: true, team: true }); return { action: "accept", content: { share: true } }; });
+    expect((await share()).json).toEqual({ shared: false, error: expect.stringMatching(/^Nothing was shared: .*shared memories only/) });
+    expect([asked, got.length]).toEqual([2, 0]);
   });
 });
 

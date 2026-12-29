@@ -36,7 +36,8 @@ async function listen(answer: (req: IncomingMessage, raw: string) => Promise<{ s
 export async function recorder(target: () => string): Promise<{ url: string; requests: Array<{ path: string; raw: string }>; close: () => Promise<void> }> {
   const requests: Array<{ path: string; raw: string }> = [];
   const front = await listen(async (req, raw) => {
-    requests.push({ path: req.url ?? "", raw });
+    // The question every team tool asks first; it carries nothing but the key.
+    if (!(req.method === "GET" && req.url === "/governance/health" && raw === "")) requests.push({ path: req.url ?? "", raw });
     const r = await realFetch(`${target()}${req.url}`, { method: req.method, headers: { "content-type": "application/json", "x-api-key": String(req.headers["x-api-key"] ?? "") }, ...(raw ? { body: raw } : {}) });
     return { status: r.status, text: await r.text() };
   });

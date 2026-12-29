@@ -7,6 +7,9 @@
 //   team_share    one text for one project, after the person said yes to exactly this text
 //   team_forget   one shared memory, by its id
 //
+// Each asks the team server first whether it takes shared memories only (BPM_SHARED_ONLY there). A
+// server that does not say so gets no query, no text and no id.
+//
 // Nothing else is sent, nothing by itself, and nothing a second time. What the team server
 // answers was written by other people: it comes back as JSON, marked as data.
 
@@ -73,12 +76,12 @@ type Answer =
   | { kind: "lost"; why: string };
 
 /** One request, sent once. The key goes to the address in the settings and nowhere else: a redirect is not followed. */
-async function ask(team: TeamServer, path: string, body: Json, signal?: AbortSignal): Promise<Answer> {
+async function ask(team: TeamServer, path: string, body: Json | null, signal?: AbortSignal): Promise<Answer> {
   const time = AbortSignal.timeout(ANSWER_MS);
   try {
     const res = await fetch(`${team.url}${path}`, {
-      method: "POST", redirect: "manual", signal: signal ? AbortSignal.any([signal, time]) : time,
-      headers: { "content-type": "application/json", "x-api-key": team.key }, body: JSON.stringify(body),
+      method: body === null ? "GET" : "POST", redirect: "manual", signal: signal ? AbortSignal.any([signal, time]) : time,
+      headers: { "content-type": "application/json", "x-api-key": team.key }, ...(body === null ? {} : { body: JSON.stringify(body) }),
     });
     if (res.status >= 300 && res.status < 400) return { kind: "lost", why: `it answered with a redirect (${res.status}), which is not followed` };
     const json = await res.json().catch(() => null) as unknown;
@@ -90,6 +93,14 @@ async function ask(team: TeamServer, path: string, body: Json, signal?: AbortSig
     const code = (err as { cause?: { code?: unknown } }).cause?.code;
     return { kind: "lost", why: typeof code === "string" ? code : err instanceof Error && err.name === "TimeoutError" ? "no answer in time" : "no connection" };
   }
+}
+
+/** Why nothing may be sent to this server now; null when it says itself that it takes shared memories only. */
+async function closed(team: TeamServer, signal?: AbortSignal): Promise<string | null> {
+  const health = await ask(team, "/governance/health", null, signal);
+  if (health.kind === "lost") return `the team server was not reached (${health.why})`;
+  if (health.kind === "refused") return `the team server refused the key (status ${health.status})`;
+  return health.json.shared_only === true ? null : "the team server does not say that it takes shared memories only. Its operator must run a version that knows BPM_SHARED_ONLY, with that setting on";
 }
 
 /** The text of a tool's answer. */
@@ -120,14 +131,16 @@ export function registerTeamTools(server: McpServer, team: TeamServer, deps: Tea
       limit: z.number().int().min(1).max(50).optional().default(5).describe("Maximum number of memories from each side"),
     }).shape,
     async (args: { query: string; project: string; limit: number }, extra?: { signal?: AbortSignal }) => {
-      const [own, theirs] = await Promise.all([
-        deps.recall(args.query, args.limit).catch(() => null),
-        ask(team, "/tools/call", { tool: "memory_recall", args: { query: maskCredentials(args.query).text, project: args.project, limit: args.limit } }, extra?.signal),
-      ]);
+      const search = async (): Promise<Answer | { kind: "closed"; why: string }> => {
+        const why = await closed(team, extra?.signal);
+        return why !== null ? { kind: "closed", why } : ask(team, "/tools/call", { tool: "memory_recall", args: { query: maskCredentials(args.query).text, project: args.project, limit: args.limit } }, extra?.signal);
+      };
+      const [own, theirs] = await Promise.all([deps.recall(args.query, args.limit).catch(() => null), search()]);
       const found = theirs.kind === "answer" ? toolText(theirs.json) : null;
       return said({
         this_computer: own === null ? { error: "The memories on this computer could not be searched." } : { source: "your own memories", results: parsed(toolText(own)) },
         team: theirs.kind === "answer" ? { source: `shared memories of project ${args.project} on the team server`, note: OTHERS, ...(found === null || theirs.json.isError === true ? { error: "The team server could not search. Only the results of this computer are here." } : {}), results: parsed(found) }
+          : theirs.kind === "closed" ? { error: `The search was not sent: ${theirs.why}. Only the results of this computer are here.` }
           : theirs.kind === "refused" ? { error: "The team server refused the search. Only the results of this computer are here.", ...refusedAnswer(theirs) }
           : { error: `The team server was not reached (${theirs.why}). Only the results of this computer are here.` },
       });
@@ -146,6 +159,8 @@ export function registerTeamTools(server: McpServer, team: TeamServer, deps: Tea
       const ready = textToShare(args.content);
       if ("problem" in ready) return no(ready.problem);
       if (!server.server.getClientCapabilities()?.elicitation?.form) return no("this app cannot show the question to the person, and without their yes no text is sent");
+      const before = await closed(team, extra?.signal);
+      if (before !== null) return no(before);
       let yes = false;
       try {
         const answer = await server.server.elicitInput({
@@ -157,6 +172,9 @@ export function registerTeamTools(server: McpServer, team: TeamServer, deps: Tea
         return no("the question got no answer");
       }
       if (!yes || extra?.signal?.aborted) return no("the person did not say yes. Do not ask again unless they want it");
+      // The answer can take minutes: it may be another server now.
+      const after = await closed(team, extra?.signal);
+      if (after !== null) return no(after);
       const answer = await ask(team, "/tools/call", { tool: "memory_store", args: { content: ready.text, project: args.project, visibility: "project" } });
       const masked = ready.masked.length > 0 ? { masked: ready.masked } : {};
       if (answer.kind === "refused") return said({ shared: false, error: "Nothing was shared: the team server refused it.", ...refusedAnswer(answer) }, true);
@@ -172,6 +190,8 @@ export function registerTeamTools(server: McpServer, team: TeamServer, deps: Tea
     "Delete one shared memory from the team server, for everybody. Use it only when the person asks for it. It needs the right to delete (forget) on the person's key, and can then also delete a teammate's memory in the person's projects. Memories on this computer do not change.",
     z.object({ memory_id: z.uuid().describe("The id of the shared memory, from team_search") }).shape,
     async (args: { memory_id: string }) => {
+      const why = await closed(team);
+      if (why !== null) return said({ deleted: false, error: `Nothing was deleted: ${why}.` }, true);
       const answer = await ask(team, "/memory/change", { action: "forget", id: args.memory_id });
       if (answer.kind === "refused") return said({ deleted: false, error: "The team server did not delete it.", ...refusedAnswer(answer) }, true);
       if (answer.kind === "lost") return said({ deleted: "unknown", error: `The memory may have been deleted or not: the team server gave no clear answer (${answer.why}). Search with team_search first.` }, true);
