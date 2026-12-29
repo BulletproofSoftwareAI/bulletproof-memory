@@ -305,6 +305,8 @@ describe("the start", () => {
       holds[table] = 0;
     }
     expect(pg.calls.map((c: any) => c.sql)).toContain("SELECT count(*)::int AS n FROM memory.something_new");
+    pg.other = (sql) => sql.includes("FROM pg_class") ? [{ name: "memory.something_new" }] : []; // no count is not zero
+    expect(await startAgain(TEAM)).toContain("could not be read");
     pg.other = () => { throw new Error("no"); };
     expect(await startAgain(TEAM)).toContain("could not be read");
   });
