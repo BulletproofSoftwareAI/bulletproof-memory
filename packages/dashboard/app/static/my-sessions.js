@@ -48,8 +48,12 @@
             var rows = words
                 ? (b.hits || []).map(function(h) { return { id: h.session_id, turn: h.turn, cells: [h.date, h.project, h.snippet] }; })
                 : (b.sessions || []).map(function(s) { return { id: s.session_id, cells: [s.date, s.project, s.turns] }; });
+            // jsonl, the files on the server's disk, is never read for a person; the other two are in Postgres.
+            var unread = ['summary', 'transcript'].some(function(s) { return ((b.sources || {})[s] || {}).status === 'unavailable'; });
+            if (!rows.length && unread) throw new Error('Your past sessions could not be read.');
             if (!rows.length) box.replaceChildren(el('p', words ? 'No session of yours has these words.' : 'No past session is stored for you yet.'));
             else box.replaceChildren(table(words ? ['Date', 'Project', 'Text', ''] : ['Date', 'Project', 'Turns', ''], rows, read));
+            if (unread) box.appendChild(el('p', 'Some of your past sessions could not be read.'));
         }).catch(failed);
     }
 

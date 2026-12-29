@@ -296,3 +296,18 @@ def test_the_entry_of_a_decision_is_written_without_an_embedder(monkeypatch, act
     (point,) = next(b for m, p, b in sent if m == "PUT")["points"]
     assert point["vector"] == [1.0, 0.0, 0.0, 0.0]
     assert point["payload"]["details"].items() >= {"outcome": "partial", "copies": 1, "copies_total": 2}.items()
+
+
+@pytest.mark.parametrize("action", ["confirm", "release"])
+def test_nothing_is_decided_while_a_copy_cannot_be_read(env, monkeypatch, action):
+    base = {"content": "x", "quarantine_status": "quarantined"} if action == "release" else {"content": "x"}
+    env["store"]["claude_memories"][MID] = dict(base)
+    env["store"]["memories_warm"][MID] = {"content": "x", "quarantine_status": "quarantined"}
+    main, inner = env["main"], env["main"].qdrant_request
+
+    async def request(method, path, body=None):
+        return {"status": {"error": "Service internal error"}} if "/memories_warm/" in path else await inner(method, path, body)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    r = env["post"](action)
+    assert r.status_code == 502 and "Nothing was changed" in r.json()["error"], r.text
+    assert env["writes"] == [] and env["audits"] == []

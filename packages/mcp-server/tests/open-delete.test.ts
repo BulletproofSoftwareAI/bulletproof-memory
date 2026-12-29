@@ -292,6 +292,47 @@ describe("the internal record of a delete", () => {
     q.failWrite = null;
     expect([(await FORGET()).success, left()]).toEqual([true, []]);
   });
+  it("a collection that cannot be read is not said to be empty", async () => {
+    fill();
+    const inner = globalThis.fetch, { COPY_MAY_BE_LEFT } = await import("../src/erasure.js");
+    globalThis.fetch = (async (url: any, init?: any) => String(url).includes(`/collections/${WARM}/`)
+      ? new Response(JSON.stringify({ status: { error: "Service internal error" } }), { status: 500 }) : inner(url, init)) as typeof fetch;
+    const r = await FORGET();
+    globalThis.fetch = inner;
+    expect([r.success, r.removed]).toEqual([false, undefined]);
+    expect(r.message).toContain(COPY_MAY_BE_LEFT);
+    expect(q.col(WARM).has(COPY)).toBe(true);
+    expect((await FORGET()).success).toBe(true);
+    expect(left()).toEqual([]);
+  });
+  it("cascading_delete says the same", async () => {
+    fill();
+    const { DataSovereignty } = await import("../src/advanced-memory.js"), { COPY_MAY_BE_LEFT } = await import("../src/erasure.js"), deps = q.deps();
+    const getPoint = async (c: string, x: string) => { if (c === WARM) throw new Error("Service internal error"); return deps.getPoint(c, x); };
+    const r = await new DataSovereignty({ ...deps, getPoint } as any).cascadingDelete(A, "eu" as any);
+    expect([r.gdpr_compliant, r.unfinished]).toEqual([false, COPY_MAY_BE_LEFT]);
+  });
+  it("a summary whose vector was not written is found by the repeat", async () => {
+    fill();
+    Object.assign(q.col(LT).get(SUM)!, { content: `[SUMMARIZED from 2 memories]\n\n[1] ${TEXT}\n\n---\n\n[2] another memory`, is_summary: true });
+    const inner = globalThis.fetch, vectors: string[] = [];
+    let down = true;
+    globalThis.fetch = (async (url: any, init?: any) => {
+      if (String(url).includes(`/collections/${LT}/points/vectors`)) {
+        if (down) return new Response(JSON.stringify({ status: { error: "Service internal error" } }), { status: 500 });
+        vectors.push(JSON.parse(init.body).points[0].id);
+      }
+      return inner(url, init);
+    }) as typeof fetch;
+    const r = await FORGET();
+    expect(r.success).toBe(false);
+    expect((r.errors as Json[]).map((e) => e.id)).toContain(SUM);
+    down = false;
+    expect((await FORGET()).success).toBe(true);
+    expect(vectors).toContain(SUM);
+    expect(left()).toEqual([]);
+    globalThis.fetch = inner;
+  });
   it("stays while a quote cannot be taken out, and the answer and the search name it", async () => {
     fill();
     q.failWrite = (c, op) => c === "causal_analysis" && op === "payload";

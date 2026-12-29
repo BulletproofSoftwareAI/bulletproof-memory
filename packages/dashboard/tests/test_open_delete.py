@@ -124,6 +124,38 @@ def test_the_record_is_listed_until_the_search_is_finished_and_the_server_says_t
     assert env["delete"]().json().get("finished") and _left(env) == [] and list(env["store"][OPEN]) == [cid(69)]
 
 
+def test_a_collection_that_cannot_be_read_is_not_said_to_be_empty(env, monkeypatch):  # noqa: F811
+    _fill(env)
+    again = _refuse(env, monkeypatch, "/collections/memories_warm/")
+    r = env["delete"]()
+    assert r.status_code == 500 and "removed" not in r.json(), r.text
+    assert r.json()["error"] == env["main"]._COPY_MAY_BE_LEFT
+    assert f'COPY_MAY_BE_LEFT = "{env["main"]._COPY_MAY_BE_LEFT}"' in (SERVER / "src/erasure.ts").read_text()
+    again()
+    assert COPY in env["store"]["memories_warm"]
+    assert env["delete"]().status_code == 200 and _left(env) == []
+
+
+def test_a_summary_whose_vector_was_not_written_is_found_by_the_repeat(env, monkeypatch):  # noqa: F811
+    _fill(env)
+    env["store"][LT][SUM].update(content=f"[SUMMARIZED from 2 memories]\n\n[1] {TEXT}\n\n---\n\n[2] another memory", is_summary=True)
+    main, inner, vectors = env["main"], env["main"].qdrant_request, []
+    state = {"down": True}
+
+    async def request(method, path, body=None, *a, **k):
+        if path.startswith(f"/collections/{LT}/points/vectors"):
+            if state["down"]:
+                return REFUSED
+            vectors.append(body["points"][0]["id"])
+        return await inner(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    r = env["delete"]()
+    assert r.status_code == 500 and SUM in [e["id"] for e in r.json()["errors"]], r.text
+    state["down"] = False
+    assert env["delete"]().status_code == 200
+    assert SUM in vectors and _left(env) == []
+
+
 def test_it_finishes_a_delete_that_the_server_began(env):  # noqa: F811
     _fill(env)
     for c in (LT, HOT):

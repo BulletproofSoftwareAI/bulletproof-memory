@@ -13,7 +13,7 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
-import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, copyMayBeLeft, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
 import { isQuarantined } from "./memory-guard.js";
@@ -1305,7 +1305,7 @@ export class DataSovereignty {
       replaceAuditEntry: this.deps.replaceAuditEntry,
       getPoint: (c, id) => this.deps.getPoint(c, id as string),
       deletePoints: (c, ids, only) => this.deps.deletePoints(c, ids as string[], only),
-      rewriteStored: this.deps.rewriteStored,
+      changeVector: this.deps.changeVector, rewriteStored: this.deps.rewriteStored,
       changePayload: this.deps.changePayload,
       createCollection: async (name, size, distance) => { await this.deps.qdrantRequest("PUT", `/collections/${name}`, { vectors: { size, distance } }); },
       scrollPoints: (c, f, l, o) => this.deps.scrollPoints(c, f, l, o),
@@ -1373,7 +1373,7 @@ export class DataSovereignty {
       ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),
       ...(quotes.to_check.length > 0 ? { self_assessments_to_check: quotes.to_check } : {}),
       ...(quotes.recall_traces.configured ? { recall_traces_stripped: quotes.recall_traces.stripped } : {}),
-      ...(erasures.some((e) => e.not_started) ? { not_started: erasures.filter((e) => e.not_started).map((e) => e.root_id), unfinished: NOTHING_REMOVED } : more.fields.merged_to_check ? { unfinished: more.text } : !complete && stillPresent.length === 0 ? { unfinished: unfinishedText(errors) } : {}),
+      ...(erasures.some((e) => e.not_started) ? { not_started: erasures.filter((e) => e.not_started).map((e) => e.root_id), unfinished: NOTHING_REMOVED } : more.fields.merged_to_check ? { unfinished: more.text } : !complete && stillPresent.length === 0 ? { unfinished: unfinishedText(errors, copyMayBeLeft(erasures)) } : {}),
       ...more.fields,
       imported_links_not_followed: importedNotFollowed.slice(0, IMPORTED_NOT_FOLLOWED_SHOWN),
       imported_links_not_followed_count: importedNotFollowed.length,

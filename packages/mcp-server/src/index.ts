@@ -303,7 +303,7 @@ import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks,
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, fingerprint, textFingerprint, labelOrFingerprint } from "./audit-text.js";
-import { CONTENT_FREE, coldFailed, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { CONTENT_FREE, coldFailed, copyMayBeLeft, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, NEEDS_SIGN_IN, PERSON_ROUTES, personOf, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
@@ -7631,7 +7631,7 @@ server.tool(
           if (!QDRANT_POINT_ID_PATTERN.test(memId)) { invalid.push(String(rawId)); continue; }
           // Somebody else's memory is answered like one that does not exist, and no delete of it is noted.
           if (teamSettings.team && !(await knownToCaller({ getPoint, scrollPoints }, memId))) { failed.push(memId); continue; }
-          const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, rewriteStored, createCollection, changePayload }, collectionsToTry, Boolean(args.collection));
+          const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changeVector: storeDeps.changeVector, rewriteStored, createCollection, changePayload }, collectionsToTry, Boolean(args.collection));
           results.push(res);
           for (const p of res.erased) {
             try {
@@ -7710,7 +7710,7 @@ server.tool(
               failed,
               ...(finished.length > 0 ? { finished } : {}),
               ...(notStarted.length > 0 ? { not_started: notStarted } : {}),
-              ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) ? {} : { removed: true }), search_unfinished: true } : {}),
+              ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) || copyMayBeLeft(results) ? {} : { removed: true }), search_unfinished: true } : {}),
               ...(invalid.length > 0 ? { invalid } : {}),
               ...(Object.keys(stillPresent).length > 0 ? { still_present: stillPresent } : {}),
               ...(onlyRecordMissing ? { removed: true, record_missing: true } : {}),
@@ -7723,7 +7723,7 @@ server.tool(
                 : more.fields.merged_to_check
                 ? `INCOMPLETE. ${more.text}${onlyFrom}`
                 : searchUnfinished
-                ? unfinishedText(errors)
+                ? unfinishedText(errors, copyMayBeLeft(results))
                 : notStarted.length > 0 && notStarted.length === results.length
                 ? `INCOMPLETE: ${NOTHING_REMOVED}.`
                 : onlyRecordMissing

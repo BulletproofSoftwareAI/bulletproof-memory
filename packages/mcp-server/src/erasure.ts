@@ -92,12 +92,17 @@ export const NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what
 export const SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone.";
 /** Said instead while the rows of the cold tier could not be read or removed: then the memory may still be there. */
 export const COLD_UNFINISHED = "The delete is incomplete: Postgres did not finish, so a row of the memory in the cold tier may be left. What the other collections held is removed. Repeat the delete to finish it; that also works when the memory is gone there.";
+/** Said instead when a memory collection could not be read or changed. The dashboard says the same (main.py). */
+export const COPY_MAY_BE_LEFT = "The delete is incomplete: a memory collection could not be read or changed (see errors), so a copy of the memory, or a summary with its text, may be left there. Repeat the delete to finish it; that also works when the memory is gone elsewhere.";
 /** Said once, by the delete that closes an earlier one whose text nobody can know any more. */
 export const TEXT_GONE = "The memory is gone, but quotes of it in other records could not be looked for: an earlier delete stopped before it had read the text, one with `collection` removed the last copy, or another delete of it finished at the same time, and the text is nowhere now. Search the memories for words from it and delete what you find. This delete is closed, and this is said only once";
 /** The cold tier failed; an error names it by label or by name. */
 export const coldFailed = (errors: ReadonlyArray<{ collection?: string }>): boolean => errors.some((e) => e.collection === COLD_TABLE.label || e.collection === COLD_TABLE.name);
+/** A memory collection other than the cold tier failed in the removal itself, so that a copy may still be there. */
+export const copyMayBeLeft = (results: ReadonlyArray<Pick<ErasureResult, "errors">>): boolean =>
+  results.some((r) => r.errors.some((e) => ALL_ERASURE_COLLECTIONS.some((c) => c.name === e.collection_name && c.name !== COLD_TABLE.name)));
 /** What the answer to a delete says while something is left to do. */
-export const unfinishedText = (errors: ReadonlyArray<{ error: string; collection?: string }>): string => (coldFailed(errors) ? COLD_UNFINISHED : errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
+export const unfinishedText = (errors: ReadonlyArray<{ error: string; collection?: string }>, mayBeLeft: boolean): string => (mayBeLeft ? COPY_MAY_BE_LEFT : coldFailed(errors) ? COLD_UNFINISHED : errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
 export const INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete";
 /** The same while it is not known whether the others still exist: then nobody is told to delete the text (main.py _INSEPARABLE_NOT_READ). */
 export const INSEPARABLE_NOT_READ = "this text was merged from several memories and does not show which part is from the deleted one, and it could not be read whether the other memories still exist, so nothing was removed from it. Repeat the delete";
@@ -121,6 +126,8 @@ export interface ErasureDeps {
   changePayload?: OpenDeleteDeps["changePayload"];
   /** Stores the note of this delete (index.ts storeAuditEntry); without it, storePoint does. */
   storeAuditEntry?: (id: string, embedding: number[] | null, entry: Record<string, unknown>) => Promise<void>;
+  /** Gives a point this vector while it matches `only`: before the rewrite of a summary, so that a repeat finds the summary when this failed. */
+  changeVector?: (collection: string, id: string, vector: number[], only: Record<string, unknown>) => Promise<void>;
   /** The rewrite of a summary, only while it is as it was read (index.ts rewriteStored): false when it was changed. The server always gives it. */
   rewriteStored?: (collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]) => Promise<boolean | "held">;
 }
@@ -1053,6 +1060,7 @@ export async function eraseMemory(
         const vector = deps.generateEmbedding && (deps.rewriteStored || deps.storePoint) ? await deps.generateEmbedding(plan.content).catch(() => null) : null;
         if (!vector) throw new Error("summary holds the erased text and could not be re-embedded for the rewrite; retry the erasure");
         if (deps.rewriteStored) {
+          if (c.name !== COLD_TABLE.name) await deps.changeVector?.(c.name, pid, vector, asRead(payload));
           if (await deps.rewriteStored(c.name, pid, payload, canonicalizeIdFields(c.name, plan.payload), vector) === false) return "changed";
         } else await deps.storePoint!(c.name, qdrantPointId(pid), vector, plan.payload);
         derived.push({ collection: c.label, collection_name: c.name, id: pid, source_id: target, action: "rewritten", reason: replacement === null ? "erased memory's section removed" : "a rewritten summary's section updated", old_content: before });

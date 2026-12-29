@@ -84,7 +84,8 @@ class FakeTeam(FakeStore):
             return httpx.Response(200, json={"hits": [{**row, "source": "transcript", "turn": 0, "snippet": b["query"], "score": 1}]} if b.get("query") else {"sessions": [row]})
         if kind == "session":
             mine = b["id"] == f"s-{who}"
-            return httpx.Response(200, json={"found": mine, "source": "transcript", "turns": [{"index": 0, "role": "user", "text": f"words of {who}"}] if mine else [], "truncated": False})
+            return httpx.Response(200, json={"found": mine, "source": "transcript", "turns": [{"index": 0, "role": "user", "text": f"words of {who}"}] if mine else [], "truncated": False,
+                                             **({} if mine else {"reason": "jsonl: not read here; transcript: archived or absent"})})
         if b.get("collection") not in LISTED:
             return httpx.Response(404, json={"status": {"error": "Not found"}})
         hits = [p for p in rows if _holds(b["filter"], p)] if b.get("filter") else rows
@@ -597,6 +598,50 @@ console.log(JSON.stringify(asked));
     out = subprocess.run(["node", "-e", script, str(page)], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [["GET", "/api/my-sessions", None], ["POST", "/api/my-sessions", '{"query":"some words"}']]
+
+
+DOWN, JSONL = {"status": "unavailable", "reason": "connection refused"}, {"status": "unavailable", "reason": "not read here"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("sources, rows, said", [
+    ({"summary": {"status": "searched"}, "transcript": {"status": "searched"}, "jsonl": JSONL}, [], ["No past session is stored for you yet."]),
+    ({"summary": DOWN, "transcript": DOWN, "jsonl": JSONL}, [], ["Your past sessions could not be read."]),
+    ({"summary": {"status": "searched"}, "transcript": DOWN, "jsonl": JSONL}, [{"session_id": "s"}], ["Some of your past sessions could not be read."]),
+])
+def test_the_page_does_not_say_there_are_no_sessions_when_they_could_not_be_read(sources, rows, said):
+    page = pathlib.Path(__file__).parents[1] / "app" / "static" / "my-sessions.js"
+    script = """
+const said = [], keep = (...es) => { for (const e of es) if (e.tag === "p") said.push(e.textContent); };
+const el = (tag) => ({ tag, value: "", style: {}, appendChild(e) { keep(e); }, replaceChildren: keep, addEventListener() {} });
+const ids = {};
+globalThis.BASE = "";
+globalThis.document = { createElement: el, getElementById: (id) => (ids[id] ??= el("x")) };
+globalThis.fetch = async () => ({ ok: true, json: async () => JSON.parse(process.argv[2]) });
+(0, eval)(require("node:fs").readFileSync(process.argv[1], "utf8"));
+setTimeout(() => console.log(JSON.stringify(said)), 20);
+"""
+    out = subprocess.run(["node", "-e", script, str(page), json.dumps({"sessions": rows, "sources": sources})], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == said
+
+
+def test_an_outage_is_not_an_empty_list_of_past_sessions(two, monkeypatch):
+    _, main, ana, _ = two
+    answers = {"sessions": {"sessions": [], "sources": {"summary": DOWN, "transcript": DOWN, "jsonl": JSONL}},
+               "session": {"found": False, "reason": "jsonl: not read here; transcript: connection refused", "turns": []}}
+
+    async def answer(path, body, *a, **k):
+        return main.JSONResponse(answers[body["read"]])
+    monkeypatch.setattr(main, "_person_answer", answer)
+    monkeypatch.setitem(sys.modules["routes_extended"]._deps, "person_answer", answer)
+    tx = ana.get("/api/sessions").json()["transcripts"]
+    assert tx["available"] is False and tx["error"] == "Your past sessions could not be read."
+    assert ana.get("/api/my-sessions/s-ana").status_code == 502
+    answers["session"]["reason"] = "jsonl: not read here; transcript: archived or absent"
+    assert ana.get("/api/my-sessions/s-ana").status_code == 404
+    answers["sessions"]["sources"] = {"summary": {"status": "searched"}, "transcript": {"status": "searched"}, "jsonl": JSONL}
+    assert ana.get("/api/sessions").json()["transcripts"]["available"] is True
 
 
 def test_the_database_tables_stay_refused_and_say_why(two):

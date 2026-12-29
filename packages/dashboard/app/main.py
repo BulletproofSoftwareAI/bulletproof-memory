@@ -2468,6 +2468,16 @@ async def _apply_edit(coll: str, root: str, read: dict, update: dict, vector: li
     return "stored"
 
 
+class CopiesNotRead(StoreReadError):
+    """Not every copy of a memory could be read, so nothing is decided about it."""
+
+
+@app.exception_handler(CopiesNotRead)
+async def _copies_not_read(request: Request, exc: CopiesNotRead):
+    log.warning("The copies of a memory were not read: %s", exc)
+    return JSONResponse({"error": "Not every copy of this memory could be read. Nothing was changed. Try again."}, status_code=502)
+
+
 async def _memory_copies(root: str) -> list[tuple[str, dict]]:
     """Every (collection, payload) holding point `root` across the memory collections.
 
@@ -2479,8 +2489,11 @@ async def _memory_copies(root: str) -> list[tuple[str, dict]]:
         if coll == QUARANTINE_COLLECTION:
             continue
         resp = await qdrant_request("POST", f"/collections/{coll}/points", {"ids": [root], "with_payload": True})
-        if _qdrant_error(resp):
+        err = _qdrant_error(resp)
+        if err == "missing":
             continue  # a collection that does not exist holds no copy
+        if err:
+            raise CopiesNotRead(f"{coll} could not be read")
         for pt in resp.get("result") or []:
             copies.append((coll, pt.get("payload") or {}))
     return copies
@@ -2640,7 +2653,10 @@ async def api_my_session(session_id: str, from_turn: int = Query(0, ge=0)):
     if len(session_id) > 200:
         return JSONResponse({"error": "Session not found"}, status_code=404)
     answer = await _person_answer("/person/read", {"read": "session", "id": session_id, **({"from_turn": from_turn} if from_turn else {})})
-    if answer.status_code == 200 and json.loads(answer.body).get("found") is not True:
+    body = json.loads(answer.body) if answer.status_code == 200 else {"found": True}
+    if body.get("found") is not True:
+        if not re.search(r"transcript: (archived or absent|no turns)", str(body.get("reason") or "")):  # past-sessions/transcripts.ts: any other reason is a failure
+            return JSONResponse({"error": "This past session could not be read."}, status_code=502)
         return JSONResponse({"error": "Session not found"}, status_code=404)
     return answer
 
@@ -3099,6 +3115,8 @@ _MAY_STILL_QUOTE = "If it was deleted before with `collection`, or with a memory
 _NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what it needs to finish could not be put on record. Until then the memory stays, but it is not moved, copied or put into a summary"
 _COLD_UNFINISHED = "The delete is incomplete: Postgres did not finish, so a row of the memory in the cold tier may be left. What the other collections held is removed. Repeat the delete to finish it; that also works when the memory is gone there."
 _SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone."
+
+_COPY_MAY_BE_LEFT = "The delete is incomplete: a memory collection could not be read or changed (see errors), so a copy of the memory, or a summary with its text, may be left there. Repeat the delete to finish it; that also works when the memory is gone elsewhere."  # erasure.ts COPY_MAY_BE_LEFT
 
 
 # erasure.ts TEXT_GONE, INSEPARABLE
@@ -3634,7 +3652,9 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
                     return "failed"
                 new = _canonicalize_id_fields(plan["payload"])
                 fields = {k: new.get(k) for k in {**payload, **new} if new.get(k) != payload.get(k)}
-                err = _qdrant_error(await _store_request("POST", f"{points}/payload?wait=true", {"payload": fields, "filter": only}))
+                # The vector first: while the text still names the source, a repeat finds this summary again.
+                err = _qdrant_error(await _store_request("PUT", f"{points}/vectors?wait=true", {"points": [{"id": _qid(pid), "vector": vector}], "update_filter": only}))
+                err = err or _qdrant_error(await _store_request("POST", f"{points}/payload?wait=true", {"payload": fields, "filter": only}))
             else:
                 err = _qdrant_error(await _store_request("POST", f"{points}/delete?wait=true", {"filter": only}))
             if err:
@@ -3655,12 +3675,12 @@ async def _erase_everywhere(memory_id: str, collections: list[str]) -> dict:
         except Exception as e:
             fail(coll, pid, safe_backend_error(e, "Qdrant", "summary"))
             return "failed"
-        try:
+        try:  # once more: another delete may have written its vector between the two
             ranked = not _qdrant_error(await _store_request("PUT", f"{points}/vectors?wait=true", {"points": [{"id": _qid(pid), "vector": vector}], "update_filter": written}))
         except Exception:
             ranked = False
         if not ranked:
-            fail(coll, pid, "the summary was rewritten, but search still ranks it by its earlier text")
+            log.warning("The vector of the summary %s could not be written a second time", _lg(pid))
         return "done"
 
     # A summary may name the memory by an id it had before it was moved. Only the memory says which one that was, so
@@ -4935,6 +4955,7 @@ async def api_delete_memory(memory_id: str, request: Request = None):
     # never the text.
     written = [await _log_audit("delete", p["id"], p["collection"], p["payload"], None) for p in res["erased"]]
     written += [await _log_audit("delete", d["id"], d["collection"], {"content": d["old_content"]}, None) for d in res["derived"]]
+    may_be_left = any(e["collection"] in collections for e in res["errors"])  # before the search in other records adds its own errors
     quotes = {"audit": 0, "reasons": 0, "previews": 0, "records": 0, "traces": 0, "traced": False, "to_check": [], "may_quote": [], "kept_for": [], "earlier_unread": []}
     if not res.get("not_started"):  # nothing was removed: its quotes stay too
         await _finish_erasure(res, collections, quotes)
@@ -4974,8 +4995,8 @@ async def api_delete_memory(memory_id: str, request: Request = None):
     if res["errors"] and not res["still_present"]:
         closed = all(e["error"] == _TEXT_GONE for e in res["errors"])  # a repeat finds nothing more
         cold = any(e["error"].startswith(f"{COLD_TABLE}: ") for e in res["errors"])  # a row may be left: not "removed"
-        return JSONResponse({"status": "incomplete", **body, **({} if cold else {"removed": True}), "search_unfinished": True, **({"closed": True} if closed else {}), "errors": res["errors"], "still_present": [],
-                             "error": f"{_TEXT_GONE}." if closed else _COLD_UNFINISHED if cold else _SEARCH_UNFINISHED}, status_code=500)
+        return JSONResponse({"status": "incomplete", **body, **({} if cold or may_be_left else {"removed": True}), "search_unfinished": True, **({"closed": True} if closed else {}), "errors": res["errors"], "still_present": [],
+                             "error": f"{_TEXT_GONE}." if closed else _COPY_MAY_BE_LEFT if may_be_left else _COLD_UNFINISHED if cold else _SEARCH_UNFINISHED}, status_code=500)
     if res["errors"] or res["still_present"]:
         return JSONResponse(
             {"status": "incomplete", **body,
