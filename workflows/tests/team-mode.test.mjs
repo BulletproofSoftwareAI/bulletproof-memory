@@ -386,6 +386,19 @@ for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n"
   });
 }
 
+for (const [dotenv, said] of [["BPM_TEAM=on\n", /^==> Team mode: the canary fixtures were not seeded/], ['BPM_PERSON="ana" # me\n', /^==> Team mode: the canary fixtures were not seeded/],
+  ["BPM_TEAM=on\nBPM_SHARED_ONLY=on\n", /^==> This server keeps shared memories only/]]) {
+  test("the canary script takes the team settings from .env: " + JSON.stringify(dotenv), () => {
+    const tmp = mkdtempSync(join(tmpdir(), "canary-"));
+    try {
+      writeFileSync(join(tmp, ".env"), dotenv);
+      const r = spawnSync("bash", [fileURLToPath(new URL("../init/seed-canary-fixtures.sh", dir))], { cwd: tmp, encoding: "utf8", env: { PATH: process.env.PATH, HOME: tmp, MEMORY_GATEWAY_URL: "http://127.0.0.1:9" } });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, said);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+}
+
 const SHARED = { BPM_TEAM: "on", BPM_SHARED_ONLY: "on" };
 for (const value of ["on", "ON ", "true"]) {
   test("install.sh goes on when the running server says it takes shared memories only: " + value, () => {

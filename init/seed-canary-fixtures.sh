@@ -16,14 +16,21 @@
 #   MEMORY_PERSON_KEY   team mode instead of WEBHOOK_API_KEY: a person's own key, whose entry in the
 #                       access policy has "write" and "global_write". The fixtures are that person's,
 #                       shared in "global", and the canary is switched on. Repeat after each import.
+#   BPM_TEAM, BPM_PERSON, BPM_SHARED_ONLY  the shell's, else those in .env of the directory it is run in
 set -euo pipefail
 
 GATEWAY_URL="${MEMORY_GATEWAY_URL:-http://localhost:${N8N_PORT:-5679}/webhook/memory}"
 
+# The shell's value, else the one in .env, as for compose.
+from_env_file() {
+  [ -f .env ] || return 0
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 |
+    sed -E -e "s/^\"([^\"]*)\".*/\1/" -e "s/^'([^']*)'.*/\1/" -e 's/(^|[[:space:]])#.*$//'
+}
 TEAM=""
-case "$(printf %s "${BPM_TEAM:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in ""|off) ;; *) TEAM=1 ;; esac
-[ -z "$(printf %s "${BPM_PERSON:-}" | tr -d '[:space:]')" ] || TEAM=1
-case "$(printf %s "${BPM_SHARED_ONLY:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+case "$(printf %s "${BPM_TEAM-$(from_env_file BPM_TEAM)}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in ""|off) ;; *) TEAM=1 ;; esac
+[ -z "$(printf %s "${BPM_PERSON-$(from_env_file BPM_PERSON)}" | tr -d '[:space:]')" ] || TEAM=1
+case "$(printf %s "${BPM_SHARED_ONLY-$(from_env_file BPM_SHARED_ONLY)}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
   ""|off) ;;
   *) echo "==> This server keeps shared memories only (BPM_SHARED_ONLY): the canary fixtures were not seeded, as the memory gateway is off, and the recall canary stays off (docs/PRIVATE-MEMORY.md)."
      exit 0 ;;
