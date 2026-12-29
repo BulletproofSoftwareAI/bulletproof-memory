@@ -64,6 +64,7 @@ describe("a causal analysis", () => {
     ["it is there", {}, { collection: LT, point: A }, true],
     ["it is deleted", null, { collection: LT, point: A }, false],
     ["it is held", { quarantine_status: "quarantined" }, { collection: LT, point: A }, false],
+    ["another memory is at that point now", { id_str: "note-8" }, { collection: LT, point: A }, false],
     ["the reference does not say which copy it was", {}, {}, false],
     ["the reference does not say which point it was", {}, { collection: LT }, false],
   ])("shows what the model wrote from a memory only while that copy may be shown: %s", async (_name, there, ref, shown) => {

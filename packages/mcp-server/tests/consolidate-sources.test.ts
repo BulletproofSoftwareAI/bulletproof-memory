@@ -58,6 +58,25 @@ describe("a source whose older copy in another tier is retired while the model a
   });
 });
 
+it("an episode that is gone is left out although another memory in another tier has its id", async () => {
+  episode(1, "the first episode");
+  episode(2, "the second episode");
+  answer = (prompt) => {
+    if (prompt.includes("the second episode")) { b.store.col(EPISODES).delete(uuid(2)); put(b.store, WARM, uuid(2), { content: "something else", project: PROJECT, created_at: "2026-01-01T00:00:00.000Z" }); }
+    return prompt.includes("JSON array of strings") ? JSON.stringify(["a fact from an episode"]) : "[]";
+  };
+  expect((await consolidate()).held_back).toEqual([uuid(2)]);
+  expect([...b.store.col(MAIN).values()].map((p) => p.source_episode_ids)).toEqual([[uuid(1)]]);
+});
+
+it("a causal analysis of a collection that is no memory tier keeps its memories", async () => {
+  put(b.store, "own_notes", uuid(1), { content: "a note", id_str: uuid(1), project: PROJECT, created_at: "2026-01-01T00:00:00.000Z" });
+  answer = () => JSON.stringify({ divergence_assessment: "it would have been the same", counterfactual_outcome: "none", confidence: 0.5 });
+  const r = (await b.server.call("causal_debug", { operation: "analyze", decision_point: "a door", recalled_memory_ids: [uuid(1)], query_used: "door", outcome: "opened", collection: "own_notes" }));
+  expect(r.text).toContain("it would have been the same");
+  expect(r.text).not.toContain("left_out_being_deleted");
+});
+
 describe("an episode that an earlier version held in place", () => {
   beforeEach(() => {
     episode(1, "the first episode");

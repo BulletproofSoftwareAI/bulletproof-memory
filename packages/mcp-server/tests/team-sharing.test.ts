@@ -201,6 +201,30 @@ describe("a text made from shared memories, when one of them is not there any mo
   });
 });
 
+describe("a source is found again", () => {
+  const AT = "2026-01-01T00:00:00.000Z", LATER = "2026-02-01T00:00:00.000Z";
+  it.each<[string, Json[], boolean]>([
+    ["where it was read", [{ collection: MAIN, payload: { created_at: AT } }], true],
+    ["where it was read, written another way", [{ collection: MAIN, payload: { created_at: "2026-01-01T01:00:00.000+01:00" } }], true],
+    ["where it was read, without a date", [{ collection: MAIN, payload: {} }], true],
+    ["not when another memory is there now", [{ collection: MAIN, payload: { created_at: LATER } }], false],
+    ["in the tier it was moved to", [{ collection: WARM, payload: { created_at: AT } }], true],
+    ["not when another memory in another tier has its id", [{ collection: WARM, payload: { created_at: LATER } }], false],
+    ["not when nothing says that the one in another tier is it", [{ collection: WARM, payload: {} }], false],
+  ])("%s", async (_n, rows, found) => {
+    const { storeDerived } = await import("../src/stored-text.js");
+    let written: Json | null = null;
+    const left = await storeDerived({
+      getPoint: async (c: string) => (c === MAIN && written ? { payload: written } : null),
+      storePoint: async (_c: string, _id: any, _v: number[], p: Json) => { written = { ...p }; },
+      deletePoints: async () => { written = null; }, scrollPoints: async () => [],
+      readAll: async () => rows.map((r) => ({ ...r, id: uuid(1) })) as any,
+      changePayload: async (_c: string, _id: any, fields: Json) => { written = Object.fromEntries(Object.entries({ ...written, ...fields }).filter(([, v]) => v !== null)); },
+    }, { collection: MAIN, id: uuid(5) }, [1], { content: "made" }, [{ collection: MAIN, id: uuid(1), read: { created_at: AT } }]);
+    expect([left, written !== null]).toEqual(found ? [[], true] : [[uuid(1)], false]);
+  });
+});
+
 describe("a teammate replaces a shared memory", () => {
   const link = (s: Server) => s.call("memory_supersede", { operation: "link", new_id: uuid(3), old_ids: uuid(1) });
   const copy = (more: Json): Json => mem("alice", "private", { original_id: uuid(1), original_ids: [uuid(1)], ...more });

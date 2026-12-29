@@ -1474,10 +1474,11 @@ const storeDeps: StoreDeps & Required<Pick<StoreDeps, "guard">> = {
     return true;
   },
   changePayload: (c, id, fields, only) => changePayload(c, id, fields, only),
-  readAll: async (ids) => {
-    const cold = coldTierConfigured() ? (await coldRowsLinked(ids, [])).map((r) => ({ id: normalizePointId(r.id), payload: r.payload })) : [];
-    const points = await Promise.all(ALL_ERASURE_COLLECTIONS.map(({ name }) => everyPoint({ scrollPoints }, name, { must: [{ has_id: ids.filter(isPointId).map(qdrantPointId) }] })));
-    return [...points.flat().map((p) => ({ id: normalizePointId(p.id), payload: p.payload ?? {} })), ...cold];
+  readAll: async (ids, alsoIn = []) => {
+    const cold = coldTierConfigured() ? (await coldRowsLinked(ids, [])).map((r) => ({ collection: "cold", id: normalizePointId(r.id), payload: r.payload })) : [];
+    const points = await Promise.all([...new Set([...ALL_ERASURE_COLLECTIONS.map(({ name }) => name), ...alsoIn])].map(async (collection) =>
+      (await everyPoint({ scrollPoints }, collection, { must: [{ has_id: ids.filter(isPointId).map(qdrantPointId) }] })).map((p) => ({ collection, id: normalizePointId(p.id), payload: p.payload ?? {} }))));
+    return [...points.flat(), ...cold];
   },
   changeVector: (c, id, vector, only) => qdrantRequest("PUT", `/collections/${c}/points/vectors?wait=true`, { points: [{ id, vector }], update_filter: only }).then(() => {}),
   guard: {
@@ -6113,7 +6114,7 @@ server.tool(
         try {
           const held = await storeDerived(storeDeps, { collection, id: newId }, embedding, { ...buildSummaryPayload({
             summary, memory_ids: kept.map((s) => s.id), tier, sourcePayloads: kept.map((s) => s.payload), now: new Date().toISOString(),
-          }), ...sectionDigests(kept, kept.map((s) => s.content)) }, kept.map((s) => ({ id: s.id, read: s.payload })));
+          }), ...sectionDigests(kept, kept.map((s) => s.content)) }, kept.map((s) => ({ collection, id: s.id, read: s.payload })));
           if (held.length > 0) {
             heldBack.push(...held);
             if (kept !== sources) await deletePoints(collection, [newId]);
@@ -7256,7 +7257,7 @@ server.tool(
                 ...buildClusterSummaryPayload({ summary, candidates: members, now: new Date().toISOString() }),
                 ...sectionDigests(members, contents),
                 ...(ownProject ? { project: ownProject } : {}),
-              }, members.map((c) => ({ id: c.id, read: c.payload })));
+              }, members.map((c) => ({ collection: COLLECTIONS.LONG_TERM, id: c.id, read: c.payload })));
               if (held.length === 0) break;
               heldBack.push(...held);
               members = members.filter((c) => !held.includes(normalizePointId(c.id)));
@@ -7331,7 +7332,7 @@ server.tool(
               const merge = mergeOf(mergeable);
               const mergedEmbedding = await generateEmbedding(String(merge.content));
               if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
-              const held = await storeDerived(storeDeps, { collection: COLLECTIONS.LONG_TERM, id: mergedId }, mergedEmbedding, merge, mergeable.map((c: any) => ({ id: c.id, read: c.payload })));
+              const held = await storeDerived(storeDeps, { collection: COLLECTIONS.LONG_TERM, id: mergedId }, mergedEmbedding, merge, mergeable.map((c: any) => ({ collection: COLLECTIONS.LONG_TERM, id: c.id, read: c.payload })));
               if (held.length === 0) break;
               heldBack.push(...held);
               mergeable = mergeable.filter((c: any) => !held.includes(normalizePointId(c.id)));
@@ -10059,7 +10060,7 @@ server.tool(
           // Gather episodes: either from provided IDs or by fetching recent ones
           // AMG P1 item 10: each episode's project rides along, so what is derived carries it.
           let episodes: SourceEpisode[] = [];
-          const carried = ({ sensitivity, gov_approval_status, requires_user_confirmation }: Record<string, unknown> = {}) => ({ sensitivity, gov_approval_status, requires_user_confirmation });
+          const carried = ({ sensitivity, gov_approval_status, requires_user_confirmation, created_at }: Record<string, unknown> = {}) => ({ sensitivity, gov_approval_status, requires_user_confirmation, created_at });
 
           if (args.episode_ids && args.episode_ids.length > 0) {
             for (const epId of args.episode_ids) {

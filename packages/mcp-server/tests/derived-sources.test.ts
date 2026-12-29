@@ -75,8 +75,8 @@ describe("a source that cannot be used any more", () => {
   const EP = id(601), OTHER = id(602), episodes = [{ id: EP, content: "an episode", project: "p" }, { id: OTHER, content: "another episode", project: "p" }];
   const reading = (readAll: (ids: string[]) => Promise<Json[]>, ollamaGenerate?: (prompt: string) => Promise<string>): any => ({ ...q.deps(), readAll,
     ollamaGenerate: ollamaGenerate ?? (async (prompt: string) => (prompt.includes('"facts"') ? JSON.stringify({ facts: ["the first fact"] }) : prompt.includes("JSON array of strings") ? JSON.stringify(["the first fact"]) : "[]")) });
-  const there = async (ids: string[]): Promise<Json[]> => ids.map((x) => ({ id: x, payload: {} }));
-  const held = async (ids: string[]) => ids.map((x) => ({ id: x, payload: x === EP ? { quarantine_status: "quarantined" } : {} }));
+  const there = async (ids: string[]): Promise<Json[]> => ids.map((x) => ({ collection: "episodes", id: x, payload: {} }));
+  const held = async (ids: string[]) => ids.map((x) => ({ collection: "episodes", id: x, payload: x === EP ? { quarantine_status: "quarantined" } : {} }));
   /** The first text is stored, and then EP is put into quarantine. */
   const heldLater = () => { let reads = 0; return (ids: string[]) => (reads++ === 0 ? there(ids) : held(ids)); };
   const broken = async () => { throw new Error("the store does not answer"); };
@@ -115,6 +115,48 @@ describe("a source that cannot be used any more", () => {
     const r = await new AbstractionEngine({ ...reading(there), getPoint }).consolidate(episodes);
     expect([r.facts, r.stored_with_errors]).toEqual([[], [...q.col("claude_memories").keys()].map((x) => ({ id: x, error: "the store does not answer" }))]);
     expect(r.stored_with_errors).toHaveLength(1);
+  });
+  it("is named with the text that was stored and could not be read again", async () => {
+    const seen = new Map<string, number>(), inner = (q.deps() as any).getPoint;
+    const getPoint = async (c: string, x: string) => { if (c === "claude_memories") { seen.set(x, (seen.get(x) ?? 0) + 1); if (seen.size === 1 && seen.get(x) === 3) await broken(); } return inner(c, x); };
+    const r = await new AbstractionEngine({ ...reading(heldLater(), async () => JSON.stringify(["the first fact", "the second fact"])), getPoint }).consolidate(episodes);
+    const stored = [...q.col("claude_memories").keys()];
+    expect([stored.length, r.held_back, r.made_from_held_back, r.stored_with_errors?.map((x) => x.id)]).toEqual([1, [EP], stored, stored]);
+  });
+  it("takes its own text and what was made from it out of the answer when it is a fact or a principle of the same run", async () => {
+    const other = (text: string) => ({ content: text, quarantine_status: "quarantined" });
+    const run = async (kind: "principle" | "heuristic") => {
+      q.col("claude_memories").clear(); q.col("heuristics").clear();
+      const point = (text: string) => [...q.col("claude_memories").entries()].find(([, p]) => p.content === text)!;
+      const all = async (ids: string[]) => ids.flatMap((x) => ["episodes", "claude_memories"].flatMap((c) => (c === "episodes" && episodes.some((e) => e.id === x) ? [{ collection: c, id: x, payload: {} }] : c !== "episodes" && q.col(c).has(x) ? [{ collection: c, id: x, payload: q.col(c).get(x)! }] : [])));
+      const r = await new AbstractionEngine(reading(all, async (p) => {
+        if (p.includes("JSON array of strings")) return JSON.stringify(["fact one", "fact two", "fact three"]);
+        if (p.includes('"principle"')) {
+          if (kind === "principle") return JSON.stringify([{ principle: "principle one", source_indices: [0, 1] }, { principle: "principle two", source_indices: [1, 2] }, { principle: "principle three", source_indices: [0, 2] }]);
+          return JSON.stringify([{ principle: "principle one", source_indices: [0, 1] }, { principle: "principle two", source_indices: [1, 2] }]);
+        }
+        const [x, was] = point("principle one"); q.col("claude_memories").set(x, { ...was, ...other("principle one") });
+        return JSON.stringify([{ heuristic: "heuristic one", source_indices: [0, 1] }]);
+      })).consolidate(episodes);
+      return { r, point };
+    };
+    const byPrinciple = await run("heuristic");
+    expect([byPrinciple.r.facts.length, byPrinciple.r.principles.map((x) => x.content), byPrinciple.r.heuristics, byPrinciple.r.held_back]).toEqual([3, ["principle two"], [], [byPrinciple.point("principle one")[0]]]);
+    // A fact that is held after the first principle was made from it.
+    const store = (q.deps() as any).storePoint, deps = q.deps;
+    q.deps = (() => ({ ...(deps() as any), storePoint: async (c: string, x: string, v: number[], p: Json) => {
+      if (p.content === "principle three") { const [f, was] = [...q.col("claude_memories").entries()].find(([, y]) => y.content === "fact one")!; q.col("claude_memories").set(f, { ...was, ...other("fact one") }); }
+      return store(c, x, v, p);
+    } })) as any;
+    const byFact = await run("principle");
+    expect([byFact.r.facts.map((x) => x.content), byFact.r.principles.map((x) => x.content), byFact.r.held_back, byFact.r.made_from_held_back]).toEqual([["fact two", "fact three"], ["principle two"], [byFact.point("fact one")[0]], [byFact.point("principle one")[0]]]);
+  });
+  it("is linked, and only the links that were written are counted, in the answer and in the audit log", async () => {
+    let links = 0;
+    const audit: Json[] = [], store = (q.deps() as any).storePoint;
+    const deps = { ...reading(there), logAudit: async (action: string, d: Json) => { audit.push({ action, ...d }); }, storePoint: async (c: string, ...rest: any[]) => { if (c === "memory_links" && ++links > 1) await broken(); return store(c, ...rest); } };
+    const r = await new AbstractionEngine(deps).consolidate(episodes);
+    expect([r.facts.length, r.edges_created, audit.find((a) => a.action === "memory_consolidation")?.edges_created, q.col("memory_links").size]).toEqual([1, 1, 1, 1]);
   });
   it("stops the text, and the answer says so, when it cannot be read: facts", async () => {
     const r = await new AbstractionEngine(reading(broken)).consolidate(episodes);

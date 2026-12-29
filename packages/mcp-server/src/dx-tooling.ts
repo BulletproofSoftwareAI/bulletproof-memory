@@ -931,7 +931,7 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
         { ...analysis, memories_in_context: ids(memoriesInContext), memories_available_not_recalled: ids(alternativeMemories) },
         // Without who may see it: the analysis has the caller's own words, so it stays the caller's. Who takes access to a
         // memory back while the model writes comes too late for this answer; withTexts looks again each time it is read.
-        [...reads.values()].map((m) => { const { visibility: _visibility, ...read } = m.read; return { id: m.point, read }; }));
+        [...reads.values()].map((m) => { const { visibility: _visibility, ...read } = m.read; return { collection, id: m.point, read }; }));
       if (gone.length > 0) {
         const isGone = (id: string) => gone.includes(reads.get(id)?.point ?? "");
         const without = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => isGone(m.id) ? { ...m, content: NOT_AVAILABLE } : m);
@@ -988,15 +988,15 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
 
   /**
    * A stored analysis with the texts its memories have now, each from the point it was read from: another copy can have
-   * another text. A text stored by an earlier version is not used, and what the model wrote from them only while each of them
+   * another text, and the point can have another memory by now. A text stored by an earlier version is not used, and what the model wrote from them only while each of them
    * may be shown: it may quote any of them. An earlier version did not store which point that was: then none is shown.
    */
   private async withTexts(stored: CausalAnalysis): Promise<CausalAnalysis> {
     const { [COPIED_BY]: _mark, ...analysis } = stored as CausalAnalysis & Record<string, unknown>;
     let all = true;
-    const textNow = async ({ collection, point }: { id: string; collection?: unknown; point?: unknown }): Promise<string> => {
+    const textNow = async ({ id, collection, point }: { id: string; collection?: unknown; point?: unknown }): Promise<string> => {
       const found = typeof collection !== "string" || typeof point !== "string" ? [] : await this.deps.scrollPoints(collection, { must: [{ has_id: [qdrantPointId(point)] }] }, 1).catch(() => []) as Array<{ payload?: Record<string, unknown> }>;
-      const text = found[0]?.payload && this.deps.mayShow(found[0].payload) ? found[0].payload.content : undefined;
+      const now = found[0]?.payload, text = now && normalizePointId((now.id_str as string) || point as string) === normalizePointId(id) && this.deps.mayShow(now) ? now.content : undefined;
       if (typeof text === "string") return maskCredentials(text).text;
       all = false;
       return NOT_AVAILABLE;

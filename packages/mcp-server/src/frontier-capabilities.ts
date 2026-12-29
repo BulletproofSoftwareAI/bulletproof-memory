@@ -1236,7 +1236,7 @@ Respond with a JSON object:
               recall_count: 0,
               // No tagged sources: `generated`, no polarity, no gov field.
               ...derivedPolarityFields([], "llm"),
-            }, toRead.filter((e) => extractedFrom.includes(String(e.id))).map((e) => ({ id: e.id, read: e.payload })));
+            }, toRead.filter((e) => extractedFrom.includes(String(e.id))).map((e) => ({ collection: "episodes", id: e.id, read: e.payload })));
           } catch (err) {
             cycle.not_stored = (cycle.not_stored ?? 0) + 1;
             cycle.not_stored_reason = err instanceof Error ? err.message : String(err);
