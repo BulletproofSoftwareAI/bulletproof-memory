@@ -15,6 +15,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory could get its text and then be deleted with it, also when it was pinned. Similar memories now stay as they are, and
   `conflicts_resolved` in the answer is always 0. The update does not bring back what was lost; a backup from before may still have it.
 
+- **The recall hooks of Claude Code read their input on Linux also when it comes through a socket.** Before, they found no
+  memories there and did not say so. macOS was not affected.
+
 ### Private memories on your own computer
 
 - **New set-up: private memories stay on each person's computer, and a team server keeps the shared ones only.** Everything is off

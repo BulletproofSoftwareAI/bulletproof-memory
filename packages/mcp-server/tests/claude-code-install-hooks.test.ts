@@ -53,8 +53,7 @@ function scratch(prefix = "bpm-install-") {
 
 interface Run { code: number; stdout: string; stderr: string; ms: number }
 
-/** Run a program (no shell). stdin is a real file when given: the hooks read /dev/stdin,
- *  which Linux cannot open when stdin is the socket pair node gives a child. */
+/** Run a program (no shell). stdin is a real file when given. */
 function run(cmd: string, args: string[], env: Record<string, string>, stdinFile?: string, cwd?: string): Promise<Run> {
   return new Promise((resolve) => {
     const started = Date.now();

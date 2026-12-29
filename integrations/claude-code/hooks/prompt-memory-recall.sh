@@ -30,7 +30,8 @@ emit() {  # $1 = context text
   exit 0
 }
 
-HOOK_DATA=$(cat /dev/stdin 2>/dev/null)
+# Plain cat: Linux cannot open /dev/stdin when the caller passes the input through a socket, as node does.
+HOOK_DATA=$(cat 2>/dev/null)
 # Claude Code's UserPromptSubmit input carries the text in .prompt; .message.content is
 # the older shape (a string, or an array of parts for multimodal messages).
 USER_MESSAGE=$(echo "$HOOK_DATA" | jq -r '
