@@ -14,23 +14,26 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Moves, merges and deletes work with the memory as it is now.** Restoring from the cold tier, handing over, consolidating and
   repeating a delete could use a record that had changed or been retired in the meantime. The daily exact dedup leaves a copy
   that has links, one whose id is also in another memory collection that n8n may read, and both copies when the one that would stay
-  has no readable date (counted as `undated`). When the store does not answer after a removal, or one of the two was changed
-  meanwhile, its report names both ids.
+  has no readable date (counted as `undated`). When a removal fails or one of the two was changed meanwhile, its report names both
+  ids; the copy that stays may then list the other as replaced already.
 - **A delete leaves an id alone that another memory has now**, such as a scratch key that was used again: that memory, and whatever
   names the id. The answer lists these ids in `newer_left`, in the dashboard too. What was made from the old memory under such an id
-  is not looked for and may remain. Whether an id has another memory is decided by the creation date before anything is removed; when
-  a collection needed for that cannot be read, the delete does not start and can be repeated.
+  is not looked for and may remain. This is decided by the creation date before anything is removed. A delete that is a repeat, or
+  that involves earlier ids of the memory or an id that another one has, does not start while a collection cannot be read for that;
+  it can be repeated.
 - **A delete that could not read a memory collection says so.** It said that the memory was removed. Confirm and Release in the
   dashboard change nothing while a copy cannot be read.
 - **Some answers used memories that are held in quarantine, retired or deleted.** They are left out now. A summary, merge or
-  extracted fact is not stored when one of its sources is gone or cannot be read again, and the answer says so; another memory with
-  the same id does not count as the source. When that shows only after other facts were stored, `memory_consolidate` names those in `made_from_held_back`, and what was stored before the
-  store stopped answering in `stored_with_errors`. A stored `causal_debug` analysis from before this version no longer shows
-  memory texts, nor what the model wrote from them: it does not say which copy was read. `edges_created` counts the links written.
+  extracted fact is not stored when one of its sources is gone or cannot be read again, and the answer says so. Another memory
+  that has the id of a source by then is told apart by the creation date, so not when the source had none that can be read. When a
+  source is found gone only after other facts were stored, `memory_consolidate` names those in `made_from_held_back`, and what was
+  stored before the store stopped answering in `stored_with_errors`. A stored `causal_debug` analysis from before this version no
+  longer shows memory texts, nor what the model wrote from them: it does not say which copy was read. `edges_created` counts the
+  links written.
 - **A hand-over to a teammate includes the records of the other tools**, such as self-assessments and causal analyses, and what
   a memory said before an edit, so its count can be higher. Delegation tokens are not handed over.
-- **Workflows:** the verify sweep checks the copy it read, the weekly benchmark reads the whole audit log, and the visual formatter
-  escapes the text it is given and links only to http, https and mailto addresses. Import the workflow files again to get this.
+- **Workflows:** the verify sweep checks what has the id in the warm tier when its call arrives, the weekly benchmark reads the whole
+  audit log, and the visual formatter escapes the text it is given and links only to http, https and mailto addresses. Import the workflow files again to get this.
 - The dashboard says when a person's past sessions could not be read, and `init/seed-canary-fixtures.sh` takes the team settings from
   `.env`. It stops with a message when one of them holds a `$` or an escaped quote there, and a `#` between quotes begins no comment.
 
