@@ -386,7 +386,7 @@ for (const [script, how] of [["install.sh", { dotenv: "BPM_TEAM=\nBPM_PERSON=\n"
   });
 }
 
-for (const [dotenv, said] of [["BPM_TEAM=on\n", /^==> Team mode: the canary fixtures were not seeded/], ['BPM_PERSON="ana" # me\n', /^==> Team mode: the canary fixtures were not seeded/],
+for (const [dotenv, said] of [["BPM_TEAM=on\n", /^==> Team mode: the canary fixtures were not seeded/], ['BPM_PERSON="ana" # me\n', /^==> Team mode: the canary fixtures were not seeded/], ['BPM_PERSON=" # ana"\n', /^==> Team mode: the canary fixtures were not seeded/],
   ["BPM_TEAM=on\nBPM_SHARED_ONLY=on\n", /^==> This server keeps shared memories only/]]) {
   test("the canary script takes the team settings from .env: " + JSON.stringify(dotenv), () => {
     const tmp = mkdtempSync(join(tmpdir(), "canary-"));
@@ -399,7 +399,7 @@ for (const [dotenv, said] of [["BPM_TEAM=on\n", /^==> Team mode: the canary fixt
   });
 }
 
-for (const line of ["BPM_TEAM=${MODE}", 'BPM_PERSON="$WHO"', "BPM_SHARED_ONLY=$X # me"]) {
+for (const line of ["BPM_TEAM=${MODE}", 'BPM_PERSON="$WHO"', "BPM_SHARED_ONLY=$X # me", 'BPM_TEAM="off # $MODE"', "BPM_TEAM='off # $MODE' # me"]) {
   test("the canary script stops at a $ in .env, unless the shell has the value: " + line, () => {
     const tmp = mkdtempSync(join(tmpdir(), "canary-")), name = line.split("=")[0];
     try {

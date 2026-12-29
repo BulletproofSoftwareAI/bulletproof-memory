@@ -21,11 +21,11 @@ set -euo pipefail
 
 GATEWAY_URL="${MEMORY_GATEWAY_URL:-http://localhost:${N8N_PORT:-5679}/webhook/memory}"
 
-# The shell's value, else the one in .env, as for compose.
+# The shell's value, else the one in .env, as for compose: a # between quotes begins no comment.
 from_env_file() {
   [ -f .env ] || return 0
   sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 |
-    sed -E -e "s/^\"([^\"]*)\".*/\1/" -e "s/^'([^']*)'.*/\1/" -e 's/(^|[[:space:]])#.*$//'
+    sed -E -e "s/^\"([^\"]*)\".*/\1/" -e t -e "s/^'([^']*)'.*/\1/" -e t -e 's/(^|[[:space:]])#.*$//'
 }
 for name in BPM_TEAM BPM_PERSON BPM_SHARED_ONLY; do
   [ -z "${!name+set}" ] || continue

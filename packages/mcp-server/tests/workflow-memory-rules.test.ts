@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { noteEntry, noteId } from "../src/deletion-note.js";
+import { ERASURE_COLLECTIONS } from "../src/erasure.js";
 import { createQdrantStub, QDRANT_URL, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
 type Json = Record<string, any>;
@@ -140,6 +141,41 @@ describe("exact dedup", () => {
     const r = await cycle();
     expect([q.col(LT).get(A)?.content, q.col(LT).has(B), r.deleted[LT], r.errors]).toEqual([SAME, false, 1, [expect.stringContaining(`${B} was removed, but ${A} could not record that`)]]);
   });
+  /** The store, with something that happens right after the removal of B. */
+  const after = (then: () => void) => async (o: Json) => { const r = await request(o); if (String(o.url).includes(`/${LT}/points/delete`)) then(); return r; };
+  it.each([["the answer to the removal is lost", () => { throw new Error("socket hang up"); }], ["it cannot be read whether it is gone", () => { q.failRead = (c) => c === LT; }]])("names both copies when %s", async (_n, then) => {
+    const [r] = await run(wf, "Dedup Cycle", {}, {}, after(then));
+    expect(q.col(LT).has(B)).toBe(false);
+    expect(r.errors).toEqual([expect.stringMatching(new RegExp(`^${LT}: .*${B}.*${A}`))]);
+  });
+  it("gives the ids of the removed copy to no later memory with the id of the one that stays, and names both", async () => {
+    const later = { content: SAME, created_at: "2026-12-01T00:00:00Z" };
+    const [r] = await run(wf, "Dedup Cycle", {}, {}, after(() => q.col(LT).set(A, { ...later })));
+    expect([q.col(LT).get(A), r.errors]).toEqual([later, [expect.stringContaining(`${B} was removed, but ${A} could not record that`)]]);
+  });
+  it("removes nothing when a later memory has the id of the one that stays", async () => {
+    q.failRead = (c) => { if (c === "memories_cold") q.col(LT).set(A, { content: SAME, created_at: "2026-12-01T00:00:00Z" }); return false; };
+    const r = await cycle();
+    expect([q.col(LT).has(B), r.deleted[LT], r.errors.length]).toEqual([true, 0, 1]);
+  });
+  it.each([["original_id", { original_id: 0 }], ["original_ids", { original_ids: [0] }]])("knows 0 as an id: %s", async (_n, had) => {
+    Object.assign(q.col(LT).get(B)!, had);
+    await cycle();
+    expect(q.col(LT).get(A)?.original_ids).toEqual([B, "0"]);
+    q.col(LT).set(B, { content: SAME, created_at: OLD, ...had });
+    q.col("memory_links").set(id(1), { source_id: 0, target_id: C, edge_type: "related" });
+    expect([(await cycle()).linked, q.col(LT).has(B)]).toEqual([1, true]);
+  });
+  it("leaves a copy that says it was made from the memory 0", async () => {
+    q.col(LT).get(B)!.source_memory_id = 0;
+    await cycle();
+    expect(q.col(LT).has(B)).toBe(true);
+  });
+  it("reads the page that begins with the id 0", async () => {
+    const page = (ids: string[], next: number | null) => ({ result: { points: ids.map((x) => ({ id: x, payload: structuredClone(q.col(LT).get(x)) })), next_page_offset: next } });
+    const [r] = await run(wf, "Dedup Cycle", {}, {}, async (o: Json) => (String(o.url).endsWith(`/${LT}/points/scroll`) ? (JSON.parse(o.body).offset === undefined ? page([A], 0) : page([B, C], null)) : request(o)));
+    expect(r.deleted[LT]).toBe(1);
+  });
   it("keeps what another job adds to the list meanwhile, and what is on it already", async () => {
     q.col(LT).get(A)!.original_ids = [id(905)];
     q.col(LT).get(B)!.original_ids = [id(906)];
@@ -166,19 +202,20 @@ describe("exact dedup", () => {
     q.failScroll = null; q.missing.add("memory_links");
     expect((await cycle()).deleted[LT]).toBe(1);
   });
-  it.each(["memories_hot", "memories_warm", "short_term_memory", "working_memory", "memories_cold"])("leaves a copy whose id is also in %s: a delete of the other would remove that one too", async (tier) => {
+  const mayRead = readFileSync(new URL("../../../init/n8n-qdrant-collections.txt", import.meta.url), "utf8").split("\n");
+  it.each(Object.values(ERASURE_COLLECTIONS).filter((c) => c !== LT && mayRead.includes(c)))("leaves a copy whose id is also in %s: a delete of the other would remove that one too", async (tier) => {
     q.col(tier).set(B, { content: "the same id in another tier", created_at: OLD });
     await cycle();
     expect([q.col(LT).has(B), q.col(LT).get(A)?.original_ids]).toEqual([true, undefined]);
   });
 });
 
-describe("a list whose next page is the same one again", () => {
+describe.each([["the same one", ["5"]], ["one of those before", ["5", "6"]]])("a list whose next page is %s again", (_n, next) => {
   let asked = 0;
   const again = async (o: Json) => {
     if (!String(o.url).endsWith("/points/scroll")) return request(o);
     if (++asked > 60) throw new Error("endless");
-    return { result: { points: [{ id: 1, payload: { owner: "ana" } }], next_page_offset: "5" } };
+    return { result: { points: [{ id: 1, payload: { owner: "ana" } }], next_page_offset: next[(asked - 1) % next.length] } };
   };
   beforeEach(() => { asked = 0; });
   it("exact dedup says so and removes nothing", async () => {
@@ -189,7 +226,7 @@ describe("a list whose next page is the same one again", () => {
     const wf = load("memory-benchmark-auto-record-weekly-sun-6am.json");
     for (const v of [{ nodes: wf.nodes }, wf.activeVersion]) {
       asked = 0;
-      await expect(run(v, node, { result: { points: [], next_page_offset: "5" } }, {}, again)).rejects.toThrow(/same page twice/);
+      await expect(run(v, node, { result: { points: [], next_page_offset: "4" } }, {}, again)).rejects.toThrow(/same page twice/);
     }
   });
 });
