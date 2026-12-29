@@ -25,7 +25,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dashboard change nothing while a copy cannot be read.
 - **Some answers used memories that are held in quarantine, retired or deleted.** They are left out now. A summary, merge or
   extracted fact is not stored when one of its sources is gone or cannot be read again, and the answer says so. Another memory
-  that has the id of a source by then is told apart by the creation date, so not when the source had none that can be read. When a
+  that has the id of a source by then is told apart by the creation date, so not when one of the two has none that can be read. When a
   source is found gone only after other facts were stored, `memory_consolidate` names those in `made_from_held_back`, and what was
   stored before the store stopped answering in `stored_with_errors`. A stored `causal_debug` analysis from before this version no
   longer shows memory texts, nor what the model wrote from them: it does not say which copy was read. `edges_created` counts the
