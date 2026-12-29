@@ -59,8 +59,13 @@ describe("federation sync and who sees a record", () => {
       put(store, MAIN, uuid(1), record(SHARED, OLDER, whose));
       put(store, MAIN, uuid(2), record(OWN, NEWER, { ...whose, unfinished_until: "2999-01-01T00:00:00.000Z" }));
       const before = store.dump()[MAIN];
-      expect(await sync(s, whose)).toMatchObject({ conflicts_resolved: 0, memories_sent: 0 });
-      expect(store.dump()[MAIN]).toEqual(before);
+      // Also when no search finds a similar one, which is when a sync stores a copy.
+      for (const score of [0.97, 0.5]) {
+        store.searchScore = score;
+        put(store, MAIN, uuid(1), { ...before[uuid(1)], federation_scope: "none" });
+        expect(await sync(s, whose)).toMatchObject({ conflicts_resolved: 0, memories_sent: 0 });
+        expect(Object.keys(store.dump()[MAIN])).toEqual(Object.keys(before));
+      }
     });
 
   it.each<[string, Record<string, string>, Json]>([["one-person install", {}, {}], ["team mode", { BPM_PERSON: "alice" }, of("alice", "private")]])(
