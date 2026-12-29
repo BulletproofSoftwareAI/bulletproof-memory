@@ -253,8 +253,10 @@ async def api_governance():
 async def _own_transcripts() -> dict:
     """The past sessions of the person who is signed in, as the memory server gives them."""
     answer = await _deps["person_answer"]("/person/read", {"read": "sessions", "limit": 100})
-    rows = json.loads(answer.body).get("sessions") if answer.status_code == 200 else None
-    if not isinstance(rows, list):
+    body = json.loads(answer.body) if answer.status_code == 200 else {}
+    rows, sources = body.get("sessions"), body.get("sources") or {}
+    # The files on the server's disk (jsonl) are never read for a person; the other two are in Postgres.
+    if not isinstance(rows, list) or any((sources.get(s) or {}).get("status") == "unavailable" for s in ("summary", "transcript")):
         return {"count": 0, "recent": [], "available": False, "error": "Your past sessions could not be read."}
     return {"count": len(rows), "available": True, "recent": [{k: _coerce(v) for k, v in r.items()} for r in rows[:10] if isinstance(r, dict)]}
 

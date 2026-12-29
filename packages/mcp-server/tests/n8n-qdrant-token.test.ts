@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { ERASURE_COLLECTIONS } from "../src/erasure.js";
 import { QDRANT_COLLECTIONS } from "../src/store-init.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -34,7 +35,7 @@ function namedCollections(text: string): { literal: Set<string>; dynamic: boolea
 
 describe("init/n8n-qdrant-collections.txt", () => {
   const all = workflows();
-  const universe = new Set<string>([...QDRANT_COLLECTIONS, ...listed, "memory_quarantine"]);
+  const universe = new Set<string>([...QDRANT_COLLECTIONS, ...Object.values(ERASURE_COLLECTIONS), ...listed, "memory_quarantine"]);
   for (const w of all) for (const c of namedCollections(w.text).literal) universe.add(c);
 
   it("lists every collection a workflow names by path or helper call", () => {

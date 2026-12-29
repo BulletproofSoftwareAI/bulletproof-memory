@@ -317,7 +317,7 @@ export function createQdrantStub(): QdrantStub {
       storePoint: async (c: string, id: string, vector: number[], payload: Json) => { call("PUT", `/collections/${c}/points`, { points: [{ id, vector, payload }] }); },
       scrollPoints: async (c: string, filter?: Json, limit = 100, offset?: string | number) =>
         call("POST", `/collections/${c}/points/scroll`, { filter, limit, ...(offset !== undefined ? { offset } : {}) }).result.points,
-      searchPoints: async (c: string) => call("POST", `/collections/${c}/points/search`, {}).result,
+      searchPoints: async (c: string, _vector?: number[], limit?: number) => call("POST", `/collections/${c}/points/search`, { limit }).result,
       deletePoints: async (c: string, ids: string[], only?: Json) => {
         call("POST", `/collections/${c}/points/delete`, only ? { filter: { must: [{ has_id: ids }, only] } } : { points: ids });
       },

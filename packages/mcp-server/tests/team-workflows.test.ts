@@ -164,6 +164,10 @@ describe("the workflows that move records", () => {
     await run(VERIFY);
     expect(audits("MEMORY_VERIFY_SWEEP").map((a) => [whose(a), a.details.verified_count, a.details.failed]).sort()).toEqual(activeMarks.map((m) => [m, 1, 0]));
     nothingCrossed();
+    const verified = (collection: string) => all(collection).filter((p) => p.last_verified_date).map(whose).sort();
+    expect([verified("memories_warm"), verified("claude_memories")]).toEqual([activeMarks, []]);
+    await run(VERIFY); // not again before 30 days are over; the report of the day is replaced
+    expect(audits("MEMORY_VERIFY_SWEEP").map((a) => a.details.verified_count)).toEqual([0, 0, 0, 0]);
   });
 });
 
@@ -209,6 +213,12 @@ describe("the workflows that find patterns", () => {
 });
 
 describe("the workflows about agents and runs", () => {
+  it.each([["on", 7], ["off", 7]])("weekly benchmark: counts the whole audit log, not its first page (team mode %s)", async (team, older) => {
+    for (let n = 0; n < 2300; n++) put(store, "audit_log", uuid(n), { action: n % 2 ? "store" : "recall", project: "alpha", timestamp: ago(n < 1000 ? older + 1 : 1), ...(n >= 2290 ? { error: "x" } : {}) });
+    await run(RECORD, { env: { BPM_TEAM: team } });
+    expect(all("benchmarks").map((p) => p.metrics)).toEqual([expect.objectContaining({ total_operations: 1300, stores: 650, recalls: 650, errors: 10, error_rate_pct: 0.77 })]);
+  });
+
   it("regression: the newest run against the one before, of one group", async () => {
     each("benchmark_runs", 2, (n) => ({ timestamp: ago(n), avg_cost: n === 0 ? 3 : 2, completion_rate: 0.9 }));
     await run(BENCHMARKS);

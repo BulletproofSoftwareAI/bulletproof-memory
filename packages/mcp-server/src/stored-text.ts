@@ -28,16 +28,16 @@ export interface StoreDeps {
   /** Replaces the vector while the point matches `only`. Needs Qdrant 1.16. */
   changeVector?: (collection: string, id: any, vector: number[], only: Payload) => Promise<void>;
   generateEmbedding?: (text: string) => Promise<number[] | null>;
-  /** Every record with one of these ids, in whatever tier. The caller runs it as the system. */
-  readAll?: (ids: string[]) => Promise<Array<{ id: string; payload: Payload }>>;
+  /** Every record with one of these ids, in whatever tier and in `alsoIn`. The caller runs it as the system. */
+  readAll?: (ids: string[], alsoIn?: readonly string[]) => Promise<Array<{ collection?: string; id: string; payload: Payload }>>;
   /** For the record of a delete (open-delete.ts), which a store may not have yet. */
   createCollection?: (name: string, size: number, distance: string) => Promise<void>;
   /** To see whether a delete is at work: then no copy is started. */
   scrollPoints?: (collection: string, filter?: any, limit?: number, offset?: any) => Promise<unknown[]>;
   /** What follows from the write screen (index.ts storeDeps). Without it a text that is held back is an error, and nothing is written. */
   guard?: {
-    /** Puts a text the screen holds back into quarantine and removes the point, as it was `read`; false when that changed meanwhile, and then nothing is held. */
-    hold: (collection: string, id: any, vector: number[], payload: Payload, read: Payload) => Promise<boolean>;
+    /** Puts a text the screen holds back into quarantine and removes the point, as it was `read` and while `also` holds; false when that changed meanwhile, and then nothing is held. */
+    hold: (collection: string, id: any, vector: number[], payload: Payload, read: Payload, also?: Payload[]) => Promise<boolean>;
     /** Reports the decision on a text that was stored. */
     report: (collection: string, id: any, screened: GuardedPayload) => void;
   };
@@ -164,7 +164,7 @@ export async function changeStored(deps: StoreDeps, collection: string, id: Poin
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
     const held = vector ?? await deps.generateEmbedding?.(String(next.content ?? ""));
     if (!deps.guard || !held) throw new Error("a text the write screen holds back could not be put into quarantine");
-    return deps.guard.hold(collection, id, held, next, read);
+    return deps.guard.hold(collection, id, held, next, read, also);
   }
   const text = canonicalizeIdFields(collection, screened.payload);
   const vectors = read.content !== text.content; // the same text keeps its own
@@ -190,13 +190,13 @@ export async function changeStored(deps: StoreDeps, collection: string, id: Poin
  * Remove a point only while it is exactly as it was `read`: the whole entry, the marks that hide it, and COPIED_BY, so
  * that nobody has written over it since; and not pinned since. True when it is gone. Every write of a copy leaves a new
  * COPIED_BY, so two movers never remove each other's work: what one relies on is no longer what the other read.
- * `mark`: the COPIED_BY it has by now, when this caller put it there after the read.
+ * `mark`: the COPIED_BY it has by now, when this caller put it there after the read. `also`: more that must still hold.
  *
  * Text in it of a memory whose own delete is not finished is first put on the record of that delete (leaveTexts).
  *
  * Not seen: a field the entry did not have, added in the moment between the read here and the removal.
  */
-export async function removeAsRead(deps: Pick<StoreDeps, "getPoint" | "deletePoints"> & Partial<Pick<StoreDeps, "storePoint" | "createCollection">>, collection: string, id: PointId, read: Payload | undefined, mark?: string): Promise<boolean> {
+export async function removeAsRead(deps: Pick<StoreDeps, "getPoint" | "deletePoints"> & Partial<Pick<StoreDeps, "storePoint" | "createCollection">>, collection: string, id: PointId, read: Payload | undefined, mark?: string, also: Payload[] = []): Promise<boolean> {
   await leaveTexts(deps, normalizePointId(id), read ?? {});
   const now = await deps.getPoint(collection, id) as { payload?: Payload } | null;
   if (!now) return true;
@@ -207,6 +207,7 @@ export async function removeAsRead(deps: Pick<StoreDeps, "getPoint" | "deletePoi
     ...must,
     typeof by === "string" ? { key: COPIED_BY, match: { value: by } } : { is_empty: { key: COPIED_BY } },
     ...(read?.pinned === true ? [] : [{ must_not: [{ key: "pinned", match: { value: true } }] }]),
+    ...also,
   ] });
   return (await deps.getPoint(collection, id)) === null;
 }
@@ -354,22 +355,29 @@ export async function storeNew(deps: StoreDeps, from: { collection?: string; id:
  * Store a text built from memories (a summary, a merge, an extracted fact) under a new id. Every such text goes through
  * here. It is UNFINISHED, so shown to nobody, until the notes of all its sources have been looked at again: a delete
  * that began before has its note there, and one that begins later finds this point. The sources themselves are read
- * again too: one that was retired meanwhile counts as deleted, and when one is no longer shared the text is not either.
+ * again too: one that is not found, or was retired or put into quarantine meanwhile, counts as deleted, and when one is no longer shared
+ * the text is not either. Found means in the `collection` it was read from, or, when it was moved, elsewhere with the same
+ * creation date: another memory can have the same id.
  *
- * Returns the ids of the sources that are retired or being deleted: then nothing is kept, and the caller builds it from the
- * others or says that it was held back. [] when it is stored. Throws when a note or the point cannot be read
- * back; then nothing is kept either.
+ * Returns the ids of the sources that are gone, retired, held in quarantine or being deleted: then nothing is kept, and the
+ * caller builds it from the others or says that it was held back. [] when it is stored. Throws when a note, a source or
+ * the point cannot be read; then nothing is kept either.
  */
-export async function storeDerived(deps: StoreDeps, to: { collection: string; id: PointId }, vector: number[], payload: Payload, sources: ReadonlyArray<{ id: PointId; read: Payload | undefined }>): Promise<string[]> {
+export async function storeDerived(deps: StoreDeps, to: { collection: string; id: PointId }, vector: number[], payload: Payload, sources: ReadonlyArray<{ collection?: string; id: PointId; read: Payload | undefined }>): Promise<string[]> {
   // In team mode a text made from memories is shared only when all of them are shared with the same
   // project. In every other case it belongs to the caller alone, whatever `payload` copied.
   const project = currentViewer().team ? sharedAudience(sources.map((s) => s.read)) : null;
   if (currentViewer().team) {
     payload = { ...withoutOwner(payload), ...(project === null ? {} : { project, visibility: "project" }) };
   }
-  const deleted = async (now: ReadonlyArray<{ id: string; payload: Payload }> = []) => {
-    const out: string[] = [];
-    for (const s of sources) if (isRetired(s.read) || now.some((r) => r.id === normalizePointId(s.id) && isRetired(r.payload)) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
+  const isSource = (s: (typeof sources)[number], r: { collection?: string; payload: Payload }) => {
+    const [read, now] = [s.read, r.payload].map((p) => Date.parse(String(p?.created_at)));
+    return read === now || (r.collection === s.collection && (Number.isNaN(read) || Number.isNaN(now)));
+  };
+  const deleted = async (now?: ReadonlyArray<{ collection?: string; id: string; payload: Payload }>) => {
+    const out: string[] = [], hidden = (p: Payload | undefined) => isRetired(p) || isQuarantined(p);
+    const gone = (s: (typeof sources)[number]) => { const rows = now?.filter((r) => r.id === normalizePointId(s.id)); return rows !== undefined && (!rows.some((r) => isSource(s, r)) || rows.some((r) => hidden(r.payload))); };
+    for (const s of sources) if (hidden(s.read) || gone(s) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
     return out;
   };
   const before = await deleted();
@@ -379,12 +387,10 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
   const places = [to.collection, QUARANTINED]; // the write screen may have held it
   try {
     const ids = [...new Set(sources.map((s) => normalizePointId(s.id)))];
-    const team = currentViewer().team;
-    // One person: nothing can be shown to a teammate, so a store that does not answer here does not stop the text.
-    const now = deps.readAll && ids.length > 0 ? await asSystem(() => deps.readAll!(ids)).catch((err: unknown) => { if (team) throw err; return []; }) : [];
+    const now = deps.readAll && ids.length > 0 ? await asSystem(() => deps.readAll!(ids, sources.flatMap((s) => s.collection ?? []))) : undefined;
     const after = await deleted(now);
     // Who takes a source back after this read finds the text, and takes it back too (memory-share.ts).
-    const shared = project !== null && ids.every((id) => now.some((r) => r.id === id)) && sharedAudience(now.map((r) => r.payload)) === project;
+    const shared = project !== null && now !== undefined && sharedAudience(now.map((r) => r.payload)) === project;
     const release = (at: string) => { const change = () => deps.changePayload!(at, to.id, { [UNFINISHED]: null, ...(project !== null && !shared ? { visibility: "private" } : {}) }, { must: [mine] }); return project !== null && !shared ? asSystem(change) : change(); };
     for (const collection of places) {
       const at = async () => (await deps.getPoint(collection, to.id).catch(noQuarantine(collection)) as { payload?: Payload } | null)?.payload;

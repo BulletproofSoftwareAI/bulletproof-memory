@@ -8,7 +8,7 @@ type Node = Record<string, any>;
 const CALLS: Record<string, [payload: number, where: number]> = {
   storePoint: [3, 0], storePointLanded: [3, 0], createPoint: [3, 0], storeDerived: [3, 1], storeNew: [4, 2], storeOver: [4, 1],
   changePayload: [2, 0], updatePayload: [2, 0], saveUpdate: [3, 0], rewriteStored: [3, 0], changeStored: [4, 1], logAudit: [1, 0],
-  create: [3, 0], takeOver: [3, 0], setOnCopies: [2, 1],
+  create: [3, 0], takeOver: [3, 0], setOnCopies: [2, 1], add: [4, 3],
 };
 /** Requests written out by hand: their `payload` property is what is stored. */
 const RAW = /^(qdrantRequest|qdrantFetch|call|setPayload)$/;

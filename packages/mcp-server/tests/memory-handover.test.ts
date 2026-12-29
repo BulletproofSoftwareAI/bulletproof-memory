@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/memory-handover-cli.js";
 import { HANDED_OVER, type HandoverDeps } from "../src/memory-handover.js";
+import { EARLIER_WORDINGS } from "../src/open-delete.js";
+import { WRITE_TARGETS } from "../src/workflow-groups.js";
 import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Server, type Store } from "./helpers/two-people.js";
 import { QDRANT_URL } from "./helpers/qdrant-erasure-stub.js";
 
@@ -251,4 +253,30 @@ it("covers every collection the server stores memories in, and leaves the audit 
   const names = [...readFileSync(new URL("../src/index.ts", import.meta.url), "utf8").match(/const COLLECTIONS = \{[\s\S]*?\n\};/)![0].matchAll(/^\s+[A-Z_]+: "(\w+)"/gm)].map((m) => m[1]);
   expect(names.length).toBeGreaterThan(10);
   expect(names.filter((n) => !HANDED_OVER.includes(n))).toEqual(["obsidian_docs", "audit_log"]);
+  expect(WRITE_TARGETS.filter((n) => !HANDED_OVER.includes(n))).toEqual(["audit_log"]); // what the workflows write has an owner too
+});
+
+it("covers what the other tools store for a person", () => {
+  const src = new URL("../src/", import.meta.url), text = readdirSync(src).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(new URL(f, src), "utf8"));
+  const all = text.join("\n"), asked = [...all.matchAll(/ensureCollection\((\w+_COLLECTIONS)\.(\w+)\)/g)];
+  const names = asked.map(([, group, key]) => {
+    const file = text.find((t) => t.includes(`export const ${group} = {`))!;
+    const value = new RegExp(`\\b${key}: ([\\w"]+)`).exec(file.slice(file.indexOf(`export const ${group} = {`)))![1];
+    return value.startsWith('"') ? value.slice(1, -1) : new RegExp(`const ${value} = "(\\w+)"`).exec(file)![1];
+  });
+  expect(names.length).toBeGreaterThan(30);
+  expect(names.filter((n) => !HANDED_OVER.includes(n))).toEqual(["delegation_tokens"]); // a right, not a memory
+});
+
+it("hands over what a memory said before an edit", async () => {
+  store.missing.delete(EARLIER_WORDINGS);
+  put(store, EARLIER_WORDINGS, SHARED, mem("alex", "private"));
+  expect(await go("--from", "alex", "--to", "bob", "--include-private", "--confirm", "5")).toBe(0);
+  expect(owner(EARLIER_WORDINGS, SHARED)).toBe("bob");
+});
+
+it("hands over a record of another tool", async () => {
+  put(store, "self_assessments", SHARED, mem("alex", "private"));
+  expect(await go("--from", "alex", "--to", "bob", "--include-private", "--confirm", "5")).toBe(0);
+  expect(owner("self_assessments", SHARED)).toBe("bob");
 });

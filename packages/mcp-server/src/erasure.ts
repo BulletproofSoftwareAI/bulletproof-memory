@@ -92,12 +92,18 @@ export const NOTHING_REMOVED = "nothing was removed yet, repeat the delete: what
 export const SEARCH_UNFINISHED = "The delete is incomplete: the memory is removed, but the search for quotes in other records is not finished. The text needed for it is kept internally until then. Repeat the delete to finish it; that also works when the memory is gone.";
 /** Said instead while the rows of the cold tier could not be read or removed: then the memory may still be there. */
 export const COLD_UNFINISHED = "The delete is incomplete: Postgres did not finish, so a row of the memory in the cold tier may be left. What the other collections held is removed. Repeat the delete to finish it; that also works when the memory is gone there.";
+/** Said instead when a memory collection could not be read or changed. The dashboard says the same (main.py). */
+export const COPY_MAY_BE_LEFT = "The delete is incomplete: a memory collection could not be read or changed (see errors), so a copy of the memory, or a summary with its text, may be left there. Repeat the delete to finish it; that also works when the memory is gone elsewhere.";
 /** Said once, by the delete that closes an earlier one whose text nobody can know any more. */
 export const TEXT_GONE = "The memory is gone, but quotes of it in other records could not be looked for: an earlier delete stopped before it had read the text, one with `collection` removed the last copy, or another delete of it finished at the same time, and the text is nowhere now. Search the memories for words from it and delete what you find. This delete is closed, and this is said only once";
 /** The cold tier failed; an error names it by label or by name. */
 export const coldFailed = (errors: ReadonlyArray<{ collection?: string }>): boolean => errors.some((e) => e.collection === COLD_TABLE.label || e.collection === COLD_TABLE.name);
+/** A memory collection other than the cold tier failed in the removal itself, so that a copy may still be there. */
+export const copyMayBeLeft = (results: ReadonlyArray<Pick<ErasureResult, "errors">>): boolean =>
+  results.some((r) => r.errors.some((e) => ALL_ERASURE_COLLECTIONS.some((c) => c.name === e.collection_name && c.name !== COLD_TABLE.name)));
 /** What the answer to a delete says while something is left to do. */
-export const unfinishedText = (errors: ReadonlyArray<{ error: string; collection?: string }>): string => (coldFailed(errors) ? COLD_UNFINISHED : errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
+export const unfinishedText = (errors: ReadonlyArray<{ error: string; collection?: string }>, mayBeLeft: boolean): string => (mayBeLeft ? COPY_MAY_BE_LEFT : coldFailed(errors) ? COLD_UNFINISHED : errors.every((e) => e.error === TEXT_GONE) ? `${TEXT_GONE}.` : SEARCH_UNFINISHED);
+const NOT_COMPARED = "the ids it had before could not be compared with those of other memories, so it was not deleted; repeat the delete";
 export const INSEPARABLE = "this text was merged from several memories and does not show which part is from the deleted one, and one of these memories exists only there, so nothing was removed from it. Store the part you want to keep as a new memory, delete this merged one, then repeat the delete";
 /** The same while it is not known whether the others still exist: then nobody is told to delete the text (main.py _INSEPARABLE_NOT_READ). */
 export const INSEPARABLE_NOT_READ = "this text was merged from several memories and does not show which part is from the deleted one, and it could not be read whether the other memories still exist, so nothing was removed from it. Repeat the delete";
@@ -121,6 +127,8 @@ export interface ErasureDeps {
   changePayload?: OpenDeleteDeps["changePayload"];
   /** Stores the note of this delete (index.ts storeAuditEntry); without it, storePoint does. */
   storeAuditEntry?: (id: string, embedding: number[] | null, entry: Record<string, unknown>) => Promise<void>;
+  /** Gives a point this vector while it matches `only`: before the rewrite of a summary, so that a repeat finds the summary when this failed. */
+  changeVector?: (collection: string, id: string, vector: number[], only: Record<string, unknown>) => Promise<void>;
   /** The rewrite of a summary, only while it is as it was read (index.ts rewriteStored): false when it was changed. The server always gives it. */
   rewriteStored?: (collection: string, id: string, read: Record<string, unknown>, next: Record<string, unknown>, vector?: number[]) => Promise<boolean | "held">;
 }
@@ -173,6 +181,8 @@ export interface ErasureResult {
   also_removed: Array<{ collection: string; id: string; of: string[] }>;
   /** Memories whose text went like that, while it could not be read whether they are still there. */
   not_known: string[];
+  /** Ids of this memory that another one has now: nothing under them was touched or looked for. */
+  newer_left: string[];
   /** Merged texts that keep the part of `part_of`, which came from the deleted memory, because that one is still a memory of its own. */
   parts_left: Array<{ collection: string; id: string; part_of: string }>;
 }
@@ -764,48 +774,60 @@ export async function eraseMemory(
 
   /** collection name -> canonical id named in `fields` -> the canonical ids of the points naming it. */
   type LinkIndex = Map<string, Map<string, Set<string>>>;
-  /** A point's canonical id -> the ids that memory had itself before it was moved (every copy index adds to it). */
-  const own = new Map<string, Set<string>>();
-  /** Per point that names an earlier id: the earliest and the latest date it was made; no limit where one cannot be read. */
-  const made = new Map<string, [number, number]>();
-  /** An id a memory of this delete had before it was moved -> when that memory was made. */
-  const until = new Map<string, number>();
-  const earlierIds = (id: string): Iterable<string> => {
-    const ids = own.get(id) ?? [];
-    for (const k of ids) until.set(k, Math.max(until.get(k) ?? -Infinity, made.get(id)?.[1] ?? Infinity));
-    return ids;
-  };
-  /**
-   * A copy keeps the date of its memory. What was made later under an earlier id (a scratch key that was used again), or
-   * was copied from that, is another memory. Without a readable date on both sides it counts as a copy, and goes.
-   */
-  const isLater = (k: string, madeAt: number): boolean => !roots.includes(k) && madeAt > (until.get(k) ?? Infinity);
-  /** The copies that name `id` in this index, without those of another memory that had the id later. */
-  const copiesIn = (byId: Map<string, Set<string>> | undefined, id: string): string[] => [...(byId?.get(id) ?? [])].filter((cid) => !isLater(id, made.get(cid)?.[0] ?? -Infinity));
-  /** Whether another memory has, or was moved from, this earlier id: then no note is left on it, which would stop that one too. */
-  const reused = new Set<string>();
-  const isReused = async (k: string): Promise<boolean> => {
-    if (reused.has(k) || !until.has(k) || roots.includes(k)) return reused.has(k);
+  /** Named id -> the copies that name it, and when each was made (NaN: no readable date). */
+  type Copies = Map<string, Array<{ c: ErasureCollection; id: string; at: number }>>;
+  const madeAt = (p: Record<string, unknown> | undefined): number => Date.parse(String(p?.created_at));
+  /** A collection could not be read: another memory in it may have an id of this one by now. */
+  let linksUnread = false;
+  const indexCopies = async (): Promise<Copies> => {
+    const index: Copies = new Map();
+    linksUnread = false;
     for (const c of collections) {
-      const p = await anyPoint(c.name, qdrantPointId(k)).catch(() => null) as Pt | null; // one that cannot be read counts as a copy; drain reports it
-      if (p && isLater(k, Date.parse(String(p.payload?.created_at)))) reused.add(k);
-    }
-    if ([...own].some(([cid, ids]) => ids.has(k) && isLater(k, made.get(cid)?.[0] ?? -Infinity))) reused.add(k);
-    return reused.has(k);
-  };
-  const indexCopies = async (): Promise<LinkIndex> => {
-    const index: LinkIndex = new Map();
-    for (const c of collections) {
-      const byId = new Map<string, Set<string>>();
-      for (const p of (await scanLinked(c, COPY_LINK_FIELDS, [COPIED_IDS, ...COPY_MARKS, "created_at"])) ?? []) {
-        const pid = normalizePointId(p.id), at = Date.parse(String(p.payload?.created_at)), was = made.get(pid) ?? [Infinity, -Infinity];
-        made.set(pid, Number.isNaN(at) ? [-Infinity, Infinity] : [Math.min(was[0], at), Math.max(was[1], at)]);
-        for (const k of ownEarlierIds(p.payload)) (own.get(pid) ?? own.set(pid, new Set()).get(pid)!).add(k);
-        for (const k of namedIds(p.payload, COPY_LINK_FIELDS)) (byId.get(k) ?? byId.set(k, new Set()).get(k)!).add(pid);
+      const linked = await scanLinked(c, COPY_LINK_FIELDS, ["created_at"]);
+      if (!linked) linksUnread = true;
+      for (const p of linked ?? []) for (const k of namedIds(p.payload, COPY_LINK_FIELDS)) {
+        (index.get(k) ?? index.set(k, []).get(k)!).push({ c, id: normalizePointId(p.id), at: madeAt(p.payload) });
       }
-      index.set(c.name, byId);
     }
     return index;
+  };
+  /** The ids of this memory that another one has now. They are no part of this delete. */
+  const held = new Set<string>();
+  /**
+   * Decides once, before anything is written, which ids are this memory's: `asked`, the copies that name them and the ids
+   * it had before it was moved. A copy keeps the date of its memory, so an id under which something of another date is
+   * found, or was copied from, is another memory's. In a repeat that is what was made after the delete began (`began`).
+   * What it had before is read only where this delete looks. Returns those ids. Throws when a read that this needs fails.
+   */
+  const decide = async (asked: ReadonlySet<string>, copies: Copies, began?: number): Promise<Set<string>> => {
+    const earlier = new Set<string>();
+    const pointsOf = async (id: string, within: readonly ErasureCollection[] = everywhere) => {
+      const out: Array<Record<string, unknown> | undefined> = [];
+      for (const c of within) {
+        const p = await anywhere.getPoint(c.name, qdrantPointId(id)).catch((err: unknown) => {
+          // Of the asked id in a first try nothing is compared; the removal reports what it cannot read.
+          if (isMissingCollection(err) || (began === undefined && id === rootId)) return null;
+          throw err;
+        }) as Pt | null;
+        if (p) out.push(p.payload);
+      }
+      return out;
+    };
+    const dates = async (id: string) => [...(await pointsOf(id)).map(madeAt), ...(copies.get(id) ?? []).map((x) => x.at)];
+    for (const id of asked) (began !== undefined && (await dates(id)).some((at) => at > began) ? held : doomed).add(id);
+    const add = async (id: string, at: number) => {
+      if (!doomed.has(id) && !held.has(id)) ((await dates(id)).every((x) => Object.is(x, at)) ? doomed : held).add(id);
+    };
+    for (const id of doomed) {
+      for (const x of copies.get(id) ?? []) await add(x.id, x.at);
+      for (const p of await pointsOf(id, collections)) for (const k of ownEarlierIds(p)) {
+        await add(k, madeAt(p));
+        if (doomed.has(k)) earlier.add(k);
+      }
+    }
+    // A repeat, or an id it had before: whether another memory has it can only be said when every collection was read.
+    if (linksUnread && (began !== undefined || earlier.size > 0 || held.size > 0)) throw new Error(NOT_COMPARED);
+    return earlier;
   };
 
   const handedOver = new Set<string>();
@@ -820,11 +842,6 @@ export async function eraseMemory(
   const startedAt = new Date().toISOString(), noted = new Set<string>();
   const open = new OpenDelete(deps, rootId, startedAt, limited ? collections.map((c) => c.name).join(",") : undefined);
   deps = stillAtWork(deps, () => [open]);
-  const anyPoint = deps.getPoint;
-  deps = { ...deps, getPoint: async (c, id) => {
-    const p = await anyPoint(c, id) as Pt | null;
-    return p && isLater(normalizePointId(id), Date.parse(String(p.payload?.created_at))) ? null : p;
-  } };
   const textsOf = (id: string, payload: Record<string, unknown> | undefined): ErasedText[] => {
     const t = payloadText(id, payload ?? {});
     return id === rootId ? [t] : [t, { id: rootId, tags: t.tags }];
@@ -850,7 +867,7 @@ export async function eraseMemory(
   const still_present: ErasureResult["still_present"] = [], inseparable: ErasureResult["inseparable"] = [];
   const also_removed: ErasureResult["also_removed"] = [], parts_left: ErasureResult["parts_left"] = [], not_known: string[] = [];
   const result = (ids: Iterable<string>, more: Partial<ErasureResult> = {}): ErasureResult =>
-    ({ ids: [...new Set([...ids, ...open.ids])], root_id: rootId, found: erased.length > 0 || seen.size > 1 || derived.length > 0 || open.resumed, erased, derived, errors, still_present, inseparable, also_removed, parts_left, not_known, open, finish, textKnown: ownTextKnown, ...more });
+    ({ ids: [...new Set([...ids, ...open.ids])].filter((id) => !held.has(id)), root_id: rootId, found: erased.length > 0 || seen.size > 1 || derived.length > 0 || open.resumed, erased, derived, errors, still_present, inseparable, also_removed, parts_left, not_known, newer_left: [...held], open, finish, textKnown: ownTextKnown, ...more });
   /** Whether the text of `id` was read from the memory itself, now or by an earlier run. */
   const textKnown = (id: string) => open.texts.some((t) => t.id === id && !t.earlier && (typeof t.content === "string" || (t.texts?.length ?? 0) > 0));
   const ownTextKnown = (): boolean => [rootId, ...doomed, ...noted, ...seen].some(textKnown);
@@ -870,10 +887,10 @@ export async function eraseMemory(
   };
 
   // 1. The id and its copies, transitively.
-  const seen = new Set<string>([rootId]), doomed = new Set<string>(), roots = [rootId];
+  const seen = new Set<string>([rootId]), doomed = new Set<string>();
   const contents = new Map<string, Set<string>>(); // id -> erased content, for summary sections
-  const queue: string[] = [rootId];
-  const drain = async (copies: LinkIndex) => {
+  const queue: string[] = [];
+  const drain = async () => {
     while (queue.length > 0) {
       const id = queue.shift()!;
       for (const c of collections) {
@@ -890,7 +907,9 @@ export async function eraseMemory(
           for (let tries = 0; point; tries++) {
             if (tries >= MAX_TRIES) throw new Error("it kept changing while it was deleted; repeat the delete");
             const payload: Record<string, unknown> = point.payload ?? {};
-            await open.keep(reused.has(id) ? [] : [id], textsOf(id, payload)); // before it is gone
+            // An id it had before that was not there to decide about (decide): only this point says it, so the point stays.
+            if (ownEarlierIds(payload).some((k) => !doomed.has(k) && !held.has(k))) throw new Error(NOT_COMPARED);
+            await open.keep([id], textsOf(id, payload)); // before it is gone
             await handOver(c, id, payload);
             const text = payload.content;
             if (typeof text === "string") (contents.get(id) ?? contents.set(id, new Set()).get(id)!).add(text);
@@ -903,31 +922,19 @@ export async function eraseMemory(
         } catch (err) {
           fail(c, id, err);
         }
-        // What is left under an id this memory had before it was moved: a copy in the hot tier, a preload.
-        for (const cid of earlierIds(id)) {
-          if (!noted.has(cid) && !(await isReused(cid))) { await note(cid); await note(rootId); }
-          if (!seen.has(cid)) { seen.add(cid); queue.push(cid); }
-        }
-        // Copies made under another id that name this one as their source.
-        for (const cid of copiesIn(copies.get(c.name), id)) {
-          if (!seen.has(cid)) { seen.add(cid); queue.push(cid); }
-        }
       }
     }
   };
 
   // 2. A final re-scan: a copy made while the erasure ran (a tier transfer, a
   // recall promotion) may have landed in a collection already scanned.
-  const rescan = async (): Promise<{ late: Array<{ c: ErasureCollection; id: string }>; copies: LinkIndex }> => {
-    const copies = await indexCopies();
+  const rescan = async (): Promise<Array<{ c: ErasureCollection; id: string }>> => {
     const late: Array<{ c: ErasureCollection; id: string }> = [];
-    for (const c of collections) {
-      for (const source of copies.get(c.name)?.keys() ?? []) {
-        if (!seen.has(source)) continue;
-        for (const cid of copiesIn(copies.get(c.name), source)) if (!seen.has(cid) && !late.some((f) => f.id === cid)) late.push({ c, id: cid });
-      }
+    for (const [source, copies] of await indexCopies()) {
+      // One made since this delete began is not a copy: a copy has the date of its memory.
+      if (seen.has(source)) for (const x of copies) if (!seen.has(x.id) && !held.has(x.id) && !(x.at > Date.parse(startedAt)) && !late.some((f) => f.id === x.id)) late.push(x);
     }
-    return { late, copies };
+    return late;
   };
 
   // 3. Summaries and other derived points built from an erased id: every point
@@ -1026,7 +1033,7 @@ export async function eraseMemory(
       // on record whole, `along`, so that what quotes it is named.
       const last = (plan.removed ?? []).filter((x) => x.content && !old.has(x.content)).map(sectionText);
       if (plan.kind === "delete" && !plan.removed?.length) { const { id, content, texts } = payloadText(pid, payload); last.push({ id, content, texts, along: true }); }
-      if (last.length > 0) await open.keep([], last, [pid]);
+      await open.keep([], last, [pid]); // its id too: records about it may quote the erased text
       if (plan.kind === "delete" || alsoGone.size > 0) await handOver(c, pid, payload, target, plan.kind === "delete" ? undefined : alsoGone);
       const next = plan.kind === "rewrite" ? plan.content : null;
       // An attempt before this one may have given the points above another text.
@@ -1036,6 +1043,7 @@ export async function eraseMemory(
         const vector = deps.generateEmbedding && (deps.rewriteStored || deps.storePoint) ? await deps.generateEmbedding(plan.content).catch(() => null) : null;
         if (!vector) throw new Error("summary holds the erased text and could not be re-embedded for the rewrite; retry the erasure");
         if (deps.rewriteStored) {
+          if (c.name !== COLD_TABLE.name) await deps.changeVector?.(c.name, pid, vector, asRead(payload));
           if (await deps.rewriteStored(c.name, pid, payload, canonicalizeIdFields(c.name, plan.payload), vector) === false) return "changed";
         } else await deps.storePoint!(c.name, qdrantPointId(pid), vector, plan.payload);
         derived.push({ collection: c.label, collection_name: c.name, id: pid, source_id: target, action: "rewritten", reason: replacement === null ? "erased memory's section removed" : "a rewritten summary's section updated", old_content: before });
@@ -1077,15 +1085,17 @@ export async function eraseMemory(
   const note = async (id: string, finishedAt?: string) => {
     if (limited) return;
     try {
-      if (reused.has(id)) return;
       if (!allowed.has(id)) allowed.set(id, await mayNote(deps, id));
       if (!allowed.get(id)) return;
       for (let tries = 0; ; tries++) {
         // As the system: a note says ids and times, and has to be found and finished whoever wrote it. A new one is the caller's.
         const there = (await asSystem(() => deps.getPoint(NOTE_COLLECTION, noteId(id))).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as Pt | null)?.payload;
+        if (held.has(id) && (!there || there.finished_at)) return; // another memory has the asked id: only the note that is open is finished
         // Another delete of it finished since this one began: it had the text. "Read" and "finished" never go back to no.
         if (Date.parse(String(there?.finished_at)) >= Date.parse(startedAt)) textRead = true;
-        const entry = noteEntry(id, [...new Set([...noted, id, rootId])].filter((x) => allowed.get(x) !== false), startedAt, finishedAt, textRead); // the asked id too: what is left under another one is found
+        // A repeat keeps the date of the first try: a memory made under the id since then is another one, and may be moved.
+        const from = there?.started_at && !(Date.parse(String(there.finished_at)) < Date.parse(startedAt)) ? String(there.started_at) : startedAt;
+        const entry = noteEntry(id, [...new Set([...noted, id, rootId])].filter((x) => allowed.get(x) !== false), from, finishedAt, textRead); // the asked id too: what is left under another one is found
         if (there && deps.replaceAuditEntry) { if (await asSystem(() => deps.replaceAuditEntry!(noteId(id), null, there, entry))) break; }
         else {
           if (deps.storeAuditEntry) await deps.storeAuditEntry(noteId(id), null, entry);
@@ -1104,36 +1114,24 @@ export async function eraseMemory(
   if (currentViewer().team && !(await knownToCaller(deps, rootId))) return result([rootId]);
   try { await open.load(); } catch (err) { return notStarted([rootId], err); }
   const firstCopies = await indexCopies();
+  const asked = new Set([rootId]);
+  let before: Set<string>;
   try {
-    // A delete that stopped halfway: its other ids belong to this one, except where a new entry was made since under one.
-    const earlier = limited ? null : await unfinishedDelete(deps, rootId);
+    // A delete that stopped halfway: its other ids belong to this one.
+    const earlier = limited ? null : await unfinishedDelete(deps, rootId).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; });
     if (earlier) { open.resumed = true; textRead = earlier.textRead; lost = !textRead; }
     // Nothing is there and nothing was begun: there is no text that a repeat would miss.
-    else if (!limited && !open.resumed && ![...firstCopies.values()].some((byId) => byId.has(rootId))) { await whatIsLeft([rootId]); textRead = still_present.length === 0 && errors.length === 0; lost = still_present.length > 0; still_present.length = 0; }
+    else if (!limited && !open.resumed && !firstCopies.has(rootId)) { await whatIsLeft([rootId]); textRead = still_present.length === 0 && errors.length === 0; lost = still_present.length > 0; still_present.length = 0; }
     // It was there a moment ago. When its text cannot be read below, another delete took it.
     else if (!limited && !open.resumed) lost = true;
-    const since = Math.min(...[earlier?.startedAt, Date.parse(open.startedAt)].filter((t): t is number => t !== undefined));
-    for (const id of new Set([...(earlier?.ids ?? []), ...open.ids])) {
-      if (id === rootId) continue;
-      let renewed = false;
-      for (const c of collections) {
-        const p = await deps.getPoint(c.name, qdrantPointId(id)).catch((err: unknown) => { if (isMissingCollection(err)) return null; throw err; }) as Pt | null;
-        if (p && Date.parse(String(p.payload?.created_at)) > since) renewed = true;
-      }
-      if (!renewed) roots.push(id);
-    }
+    if (open.resumed) for (const id of [...(earlier?.ids ?? []), ...open.ids]) asked.add(id);
+    before = await decide(asked, firstCopies, open.resumed ? Math.min(...[earlier?.startedAt, Date.parse(open.startedAt)].filter((t): t is number => t !== undefined)) : undefined);
   } catch (err) {
-    if (!isMissingCollection(err)) fail({ name: NOTE_COLLECTION, label: NOTE_COLLECTION } as ErasureCollection, rootId, err);
+    return notStarted([rootId], err);
   }
-  for (const id of roots) doomed.add(id);
-  const before = new Set<string>();
-  for (const id of doomed) {
-    for (const byId of firstCopies.values()) for (const cid of copiesIn(byId, id)) doomed.add(cid);
-    for (const k of earlierIds(id)) { doomed.add(k); before.add(k); }
-  }
-  for (const k of before) await isReused(k);
+  if (held.has(rootId)) seen.delete(rootId);
   // The other ids first and the asked one last: its note then names them all.
-  const covered = [...new Set([...before, ...roots.filter((id) => id !== rootId)])];
+  const covered = [...new Set([...before, ...asked])].filter((id) => id !== rootId && !held.has(id));
   for (const id of covered) await note(id);
   await note(rootId);
   // Then what the search in the other records needs, before anything is removed.
@@ -1145,7 +1143,7 @@ export async function eraseMemory(
     }
     const preEdit = await preEditTexts(doomed, deps, ownWords(read, open.texts));
     if (preEdit.error) { errors.push({ collection: NOTE_COLLECTION, collection_name: NOTE_COLLECTION, id: "*", error: preEdit.error }); throw new Error(preEdit.error); }
-    await open.keep([...doomed].filter((id) => !reused.has(id)), [...texts, ...preEdit.texts]);
+    await open.keep(doomed, [...texts, ...preEdit.texts]);
     // From here on a repeat knows that its text was on record. One whose text is nowhere yet may still find it in a summary.
     if (texts.length > 0 || ownTextKnown()) lost = false;
     if (!lost && !limited) { textRead = true; await note(rootId); }
@@ -1153,10 +1151,9 @@ export async function eraseMemory(
     return notStarted(doomed, err);
   }
   for (const t of open.texts) if (!t.earlier && typeof t.content === "string" && doomed.has(t.id)) (contents.get(t.id) ?? contents.set(t.id, new Set()).get(t.id)!).add(t.content);
-  for (const byId of firstCopies.values()) {
-    for (const [k, ids] of byId) if (!doomed.has(k) && [...ids].some((x) => doomed.has(x))) before.add(k);
+  for (const [k, copies] of firstCopies) {
+    if (!doomed.has(k) && !held.has(k) && copies.every((x) => doomed.has(x.id))) before.add(k);
   }
-  for (const k of before) if (!doomed.has(k) && [...firstCopies.values()].some((byId) => [...(byId.get(k) ?? [])].some((x) => !doomed.has(x)))) before.delete(k);
   if (before.size > 0) {
     await indexDerived();
     let done = true;
@@ -1171,14 +1168,14 @@ export async function eraseMemory(
     }
   }
 
-  for (const id of roots) if (!seen.has(id)) { seen.add(id); queue.push(id); }
-  await drain(firstCopies);
+  for (const id of doomed) { seen.add(id); queue.push(id); }
+  await drain();
   for (let pass = 0; pass <= MAX_PASSES; pass++) {
-    const { late, copies } = await rescan();
+    const late = await rescan();
     if (late.length === 0) break;
     if (pass === MAX_PASSES) { unreached = late; break; }
     for (const { id } of late) { seen.add(id); queue.push(id); }
-    await drain(copies);
+    await drain();
   }
 
   await indexDerived();
@@ -2276,8 +2273,8 @@ const patternsOf = (t: string) => [t.slice(0, 100).toLowerCase(), t.slice(0, 100
  */
 export async function stripToolRecords(ids: ReadonlySet<string>, texts: readonly ErasedText[], deps: RecordDeps): Promise<{ stripped: number; to_check: string[]; errors: StripError[] }> {
   const LISTS = ["memories_in_context", "memories_available_not_recalled"], WRITTEN = ["divergence_assessment", "counterfactual_outcome"];
-  const about = (e: Record<string, unknown>) => ids.has(normalizePointId(e.id));
-  const causal = await stripRecords(deps, "causal_analysis", undefined, Object.fromEntries(LISTS.map((k) => [k, ["id", "content"]])), (p) => {
+  const about = (e: Record<string, unknown>) => [e.id, e.point].some((x) => ids.has(normalizePointId(x)));
+  const causal = await stripRecords(deps, "causal_analysis", undefined, Object.fromEntries(LISTS.map((k) => [k, ["id", "point", "content"]])), (p) => {
     const named = LISTS.filter((k) => entriesOf(p[k]).some(about));
     const next = {
       ...Object.fromEntries(named.filter((k) => entriesOf(p[k]).some((e) => about(e) && e.content !== undefined)).map((k) => [k, entriesOf(p[k]).map((e) => { if (!about(e)) return e; const { content: _c, ...rest } = e; return rest; })])),
@@ -2302,6 +2299,7 @@ export async function stripToolRecords(ids: ReadonlySet<string>, texts: readonly
   return { stripped: causal.stripped + assessed.stripped, to_check: [...toCheck], errors: [...causal.errors, ...assessed.errors] };
 }
 
+export const NEWER_LEFT = "Another memory now has an id that the deleted one had (newer_left). It stays, and so does everything that names this id: texts made from the deleted memory under it were not looked for and may remain. To remove the other memory, delete that id.";
 /**
  * A full delete that did not have the text of the memory, or removed no copy itself: then another one took it, perhaps
  * with a newer text. The dashboard says the same (main.py _MAY_STILL_QUOTE).
@@ -2323,9 +2321,10 @@ export function deleteNotes(results: readonly ErasureResult[], { may_quote: mayb
     ofMerge ||= r.erased.some((p) => p.payload?.[MERGED_FORMAT.flag] === true && named(p).length > 0);
   }
   const made = Object.values(sources).flat();
+  const newer = [...new Set(results.flatMap((r) => r.newer_left))];
   const left = results.flatMap((r) => r.parts_left.filter((x) => !asked.has(x.part_of)).map((x) => ({ memory_id: r.root_id, ...x })));
   return {
-    fields: { ...(lost.length > 0 ? { other_text_removed: lost } : {}), ...(left.length > 0 ? { parts_left: left } : {}), ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}), ...(unread.length > 0 ? { earlier_wording_not_checked: unread } : {}) },
+    fields: { ...(newer.length > 0 ? { newer_left: newer, newer_left_note: NEWER_LEFT } : {}), ...(lost.length > 0 ? { other_text_removed: lost } : {}), ...(left.length > 0 ? { parts_left: left } : {}), ...(merged.length > 0 ? { merged_to_check: merged } : {}), ...(made.length > 0 ? { sources_not_deleted: sources } : {}), ...(maybe.length > 0 ? { may_quote: maybe.slice(0, MAY_QUOTE_SHOWN), may_quote_count: maybe.length } : {}), ...(kept.length > 0 ? { kept_for_unfinished: kept } : {}), ...(unread.length > 0 ? { earlier_wording_not_checked: unread } : {}) },
     text: [
       ...lost.map((x) => `Text of other memories went too: the merged memory ${x.id} had it in one part with the deleted text, and did not show whose words were whose. What it had there of ${x.of.join(", ")} is gone. You have no memory with that id. If you still have the text elsewhere, store it again.`),
       ...left.map((x) => `The merged memory ${x.id} keeps the part of ${x.part_of}, because ${x.part_of} is still a memory of its own. Delete ${x.part_of} too if that text should go.`),
@@ -2437,10 +2436,16 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
   deps = stillAtWork(deps, () => results.map((r) => r.open));
   // A collection the erasure already failed on is reported once, not scanned again.
   const readable = collections.filter((c) => !results.some((r) => r.errors.some((e) => e.collection_name === c.name)));
+  // What it may have there of the other memories of this call was not looked for either: their deletes stay open.
+  for (const c of collections) if (!readable.includes(c)) for (const r of results) {
+    if (!r.errors.some((e) => e.collection_name === c.name)) r.errors.push({ collection: c.label, collection_name: c.name, id: r.root_id, error: "this collection could not be read, so it was not searched for the erased text; repeat the delete" });
+  }
+  /** The asked id, unless another memory has it now: what is noted under it is that one's. */
+  const asked = (r: ErasureResult) => (r.newer_left.includes(r.root_id) ? [] : [r.root_id]);
   const finished = new Set<ErasureResult>(), toCheck = new Set<string>(), used = new Set<string>();
   for (let round = 0, again = false; round < 2 || again; round++) {
     if (round >= MAX_ROUNDS) { out.errors.push({ collection: OPEN_DELETES, id: "*", error: "other deletes of the same memory kept adding to the search; repeat the delete" }); break; }
-    const pointIds = new Set([...alsoIds, ...results.flatMap((r) => [r.root_id, ...(limited ? [] : r.ids), ...r.erased.map((p) => p.id), ...r.derived.map((p) => p.id), ...r.open.related])]);
+    const pointIds = new Set([...alsoIds, ...results.flatMap((r) => [...asked(r), ...(limited ? [] : r.ids), ...r.erased.map((p) => p.id), ...r.derived.map((p) => p.id), ...r.open.related])]);
     const own = ownWords(results.flatMap((r) => r.erased), results.flatMap((r) => r.open.texts)), preEdit = await preEditTexts(pointIds, deps, own);
     out.earlier_unread = [...new Set([...out.earlier_unread, ...preEdit.unread.filter((id) => !used.has(id))])].sort();
     if (preEdit.error) { out.errors.push({ collection: NOTE_COLLECTION, id: "*", error: preEdit.error }); break; }
@@ -2459,7 +2464,7 @@ export async function finishErasure(all: readonly ErasureResult[], deps: FinishD
     const later = { other: [] as MaybeQuote[], ids: [] as MaybeQuote[] };
     const audit = await stripAuditText(pointIds, deps, NOTE_COLLECTION, texts, sayNow, later);
     // What the deleted memories said before is removed at the end, when it was looked for; a memory that is still somewhere keeps its own.
-    const gone = new Set(limited ? [] : results.filter((r) => r.still_present.length === 0 && r.inseparable.length === 0).flatMap((r) => [r.root_id, ...r.ids, ...r.erased.map((p) => p.id)]));
+    const gone = new Set(limited ? [] : results.filter((r) => r.still_present.length === 0 && r.inseparable.length === 0).flatMap((r) => [...asked(r), ...r.ids, ...r.erased.map((p) => p.id)]));
     const kept = await stripAuditText(pointIds, wordingDeps(deps, gone), EARLIER_WORDINGS, texts, sayNow, later);
     const none = { stripped: 0, to_check: [] as string[], errors: [] as StripError[] };
     const previews = limited ? none : await stripPreviews(pointIds, deps, readable);

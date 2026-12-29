@@ -13,9 +13,10 @@
 
 import { createHash, generateKeyPairSync, sign, verify, randomBytes } from "crypto";
 import { AAB_PRINCIPAL_HEADER, isAabSigner, type AabSignerState } from "./aab-principal.js";
-import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
+import { deleteNotes, isMissingCollection, AUDIT_ENTRY_MISSING, finishErasure, NOTHING_REMOVED, copyMayBeLeft, unfinishedText, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, copyOfLiving, normalizePointId, anyFieldSet, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, textDigest, isNonDerivationLink, isImportedLink, linkFlow, DERIVATION_EDGE_TYPES, type ErasureCollection, type ErasureDeps, type ErasureResult } from "./erasure.js";
 import { isUnfinished, storeNew, settleCopy, type StoreDeps } from "./stored-text.js";
 import { isRetired, notRetiredFilter } from "./rollback.js";
+import { isQuarantined } from "./memory-guard.js";
 import { notStartedYet } from "./open-delete.js";
 import { bodyTextEchoesCredential, echoesCredential, failureClass, holdCredential } from "./backend-error.js";
 
@@ -59,6 +60,9 @@ export interface AdvancedMemoryDeps {
   changePayload?: StoreDeps["changePayload"];
   changeVector?: StoreDeps["changeVector"];
   guard: NonNullable<StoreDeps["guard"]>;
+  /** Reads the sources of a derived text again in every tier, and makes the record of a delete (stored-text.ts). */
+  readAll?: StoreDeps["readAll"];
+  createCollection?: StoreDeps["createCollection"];
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   logAudit: (action: string, details: Record<string, unknown>, sensitivity?: string, project?: string) => Promise<string | null>;
   qdrantRequest: (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -969,10 +973,10 @@ export class SelfAssessment {
     if (!embedding) return [];
 
     // Search trajectories for failures
-    const failedTrajectories = await this.deps.searchPoints(
+    const failedTrajectories = (await this.deps.searchPoints(
       "trajectories",
       embedding,
-      20,
+      40, // 20, and more for those left out
       0.3,
       {
         should: [
@@ -981,15 +985,15 @@ export class SelfAssessment {
           { key: "status", match: { value: "failed" } },
         ],
       }
-    ) as any[];
+    ) as any[]).filter((t) => !isQuarantined(t.payload) && !isRetired(t.payload)).slice(0, 20); // held in place by an earlier version
 
     // Also search learnings for error-related entries
-    const errorLearnings = await this.deps.searchPoints(
+    const errorLearnings = (await this.deps.searchPoints(
       "learnings",
       embedding,
-      10,
+      30,
       0.4
-    ) as any[];
+    ) as any[]).filter((l) => !isQuarantined(l.payload) && !isRetired(l.payload)).slice(0, 10);
 
     // Aggregate error patterns
     const patternMap = new Map<string, { count: number; lastOccurred: string; mitigation: string; ids: string[] }>();
@@ -1301,7 +1305,7 @@ export class DataSovereignty {
       replaceAuditEntry: this.deps.replaceAuditEntry,
       getPoint: (c, id) => this.deps.getPoint(c, id as string),
       deletePoints: (c, ids, only) => this.deps.deletePoints(c, ids as string[], only),
-      rewriteStored: this.deps.rewriteStored,
+      changeVector: this.deps.changeVector, rewriteStored: this.deps.rewriteStored,
       changePayload: this.deps.changePayload,
       createCollection: async (name, size, distance) => { await this.deps.qdrantRequest("PUT", `/collections/${name}`, { vectors: { size, distance } }); },
       scrollPoints: (c, f, l, o) => this.deps.scrollPoints(c, f, l, o),
@@ -1322,7 +1326,7 @@ export class DataSovereignty {
     // 3. Also delete their sovereignty zone records: every record is read and
     // its memory_id compared in canonical form (records written before 1.1.10
     // hold the id as the caller spelled it).
-    const zoneTargets = new Set(erasures.filter((e) => !e.not_started).map((e) => e.root_id));
+    const zoneTargets = new Set(erasures.filter((e) => !e.not_started && !e.newer_left.includes(e.root_id)).map((e) => e.root_id));
     const zoneRecords = await this.scrollAllPages(ADVANCED_COLLECTIONS.SOVEREIGNTY_ZONES, anyFieldSet(["memory_id"]));
     const zoneIds = zoneRecords
       .filter((z: any) => (typeof z.payload?.memory_id === "string" || typeof z.payload?.memory_id === "number") && zoneTargets.has(normalizePointId(z.payload.memory_id)))
@@ -1369,7 +1373,7 @@ export class DataSovereignty {
       ...(quotes.tool_records_stripped > 0 ? { tool_records_stripped: quotes.tool_records_stripped } : {}),
       ...(quotes.to_check.length > 0 ? { self_assessments_to_check: quotes.to_check } : {}),
       ...(quotes.recall_traces.configured ? { recall_traces_stripped: quotes.recall_traces.stripped } : {}),
-      ...(erasures.some((e) => e.not_started) ? { not_started: erasures.filter((e) => e.not_started).map((e) => e.root_id), unfinished: NOTHING_REMOVED } : more.fields.merged_to_check ? { unfinished: more.text } : !complete && stillPresent.length === 0 ? { unfinished: unfinishedText(errors) } : {}),
+      ...(erasures.some((e) => e.not_started) ? { not_started: erasures.filter((e) => e.not_started).map((e) => e.root_id), unfinished: NOTHING_REMOVED } : more.fields.merged_to_check ? { unfinished: more.text } : !complete && stillPresent.length === 0 ? { unfinished: unfinishedText(errors, copyMayBeLeft(erasures)) } : {}),
       ...more.fields,
       imported_links_not_followed: importedNotFollowed.slice(0, IMPORTED_NOT_FOLLOWED_SHOWN),
       imported_links_not_followed_count: importedNotFollowed.length,

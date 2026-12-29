@@ -1,7 +1,7 @@
 // The rules every workflow follows that changes memories. n8n Code nodes cannot import a file, so this block stands
 // word for word in each of them, between the two markers; tests/workflow-memory-rules.test.ts compares them.
 // >>> memory rules
-const RULES_VERSION = '3.5.0';
+const RULES_VERSION = '3.5.1';
 const store = (method, path, body) => helpers.httpRequest({ method, url: `http://qdrant:6333/collections/${path}`,
   headers: { 'api-key': $env.QDRANT_API_KEY || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body), json: true });
 const isMissing = (e) => [e?.status, e?.statusCode, e?.httpCode, e?.response?.status, e?.cause?.response?.status].some((s) => Number(s) === 404);
@@ -14,7 +14,7 @@ const plainId = (v) => {
 async function deleteNotes(ids) {
   const notes = new Map(), wanted = new Set(ids.map(plainId)), all = [...wanted];
   for (let i = 0; i < all.length; i += 200) {
-    for (let offset = null; ;) {
+    for (let offset = null, seen = new Set(); ;) {
       const body = { limit: 1000, with_payload: true, with_vector: false, filter: { must: [
         { key: 'action', match: { value: 'delete_started' } }, { key: 'details.memory_ids', match: { any: all.slice(i, i + 200) } } ] } };
       if (offset !== null) body.offset = offset;
@@ -26,6 +26,8 @@ async function deleteNotes(ids) {
       }
       offset = page.next_page_offset ?? null;
       if (offset === null) break;
+      if (seen.has(offset)) throw new Error('Qdrant gave the same page twice: the notes of deletes could not be read to their end.');
+      seen.add(offset);
     }
   }
   return notes;
@@ -49,7 +51,7 @@ async function reportRun(id, workflow) {
 // How a workflow lets the memory server copy a memory or store a text made from memories. The same: word for word in
 // each Code node that uses it. The workflow chooses, the server writes. Without the server nothing is written.
 // >>> server requests
-const SERVER_VERSION = '3.5.0';
+const SERVER_VERSION = '3.5.1';
 const SERVER = ($env.MEMORY_SERVER_URL || 'http://mcp-server:5681').replace(/\/+$/, '');
 async function askServer(path, body) {
   let answer, why = 'gave no answer that can be read';

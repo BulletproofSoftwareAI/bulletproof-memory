@@ -303,7 +303,7 @@ import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks,
 import { COPY_COLLECTIONS, copiesOf } from "./copies.js";
 import { KEEPS_WORDING, keepWording, tidyWordings, wordingOf } from "./earlier-wordings.js";
 import { auditDetails, auditVectorText, fingerprint, textFingerprint, labelOrFingerprint } from "./audit-text.js";
-import { CONTENT_FREE, coldFailed, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
+import { CONTENT_FREE, NEWER_LEFT, coldFailed, copyMayBeLeft, planDerived, isPointId, UNSETTLED, settleEntries, settleEntry, textOf, COPY_LINK_FIELDS, DERIVED_LINK_FIELDS, deleteNotes, dropHeldOfDeleted, knownToCaller, settleNotes, sectionDigests, addVerification, AUDIT_ENTRY_MISSING, isMissingCollection, finishErasure, NOTHING_REMOVED, unfinishedText, madeFromSeveral, DELETE_COVERS, MAY_STILL_QUOTE, NOTE_MISSING, namedIds, replacedBy, stripPreviews, withoutPreview, sourceLineage, mergedSources, eraseMemory, erasureCollection, ALL_ERASURE_COLLECTIONS, normalizePointId, qdrantPointId, canonicalizeIdFields, stripAuditText, erasedTexts, preEditTexts, erasedTextMatcher, copyLineage, buildSectioned, SUMMARY_FORMAT, CLUSTER_SUMMARY_FORMAT, MERGED_FORMAT, SIMILARITY_LINK_MARKER, linkFlow, type ErasureResult } from "./erasure.js";
 import { answerPerson, NEEDS_SIGN_IN, PERSON_ROUTES, personOf, type Reply } from "./person-routes.js";
 import { changeMemory, type ChangeDeps } from "./person-change.js";
 import { answerWorkflow, WORKFLOW_PATHS, workflowKey, WORKFLOWS, type WorkflowDeps } from "./workflow-groups.js";
@@ -1417,6 +1417,8 @@ export interface StoreContext {
   trace?: GuardTraceEntry[];
   /** The write changes this stored point: when it is held in quarantine, the point goes only as it was read, and else nothing is saved. */
   read?: Record<string, unknown>;
+  /** With `read`: more that must still hold for the point to go. */
+  also?: Record<string, unknown>[];
 }
 
 /** A write the guard policy blocks: nothing was stored. The message names findings, never content. */
@@ -1472,14 +1474,15 @@ const storeDeps: StoreDeps & Required<Pick<StoreDeps, "guard">> = {
     return true;
   },
   changePayload: (c, id, fields, only) => changePayload(c, id, fields, only),
-  readAll: async (ids) => {
-    const cold = coldTierConfigured() ? (await coldRowsLinked(ids, [])).map((r) => ({ id: normalizePointId(r.id), payload: r.payload })) : [];
-    const points = await Promise.all(ALL_ERASURE_COLLECTIONS.map(({ name }) => everyPoint({ scrollPoints }, name, { must: [{ has_id: ids.filter(isPointId).map(qdrantPointId) }] })));
-    return [...points.flat().map((p) => ({ id: normalizePointId(p.id), payload: p.payload ?? {} })), ...cold];
+  readAll: async (ids, alsoIn = []) => {
+    const cold = coldTierConfigured() ? (await coldRowsLinked(ids, [])).map((r) => ({ collection: "cold", id: normalizePointId(r.id), payload: r.payload })) : [];
+    const points = await Promise.all([...new Set([...ALL_ERASURE_COLLECTIONS.map(({ name }) => name), ...alsoIn])].map(async (collection) =>
+      (await everyPoint({ scrollPoints }, collection, { must: [{ has_id: ids.filter(isPointId).map(qdrantPointId) }] })).map((p) => ({ collection, id: normalizePointId(p.id), payload: p.payload ?? {} }))));
+    return [...points.flat(), ...cold];
   },
   changeVector: (c, id, vector, only) => qdrantRequest("PUT", `/collections/${c}/points/vectors?wait=true`, { points: [{ id, vector }], update_filter: only }).then(() => {}),
   guard: {
-    hold: (c, id, vector, payload, read) => storePointLanded(c, id, vector, payload, { read }).then(() => true, (err: unknown) => {
+    hold: (c, id, vector, payload, read, also) => storePointLanded(c, id, vector, payload, { read, also }).then(() => true, (err: unknown) => {
       if (err instanceof Error && err.message === CHANGED_MEANWHILE) return false;
       throw err;
     }),
@@ -1506,7 +1509,7 @@ async function rewriteStored(collection: string, id: string, read: Record<string
   if (!isQuarantined(next) && (screened.blocked || isQuarantined(screened.payload))) { // one that is held already stays where it is
     const embedding = vector ?? await generateEmbedding(String(next.name ?? next.task ?? ""));
     if (!embedding) throw new Error("Failed to generate embedding");
-    await storePointLanded(collection, id, embedding, next, { read });
+    await storePointLanded(collection, id, embedding, next, { read, also });
     return "held";
   }
   const { payload } = screened;
@@ -1640,7 +1643,7 @@ async function holdText(collection: string, id: string | number, vector: number[
     // An earlier copy of this id in the target must not keep serving: the new
     // content replaces it, as the upsert would have.
     if (ctx.read) {
-      if (!(await removeAsRead(storeDeps, collection, id, ctx.read))) throw new Error(CHANGED_MEANWHILE);
+      if (!(await removeAsRead(storeDeps, collection, id, ctx.read, undefined, ctx.also))) throw new Error(CHANGED_MEANWHILE);
     } else await qdrantRequest("POST", `/collections/${collection}/points/delete?wait=true`, {
       points: [qdrantPointId(normalizePointId(id))],
     }).catch((err: unknown) => {
@@ -1733,6 +1736,12 @@ async function searchPoints(
   // A copy that its mover has not settled yet is not a memory (stored-text.ts UNFINISHED): its source is still there.
   return (result.result || []).filter((p) => !isUnfinished((p as { payload?: unknown }).payload));
 }
+
+/** So many more are searched for than are shown, as hidden ones are left out after the search. */
+const HIDDEN_EXTRA = 20;
+/** For what a tool shows of a search: a retired record, and one held in place by an earlier version (quarantine.ts), is not read. */
+const outOfUse = (p: Record<string, unknown> | undefined): boolean => isQuarantined(p) || isRetired(p);
+const readable = (hits: unknown[], limit: number): unknown[] => hits.filter((p) => !outOfUse((p as { payload?: Record<string, unknown> }).payload)).slice(0, limit);
 
 // The point-id shapes Qdrant accepts: a UUID or an unsigned integer. Anything
 // else is answered 400 ("not a valid point ID"), which would arrive as a throw.
@@ -3102,7 +3111,7 @@ export async function resolveAnchor(
   const searcher = opts?.searcher
     ?? ((vec, limit, threshold, filter) => searchPoints(COLLECTIONS.LONG_TERM, vec, limit, threshold, filter) as Promise<any[]>);
   try {
-    const hits = await searcher(queryEmbedding, 1, ANCHOR_MIN_SIM, projectFilter);
+    const hits = await searcher(queryEmbedding, 1, ANCHOR_MIN_SIM, notRetiredFilter(projectFilter)); // recall does not show a retired one
     const top = hits?.[0];
     if (!top || typeof top.id !== "string") return null;
     return { id: top.id, score: top.score ?? 0, tier: "long_term", payload: top.payload ?? {} };
@@ -4901,7 +4910,7 @@ const DEFAULT_RECALL_WRITES: Required<NonNullable<RecallDeps["writes"]>> = {
     const [fresh, warm] = await Promise.all([getColdRow(id), getPoint(COLLECTIONS.WARM, id, false) as Promise<{ payload?: Record<string, unknown> } | null>]);
     if (!fresh || fresh.content !== row.content) return; // erased or edited meanwhile
     const warmPayload = {
-      ...carryRetirement(row.payload, [fresh.payload, warm?.payload ?? null]),
+      ...carryRetirement(fresh.payload, [fresh.payload, warm?.payload ?? null]), // the row as it is now: it may have been taken back, replaced or pinned since
       tier: "warm",
       promoted_from: "cold",
       promoted_at,
@@ -5024,11 +5033,11 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
           const graphCandidates = await buildGraphFirstCandidates(route.anchorId, activeProjectScope, {
             timeBounds: { createdAfter: args.created_after, lastAccessedAfter: args.last_accessed_after },
           });
-          if (graphCandidates.length > 0) {
+          if (graphCandidates.some((r) => !isRetired(r.payload))) {
             merged = graphCandidates.map((r) => ({ ...r }));   // already {id,score,payload,tier,graph_distance}
             strategy = "graph-first";
           }
-          // empty graph set → leave merged null → vector-first fallback (§5.5)
+          // empty graph set, or only retired memories → leave merged null → vector-first fallback (§5.5)
         } catch (err) {
           console.warn(`[graph-first] fail-open: ${rawErrorMessage(err).slice(0, 200)}`);
           // The fallback is transparent to the RESULTS (AC3) but must not be transparent to
@@ -6094,7 +6103,7 @@ server.tool(
       // is left (each pass drops at least one source, so this ends).
       const newId = generateUUID();
       let kept = sources;
-      const heldBack: string[] = []; // retired or being deleted: left out
+      const heldBack: string[] = []; // retired, held in quarantine or being deleted: left out
       for (;;) {
         const summary = buildSectioned(SUMMARY_FORMAT, kept.map((s) => s.content));
         const embedding = await generateEmbedding(summary);
@@ -6105,12 +6114,12 @@ server.tool(
         try {
           const held = await storeDerived(storeDeps, { collection, id: newId }, embedding, { ...buildSummaryPayload({
             summary, memory_ids: kept.map((s) => s.id), tier, sourcePayloads: kept.map((s) => s.payload), now: new Date().toISOString(),
-          }), ...sectionDigests(kept, kept.map((s) => s.content)) }, kept.map((s) => ({ id: s.id, read: s.payload })));
+          }), ...sectionDigests(kept, kept.map((s) => s.content)) }, kept.map((s) => ({ collection, id: s.id, read: s.payload })));
           if (held.length > 0) {
             heldBack.push(...held);
             if (kept !== sources) await deletePoints(collection, [newId]);
             kept = kept.filter((s) => !held.includes(normalizePointId(s.id)));
-            if (kept.length === 0) throw new Error("every source is retired or being deleted; no summary was kept");
+            if (kept.length === 0) throw new Error("every source is retired, held in quarantine or being deleted; no summary was kept");
             continue;
           }
         } catch (err) {
@@ -6307,7 +6316,7 @@ server.tool(
           const embedding = await generateEmbedding(args.query);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          const results = await searchPoints(COLLECTIONS.EPISODES, embedding, args.limit || 5, 0.3);
+          const results = readable(await searchPoints(COLLECTIONS.EPISODES, embedding, (args.limit || 5) + HIDDEN_EXTRA, 0.3), args.limit || 5);
 
           return {
             content: [{
@@ -6416,7 +6425,7 @@ server.tool(
           const filter = must.length > 0
             ? { must, should: projectShould }
             : { should: projectShould };
-          const results = await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 5, 0.3, filter);
+          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, (args.limit || 5) + HIDDEN_EXTRA, 0.3, filter), args.limit || 5);
 
           return {
             content: [{
@@ -6440,7 +6449,7 @@ server.tool(
           const filter = args.agent
             ? { must: [{ key: "agent", match: { value: args.agent } }], should: projectShould2 }
             : { should: projectShould2 };
-          const results = await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 3, 0.4, filter) as any[];
+          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, (args.limit || 3) + HIDDEN_EXTRA, 0.4, filter), args.limit || 3) as any[];
 
           if (results.length === 0) {
             return {
@@ -6678,7 +6687,7 @@ server.tool(
           const filterObj = procMust.length > 0
             ? { must: procMust, should: procProjectShould }
             : { should: procProjectShould };
-          const results = await searchPoints(COLLECTIONS.PROCEDURES, embedding, args.limit || 3, 0.5, filterObj);
+          const results = readable(await searchPoints(COLLECTIONS.PROCEDURES, embedding, (args.limit || 3) + HIDDEN_EXTRA, 0.5, filterObj), args.limit || 3);
 
           return {
             content: [{
@@ -6924,13 +6933,13 @@ server.tool(
               { key: "project", match: { value: "global" } },
             ],
           };
-          const results = await searchPoints(
+          const results = readable(await searchPoints(
             COLLECTIONS.TRAJECTORIES,
             embedding,
-            args.limit || 3,
+            (args.limit || 3) + HIDDEN_EXTRA,
             0.6,
             trajProjectFilter
-          ) as any[];
+          ), args.limit || 3) as any[];
 
           if (results.length === 0) {
             return {
@@ -7237,9 +7246,9 @@ server.tool(
             // Create summary (simple concatenation - in production, use LLM)
             const summaryId = generateUUID();
             let members = candidates as any[];
-            const heldBack: string[] = []; // retired or being deleted: left out
+            const heldBack: string[] = []; // retired, held in quarantine or being deleted: left out
             for (;;) {
-              if (members.length === 0) throw new Error("every memory of the cluster is retired or being deleted; no summary was kept");
+              if (members.length === 0) throw new Error("every memory of the cluster is retired, held in quarantine or being deleted; no summary was kept");
               const contents = members.map((c: any) => c.payload?.content).filter(Boolean);
               const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
               const summaryEmbedding = await generateEmbedding(summary);
@@ -7248,7 +7257,7 @@ server.tool(
                 ...buildClusterSummaryPayload({ summary, candidates: members, now: new Date().toISOString() }),
                 ...sectionDigests(members, contents),
                 ...(ownProject ? { project: ownProject } : {}),
-              }, members.map((c) => ({ id: c.id, read: c.payload })));
+              }, members.map((c) => ({ collection: COLLECTIONS.LONG_TERM, id: c.id, read: c.payload })));
               if (held.length === 0) break;
               heldBack.push(...held);
               members = members.filter((c) => !held.includes(normalizePointId(c.id)));
@@ -7317,13 +7326,13 @@ server.tool(
               ...digestsOf(mergedSources(sources)),
               ...(mergeProject ? { project: mergeProject } : {}),
             } as Record<string, unknown>);
-            const mergedId = generateUUID(), heldBack: string[] = []; // retired or being deleted: left out
+            const mergedId = generateUUID(), heldBack: string[] = []; // retired, held in quarantine or being deleted: left out
             for (;;) {
-              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} retired or being deleted. Nothing was merged; run it again`);
+              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} retired, held in quarantine or being deleted. Nothing was merged; run it again`);
               const merge = mergeOf(mergeable);
               const mergedEmbedding = await generateEmbedding(String(merge.content));
               if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
-              const held = await storeDerived(storeDeps, { collection: COLLECTIONS.LONG_TERM, id: mergedId }, mergedEmbedding, merge, mergeable.map((c: any) => ({ id: c.id, read: c.payload })));
+              const held = await storeDerived(storeDeps, { collection: COLLECTIONS.LONG_TERM, id: mergedId }, mergedEmbedding, merge, mergeable.map((c: any) => ({ collection: COLLECTIONS.LONG_TERM, id: c.id, read: c.payload })));
               if (held.length === 0) break;
               heldBack.push(...held);
               mergeable = mergeable.filter((c: any) => !held.includes(normalizePointId(c.id)));
@@ -7626,7 +7635,7 @@ server.tool(
           if (!QDRANT_POINT_ID_PATTERN.test(memId)) { invalid.push(String(rawId)); continue; }
           // Somebody else's memory is answered like one that does not exist, and no delete of it is noted.
           if (teamSettings.team && !(await knownToCaller({ getPoint, scrollPoints }, memId))) { failed.push(memId); continue; }
-          const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, rewriteStored, createCollection, changePayload }, collectionsToTry, Boolean(args.collection));
+          const res = await eraseMemory(rawId, { getPoint, deletePoints, scrollPoints, generateEmbedding, storePoint, storeAuditEntry, replaceAuditEntry, changeVector: storeDeps.changeVector, rewriteStored, createCollection, changePayload }, collectionsToTry, Boolean(args.collection));
           results.push(res);
           for (const p of res.erased) {
             try {
@@ -7681,7 +7690,7 @@ server.tool(
         const onlyFrom = args.collection ? ` Only ${args.collection} was looked at: the memory may live on in other collections${args.collection === "quarantine" || args.collection === COLLECTIONS.QUARANTINE ? "" : ", held texts in quarantine among them"}, and a move can bring a copy back into this one. The notes of other memories were ${quotes.last_copy.length > 0 ? `not changed, only a conflict_reason about it. No other copy of ${quotes.last_copy.join(", ")} is left, so a later delete can no longer find what quotes it: look at the notes in may_quote, if there are any. The records of causal_debug and self_assess were not searched. To remove a memory everywhere, delete it without \`collection\` from the start` : "not searched for its text, only a conflict_reason about it. To remove it everywhere, delete it without \`collection\`"}.${unread.length > 0 ? ` It did not have the text of ${unread.join(", ")}, so a conflict_reason about it may still quote it too. ${MAY_STILL_QUOTE}` : ""}` : "";
         const more = deleteNotes(results, quotes);
         const onlyRecordMissing = !complete && Object.keys(stillPresent).length === 0 && invalid.length === 0 && errors.every((e) => e.error.startsWith(NOTE_MISSING));
-        const notStarted = results.filter((r) => r.not_started).map((r) => r.root_id);
+        const notStarted = results.filter((r) => r.not_started).map((r) => r.root_id), newer = results.some((r) => r.newer_left.length > 0);
         const searchUnfinished = !complete && !onlyRecordMissing && notStarted.length === 0 && Object.keys(stillPresent).length === 0 && invalid.length === 0;
         return {
           content: [{
@@ -7705,7 +7714,7 @@ server.tool(
               failed,
               ...(finished.length > 0 ? { finished } : {}),
               ...(notStarted.length > 0 ? { not_started: notStarted } : {}),
-              ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) ? {} : { removed: true }), search_unfinished: true } : {}),
+              ...(searchUnfinished && !more.fields.merged_to_check ? { ...(coldFailed(errors) || copyMayBeLeft(results) ? {} : { removed: true }), search_unfinished: true } : {}),
               ...(invalid.length > 0 ? { invalid } : {}),
               ...(Object.keys(stillPresent).length > 0 ? { still_present: stillPresent } : {}),
               ...(onlyRecordMissing ? { removed: true, record_missing: true } : {}),
@@ -7714,11 +7723,11 @@ server.tool(
               ...more.fields,
               covers: args.collection ? "Only the collection in searched_only. For everything, delete without `collection`." : DELETE_COVERS,
               message: complete
-                ? `Deleted ${deleted.length} memories. ${finished.length > 0 ? `Finished ${finished.length} earlier delete(s). ` : ""}${failed.length} not found.${failed.length > 0 && !args.collection ? " For the ids that were not found, their delete is on record." : ""}${!args.collection && results.some((r) => !r.textKnown() || r.erased.length === 0) ? ` ${MAY_STILL_QUOTE}` : ""}${onlyFrom}${more.text ? ` ${more.text}` : ""}`
+                ? `Deleted ${deleted.length} memories. ${finished.length > 0 ? `Finished ${finished.length} earlier delete(s). ` : ""}${newer ? `${NEWER_LEFT} ` : ""}${failed.length} not found.${failed.length > 0 && !args.collection ? " For the ids that were not found, their delete is on record." : ""}${!args.collection && results.some((r) => !r.textKnown() || r.erased.length === 0) ? ` ${MAY_STILL_QUOTE}` : ""}${onlyFrom}${more.text ? ` ${more.text}` : ""}`
                 : more.fields.merged_to_check
                 ? `INCOMPLETE. ${more.text}${onlyFrom}`
                 : searchUnfinished
-                ? unfinishedText(errors)
+                ? unfinishedText(errors, copyMayBeLeft(results))
                 : notStarted.length > 0 && notStarted.length === results.length
                 ? `INCOMPLETE: ${NOTHING_REMOVED}.`
                 : onlyRecordMissing
@@ -10051,13 +10060,13 @@ server.tool(
           // Gather episodes: either from provided IDs or by fetching recent ones
           // AMG P1 item 10: each episode's project rides along, so what is derived carries it.
           let episodes: SourceEpisode[] = [];
-          const carried = ({ sensitivity, gov_approval_status, requires_user_confirmation }: Record<string, unknown> = {}) => ({ sensitivity, gov_approval_status, requires_user_confirmation });
+          const carried = ({ sensitivity, gov_approval_status, requires_user_confirmation, created_at }: Record<string, unknown> = {}) => ({ sensitivity, gov_approval_status, requires_user_confirmation, created_at });
 
           if (args.episode_ids && args.episode_ids.length > 0) {
             for (const epId of args.episode_ids) {
               try {
                 const ep = await getPoint("episodes", epId) as { payload?: Record<string, unknown> } | null;
-                if (ep?.payload) {
+                if (ep?.payload && !outOfUse(ep.payload)) {
                   const content = (ep.payload.task as string) || (ep.payload.content as string) || "";
                   const learnings = (ep.payload.learnings as string[]) || [];
                   const fullContent = learnings.length > 0
@@ -10071,9 +10080,9 @@ server.tool(
             // Fetch recent completed episodes
             const recentEpisodes = await scrollPoints("episodes", {
               must: [{ key: "status", match: { value: "completed" } }],
-            }, args.max_episodes || 20) as Array<{ id: string; payload?: Record<string, unknown> }>;
+            }, (args.max_episodes || 20) + HIDDEN_EXTRA) as Array<{ id: string; payload?: Record<string, unknown> }>;
 
-            for (const ep of recentEpisodes) {
+            for (const ep of readable(recentEpisodes, args.max_episodes || 20) as typeof recentEpisodes) {
               const content = (ep.payload?.task as string) || (ep.payload?.content as string) || "";
               const learnings = (ep.payload?.learnings as string[]) || [];
               const fullContent = learnings.length > 0
@@ -10111,7 +10120,11 @@ server.tool(
                 heuristics_created: result.heuristics.length,
                 heuristics: result.heuristics.map(h => ({ id: h.id, content: h.content, sources: h.source_ids.length })),
                 edges_created: result.edges_created,
-                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired, held in quarantine or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.held_in_quarantine ? { held_in_quarantine: result.held_in_quarantine, held_note: "The write screen holds these in quarantine until an operator reviews them (memory_quarantine list), or another job removed them. Nothing was made from them." } : {}),
+                ...(result.made_from_held_back ? { made_from_held_back: result.made_from_held_back, made_from_held_back_note: "These were stored just before a memory in held_back was found to be one. They are still there, and nothing more was made from them. Look at them, and delete those that say what it said." } : {}),
+                ...(result.stored_with_errors ? { stored_with_errors: result.stored_with_errors, stored_with_errors_note: "These were stored, and then the store did not answer: a link to a source may be missing. One that is not in the lists above was not used further, and may be held in quarantine." } : {}),
+                ...(result.not_stored_errors ? { not_stored_errors: result.not_stored_errors, not_stored_errors_note: "Some texts were not stored, as the store did not answer. Run it again." } : {}),
                 ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),
             }],
@@ -14208,7 +14221,7 @@ async function main() {
     await ensureCollection(ENHANCEMENT_COLLECTIONS.COLD);
 
     const enhancementDeps = {
-      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard,
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, readAll: storeDeps.readAll, createCollection: storeDeps.createCollection,
       generateEmbedding,
       storePoint,
       scrollPoints,
@@ -14309,7 +14322,7 @@ async function main() {
     await ensureCollection(ADVANCED_COLLECTIONS.WORLD_MODEL);
 
     const advancedDeps = {
-      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, rewriteStored,
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, readAll: storeDeps.readAll, createCollection: storeDeps.createCollection, rewriteStored,
       generateEmbedding,
       storePoint,
       scrollPoints,
@@ -14375,7 +14388,6 @@ async function main() {
       recordIdFor: (id: string) => (ownKey(id) === id ? id : keyToUUID(ownKey(`flow_${id}`))),
       ollamaGenerate,
       mayShow: (p: Record<string, unknown>) => mayShow(p, inProject()),
-      lookUpTexts: (ids: string[]) => lookUpTexts(ids, inProject()),
       storeDeps,
     };
 
@@ -14403,7 +14415,7 @@ async function main() {
     await ensureCollection(FRONTIER_COLLECTIONS.META_AGENT);
 
     const frontierDeps = {
-      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard,
+      createPoint: storeDeps.createPoint, changePayload, changeVector: storeDeps.changeVector, guard: storeDeps.guard, readAll: storeDeps.readAll, createCollection: storeDeps.createCollection,
       generateEmbedding,
       storePoint,
       scrollPoints,

@@ -88,7 +88,7 @@ describe("a delete by an id the memory had before it was moved", () => {
   describe("a delete by the new id also removes what is left under an id from before the move", () => {
     const recalled = async () => JSON.stringify((await callTool("memory_recall", { query: "anything", limit: 10, include_all_projects: true })).json ?? {});
     it("a copy that recall made in the hot tier", async () => {
-      q.col("memories_hot").set(A, { content: TEXT, type: "fact", project: "global", tier: "hot", promoted_from: "short_term", promoted_at: OLD });
+      q.col("memories_hot").set(A, { content: TEXT, type: "fact", project: "global", created_at: OLD, tier: "hot", promoted_from: "short_term", promoted_at: OLD });
       const now = await promote();
       q.searchHits["memories_hot"] = [A];
       expect(await recalled()).toContain(TEXT);
@@ -97,7 +97,7 @@ describe("a delete by an id the memory had before it was moved", () => {
       expect(await recalled()).not.toContain(TEXT);
     });
     it("a preload copy", async () => {
-      q.col("working_memory").set(id(950), { content: TEXT, original_id: A, original_ids: [A], source_memory_id: A, preloaded_by_pattern: "p" });
+      q.col("working_memory").set(id(950), { content: TEXT, original_id: A, original_ids: [A], source_memory_id: A, created_at: OLD, preloaded_by_pattern: "p" });
       expect((await forget(await promote())).json?.success).toBe(true);
       expect(holds()).toEqual([]);
     });
@@ -168,21 +168,44 @@ describe("a delete by an id the memory had before it was moved", () => {
       expect((await forget(kept)).json?.success).toBe(true);
       expect([holds(), q.col(WORK).get(old)?.content]).toEqual([[], NEW]);
     });
-    it("a real copy under that id goes, also next to the later entry", async () => {
+    it("a real copy next to the later entry stays with it, and the answer names the id", async () => {
       const { old, kept } = await reuse();
       q.col("memories_hot").set(old, { content: TEXT, created_at: OLD, tier: "hot" });
-      expect((await forget(kept)).json?.success).toBe(true);
-      expect([holds(), q.col(WORK).get(old)?.content]).toEqual([[], NEW]);
+      const r = await forget(kept);
+      expect(r.json?.success).toBe(true);
+      expect(r.text).toContain("newer_left");
+      expect(r.text).toContain(old);
+      expect([q.col(LT).has(kept), holds(), q.col(WORK).get(old)?.content]).toEqual([false, [`memories_hot/${old}`], NEW]);
     });
-    it.each([["missing", undefined], ["not a date", "last week"]])("a date that is %s, on either side, counts as a copy: the text has to be gone", async (_n, created_at) => {
+    it.each([["missing", undefined], ["not a date", "last week"]])("a date that is %s, on either side, does not make it the same memory: it stays and is named", async (_n, created_at) => {
       for (const side of ["entry", "memory"]) {
         const { old, kept } = await reuse();
         const p = side === "entry" ? q.col(WORK).get(old)! : q.col(LT).get(kept)!;
         if (created_at === undefined) delete p.created_at; else p.created_at = created_at;
-        expect((await forget(kept)).json?.success).toBe(true);
-        expect([side, q.col(WORK).has(old), holds()]).toEqual([side, false, []]);
+        const r = await forget(kept);
+        expect(r.json?.success).toBe(true);
+        expect(r.text).toContain("newer_left");
+        expect([side, q.col(LT).has(kept), q.col(WORK).get(old)?.content, holds()]).toEqual([side, false, NEW, []]);
+        q.col(WORK).clear();
         q.col("audit_log").clear();
       }
+    });
+    it("a delete limited to one collection leaves a summary of the later entry there", async () => {
+      const { old, kept } = await reuse();
+      q.col(WORK).set(B, { content: OTHER, created_at: OLD });
+      const s = await callTool("memory_summarize", { memory_ids: [old, B], tier: "working" });
+      expect(s.isError, s.text).toBeFalsy();
+      await move(old);
+      const before = JSON.stringify([...q.col(WORK)]);
+      expect(before).toContain(NEW);
+      await callTool("memory_forget", { mode: "delete", memory_ids: [kept], collection: "working", confirm: true });
+      expect(JSON.stringify([...q.col(WORK)])).toBe(before);
+    });
+    it("a delete limited to one collection does not follow the ids that another memory with this id had elsewhere", async () => {
+      q.col("memories_warm").set(A, { content: TEXT, created_at: OLD }).set(B, { content: OTHER, created_at: OLD });
+      q.col("memories_hot").set(A, { content: OTHER, created_at: OLD, original_id: B, original_ids: [B], transferred_from: "warm" });
+      expect((await callTool("memory_forget", { mode: "delete", memory_ids: [A], collection: "warm", confirm: true })).json?.success).toBe(true);
+      expect([...q.col("memories_warm").keys()]).toEqual([B]);
     });
     it("a delete by its own id removes it", async () => {
       const { old } = await reuse();

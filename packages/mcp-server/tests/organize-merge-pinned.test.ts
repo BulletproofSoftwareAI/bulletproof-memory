@@ -65,6 +65,11 @@ function installFetchStub(): void {
       }
       return json({ result: { operation_id: 1, status: "completed" }, status: "ok", time: 0.001 });
     }
+    if (path.endsWith("/points/scroll")) { // by id: as a read of the points
+      const ids = body?.filter?.must?.[0]?.has_id;
+      const found = ids ? (await (await fetch(url.replace("/scroll", ""), { method: "POST", body: JSON.stringify({ ids }) })).json()).result : [];
+      return json({ result: { points: found, next_page_offset: null } });
+    }
     return json({ result: [] });
   }) as typeof fetch;
 }

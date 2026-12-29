@@ -387,6 +387,19 @@ describe("recall tier moves (default writes)", () => {
     });
   });
 
+  it.each([["taken back", { visibility: "private" }], ["replaced", { status: "superseded", superseded_by: uid(499) }], ["pinned", { pinned: true, pinned_at: FIXED_ISO }]])(
+    "COLD to WARM copies the row as it is at write time: %s meanwhile", async (_n, now) => {
+      const payload = base("cold changed", { visibility: "project" });
+      const rows: Payload[] = [{ id: uid(411), score: 0.75, content: "cold changed", payload }];
+      const inner = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/api/embed") && String(init?.body ?? "").includes("cold changed")) rows[0].payload = { ...payload, ...now };
+        return inner(input, init);
+      }) as typeof fetch;
+      await recallWith(rows);
+      expect(putsTo("memories_warm")[0]).toMatchObject({ ...now, tier: "warm", promoted_from: "cold" });
+    });
+
   it("COLD to WARM makes no copy of a row that was edited meanwhile, and leaves another text that is there", async () => {
     const rows: Payload[] = [{ id: uid(409), score: 0.75, content: "cold two", payload: base("cold two") }];
     const inner = globalThis.fetch;

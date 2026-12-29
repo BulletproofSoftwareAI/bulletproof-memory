@@ -158,7 +158,7 @@ describe("a word of a deleted memory", () => {
   const engine = (): any => {
     const d = watched(q.deps());
     return {
-      ...d, storeDeps: d, mayShow: () => true, lookUpTexts: async () => new Map(),
+      ...d, storeDeps: d, mayShow: () => true,
       logAudit: async (action: string, details: Json) => { const x = d.generateUUID(); await d.storePoint("audit_log", x, V, { action, details, timestamp: new Date().toISOString() }); return x; },
       ollamaGenerate: async (prompt: string) => {
         const said = prompt.includes(WORD) ? SAID : "something else that was said";
@@ -369,6 +369,12 @@ describe("a record that a tool keeps about memories", () => {
     expect(p.memories_available_not_recalled).toEqual([{ id: A.toUpperCase(), relevance_score: 0.9 }, { id: B, content: "another", relevance_score: 0.8 }]);
     expect(everything()).not.toContain(TEXT);
   });
+  it("loses it also when the record names the memory by another id, and the point beside it", async () => {
+    erased();
+    q.col("causal_analysis").set(id(980), analysis({ memories_available_not_recalled: [{ id: "note-7", point: A, content: TEXT }] }));
+    const r = await forget();
+    expect([r.json?.success, r.json?.tool_records_stripped, everything().includes(TEXT)], r.text).toEqual([true, 1, false]);
+  });
   it.each([["the start of a learning", "learnings", { content: `${LONG}. ${"More about it. ".repeat(9)}`, resolution: "empty the cache by hand first" }], ["a trajectory", "trajectories", { task_description: "a build", error: LONG, lesson: "empty the cache by hand first" }]])("loses a text that is exactly %s", async (_n, c, more) => {
     q.col(c).set(A, { project: "p", created_at: T, ...more });
     const start = String((more as Json).content ?? (more as Json).error).slice(0, 100).toLowerCase();
@@ -398,9 +404,9 @@ describe("a record that a tool keeps about memories", () => {
   it("shows a stored analysis with the texts of now, and none of a deleted or hidden memory", async () => {
     const { CausalDebugger } = await import("../src/dx-tooling.js");
     q.col("causal_analysis").set(id(980), analysis());
-    const d = { ...q.deps(), logAudit: async () => null, ollamaGenerate: async () => null, storeDeps: q.deps(), mayShow: (p: Json) => !p.retired_by_rollback, lookUpTexts: async () => new Map([[A, null]]) } as any;
+    const d = { ...q.deps(), logAudit: async () => null, ollamaGenerate: async () => null, storeDeps: q.deps(), mayShow: (p: Json) => !p.retired_by_rollback } as any;
     const r = await new CausalDebugger(d).runCounterfactual({ original_analysis_id: id(980), include_memory_ids: [], exclude_memory_ids: [], decision_context: "x" });
-    expect(r.original_analysis?.memories_available_not_recalled.map((m) => m.content)).toEqual(["(deleted)", "(not available)"]);
+    expect(r.original_analysis?.memories_available_not_recalled.map((m) => m.content)).toEqual(["(not available)", "(not available)"]);
     erased({ retired_by_rollback: "rb" });
     q.searchHits[LT] = [A];
     expect(await new CausalDebugger(d).findAlternativeMemories("door", [])).toEqual([]);

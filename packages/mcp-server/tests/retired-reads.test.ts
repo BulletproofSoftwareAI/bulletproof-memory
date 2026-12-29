@@ -38,7 +38,7 @@ const PLACES: Entry[] = [
   { file: "advanced-memory.ts", read: "scrollPoints(collection, { should: scopeConditions },", check: "isRetired(memPayload)" },
   { file: "advanced-memory.ts", read: "searchPoints(collection, existingEmb,", check: "!isRetired(e.payload)" },
   { file: "advanced-memory.ts", read: "searchPoints(collection, embedding,", check: "!isRetired(m.payload)" },
-  ...["scrollPoints(collection, filter, 1)", "searchPoints(collection, embedding, limit + excludeIds.length", 'scrollPoints("claude_memories", memFilter, 1)']
+  ...["scrollPoints(collection, filter, 1)", "searchPoints(collection, embedding, limit + excludeIds.length", 'scrollPoints("claude_memories", memFilter, 1)', "scrollPoints(collection, { must: [{ has_id: [qdrantPointId(point)] }] }, 1)"]
     .map((read) => ({ file: "dx-tooling.ts", read, check: "this.deps.mayShow(" })),
 
   { file: "index.ts", read: "getPoint(collection, id) as { payload?: Record<string, unknown> } | null; if (now?.payload && now.payload.pinned", check: "!isRetired(now.payload)", within: 2 }, // recall deletes an expired one
@@ -88,6 +88,7 @@ const PLACES: Entry[] = [
   { file: "frontier-capabilities.ts", read: "getPoint(fromCollection, memoryId)", why: "only whether it is still there after the move" },
   { file: "memory-enhancements.ts", read: "getPoint(collection, candidateId))", why: "only whether it is still there after the move" },
   { file: "memory-enhancements.ts", read: 'getPoint("claude_memories", current.id)', why: "the preview is left to the tool, which looks up what may be shown" },
+  { file: "memory-enhancements.ts", read: "getPoint(collection, item.id)))", why: "only whether the text just derived is stored, or held in quarantine" },
   { file: "memory-enhancements.ts", read: 'getPoint("claude_memories", memoryId)', why: "only the provenance hash of the memory asked for" },
   { file: "advanced-memory.ts", read: "getPoint(collection, memoryId)", why: "sets bookkeeping fields on the memory where it is; its text is not given out" },
   ...["getPoint(c, id", "scrollPoints(c, f, l, o)", "scrollPoints(collection, filter, pageSize, offset)"].map((read) => ({ file: "advanced-memory.ts", read, why: HANDED })),

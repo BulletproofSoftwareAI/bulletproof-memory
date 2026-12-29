@@ -403,11 +403,12 @@ describe("exact dedup never deletes a pinned duplicate", () => {
     const P = "11111111-2222-4333-8444-000000000001";
     const Q = "11111111-2222-4333-8444-000000000002";
     const U = "11111111-2222-4333-8444-000000000003";
+    const V = "11111111-2222-4333-8444-000000000004"; // another id: a copy whose id is in two tiers stays
     col("claude_memories").set(P, { content: "dup", project: "p", pinned: true, created_at: OLD });
     col("claude_memories").set(Q, { content: "dup", project: "p", pinned: true, created_at: OLD });
     col("claude_memories").set(U, { content: "dup", project: "p", tags: ["a", "b", "c"], created_at: new Date().toISOString() });
     col("memories_hot").set(P, { content: "dup", project: "p", pinned: true, created_at: OLD });
-    col("memories_hot").set(U, { content: "dup", project: "p", created_at: OLD });
+    col("memories_hot").set(V, { content: "dup", project: "p", created_at: OLD });
     const { out } = await runNode(nodeOf(DEDUP, "Dedup Cycle", "draft").parameters.jsCode, {});
     expect(out[0].json.errors).toEqual([]);
     expect([...col("claude_memories").keys()].sort()).toEqual([P, Q]);

@@ -9,7 +9,9 @@
 import { randomUUID } from "node:crypto";
 import { PERSON_ID } from "./access-control.js";
 import { ALL_ERASURE_COLLECTIONS, CONTENT_FREE } from "./erasure.js";
+import { EARLIER_WORDINGS } from "./open-delete.js";
 import { QDRANT_COLLECTIONS } from "./store-init.js";
+import { WRITE_TARGETS } from "./workflow-groups.js";
 
 type Json = Record<string, any>;
 export interface Counts { shared: number; private: number }
@@ -25,8 +27,16 @@ export interface Handover { from: string; to: string; includePrivate: boolean }
 export class HandoverRefused extends Error {}
 
 const AUDIT = "audit_log";
-/** Every collection whose records name an owner. The audit log keeps saying who did what. */
-export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name)])];
+/** What the other tools store for a person (index.ts ensureCollection). Not delegation_tokens: a right given to
+    one person is not a memory, and does not pass to the next. */
+const TOOL_RECORDS = [
+  "a2a_agents", "a2a_tasks", "agent_identities", "agent_marketplace", "benchmark_runs", "bft_consensus", "causal_analysis", "compiled_workflows", "compliance_dashboard", "consolidation_cycles",
+  "constitutional_assessments", "constitutional_contracts", "cost_routing", "dev_environments", "discovered_skills", "federation_registry", "formal_verification",
+  "meta_agent_assessments", "multimodal_artifacts", "nhi_lifecycle", "nhi_transitions", "pheromone_trails", "predictive_patterns", "red_team_campaigns", "sandbox_runs", "self_assessments", "semantic_diffs",
+  "session_recordings", "sovereignty_zones", "swarm_runs", "task_specialization", "temporal_plans", "workflow_flows", "workflow_optimizations", "world_model",
+];
+/** Every collection whose records name an owner, those the workflows write included. The audit log keeps saying who did what. */
+export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name), ...WRITE_TARGETS.filter((c) => c !== AUDIT), ...TOOL_RECORDS, EARLIER_WORDINGS])];
 
 /** The Postgres tables with an owner. A past session is always private: it has no column and no field that shares it. */
 const SHARED_ROW = "(payload->>'visibility' = 'project' AND coalesce(payload->>'project', '') <> '')";

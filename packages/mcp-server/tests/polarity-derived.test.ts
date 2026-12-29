@@ -185,6 +185,10 @@ function installFetchStub(): void {
         return json({ result: found });
       }
     }
+    if (path.endsWith("/points/scroll")) { // only by id: the sources of a derived text are read again
+      const held = stub.points[decodeURIComponent(path.split("/")[2])] ?? {}, ids: string[] = body?.filter?.must?.[0]?.has_id ?? [];
+      return json({ result: { points: ids.filter((id) => held[id]).map((id) => ({ id, payload: held[id] })), next_page_offset: null } });
+    }
     return json({ result: [] });
   }) as typeof fetch;
 }
@@ -260,6 +264,7 @@ describe("registered tools carry the derived fields (§5.2 rows 1-3)", () => {
       { id: uid(12), score: 0.94, payload: UC_PREFERENCE },
       { id: uid(13), score: 0.93, payload: PENDING },
     ];
+    stub.points.claude_memories = { [uid(11)]: OBS_CONSTRAINT, [uid(12)]: UC_PREFERENCE, [uid(13)]: PENDING }; // what a search finds is there
     const res = await callTool("memory_organize", { operation: "cluster", query: "q", action: "summarize" });
     expect(res.isError, res.text).toBeFalsy();
     const [p] = putsTo("claude_memories");

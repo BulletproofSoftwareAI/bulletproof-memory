@@ -14,7 +14,8 @@
 import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorBenchmarkRuns } from "./postgres-mirror.js";
-import { normalizePointId } from "./erasure.js";
+import { normalizePointId, qdrantPointId } from "./erasure.js";
+import { maskCredentials } from "./memory-guard.js";
 import { promptFence } from "./prompt-fence.js";
 import { COPIED_BY, isUnfinished, storeDerived, type StoreDeps } from "./stored-text.js";
 import { checkOllamaPin } from "./model-pin.js";
@@ -40,8 +41,6 @@ export interface DxToolingDeps {
   ollamaGenerate: (prompt: string) => Promise<string | null>;
   /** Whether recall itself could return this memory with include_superseded (index.ts). */
   mayShow: (payload: Record<string, unknown>) => boolean;
-  /** The texts of these memories as they are now, by id; null for a deleted one, no entry for one that may not be shown. */
-  lookUpTexts: (ids: string[]) => Promise<ReadonlyMap<string, string | null>>;
   /** For a text built from memories (stored-text.ts storeDerived). */
   storeDeps: StoreDeps;
 }
@@ -146,7 +145,7 @@ export interface CausalAnalysis {
   divergence_assessment: string;
   counterfactual_outcome: string;
   confidence: number;
-  /** The analysis is not kept: these memories were deleted while it was made. */
+  /** The analysis is not kept, and nothing of these memories is in it: they were deleted, retired or held while it was made. */
   left_out_being_deleted?: string[];
 }
 
@@ -822,6 +821,11 @@ Output format: JSON with keys "findings" (array of strings), "severity" ("low"|"
 // REQ-EVO-032: Causal Reasoning Debugger
 // ============================================================================
 
+const NOT_SHOWN = "(not shown: a memory it was written from is deleted or not available)";
+const NOT_AVAILABLE = "(not available)";
+/** The id a memory is named by -> the point it was read from, and what that held: another point may have the same id_str. */
+type Reads = Map<string, { point: string; read: Record<string, unknown> }>;
+
 export class CausalDebugger {
   private readonly deps: DxToolingDeps;
 
@@ -843,11 +847,13 @@ export class CausalDebugger {
 
     // Get the memories that were in context at the decision point
     const memoriesInContext: Array<{ id: string; content: string; score: number }> = [];
+    const reads: Reads = new Map();
     for (const memId of params.recalled_memory_ids) {
       const filter = { must: [{ key: "id_str", match: { value: memId } }] };
       const points = await this.deps.scrollPoints(collection, filter, 1);
       if (points.length > 0 && this.deps.mayShow((points[0] as { payload: Record<string, unknown> }).payload)) {
-        const p = points[0] as { payload: Record<string, unknown> };
+        const p = points[0] as { id: string | number; payload: Record<string, unknown> };
+        reads.set(memId, { point: normalizePointId(p.id), read: p.payload });
         memoriesInContext.push({
           id: memId,
           content: (p.payload.content as string) || "",
@@ -861,7 +867,8 @@ export class CausalDebugger {
       params.query_used,
       params.recalled_memory_ids,
       collection,
-      20
+      20,
+      reads
     );
 
     // Generate divergence assessment using LLM
@@ -918,12 +925,21 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     const embeddingText = `causal analysis ${params.decision_point} ${params.query_used}`;
     const embedding = await this.deps.generateEmbedding(embeddingText);
     if (embedding) {
-      // Ids only: the texts are looked up when the analysis is read (withTexts). The assessment was written from them.
-      const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => rest);
+      // Only the ids, the collection and the point that was read: the texts are looked up when the analysis is read (withTexts). The assessment was written from them.
+      const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => ({ ...rest, collection, point: reads.get(rest.id)?.point }));
       const gone = await storeDerived(this.deps.storeDeps, { collection: DX_COLLECTIONS.CAUSAL_ANALYSIS, id: analysisId }, embedding,
         { ...analysis, memories_in_context: ids(memoriesInContext), memories_available_not_recalled: ids(alternativeMemories) },
-        [...memoriesInContext, ...alternativeMemories].map((m) => ({ id: m.id, read: undefined })));
-      if (gone.length > 0) analysis.left_out_being_deleted = gone;
+        // Without who may see it: the analysis has the caller's own words, so it stays the caller's. Who takes access to a
+        // memory back while the model writes comes too late for this answer; withTexts looks again each time it is read.
+        [...reads.values()].map((m) => { const { visibility: _visibility, ...read } = m.read; return { collection, id: m.point, read }; }));
+      if (gone.length > 0) {
+        const isGone = (id: string) => gone.includes(reads.get(id)?.point ?? "");
+        const without = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => isGone(m.id) ? { ...m, content: NOT_AVAILABLE } : m);
+        Object.assign(analysis, {
+          left_out_being_deleted: [...reads.keys()].filter(isGone), divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN,
+          memories_in_context: without(memoriesInContext), memories_available_not_recalled: without(alternativeMemories),
+        });
+      }
     }
 
     await this.deps.logAudit("causal_analysis", {
@@ -938,13 +954,14 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
   }
 
   /**
-   * Find memories that existed but weren't recalled for a given query.
+   * Find memories that existed but weren't recalled for a given query. `reads` gets each as it was read.
    */
   async findAlternativeMemories(
     query: string,
     excludeIds: string[],
     collection: string = "claude_memories",
-    limit: number = 20
+    limit: number = 20,
+    reads?: Reads
   ): Promise<Array<{ id: string; content: string; relevance_score: number }>> {
     const embedding = await this.deps.generateEmbedding(query);
     if (!embedding) return [];
@@ -955,7 +972,8 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     for (const r of results) {
       const point = r as { id: string; score: number; payload: Record<string, unknown> };
       const pointId = point.payload?.id_str as string || point.id;
-      if (!excludeIds.includes(pointId) && this.deps.mayShow(point.payload ?? {})) {
+      if (!excludeIds.includes(pointId) && !alternatives.some((a) => a.id === pointId) && this.deps.mayShow(point.payload ?? {})) {
+        reads?.set(pointId, { point: normalizePointId(point.id), read: point.payload ?? {} });
         alternatives.push({
           id: pointId,
           content: (point.payload?.content as string) || "",
@@ -968,16 +986,24 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     return alternatives;
   }
 
-  /** A stored analysis with the texts its memories have now. A text stored by an earlier version is not used. */
+  /**
+   * A stored analysis with the texts its memories have now, each from the point it was read from: another copy can have
+   * another text, and the point can have another memory by now. A text stored by an earlier version is not used, and what the model wrote from them only while each of them
+   * may be shown: it may quote any of them. An earlier version did not store which point that was: then none is shown.
+   */
   private async withTexts(stored: CausalAnalysis): Promise<CausalAnalysis> {
     const { [COPIED_BY]: _mark, ...analysis } = stored as CausalAnalysis & Record<string, unknown>;
-    const lists = [stored.memories_in_context ?? [], stored.memories_available_not_recalled ?? []];
-    const texts = await this.deps.lookUpTexts([...new Set(lists.flat().map((m) => normalizePointId(m.id)))]);
-    const filled = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => {
-      const text = texts.get(normalizePointId(m.id));
-      return { ...m, content: text === null ? "(deleted)" : text ?? "(not available)" };
-    });
-    return { ...(analysis as unknown as CausalAnalysis), memories_in_context: filled(stored.memories_in_context ?? []), memories_available_not_recalled: filled(stored.memories_available_not_recalled ?? []) };
+    let all = true;
+    const textNow = async ({ id, collection, point }: { id: string; collection?: unknown; point?: unknown }): Promise<string> => {
+      const found = typeof collection !== "string" || typeof point !== "string" ? [] : await this.deps.scrollPoints(collection, { must: [{ has_id: [qdrantPointId(point)] }] }, 1).catch(() => []) as Array<{ payload?: Record<string, unknown> }>;
+      const now = found[0]?.payload, text = now && normalizePointId((now.id_str as string) || point as string) === normalizePointId(id) && this.deps.mayShow(now) ? now.content : undefined;
+      if (typeof text === "string") return maskCredentials(text).text;
+      all = false;
+      return NOT_AVAILABLE;
+    };
+    const filled = <T extends { id: string; content: string }>(list: T[] = []) => Promise.all(list.map(async (m) => ({ ...m, content: await textNow(m) })));
+    const lists = { memories_in_context: await filled(stored.memories_in_context), memories_available_not_recalled: await filled(stored.memories_available_not_recalled) };
+    return { ...(analysis as unknown as CausalAnalysis), ...lists, ...(all ? {} : { divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN }) };
   }
 
   /**
@@ -1024,7 +1050,7 @@ ${fence.notice}
 Decision context:
 ${fence.wrap(params.decision_context)}
 
-${originalAnalysis ? `Original outcome:\n${fence.wrap(originalAnalysis.counterfactual_outcome)}` : ""}
+${originalAnalysis && originalAnalysis.counterfactual_outcome !== NOT_SHOWN ? `Original outcome:\n${fence.wrap(originalAnalysis.counterfactual_outcome)}` : ""}
 
 Alternative memory state (${counterfactualMemories.length} memories):
 ${counterfactualMemories.map((m) => `- ${fence.wrap(m.content, 200)}`).join("\n")}

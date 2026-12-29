@@ -7,6 +7,7 @@
 // Numeric assertions to ≥4 dp. Mirrors tests/coactivation.test.ts.
 
 import { describe, it, expect, vi } from 'vitest';
+import { notRetiredFilter } from '../src/rollback.js';
 import {
   // classifier
   RELATIONSHIP_INTENT_RE,
@@ -117,7 +118,7 @@ describe('E4 — resolveAnchor (§4.2)', () => {
     const a = await resolveAnchor([0.1], { should: [] }, { searcher });
     expect(a).toEqual({ id: 'A', score: 0.8, tier: 'long_term', payload: { content: 'x' } });
     // floor + limit=1 passed through to the searcher
-    expect(searcher).toHaveBeenCalledWith([0.1], 1, ANCHOR_MIN_SIM, { should: [] });
+    expect(searcher).toHaveBeenCalledWith([0.1], 1, ANCHOR_MIN_SIM, notRetiredFilter({ should: [] }));
   });
 
   it('returns null when search yields nothing above the floor', async () => {

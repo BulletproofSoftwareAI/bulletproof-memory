@@ -59,7 +59,11 @@ function installStub(): void {
     const collection = m ? decodeURIComponent(m[1]) : null;
     calls.push({ method, path, collection, body });
     if (/\/points\/search$/.test(path)) return json({ result: collection ? searchHits[collection] ?? [] : [] });
-    if (/\/points\/scroll$/.test(path)) return json({ result: { points: [], next_page_offset: null } });
+    if (/\/points\/scroll$/.test(path)) { // by id: as a read of the points
+      const ids = body?.filter?.must?.[0]?.has_id;
+      const found = ids ? (await (await fetch(url.replace("/scroll", ""), { method: "POST", body: JSON.stringify({ ids }) })).json()).result : [];
+      return json({ result: { points: found, next_page_offset: null } });
+    }
     if (/\/points\/count$/.test(path)) return json({ result: { count: 0 } });
     // Retrieve by id: every id asked for exists (so an erasure finds something to delete).
     if (method === "POST" && /^\/collections\/[^/]+\/points$/.test(path)) {

@@ -36,6 +36,9 @@ export interface MemoryEnhancementDeps {
   changePayload?: StoreDeps["changePayload"];
   changeVector?: StoreDeps["changeVector"];
   guard: NonNullable<StoreDeps["guard"]>;
+  /** Reads the sources of a derived text again in every tier, and makes the record of a delete (stored-text.ts). */
+  readAll?: StoreDeps["readAll"];
+  createCollection?: StoreDeps["createCollection"];
   updatePayload: (collection: string, ids: string[], payload: Record<string, unknown>) => Promise<void>;
   /** Supersede the other copies of a memory with it (supersession.ts). */
   updateCopies?: SupersessionDeps["updateCopies"];
@@ -128,10 +131,18 @@ export interface ConsolidationResult {
   facts: ExtractedItem[];
   principles: ExtractedItem[];
   heuristics: ExtractedItem[];
-  /** Sources that were being deleted: what was made from them was not kept. Run it again for the rest. */
+  /** Sources that are retired, held in quarantine or being deleted: what was made from them was not kept. Run it again for the rest. */
   held_back?: string[];
+  /** Ids of what the write screen holds in quarantine: not in the lists above. */
+  held_in_quarantine?: string[];
   /** Principles and heuristics that were not stored: the model did not say which sources, and those it saw are of several projects. */
   not_stored_sources_unclear?: number;
+  /** Why texts were not stored: the store did not answer. */
+  not_stored_errors?: string[];
+  /** Ids of what was stored before one of its sources was found to be in `held_back`: not in the lists above, and still there. */
+  made_from_held_back?: string[];
+  /** Ids of what was stored before the store stopped answering, and why. */
+  stored_with_errors?: Array<{ id: string; error: string }>;
   edges_created: number;
 }
 
@@ -151,6 +162,8 @@ export interface ExtractedItem {
   project?: string;
   /** What its sources were built from (erasure.ts SOURCE_LINEAGE), so that a delete of an episode is seen by a heuristic too. */
   source_lineage?: unknown;
+  /** As stored: with the id it says which memory this is. */
+  created_at?: unknown;
 }
 
 /**
@@ -593,7 +606,33 @@ export class ProvenanceManager {
 // ---------------------------------------------------------------------------
 
 /** An episode to consolidate, with what is taken over from it. */
-export type SourceEpisode = { id: string; content: string; project?: string; sensitivity?: unknown; gov_approval_status?: unknown; requires_user_confirmation?: unknown };
+export type SourceEpisode = { id: string; content: string; created_at?: unknown; project?: string; sensitivity?: unknown; gov_approval_status?: unknown; requires_user_confirmation?: unknown };
+
+/** What one run of consolidate leaves out. */
+class Run {
+  /** Sources found to be deleted. */
+  readonly heldBack: string[] = [];
+  /** What the write screen put into quarantine. */
+  readonly quarantined: string[] = [];
+  unclear = 0;
+  readonly errors: string[] = [];
+  /** All that was stored and is not in quarantine. */
+  readonly stored: ExtractedItem[] = [];
+  /** Links to sources that were written. */
+  edges = 0;
+  /** Stored, and one of its sources was found to be deleted after that. */
+  readonly madeFromHeld = new Set<string>();
+  /** Stored, and the store did not answer after that. */
+  readonly storedWithErrors: Array<{ id: string; error: string }> = [];
+  /** These sources are not to be used, nor is what was made from them, at any stage. */
+  hold(ids: string[]): void {
+    this.heldBack.push(...ids);
+    // In the order they were stored, so what a text was made from is looked at before it.
+    for (const x of this.stored) if (x.source_ids.some((id) => ids.includes(normalizePointId(id)) || this.madeFromHeld.has(id))) this.madeFromHeld.add(x.id);
+  }
+  /** Those of these that can still be used and shown. */
+  usable(items: ExtractedItem[]): ExtractedItem[] { return items.filter((x) => !this.heldBack.includes(x.id) && !this.madeFromHeld.has(x.id)); }
+}
 
 export class AbstractionEngine {
   private deps: MemoryEnhancementDeps;
@@ -610,9 +649,52 @@ export class AbstractionEngine {
     this.deps = deps;
   }
 
-  /** Sources found to be deleted during this run. */
-  private heldBack: string[] = [];
-  private unclear = 0;
+  /**
+   * Store one text with the links to its sources, and add it to `made`. What does not go well is said by the run. Returns
+   * the sources found to be deleted: then it is not stored, and what was stored from them before is named and not used further.
+   * `from`: the collection the sources were read from.
+   */
+  private async add(run: Run, made: ExtractedItem[], item: ExtractedItem, { collection, strength, from }: { collection: string; strength: number; from: string }, payload: Record<string, unknown>, sources: ReadonlyArray<{ id: string }>): Promise<string[]> {
+    let stored = false;
+    try {
+      const embedding = await this.deps.generateEmbedding(item.content);
+      if (!embedding) return [];
+      const held = await storeDerived(this.deps, { collection, id: item.id }, embedding, payload, sources.map((s) => ({ collection: from, id: s.id, read: s as unknown as Record<string, unknown> })));
+      if (held.length > 0) { run.hold(held); return held; }
+      stored = true;
+      item = { ...item, created_at: payload.created_at };
+      run.stored.push(item);
+      if (!(await this.deps.getPoint(collection, item.id))) { run.quarantined.push(run.stored.pop()!.id); return []; } // the write screen holds its text: it is shown to nobody, the next prompt included
+      made.push(item);
+      for (const target_id of item.source_ids) {
+        const linkEmbed = await this.deps.generateEmbedding(`${item.id} derived_from ${target_id}`);
+        if (!linkEmbed) continue;
+        await this.deps.storePoint("memory_links", this.deps.generateUUID(), linkEmbed, {
+          source_id: item.id,
+          target_id,
+          edge_type: "derived_from",
+          relationship: "derived_from",
+          confidence: strength,
+          strength,
+          created_at: new Date().toISOString(),
+          auto_generated: true,
+        });
+        run.edges++;
+      }
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      if (stored) run.storedWithErrors.push({ id: item.id, error }); else run.errors.push(error);
+    }
+    return [];
+  }
+
+  /** The JSON array in an answer of the model; empty when there is none. */
+  private listIn(answer: string | null | undefined): unknown[] {
+    try {
+      const list = JSON.parse(answer?.match(/\[[\s\S]*\]/)?.[0] ?? "[]");
+      return Array.isArray(list) ? list : [];
+    } catch { return []; }
+  }
 
   /**
    * Get the abstraction weight multiplier for a collection/tier.
@@ -624,7 +706,7 @@ export class AbstractionEngine {
   /**
    * Extract facts from a set of episode memories using LLM.
    */
-  private async extractFacts(episodes: SourceEpisode[]): Promise<ExtractedItem[]> {
+  private async extractFacts(episodes: SourceEpisode[], run = new Run()): Promise<ExtractedItem[]> {
     if (episodes.length === 0) return [];
     const project = commonProject(episodes);
 
@@ -641,71 +723,28 @@ ${episodeSummaries}
 Respond with ONLY a JSON array of strings, each being one fact. Example: ["Fact one", "Fact two"]
 No other text.`;
 
-    const result = await this.deps.ollamaGenerate(prompt);
-    const facts: ExtractedItem[] = [];
-
-    if (result) {
-      try {
-        const arrMatch = result.match(/\[[\s\S]*\]/);
-        if (arrMatch) {
-          const parsed = JSON.parse(arrMatch[0]) as string[];
-          for (const factContent of parsed) {
-            if (typeof factContent !== "string" || factContent.length < 5) continue;
-
-            const id = this.deps.generateUUID();
-            const embedding = await this.deps.generateEmbedding(factContent);
-            if (!embedding) continue;
-
-            // §5.2 row 4: episodes carry no polarity, so a fact gets `generated`
-            // and no polarity.
-            const derived = derivedFields(episodes.map(({ sensitivity, gov_approval_status, requires_user_confirmation }) => ({ sensitivity, gov_approval_status, requires_user_confirmation })));
-            const held = await storeDerived(this.deps, { collection: "claude_memories", id }, embedding, {
-              content: factContent,
-              type: "fact",
-              tier: "fact",
-              abstraction_tier: "fact",
-              tags: FACT_TAGS,
-              created_at: new Date().toISOString(),
-              source_episode_ids: episodes.map(e => e.id),
-              ...DERIVED_TEMPORAL,
-              ...(project ? { project } : {}),
-              ...derived,
-            }, episodes.map((e) => ({ id: e.id, read: e as unknown as Record<string, unknown> })));
-            if (held.length > 0) { // every fact was made from all episodes: again, from the others
-              this.heldBack.push(...held);
-              return await this.extractFacts(episodes.filter((e) => !held.includes(normalizePointId(e.id))));
-            }
-
-            // Create derived_from edges to source episodes
-            for (const ep of episodes) {
-              const edgeId = this.deps.generateUUID();
-              const linkText = `${id} derived_from ${ep.id}`;
-              const linkEmbed = await this.deps.generateEmbedding(linkText);
-              if (linkEmbed) {
-                await this.deps.storePoint("memory_links", edgeId, linkEmbed, {
-                  source_id: id,
-                  target_id: ep.id,
-                  edge_type: "derived_from",
-                  relationship: "derived_from",
-                  confidence: 0.9,
-                  strength: 0.9,
-                  created_at: new Date().toISOString(),
-                  auto_generated: true,
-                });
-              }
-            }
-
-            facts.push({
-              id,
-              content: factContent,
-              source_ids: episodes.map(e => e.id),
-              tier: "fact",
-              ...derived,
-              ...(project ? { project } : {}),
-            });
-          }
-        }
-      } catch { /* parse failure - skip */ }
+    const facts: ExtractedItem[] = [], storedBefore = run.stored.length;
+    for (const content of this.listIn(await this.deps.ollamaGenerate(prompt))) {
+      if (typeof content !== "string" || content.length < 5) continue;
+      // §5.2 row 4: episodes carry no polarity, so a fact gets `generated`
+      // and no polarity.
+      const derived = derivedFields(episodes.map(({ sensitivity, gov_approval_status, requires_user_confirmation }) => ({ sensitivity, gov_approval_status, requires_user_confirmation })));
+      const source_ids = episodes.map((e) => e.id);
+      const held = await this.add(run, facts, { id: this.deps.generateUUID(), content, source_ids, tier: "fact", ...derived, ...(project ? { project } : {}) }, { collection: "claude_memories", strength: 0.9, from: "episodes" }, {
+        content,
+        type: "fact",
+        tier: "fact",
+        abstraction_tier: "fact",
+        tags: FACT_TAGS,
+        created_at: new Date().toISOString(),
+        source_episode_ids: source_ids,
+        ...DERIVED_TEMPORAL,
+        ...(project ? { project } : {}),
+        ...derived,
+      }, episodes);
+      if (held.length === 0) continue;
+      // Every fact is made from all episodes: again, from the others. Not once something was stored; the answer names that.
+      return run.stored.length > storedBefore ? facts : await this.extractFacts(episodes.filter((e) => !held.includes(normalizePointId(e.id))), run);
     }
 
     return facts;
@@ -714,7 +753,7 @@ No other text.`;
   /**
    * Group related facts into principles.
    */
-  private async groupIntoPrinciples(facts: ExtractedItem[]): Promise<ExtractedItem[]> {
+  private async groupIntoPrinciples(facts: ExtractedItem[], run = new Run()): Promise<ExtractedItem[]> {
     if (facts.length < 2) return [];
 
     const fence = promptFence("fact");
@@ -731,76 +770,29 @@ Respond with ONLY a JSON array of objects: [{"principle": "text", "source_indice
 Source indices are 0-based indices into the facts list.
 No other text.`;
 
-    const result = await this.deps.ollamaGenerate(prompt);
     const principles: ExtractedItem[] = [];
-
-    if (result) {
-      try {
-        const arrMatch = result.match(/\[[\s\S]*\]/);
-        if (arrMatch) {
-          const parsed = JSON.parse(arrMatch[0]) as Array<{ principle: string; source_indices: number[] }>;
-          for (const p of parsed) {
-            if (!p.principle || p.principle.length < 5) continue;
-
-            const sourceFacts = sourcesNamed(p.source_indices, facts);
-            if (!sourceFacts) { this.unclear++; continue; }
-            const id = this.deps.generateUUID();
-            const embedding = await this.deps.generateEmbedding(p.principle);
-            if (!embedding) continue;
-
-            const derived = derivedFields(sourceFacts);
-            const sourceIds = sourceFacts.map(f => f.id);
-            const project = commonProject(sourceFacts);
-            const lineage = sourceLineage(sourceFacts.map((f) => ({ id: f.id, payload: f as unknown as Record<string, unknown> })));
-
-            const held = await storeDerived(this.deps, { collection: "claude_memories", id }, embedding, {
-              content: p.principle,
-              type: "fact",
-              tier: "principle",
-              abstraction_tier: "principle",
-              tags: PRINCIPLE_TAGS,
-              created_at: new Date().toISOString(),
-              source_fact_ids: sourceIds,
-              ...lineage,
-              ...DERIVED_TEMPORAL,
-              ...(project ? { project } : {}),
-              // §5.2 row 5: most restrictive source-fact polarity, always `generated`;
-              // requires_user_confirmation is inherited from any source fact (H2).
-              ...derived,
-            }, sourceFacts.map((f) => ({ id: f.id, read: f as unknown as Record<string, unknown> })));
-            if (held.length > 0) { this.heldBack.push(...held); continue; }
-
-            // Create derived_from edges
-            for (const srcId of sourceIds) {
-              const edgeId = this.deps.generateUUID();
-              const linkText = `${id} derived_from ${srcId}`;
-              const linkEmbed = await this.deps.generateEmbedding(linkText);
-              if (linkEmbed) {
-                await this.deps.storePoint("memory_links", edgeId, linkEmbed, {
-                  source_id: id,
-                  target_id: srcId,
-                  edge_type: "derived_from",
-                  relationship: "derived_from",
-                  confidence: 0.85,
-                  strength: 0.85,
-                  created_at: new Date().toISOString(),
-                  auto_generated: true,
-                });
-              }
-            }
-
-            principles.push({
-              id,
-              content: p.principle,
-              source_ids: sourceIds,
-              ...lineage,
-              tier: "principle",
-              ...derived,
-              ...(project ? { project } : {}),
-            });
-          }
-        }
-      } catch { /* parse failure */ }
+    for (const said of this.listIn(await this.deps.ollamaGenerate(prompt)) as Array<{ principle?: unknown; source_indices?: unknown } | null>) {
+      const content = said?.principle;
+      if (typeof content !== "string" || content.length < 5) continue;
+      const sources = sourcesNamed(said?.source_indices, facts);
+      if (!sources) { run.unclear++; continue; }
+      const derived = derivedFields(sources), source_ids = sources.map((x) => x.id), project = commonProject(sources);
+      const lineage = sourceLineage(sources.map((x) => ({ id: x.id, payload: x as unknown as Record<string, unknown> })));
+      await this.add(run, principles, { id: this.deps.generateUUID(), content, source_ids, ...lineage, tier: "principle", ...derived, ...(project ? { project } : {}) }, { collection: "claude_memories", strength: 0.85, from: "claude_memories" }, {
+        content,
+        type: "fact",
+        tier: "principle",
+        abstraction_tier: "principle",
+        tags: PRINCIPLE_TAGS,
+        created_at: new Date().toISOString(),
+        source_fact_ids: source_ids,
+        ...lineage,
+        ...DERIVED_TEMPORAL,
+        ...(project ? { project } : {}),
+        // §5.2 row 5: most restrictive source-fact polarity, always `generated`;
+        // requires_user_confirmation is inherited from any source fact (H2).
+        ...derived,
+      }, sources);
     }
 
     return principles;
@@ -809,7 +801,7 @@ No other text.`;
   /**
    * Group principles into high-level heuristics stored in the heuristics collection.
    */
-  private async groupIntoHeuristics(principles: ExtractedItem[]): Promise<ExtractedItem[]> {
+  private async groupIntoHeuristics(principles: ExtractedItem[], run = new Run()): Promise<ExtractedItem[]> {
     if (principles.length < 2) return [];
 
     const fence = promptFence("principle");
@@ -826,73 +818,27 @@ Respond with ONLY a JSON array of objects: [{"heuristic": "text", "source_indice
 Source indices are 0-based indices into the principles list.
 No other text.`;
 
-    const result = await this.deps.ollamaGenerate(prompt);
     const heuristics: ExtractedItem[] = [];
-
-    if (result) {
-      try {
-        const arrMatch = result.match(/\[[\s\S]*\]/);
-        if (arrMatch) {
-          const parsed = JSON.parse(arrMatch[0]) as Array<{ heuristic: string; source_indices: number[] }>;
-          for (const h of parsed) {
-            if (!h.heuristic || h.heuristic.length < 5) continue;
-
-            const sourcePrinciples = sourcesNamed(h.source_indices, principles);
-            if (!sourcePrinciples) { this.unclear++; continue; }
-            const id = this.deps.generateUUID();
-            const embedding = await this.deps.generateEmbedding(h.heuristic);
-            if (!embedding) continue;
-
-            const derived = derivedFields(sourcePrinciples);
-            const sourceIds = sourcePrinciples.map(p => p.id);
-            const project = commonProject(sourcePrinciples);
-            const lineage = sourceLineage(sourcePrinciples.map((p) => ({ id: p.id, payload: p as unknown as Record<string, unknown> })));
-
-            const held = await storeDerived(this.deps, { collection: ENHANCEMENT_COLLECTIONS.HEURISTICS, id }, embedding, {
-              content: h.heuristic,
-              type: "heuristic",
-              tier: "heuristic",
-              abstraction_tier: "heuristic",
-              tags: HEURISTIC_TAGS,
-              created_at: new Date().toISOString(),
-              source_principle_ids: sourceIds,
-              ...lineage,
-              ...DERIVED_TEMPORAL,
-              ...derived,
-              ...(project ? { project } : {}),
-            }, sourcePrinciples.map((p) => ({ id: p.id, read: p as unknown as Record<string, unknown> })));
-            if (held.length > 0) { this.heldBack.push(...held); continue; }
-
-            // Create derived_from edges
-            for (const srcId of sourceIds) {
-              const edgeId = this.deps.generateUUID();
-              const linkText = `${id} derived_from ${srcId}`;
-              const linkEmbed = await this.deps.generateEmbedding(linkText);
-              if (linkEmbed) {
-                await this.deps.storePoint("memory_links", edgeId, linkEmbed, {
-                  source_id: id,
-                  target_id: srcId,
-                  edge_type: "derived_from",
-                  relationship: "derived_from",
-                  confidence: 0.8,
-                  strength: 0.8,
-                  created_at: new Date().toISOString(),
-                  auto_generated: true,
-                });
-              }
-            }
-
-            heuristics.push({
-              id,
-              content: h.heuristic,
-              source_ids: sourceIds,
-              tier: "heuristic",
-              ...derived,
-              ...(project ? { project } : {}),
-            });
-          }
-        }
-      } catch { /* parse failure */ }
+    for (const said of this.listIn(await this.deps.ollamaGenerate(prompt)) as Array<{ heuristic?: unknown; source_indices?: unknown } | null>) {
+      const content = said?.heuristic;
+      if (typeof content !== "string" || content.length < 5) continue;
+      const sources = sourcesNamed(said?.source_indices, principles);
+      if (!sources) { run.unclear++; continue; }
+      const derived = derivedFields(sources), source_ids = sources.map((x) => x.id), project = commonProject(sources);
+      const lineage = sourceLineage(sources.map((x) => ({ id: x.id, payload: x as unknown as Record<string, unknown> })));
+      await this.add(run, heuristics, { id: this.deps.generateUUID(), content, source_ids, tier: "heuristic", ...derived, ...(project ? { project } : {}) }, { collection: ENHANCEMENT_COLLECTIONS.HEURISTICS, strength: 0.8, from: "claude_memories" }, {
+        content,
+        type: "heuristic",
+        tier: "heuristic",
+        abstraction_tier: "heuristic",
+        tags: HEURISTIC_TAGS,
+        created_at: new Date().toISOString(),
+        source_principle_ids: source_ids,
+        ...lineage,
+        ...DERIVED_TEMPORAL,
+        ...(project ? { project } : {}),
+        ...derived,
+      }, sources);
     }
 
     return heuristics;
@@ -902,32 +848,23 @@ No other text.`;
    * Full consolidation pipeline: Episodes → Facts → Principles → Heuristics
    */
   async consolidate(episodes: SourceEpisode[]): Promise<ConsolidationResult> {
-    let edgesCreated = 0;
-    this.heldBack = [];
-    this.unclear = 0;
-
-    // Step 1: Extract facts from episodes
-    const facts = await this.extractFacts(episodes);
-    edgesCreated += facts.reduce((sum, f) => sum + f.source_ids.length, 0);
-
-    // Step 2: Group facts into principles
-    const principles = await this.groupIntoPrinciples(facts);
-    edgesCreated += principles.reduce((sum, p) => sum + p.source_ids.length, 0);
-
-    // Step 3: Group principles into heuristics
-    const heuristics = await this.groupIntoHeuristics(principles);
-    edgesCreated += heuristics.reduce((sum, h) => sum + h.source_ids.length, 0);
+    const run = new Run(); // the engine is shared: what is left out belongs to this call
+    // Each stage gets what can still be used, and so does the answer: a later stage may find a source of an earlier one gone.
+    const allFacts = await this.extractFacts(episodes, run);
+    const allPrinciples = await this.groupIntoPrinciples(run.usable(allFacts), run);
+    const allHeuristics = await this.groupIntoHeuristics(run.usable(allPrinciples), run);
+    const [facts, principles, heuristics] = [allFacts, allPrinciples, allHeuristics].map((l) => run.usable(l));
 
     await this.deps.logAudit("memory_consolidation", {
       episodes_processed: episodes.length,
       facts_extracted: facts.length,
       principles_derived: principles.length,
       heuristics_created: heuristics.length,
-      edges_created: edgesCreated,
+      edges_created: run.edges,
     });
 
-    const held_back = [...new Set(this.heldBack)];
-    return { facts, principles, heuristics, edges_created: edgesCreated, ...(held_back.length > 0 ? { held_back } : {}), ...(this.unclear > 0 ? { not_stored_sources_unclear: this.unclear } : {}) };
+    const held_back = [...new Set(run.heldBack)];
+    return { facts, principles, heuristics, edges_created: run.edges, ...(held_back.length > 0 ? { held_back } : {}), ...(run.quarantined.length > 0 ? { held_in_quarantine: run.quarantined } : {}), ...(run.unclear > 0 ? { not_stored_sources_unclear: run.unclear } : {}), ...(run.errors.length > 0 ? { not_stored_errors: [...new Set(run.errors)] } : {}), ...(run.madeFromHeld.size > 0 ? { made_from_held_back: [...run.madeFromHeld] } : {}), ...(run.storedWithErrors.length > 0 ? { stored_with_errors: run.storedWithErrors } : {}) };
   }
 }
 

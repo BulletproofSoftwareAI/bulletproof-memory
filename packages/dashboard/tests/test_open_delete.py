@@ -98,6 +98,125 @@ def _refuse(env, monkeypatch, part):  # noqa: F811
     return lambda: monkeypatch.setattr(main, "qdrant_request", inner)
 
 
+def test_a_repeat_leaves_an_unrelated_memory_that_had_the_same_scratch_key_later(env, monkeypatch):  # noqa: F811
+    main, inner, key, later = env["main"], env["main"].qdrant_request, cid(70), "2026-02-01T00:00:00Z"
+    bad, incomplete = [], 0
+    for coll, pid, payload in (("memories_warm", B, {"original_id": key}), ("short_term_memory", key, {}), ("made later", B, {"original_id": key})):
+        n = count = 0
+        while count >= n:
+            n, count = n + 1, 0
+            _fill(env)
+            for c in (HOT, "memories_warm"):
+                env["store"][c].clear()
+            env["store"][LT] = {X: {"content": TEXT, "created_at": T, "original_id": key}}
+            at = "memories_warm" if coll == "made later" else coll
+            other = {"content": "about something else", "created_at": later, **payload}
+            if coll != "made later":
+                env["store"].setdefault(at, {})[pid] = other
+
+            async def request(method, path, body=None, *a, **k):
+                nonlocal count
+                if "/points" in path and not re.search(r"/points/(delete|payload|vectors)", path) and method != "PUT" and (coll == "made later" or f"/{at}/" in path):
+                    count += 1
+                    if count == n:
+                        return REFUSED
+                return await inner(method, path, body, *a, **k)
+            monkeypatch.setattr(main, "qdrant_request", request)
+            incomplete += env["delete"]().status_code != 200
+            monkeypatch.setattr(main, "qdrant_request", inner)
+            if coll == "made later":
+                env["store"][at][pid] = {**other, "created_at": "2999-01-01T00:00:00Z"}
+            env["delete"]()
+            if pid not in env["store"][at]:
+                bad.append(f"{coll} {n}: the other memory is lost")
+            if _left(env):
+                bad.append(f"{coll} {n}: left {_left(env)}")
+    assert bad == []
+    assert incomplete > 5
+
+
+LATE, LATER_STILL = "2999-01-01T00:00:00Z", "2999-01-02T00:00:00Z"
+
+
+def _first_try(env, monkeypatch):  # noqa: F811
+    """A first try that removes the memory and does not finish the search in the other records."""
+    again = _refuse(env, monkeypatch, "/causal_analysis/points/scroll")
+    assert env["delete"]().status_code != 200
+    again()
+
+
+def test_a_repeat_leaves_a_newer_memory_under_the_asked_id(env, monkeypatch):  # noqa: F811
+    _fill(env)
+    _first_try(env, monkeypatch)
+    assert X not in env["store"][LT]
+    env["store"][LT][X] = {"content": "about something else", "created_at": LATE}
+    env["store"]["memories_warm"][COPY] = {"content": "about something else", "created_at": LATE, "original_id": X}
+    again = env["delete"]()
+    assert again.status_code == 200 and "were not looked for and may remain" in again.json()["note"] and again.json()["newer_left"] == [COPY, X], again.text
+    assert X in env["store"][LT] and COPY in env["store"]["memories_warm"] and not _open_notes(env)
+    # What names only the id is the other memory's by now: the answer says that it may hold the text.
+    assert _left(env) == [f"causal_analysis/{cid(67)}"]
+    notes = [p for p in env["store"]["audit_log"].values() if p.get("action") == "delete_started" and p["details"]["memory_id"] == X]
+    assert len(notes) == 1 and notes[0]["started_at"] < LATE
+    third = env["delete"]()
+    assert third.status_code == 200 and "newer_left" not in third.json() and X not in env["store"][LT]
+
+
+def _notes(env):  # noqa: F811
+    return {p["details"]["memory_id"]: p for p in env["store"]["audit_log"].values() if p.get("action") == "delete_started"}
+
+
+@pytest.mark.parametrize("link", ["original_id", "source_memory_id"])
+@pytest.mark.parametrize("repeat", [False, True])
+def test_everything_that_names_the_id_of_another_memory_stays_whatever_its_date(env, monkeypatch, repeat, link):  # noqa: F811
+    _fill(env)
+    s, key, fact, early, had = env["store"], cid(70), cid(71), cid(72), cid(73)
+    s[LT][X]["original_id"] = key
+    if repeat:
+        _first_try(env, monkeypatch)
+    others = {(HOT, had): {"content": "about something else", "created_at": LATE},
+              ("memories_warm", cid(74)): {"content": "about something else", "created_at": LATE, link: key, "original_ids": [had]},
+              (LT, fact): {"content": "a fact about something else", "source_ids": [key], "created_at": LATER_STILL},
+              (LT, early): {"content": "a fact with an early date", "source_ids": [key], "created_at": T}}
+    for (coll, pid), payload in others.items():
+        s[coll][pid] = dict(payload)
+    r = env["delete"]()
+    assert r.status_code == 200 and r.json()["newer_left"] == [key], r.text
+    assert {k: s[k[0]].get(k[1]) for k in others} == others
+    assert X not in s[LT] and not _left(env)
+
+
+def test_the_finished_note_of_a_reused_id_stays_as_it_was(env):  # noqa: F811
+    _fill(env)
+    s, key = env["store"], cid(70)
+    s[HOT][key] = {"content": "an older one", "created_at": T}
+    assert asyncio.run(env["main"].api_delete_memory(key))["status"] == "ok"
+    was = _notes(env)[key]
+    s[LT][X]["original_id"] = key
+    s[HOT][key] = {"content": "about something else", "created_at": LATE}
+    assert env["delete"]().json()["newer_left"] == [key]
+    assert _notes(env)[key] == was and s[HOT][key]["content"] == "about something else"
+
+
+@pytest.mark.parametrize("broken", ["audit_log/points", f"{HOT}/points"])
+def test_nothing_is_removed_when_a_read_for_the_decision_fails(env, monkeypatch, broken):  # noqa: F811
+    _fill(env)
+    again = _refuse(env, monkeypatch, "/memories_warm/points/delete")
+    assert env["delete"]().status_code != 200
+    again()
+    env["store"][LT][X] = {"content": "about something else", "created_at": LATE}
+    main, inner = env["main"], env["main"].qdrant_request
+
+    async def request(method, path, body=None, *a, **k):
+        return REFUSED if path.endswith(f"/{broken}") else await inner(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    r = env["delete"]()
+    assert r.status_code == 500 and r.json()["not_started"] is True, r.text
+    monkeypatch.setattr(main, "qdrant_request", inner)
+    assert X in env["store"][LT] and COPY in env["store"]["memories_warm"]
+    assert env["delete"]().json()["newer_left"] == [X] and X in env["store"][LT] and not _left(env)
+
+
 def test_without_the_record_nothing_is_removed(env, monkeypatch):  # noqa: F811
     _fill(env)
     again = _refuse(env, monkeypatch, f"/{OPEN}/points?wait")
@@ -122,6 +241,38 @@ def test_the_record_is_listed_until_the_search_is_finished_and_the_server_says_t
     assert f'SEARCH_UNFINISHED = "{r.json()["error"]}"' in src and f'NOTHING_REMOVED = "{env["main"]._NOTHING_REMOVED}"' in src
     again()
     assert env["delete"]().json().get("finished") and _left(env) == [] and list(env["store"][OPEN]) == [cid(69)]
+
+
+def test_a_collection_that_cannot_be_read_is_not_said_to_be_empty(env, monkeypatch):  # noqa: F811
+    _fill(env)
+    again = _refuse(env, monkeypatch, "/collections/memories_warm/")
+    r = env["delete"]()
+    assert r.status_code == 500 and "removed" not in r.json(), r.text
+    assert r.json()["error"] == env["main"]._COPY_MAY_BE_LEFT
+    assert f'COPY_MAY_BE_LEFT = "{env["main"]._COPY_MAY_BE_LEFT}"' in (SERVER / "src/erasure.ts").read_text()
+    again()
+    assert COPY in env["store"]["memories_warm"]
+    assert env["delete"]().status_code == 200 and _left(env) == []
+
+
+def test_a_summary_whose_vector_was_not_written_is_found_by_the_repeat(env, monkeypatch):  # noqa: F811
+    _fill(env)
+    env["store"][LT][SUM].update(content=f"[SUMMARIZED from 2 memories]\n\n[1] {TEXT}\n\n---\n\n[2] another memory", is_summary=True)
+    main, inner, vectors = env["main"], env["main"].qdrant_request, []
+    state = {"down": True}
+
+    async def request(method, path, body=None, *a, **k):
+        if path.startswith(f"/collections/{LT}/points/vectors"):
+            if state["down"]:
+                return REFUSED
+            vectors.append(body["points"][0]["id"])
+        return await inner(method, path, body, *a, **k)
+    monkeypatch.setattr(main, "qdrant_request", request)
+    r = env["delete"]()
+    assert r.status_code == 500 and SUM in [e["id"] for e in r.json()["errors"]], r.text
+    state["down"] = False
+    assert env["delete"]().status_code == 200
+    assert SUM in vectors and _left(env) == []
 
 
 def test_it_finishes_a_delete_that_the_server_began(env):  # noqa: F811

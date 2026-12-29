@@ -132,7 +132,7 @@ export async function deriveText(deps: RouteDeps, req: z.infer<ReturnType<typeof
     ...(types.size === 1 && typeof payloads[0].type === "string" ? { type: payloads[0].type } : {}), ...kind.fields, content: req.text, created_at: new Date().toISOString(),
     ...(project ? { project } : {}), ...derivedFields(payloads), provenance_status: "generated", can_use_as_instruction: false,
     source_ids: ids, source_count: ids.length, ...sourceLineage(sources.map((s) => ({ id: s.id, payload: s.read }))),
-  }, sources);
+  }, sources.map((s) => ({ ...s, collection: kind.from })));
   if (left.length > 0) return done({ result: "refused" });
   if (!(await read(deps, kind.to, id))) return done({ result: "held", id, removed: [], kept: kind.replaces ? ids : [] });
   return done({ result: "stored", id, ...await removeSources() });

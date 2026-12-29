@@ -56,7 +56,7 @@ const OUTSIDE_FIELDS: Record<string, string> = {
   "VERIFICATION_COLLECTION": "bounded spec_name states_explored verified",
 };
 /** Links hold ids, a kind and a caller's evidence for it; docs/MCP-TOOLS.md names `memory_links`. */
-const LINKS = words("edge_type evidence relationship strength");
+const LINKS = words("confidence edge_type evidence relationship strength");
 /** Payloads whose fields the source does not show: a stored one that is moved or changed as it is, or one put together in another function. */
 const FOLLOWED = `
 advanced-memory.ts "working_memory": memPoint.payload
@@ -104,6 +104,7 @@ index.ts collection: next
 index.ts collection: payload
 index.ts destCollection: Identifier
 memory-enhancements.ts ENHANCEMENT_COLLECTIONS.COLD: original.payload
+memory-enhancements.ts collection: payload
 memory-share.ts rec.collection: fields
 multi-agent-coordination.ts MULTI_AGENT_COLLECTIONS.TASK_SPECIALIZATION: this.matrix.get(key)
 person-change.ts LONG_TERM: Object.fromEntries(Object.entries(change.fields).filter(([k, v]) => JS
@@ -135,7 +136,7 @@ describe("the fields that hold text", () => {
     for (const f of REST) {
       const at = f.lastIndexOf(" "), where = f.slice(0, at), key = f.slice(at + 1);
       if (OUTSIDE.test(where)) { (outside[where] ??= []).push(key); continue; }
-      if (where === "COLLECTIONS.LINKS" ? !LINKS.includes(key) : ![...STRIPPED, ...OWN, ...NEVER].includes(key)) unnamed.push(f);
+      if (/^(COLLECTIONS\.LINKS|"memory_links")$/.test(where) ? !LINKS.includes(key) : ![...STRIPPED, ...OWN, ...NEVER].includes(key)) unnamed.push(f);
       seen.add(key);
     }
     expect(unnamed).toEqual([]);

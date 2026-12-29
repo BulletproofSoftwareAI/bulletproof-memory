@@ -150,7 +150,7 @@ describe("a summary that is being stored while its source changes", () => {
     expect(made(), answer.text).toEqual([]);
   });
 
-  it.each([[true, 0], [false, 1]])("when the source cannot be read again: team %s, texts kept %i", async (team, kept) => {
+  it.each([true, false])("is not stored when the source cannot be read again: team %s", async (team) => {
     const { storeDerived } = await import("../src/stored-text.js"), { withViewerSource } = await import("../src/visibility.js"); // of one module graph
     const col = new Map<unknown, Json>(), who: Viewer = { team, person: team ? { id: "alice", assurance: "self-declared" } : null, projects: ["*"] };
     const run = withViewerSource(() => who, () => storeDerived({
@@ -160,8 +160,8 @@ describe("a summary that is being stored while its source changes", () => {
       changePayload: async (_c: string, id: any, fields: Json) => { for (const [k, v] of Object.entries(fields)) if (v === null) delete col.get(id)![k]; else col.get(id)![k] = v; },
       readAll: async () => { throw new Error("the store does not answer"); },
     }, { collection: MAIN, id: uuid(5) }, [1], { content: "made" }, [{ id: uuid(1), read: mem("alice", "project") }]));
-    if (team) await expect(run).rejects.toThrow("the store does not answer"); else expect(await run).toEqual([]);
-    expect(col.size).toBe(kept);
+    await expect(run).rejects.toThrow("the store does not answer");
+    expect(col.size).toBe(0);
   });
 
   it("does not take over an owner that the payload copied", async () => {
@@ -181,18 +181,47 @@ describe("a summary that is being stored while its source changes", () => {
 });
 
 describe("a text made from shared memories, when one of them is not there any more", () => {
-  it.each([[[uuid(1), uuid(2)], "project"], [[uuid(1)], "private"], [[], "private"]])("sources found again: %j", async (found, visibility) => {
+  const shared = mem("alice", "project"), FIRST = { id: uuid(1), payload: shared }, SECOND = { id: uuid(2), payload: shared };
+  it.each<[string, Json[], string[], Json | null]>([
+    ["both", [FIRST, SECOND], [], { visibility: "project" }], ["both, one of them private now", [FIRST, { ...SECOND, payload: mem("alice", "private") }], [], { visibility: "private" }],
+    ["one", [FIRST], [uuid(2)], null], ["none", [], [uuid(1), uuid(2)], null],
+  ])("found again: %s", async (_n, found, gone, stored) => {
     const { storeDerived } = await import("../src/stored-text.js"), { withViewerSource } = await import("../src/visibility.js"); // of one module graph
     let written: Json | null = null;
-    const alice: Viewer = { team: true, person: { id: "alice", assurance: "self-declared" }, projects: ["*"] }, read = mem("alice", "project");
-    await withViewerSource(() => alice, () => storeDerived({
+    const alice: Viewer = { team: true, person: { id: "alice", assurance: "self-declared" }, projects: ["*"] }, read = shared;
+    const left = await withViewerSource(() => alice, () => storeDerived({
       getPoint: async (c: string) => (c === MAIN && written ? { payload: written } : null),
       storePoint: async (_c: string, _id: any, _v: number[], p: Json) => { written = { ...p }; },
-      deletePoints: async () => {}, scrollPoints: async () => [],
-      readAll: async () => (found as string[]).map((id) => ({ id, payload: read })),
+      deletePoints: async () => { written = null; }, scrollPoints: async () => [],
+      readAll: async () => found as any,
       changePayload: async (_c: string, _id: any, fields: Json) => { written = { ...written, ...fields }; },
     }, { collection: MAIN, id: uuid(5) }, [1], { content: "made" }, [{ id: uuid(1), read }, { id: uuid(2), read }]));
-    expect(written).toMatchObject({ visibility });
+    expect(left).toEqual(gone);
+    if (stored) expect(written).toMatchObject(stored); else expect(written).toBeNull();
+  });
+});
+
+describe("a source is found again", () => {
+  const AT = "2026-01-01T00:00:00.000Z", LATER = "2026-02-01T00:00:00.000Z";
+  it.each<[string, Json[], boolean]>([
+    ["where it was read", [{ collection: MAIN, payload: { created_at: AT } }], true],
+    ["where it was read, written another way", [{ collection: MAIN, payload: { created_at: "2026-01-01T01:00:00.000+01:00" } }], true],
+    ["where it was read, without a date", [{ collection: MAIN, payload: {} }], true],
+    ["not when another memory is there now", [{ collection: MAIN, payload: { created_at: LATER } }], false],
+    ["in the tier it was moved to", [{ collection: WARM, payload: { created_at: AT } }], true],
+    ["not when another memory in another tier has its id", [{ collection: WARM, payload: { created_at: LATER } }], false],
+    ["not when nothing says that the one in another tier is it", [{ collection: WARM, payload: {} }], false],
+  ])("%s", async (_n, rows, found) => {
+    const { storeDerived } = await import("../src/stored-text.js");
+    let written: Json | null = null;
+    const left = await storeDerived({
+      getPoint: async (c: string) => (c === MAIN && written ? { payload: written } : null),
+      storePoint: async (_c: string, _id: any, _v: number[], p: Json) => { written = { ...p }; },
+      deletePoints: async () => { written = null; }, scrollPoints: async () => [],
+      readAll: async () => rows.map((r) => ({ ...r, id: uuid(1) })) as any,
+      changePayload: async (_c: string, _id: any, fields: Json) => { written = Object.fromEntries(Object.entries({ ...written, ...fields }).filter(([, v]) => v !== null)); },
+    }, { collection: MAIN, id: uuid(5) }, [1], { content: "made" }, [{ collection: MAIN, id: uuid(1), read: { created_at: AT } }]);
+    expect([left, written !== null]).toEqual(found ? [[], true] : [[uuid(1)], false]);
   });
 });
 
