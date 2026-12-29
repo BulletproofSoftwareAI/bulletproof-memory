@@ -476,16 +476,17 @@ export const TEAM_RULES: Readonly<Record<string, TeamUse>> = Object.fromEntries(
 const TEAM_REFUSED_ROUTES: ReadonlySet<string> = new Set(["/memory/rollback"]);
 
 /**
- * What the bridge still does for a caller's own key when the server keeps shared memories only
- * (BPM_SHARED_ONLY, src/shared-only.ts). Everything else could bring in a text that nobody
- * confirmed, so a new tool or route is closed until it is listed here:
+ * What a server that keeps shared memories only (BPM_SHARED_ONLY, src/shared-only.ts) still does,
+ * for every caller: a person's key, the operator and the server's own session. Everything else
+ * could bring in a text that nobody confirmed, so a new tool or route is closed until it is
+ * listed here:
  *   memory_store         for a project only, checked before the text is used
  *   memory_share         sharing only
  *   memory_recall, rag_search, /person/read   reads: the words of a search, never kept as text
  *   /memory/change       what a person does with a shared memory, which stays shared
  *   /memory/quarantine   held shared memories, decided by a person who signed in, or the operator
- * The others take no text. The scheduled workflows work on groups of shared memories with their
- * own key, and are not affected.
+ * The others take no text. The scheduled workflows are closed as a whole (workflow-groups.ts):
+ * they write new texts and notes with nobody there to confirm them.
  */
 export const SHARED_ONLY_OPEN: ReadonlySet<string> = new Set([
   "memory_store", "memory_share", "memory_recall", "rag_search", "compliance_dashboard",
@@ -498,7 +499,7 @@ export function teamRefusal(principal: Principal, hasPerson: boolean, req: Acces
   const [name] = req.target.split(" ");
   const use = name.startsWith("/") ? (TEAM_REFUSED_ROUTES.has(name) ? "refused" : "guarded") : Object.hasOwn(TEAM_RULES, name) ? TEAM_RULES[name] : "refused";
   if (use === "refused") return `${req.target} is not available in team mode`;
-  if (sharedOnly && principal.via === "bridge" && !principal.group && !SHARED_ONLY_OPEN.has(name)) return `${req.target} is not available on a server that keeps shared memories only`;
+  if (sharedOnly && !SHARED_ONLY_OPEN.has(name)) return `${req.target} is not available on a server that keeps shared memories only`;
   if (use === "stdio" && principal.via !== "stdio") return `${req.target} is not available on the bridge in team mode`;
   if (use === "stdio" && !hasPerson) return `${req.target} needs a person in team mode`;
   // A workflow writes for its group, which can be everybody in a project.

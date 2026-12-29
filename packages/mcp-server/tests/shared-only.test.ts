@@ -12,15 +12,16 @@ import { DASHBOARD, MAIN, owned, personBridge, type Reply } from "./helpers/pers
 import { fakePostgres, PG_SETTINGS } from "./helpers/fake-postgres.js";
 import { PROJECT, put, serve, uuid } from "./helpers/two-people.js";
 import { OPERATIONS, TEAM_RULES, teamRefusal, type AccessRequest, type Principal } from "../src/access-control.js";
-import { assertStaysShared } from "../src/shared-only.js";
+import { assertStaysShared, NOT_FOR_PROJECT } from "../src/shared-only.js";
 import { loadTeamSettings } from "../src/visibility.js";
 
 type Json = Record<string, any>;
-const ON = { BPM_SHARED_ONLY: "on" }, MARKER = "quokka-seventeen";
+const WORKFLOWS = "w".repeat(40), ON = { BPM_SHARED_ONLY: "on", BPM_WORKFLOW_KEY: WORKFLOWS }, MARKER = "quokka-seventeen";
 const b = personBridge({
   alice: { grants: ["read", "write", "verify", "forget", "all_projects"], person: "alice" },
   "alice-dashboard": { grants: DASHBOARD, person: "alice", sign_in: true },
   bob: { grants: ["read", "write"], person: "bob" },
+  local: { grants: ["read", "write", "verify", "forget", "admin", "all_projects"] }, // the server's own session, which has no person
 });
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 const tool = (as: string, name: string, args: Json): Promise<Reply> => b.ask(as, "/tools/call", { tool: name, args });
@@ -50,7 +51,7 @@ describe("what the bridge refuses", () => {
     ["shared, with an empty project", { visibility: "project", project: "  " }],
   ])("memory_store, %s: refused before the text goes anywhere", async (_name, args) => {
     const calls = b.store.calls.length, r = await tool("alice", "memory_store", { content: `my ${MARKER} note`, type: "context", ...args });
-    expect(r.text).toMatch(/shared memories only/);
+    expect(r.text).toContain(JSON.stringify(NOT_FOR_PROJECT).slice(1, 60));
     expect(reached(MARKER)).toEqual([]);
     expect(b.store.calls.slice(calls)).toEqual([]);
   });
@@ -76,26 +77,68 @@ describe("what the bridge refuses", () => {
     expect(may.text).toMatch(/"forget":true/);
   });
 
-  it.each(["/memory/move", "/memory/derive", "/guard/screen"])("%s, which takes a text", async (path) => {
-    put(b.store, MAIN, uuid(1), owned("alice", "project"));
-    const r = await b.ask("alice", path, { id: uuid(1), content: MARKER, text: MARKER });
-    expect(r.status, r.text).toBe(403);
-    expect(r.text).toMatch(/shared memories only/);
+  /** The refusal itself, word for word: another reason to refuse would hide that this one is gone. */
+  const closed = (target: string): string => `AccessDenied: ${target} is not available on a server that keeps shared memories only`;
+  /** Tools of the bridge that take a text, each with input that it accepts. */
+  const ON_THE_BRIDGE: Array<[string, Json]> = [
+    ["memory_verify", { memory_id: uuid(1), notes: MARKER }],
+    ["contradiction_check", { operation: "detect", content: MARKER }],
+  ];
+  /** Tools that only the server's own session has. */
+  const OF_THE_SESSION: Array<[string, Json]> = [
+    ["episode", { operation: "start", task: MARKER }],
+    ["memory_supersede", { operation: "link", new_id: uuid(1), old_ids: [uuid(2)] }],
+    ["graph_store", { node_type: "memory", node_id: uuid(1), edges: [{ target_id: uuid(2), relationship: MARKER }] }],
+    ["memory_scratch", { operation: "create", key: "note", content: MARKER }],
+  ];
+  const errorOf = (text: string): unknown => { const j = JSON.parse(text); return j.content ? JSON.parse(j.content[0].text).error : j.error; };
+
+  it.each<[string, Json]>([
+    ["/memory/move", { workflow: "compaction", run_id: "r1", move: "hot_to_warm", items: [] }],
+    ["/memory/derive", { workflow: "compaction", run_id: "r1", kind: "summary", text: MARKER, sources: [] }],
+    ["/guard/screen", { content: MARKER }],
+  ])("%s, which takes a text", async (path, body) => {
+    const r = await b.ask("alice", path, body);
+    expect([r.status, r.json.error]).toEqual([403, closed(path)]);
     expect(reached(MARKER)).toEqual([]);
   });
 
-  it("every other tool that a person's key could use: new ones are closed until they are listed", async () => {
-    const alice: Principal = { id: "alice", via: "bridge", grants: new Set(OPERATIONS), projects: ["*"], person: { id: "alice", assurance: "verified" } };
+  it("every tool that is not listed, for every caller: new ones are closed until they are listed", async () => {
+    const person = { id: "alice", assurance: "verified" }, all = { grants: new Set(OPERATIONS), projects: ["*"] };
+    const callers = [{ id: "alice", via: "bridge", person, ...all }, { id: "local", via: "stdio", person, ...all }, { id: "workflows", via: "bridge", group: { kind: "owner", owner: "alice" }, ...all }] as unknown as Principal[];
     const ask = (target: string): AccessRequest => ({ operation: "read", target, scope: "none", activeProject: PROJECT });
-    const open = Object.keys(TEAM_RULES).filter((t) => teamRefusal(alice, true, ask(t), true) === null);
-    expect(open.sort()).toEqual(["compliance_dashboard", "memory_recall", "memory_share", "memory_store", "rag_search"]);
-    expect(teamRefusal(alice, true, ask("/a/new/route"), true)).toMatch(/shared memories only/);
-    expect(teamRefusal(alice, true, ask("/a/new/route"))).toBeNull(); // control
-    for (const [name, args] of [["memory_verify", { memory_id: uuid(1), method: "manual", notes: MARKER }], ["contradiction_check", { content: MARKER }], ["self_assess", { operation: MARKER }], ["red_team", { operation: MARKER }]] as const) {
-      const r = await tool("alice", name, args);
-      expect([name, r.status], r.text).toEqual([name, expect.any(Number)]);
-      expect(r.status, r.text).toBeGreaterThanOrEqual(400);
+    for (const caller of callers) {
+      const open = Object.keys(TEAM_RULES).filter((t) => teamRefusal(caller, true, ask(t), true) === null);
+      expect([caller.id, open.sort()]).toEqual([caller.id, ["compliance_dashboard", "memory_recall", "memory_share", "memory_store", "rag_search"]]);
+      expect(teamRefusal(caller, true, ask("/a/new/route"), true)).toBe("/a/new/route is not available on a server that keeps shared memories only");
+      expect(teamRefusal(caller, true, ask("/a/new/route"))).toBeNull(); // control
     }
+  });
+
+  it.each(ON_THE_BRIDGE)("%s with valid input, by a person's key", async (name, args) => {
+    const r = await tool("alice", name, args);
+    expect([r.status, errorOf(r.text)]).toEqual([403, closed(name)]);
+    expect(reached(MARKER)).toEqual([]);
+  });
+
+  it.each([...ON_THE_BRIDGE, ...OF_THE_SESSION])("%s with valid input, by the server's own session", async (name, args) => {
+    const r = await b.server.call(name, args);
+    expect(r.text).toContain(closed(name));
+    expect(reached(MARKER)).toEqual([]);
+  });
+
+  it("the workflows' key, on every path and for every group, before anything is read or written", async () => {
+    const calls = b.store.calls.length, group = { kind: "owner", owner: "alice" };
+    for (const [path, body] of [
+      ["/tools/call", { group, tool: "memory_store", args: shared(MARKER) }],
+      ["/tools/call", { group, tool: "contradiction_check", args: { operation: "detect", content: MARKER } }],
+      ["/workflow/groups", { kind: "owner", collections: [MAIN] }], ["/workflow/system", { job: "x" }], ["/workflow/read", { group }], ["/workflow/write", { group, text: MARKER }],
+      ["/memory/move", { group }], ["/memory/derive", { group, text: MARKER }],
+    ] as Array<[string, Json]>) {
+      const r = await b.ask(WORKFLOWS, path, body);
+      expect([path, r.status, r.json.error]).toEqual([path, 403, "AccessDenied: no workflow works on a server that keeps shared memories only"]);
+    }
+    expect(b.store.calls.slice(calls)).toEqual([]);
     expect(reached(MARKER)).toEqual([]);
   });
 

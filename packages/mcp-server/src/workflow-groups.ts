@@ -282,6 +282,7 @@ export async function answerWorkflow(deps: WorkflowDeps, path: string, body: unk
   if (!WORKFLOW_PATHS.includes(path)) return refused(`AccessDenied: ${WORKFLOW_KEY_ENV} is not for this call`);
   if (!deps.team.team) return refused(`${WORKFLOW_KEY_ENV} works in team mode only`, 409);
   if (deps.team.problem) return refused(`Nothing was done: ${deps.team.problem}`, 409);
+  if (deps.team.sharedOnly) return refused("AccessDenied: no workflow works on a server that keeps shared memories only");
   if (path === "/workflow/groups") return listGroups(deps, body);
   if (path === "/workflow/system") return systemJob(deps, body);
   const group = GroupSchema.safeParse((body as { group?: unknown } | null)?.group);
