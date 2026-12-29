@@ -131,12 +131,14 @@ export interface ConsolidationResult {
   facts: ExtractedItem[];
   principles: ExtractedItem[];
   heuristics: ExtractedItem[];
-  /** Sources that were being deleted: what was made from them was not kept. Run it again for the rest. */
+  /** Sources that are retired, held in quarantine or being deleted: what was made from them was not kept. Run it again for the rest. */
   held_back?: string[];
   /** Ids of what the write screen holds in quarantine: not in the lists above. */
   held_in_quarantine?: string[];
   /** Principles and heuristics that were not stored: the model did not say which sources, and those it saw are of several projects. */
   not_stored_sources_unclear?: number;
+  /** Why texts were not stored: the store did not answer. */
+  not_stored_errors?: string[];
   edges_created: number;
 }
 
@@ -600,6 +602,16 @@ export class ProvenanceManager {
 /** An episode to consolidate, with what is taken over from it. */
 export type SourceEpisode = { id: string; content: string; project?: string; sensitivity?: unknown; gov_approval_status?: unknown; requires_user_confirmation?: unknown };
 
+/** What one run of consolidate leaves out. */
+class Run {
+  /** Sources found to be deleted. */
+  readonly heldBack: string[] = [];
+  /** What the write screen put into quarantine. */
+  readonly quarantined: string[] = [];
+  unclear = 0;
+  readonly errors: string[] = [];
+}
+
 export class AbstractionEngine {
   private deps: MemoryEnhancementDeps;
 
@@ -615,11 +627,10 @@ export class AbstractionEngine {
     this.deps = deps;
   }
 
-  /** Sources found to be deleted during this run. */
-  private heldBack: string[] = [];
-  /** What the write screen put into quarantine during this run. */
-  private quarantined: string[] = [];
-  private unclear = 0;
+  /** storeDerived; null when the store did not answer, which the run then says. */
+  private async store(run: Run, ...args: Parameters<typeof storeDerived>): Promise<string[] | null> {
+    try { return await storeDerived(...args); } catch (err) { run.errors.push(err instanceof Error ? err.message : String(err)); return null; }
+  }
 
   /**
    * Get the abstraction weight multiplier for a collection/tier.
@@ -631,7 +642,7 @@ export class AbstractionEngine {
   /**
    * Extract facts from a set of episode memories using LLM.
    */
-  private async extractFacts(episodes: SourceEpisode[]): Promise<ExtractedItem[]> {
+  private async extractFacts(episodes: SourceEpisode[], run = new Run()): Promise<ExtractedItem[]> {
     if (episodes.length === 0) return [];
     const project = commonProject(episodes);
 
@@ -666,7 +677,7 @@ No other text.`;
             // §5.2 row 4: episodes carry no polarity, so a fact gets `generated`
             // and no polarity.
             const derived = derivedFields(episodes.map(({ sensitivity, gov_approval_status, requires_user_confirmation }) => ({ sensitivity, gov_approval_status, requires_user_confirmation })));
-            const held = await storeDerived(this.deps, { collection: "claude_memories", id }, embedding, {
+            const held = await this.store(run, this.deps, { collection: "claude_memories", id }, embedding, {
               content: factContent,
               type: "fact",
               tier: "fact",
@@ -678,11 +689,12 @@ No other text.`;
               ...(project ? { project } : {}),
               ...derived,
             }, episodes.map((e) => ({ id: e.id, read: e as unknown as Record<string, unknown> })));
+            if (!held) continue;
             if (held.length > 0) { // every fact was made from all episodes: again, from the others
-              this.heldBack.push(...held);
-              return await this.extractFacts(episodes.filter((e) => !held.includes(normalizePointId(e.id))));
+              run.heldBack.push(...held);
+              return await this.extractFacts(episodes.filter((e) => !held.includes(normalizePointId(e.id))), run);
             }
-            if (!(await this.deps.getPoint("claude_memories", id))) { this.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
+            if (!(await this.deps.getPoint("claude_memories", id))) { run.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
 
             // Create derived_from edges to source episodes
             for (const ep of episodes) {
@@ -722,7 +734,7 @@ No other text.`;
   /**
    * Group related facts into principles.
    */
-  private async groupIntoPrinciples(facts: ExtractedItem[]): Promise<ExtractedItem[]> {
+  private async groupIntoPrinciples(facts: ExtractedItem[], run = new Run()): Promise<ExtractedItem[]> {
     if (facts.length < 2) return [];
 
     const fence = promptFence("fact");
@@ -751,7 +763,7 @@ No other text.`;
             if (!p.principle || p.principle.length < 5) continue;
 
             const sourceFacts = sourcesNamed(p.source_indices, facts);
-            if (!sourceFacts) { this.unclear++; continue; }
+            if (!sourceFacts) { run.unclear++; continue; }
             const id = this.deps.generateUUID();
             const embedding = await this.deps.generateEmbedding(p.principle);
             if (!embedding) continue;
@@ -761,7 +773,7 @@ No other text.`;
             const project = commonProject(sourceFacts);
             const lineage = sourceLineage(sourceFacts.map((f) => ({ id: f.id, payload: f as unknown as Record<string, unknown> })));
 
-            const held = await storeDerived(this.deps, { collection: "claude_memories", id }, embedding, {
+            const held = await this.store(run, this.deps, { collection: "claude_memories", id }, embedding, {
               content: p.principle,
               type: "fact",
               tier: "principle",
@@ -776,8 +788,9 @@ No other text.`;
               // requires_user_confirmation is inherited from any source fact (H2).
               ...derived,
             }, sourceFacts.map((f) => ({ id: f.id, read: f as unknown as Record<string, unknown> })));
-            if (held.length > 0) { this.heldBack.push(...held); continue; }
-            if (!(await this.deps.getPoint("claude_memories", id))) { this.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
+            if (!held) continue;
+            if (held.length > 0) { run.heldBack.push(...held); continue; }
+            if (!(await this.deps.getPoint("claude_memories", id))) { run.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
 
             // Create derived_from edges
             for (const srcId of sourceIds) {
@@ -818,7 +831,7 @@ No other text.`;
   /**
    * Group principles into high-level heuristics stored in the heuristics collection.
    */
-  private async groupIntoHeuristics(principles: ExtractedItem[]): Promise<ExtractedItem[]> {
+  private async groupIntoHeuristics(principles: ExtractedItem[], run = new Run()): Promise<ExtractedItem[]> {
     if (principles.length < 2) return [];
 
     const fence = promptFence("principle");
@@ -847,7 +860,7 @@ No other text.`;
             if (!h.heuristic || h.heuristic.length < 5) continue;
 
             const sourcePrinciples = sourcesNamed(h.source_indices, principles);
-            if (!sourcePrinciples) { this.unclear++; continue; }
+            if (!sourcePrinciples) { run.unclear++; continue; }
             const id = this.deps.generateUUID();
             const embedding = await this.deps.generateEmbedding(h.heuristic);
             if (!embedding) continue;
@@ -857,7 +870,7 @@ No other text.`;
             const project = commonProject(sourcePrinciples);
             const lineage = sourceLineage(sourcePrinciples.map((p) => ({ id: p.id, payload: p as unknown as Record<string, unknown> })));
 
-            const held = await storeDerived(this.deps, { collection: ENHANCEMENT_COLLECTIONS.HEURISTICS, id }, embedding, {
+            const held = await this.store(run, this.deps, { collection: ENHANCEMENT_COLLECTIONS.HEURISTICS, id }, embedding, {
               content: h.heuristic,
               type: "heuristic",
               tier: "heuristic",
@@ -870,8 +883,9 @@ No other text.`;
               ...derived,
               ...(project ? { project } : {}),
             }, sourcePrinciples.map((p) => ({ id: p.id, read: p as unknown as Record<string, unknown> })));
-            if (held.length > 0) { this.heldBack.push(...held); continue; }
-            if (!(await this.deps.getPoint(ENHANCEMENT_COLLECTIONS.HEURISTICS, id))) { this.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
+            if (!held) continue;
+            if (held.length > 0) { run.heldBack.push(...held); continue; }
+            if (!(await this.deps.getPoint(ENHANCEMENT_COLLECTIONS.HEURISTICS, id))) { run.quarantined.push(id); continue; } // the write screen holds its text: it is shown to nobody, the next prompt included
 
             // Create derived_from edges
             for (const srcId of sourceIds) {
@@ -913,20 +927,18 @@ No other text.`;
    */
   async consolidate(episodes: SourceEpisode[]): Promise<ConsolidationResult> {
     let edgesCreated = 0;
-    this.heldBack = [];
-    this.quarantined = [];
-    this.unclear = 0;
+    const run = new Run(); // the engine is shared: what is left out belongs to this call
 
     // Step 1: Extract facts from episodes
-    const facts = await this.extractFacts(episodes);
+    const facts = await this.extractFacts(episodes, run);
     edgesCreated += facts.reduce((sum, f) => sum + f.source_ids.length, 0);
 
     // Step 2: Group facts into principles
-    const principles = await this.groupIntoPrinciples(facts);
+    const principles = await this.groupIntoPrinciples(facts, run);
     edgesCreated += principles.reduce((sum, p) => sum + p.source_ids.length, 0);
 
     // Step 3: Group principles into heuristics
-    const heuristics = await this.groupIntoHeuristics(principles);
+    const heuristics = await this.groupIntoHeuristics(principles, run);
     edgesCreated += heuristics.reduce((sum, h) => sum + h.source_ids.length, 0);
 
     await this.deps.logAudit("memory_consolidation", {
@@ -937,8 +949,8 @@ No other text.`;
       edges_created: edgesCreated,
     });
 
-    const held_back = [...new Set(this.heldBack)];
-    return { facts, principles, heuristics, edges_created: edgesCreated, ...(held_back.length > 0 ? { held_back } : {}), ...(this.quarantined.length > 0 ? { held_in_quarantine: this.quarantined } : {}), ...(this.unclear > 0 ? { not_stored_sources_unclear: this.unclear } : {}) };
+    const held_back = [...new Set(run.heldBack)];
+    return { facts, principles, heuristics, edges_created: edgesCreated, ...(held_back.length > 0 ? { held_back } : {}), ...(run.quarantined.length > 0 ? { held_in_quarantine: run.quarantined } : {}), ...(run.unclear > 0 ? { not_stored_sources_unclear: run.unclear } : {}), ...(run.errors.length > 0 ? { not_stored_errors: [...new Set(run.errors)] } : {}) };
   }
 }
 

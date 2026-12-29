@@ -1736,8 +1736,11 @@ async function searchPoints(
   return (result.result || []).filter((p) => !isUnfinished((p as { payload?: unknown }).payload));
 }
 
-/** For what a tool shows of a search: a record held in place by an earlier version (quarantine.ts) is not read. */
-const readable = (hits: unknown[]): unknown[] => hits.filter((p) => !isQuarantined((p as { payload?: unknown }).payload));
+/** So many more are searched for than are shown, as hidden ones are left out after the search. */
+const HIDDEN_EXTRA = 20;
+/** For what a tool shows of a search: a retired record, and one held in place by an earlier version (quarantine.ts), is not read. */
+const outOfUse = (p: Record<string, unknown> | undefined): boolean => isQuarantined(p) || isRetired(p);
+const readable = (hits: unknown[], limit: number): unknown[] => hits.filter((p) => !outOfUse((p as { payload?: Record<string, unknown> }).payload)).slice(0, limit);
 
 // The point-id shapes Qdrant accepts: a UUID or an unsigned integer. Anything
 // else is answered 400 ("not a valid point ID"), which would arrive as a throw.
@@ -6099,7 +6102,7 @@ server.tool(
       // is left (each pass drops at least one source, so this ends).
       const newId = generateUUID();
       let kept = sources;
-      const heldBack: string[] = []; // retired or being deleted: left out
+      const heldBack: string[] = []; // retired, held in quarantine or being deleted: left out
       for (;;) {
         const summary = buildSectioned(SUMMARY_FORMAT, kept.map((s) => s.content));
         const embedding = await generateEmbedding(summary);
@@ -6115,7 +6118,7 @@ server.tool(
             heldBack.push(...held);
             if (kept !== sources) await deletePoints(collection, [newId]);
             kept = kept.filter((s) => !held.includes(normalizePointId(s.id)));
-            if (kept.length === 0) throw new Error("every source is retired or being deleted; no summary was kept");
+            if (kept.length === 0) throw new Error("every source is retired, held in quarantine or being deleted; no summary was kept");
             continue;
           }
         } catch (err) {
@@ -6312,7 +6315,7 @@ server.tool(
           const embedding = await generateEmbedding(args.query);
           if (!embedding) throw new Error("Failed to generate embedding");
 
-          const results = readable(await searchPoints(COLLECTIONS.EPISODES, embedding, args.limit || 5, 0.3));
+          const results = readable(await searchPoints(COLLECTIONS.EPISODES, embedding, (args.limit || 5) + HIDDEN_EXTRA, 0.3), args.limit || 5);
 
           return {
             content: [{
@@ -6421,7 +6424,7 @@ server.tool(
           const filter = must.length > 0
             ? { must, should: projectShould }
             : { should: projectShould };
-          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 5, 0.3, filter));
+          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, (args.limit || 5) + HIDDEN_EXTRA, 0.3, filter), args.limit || 5);
 
           return {
             content: [{
@@ -6445,7 +6448,7 @@ server.tool(
           const filter = args.agent
             ? { must: [{ key: "agent", match: { value: args.agent } }], should: projectShould2 }
             : { should: projectShould2 };
-          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, args.limit || 3, 0.4, filter)) as any[];
+          const results = readable(await searchPoints(COLLECTIONS.LEARNINGS, embedding, (args.limit || 3) + HIDDEN_EXTRA, 0.4, filter), args.limit || 3) as any[];
 
           if (results.length === 0) {
             return {
@@ -6683,7 +6686,7 @@ server.tool(
           const filterObj = procMust.length > 0
             ? { must: procMust, should: procProjectShould }
             : { should: procProjectShould };
-          const results = readable(await searchPoints(COLLECTIONS.PROCEDURES, embedding, args.limit || 3, 0.5, filterObj));
+          const results = readable(await searchPoints(COLLECTIONS.PROCEDURES, embedding, (args.limit || 3) + HIDDEN_EXTRA, 0.5, filterObj), args.limit || 3);
 
           return {
             content: [{
@@ -6932,10 +6935,10 @@ server.tool(
           const results = readable(await searchPoints(
             COLLECTIONS.TRAJECTORIES,
             embedding,
-            args.limit || 3,
+            (args.limit || 3) + HIDDEN_EXTRA,
             0.6,
             trajProjectFilter
-          )) as any[];
+          ), args.limit || 3) as any[];
 
           if (results.length === 0) {
             return {
@@ -7242,9 +7245,9 @@ server.tool(
             // Create summary (simple concatenation - in production, use LLM)
             const summaryId = generateUUID();
             let members = candidates as any[];
-            const heldBack: string[] = []; // retired or being deleted: left out
+            const heldBack: string[] = []; // retired, held in quarantine or being deleted: left out
             for (;;) {
-              if (members.length === 0) throw new Error("every memory of the cluster is retired or being deleted; no summary was kept");
+              if (members.length === 0) throw new Error("every memory of the cluster is retired, held in quarantine or being deleted; no summary was kept");
               const contents = members.map((c: any) => c.payload?.content).filter(Boolean);
               const summary = buildSectioned(CLUSTER_SUMMARY_FORMAT, contents);
               const summaryEmbedding = await generateEmbedding(summary);
@@ -7322,9 +7325,9 @@ server.tool(
               ...digestsOf(mergedSources(sources)),
               ...(mergeProject ? { project: mergeProject } : {}),
             } as Record<string, unknown>);
-            const mergedId = generateUUID(), heldBack: string[] = []; // retired or being deleted: left out
+            const mergedId = generateUUID(), heldBack: string[] = []; // retired, held in quarantine or being deleted: left out
             for (;;) {
-              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} retired or being deleted. Nothing was merged; run it again`);
+              if (mergeable.length < 2) throw new Error(`fewer than 2 memories are left to merge: ${heldBack.join(", ")} retired, held in quarantine or being deleted. Nothing was merged; run it again`);
               const merge = mergeOf(mergeable);
               const mergedEmbedding = await generateEmbedding(String(merge.content));
               if (!mergedEmbedding) throw new Error("Failed to generate merged embedding");
@@ -10062,7 +10065,7 @@ server.tool(
             for (const epId of args.episode_ids) {
               try {
                 const ep = await getPoint("episodes", epId) as { payload?: Record<string, unknown> } | null;
-                if (ep?.payload && !isQuarantined(ep.payload)) {
+                if (ep?.payload && !outOfUse(ep.payload)) {
                   const content = (ep.payload.task as string) || (ep.payload.content as string) || "";
                   const learnings = (ep.payload.learnings as string[]) || [];
                   const fullContent = learnings.length > 0
@@ -10076,10 +10079,9 @@ server.tool(
             // Fetch recent completed episodes
             const recentEpisodes = await scrollPoints("episodes", {
               must: [{ key: "status", match: { value: "completed" } }],
-            }, args.max_episodes || 20) as Array<{ id: string; payload?: Record<string, unknown> }>;
+            }, (args.max_episodes || 20) + HIDDEN_EXTRA) as Array<{ id: string; payload?: Record<string, unknown> }>;
 
-            for (const ep of recentEpisodes) {
-              if (isQuarantined(ep.payload)) continue;
+            for (const ep of readable(recentEpisodes, args.max_episodes || 20) as typeof recentEpisodes) {
               const content = (ep.payload?.task as string) || (ep.payload?.content as string) || "";
               const learnings = (ep.payload?.learnings as string[]) || [];
               const fullContent = learnings.length > 0
@@ -10117,8 +10119,9 @@ server.tool(
                 heuristics_created: result.heuristics.length,
                 heuristics: result.heuristics.map(h => ({ id: h.id, content: h.content, sources: h.source_ids.length })),
                 edges_created: result.edges_created,
-                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
+                ...(result.held_back ? { held_back: result.held_back, note: "The memories in held_back are retired, held in quarantine or being deleted: what was made from them was not kept. Run it again for the rest." } : {}),
                 ...(result.held_in_quarantine ? { held_in_quarantine: result.held_in_quarantine, held_note: "The write screen holds these in quarantine until an operator reviews them (memory_quarantine list), or another job removed them. Nothing was made from them." } : {}),
+                ...(result.not_stored_errors ? { not_stored_errors: result.not_stored_errors, not_stored_errors_note: "Some texts were not stored, as the store did not answer. Run it again." } : {}),
                 ...(result.not_stored_sources_unclear ? { not_stored_sources_unclear: result.not_stored_sources_unclear, not_stored_note: "The model did not say which entries these were made from, and those it was shown are of several projects." } : {}),
               }, null, 2),
             }],
@@ -14382,7 +14385,6 @@ async function main() {
       recordIdFor: (id: string) => (ownKey(id) === id ? id : keyToUUID(ownKey(`flow_${id}`))),
       ollamaGenerate,
       mayShow: (p: Record<string, unknown>) => mayShow(p, inProject()),
-      lookUpTexts: (ids: string[]) => lookUpTexts(ids, inProject()),
       storeDeps,
     };
 

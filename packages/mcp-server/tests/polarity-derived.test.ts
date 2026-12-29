@@ -185,6 +185,7 @@ function installFetchStub(): void {
         return json({ result: found });
       }
     }
+    if (path.endsWith("/points/scroll")) return json({ result: { points: [], next_page_offset: null } });
     return json({ result: [] });
   }) as typeof fetch;
 }

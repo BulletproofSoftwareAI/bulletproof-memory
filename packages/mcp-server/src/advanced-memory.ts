@@ -976,7 +976,7 @@ export class SelfAssessment {
     const failedTrajectories = (await this.deps.searchPoints(
       "trajectories",
       embedding,
-      20,
+      40, // 20, and more for those left out
       0.3,
       {
         should: [
@@ -985,15 +985,15 @@ export class SelfAssessment {
           { key: "status", match: { value: "failed" } },
         ],
       }
-    ) as any[]).filter((t) => !isQuarantined(t.payload)); // held in place by an earlier version
+    ) as any[]).filter((t) => !isQuarantined(t.payload) && !isRetired(t.payload)).slice(0, 20); // held in place by an earlier version
 
     // Also search learnings for error-related entries
     const errorLearnings = (await this.deps.searchPoints(
       "learnings",
       embedding,
-      10,
+      30,
       0.4
-    ) as any[]).filter((l) => !isQuarantined(l.payload));
+    ) as any[]).filter((l) => !isQuarantined(l.payload) && !isRetired(l.payload)).slice(0, 10);
 
     // Aggregate error patterns
     const patternMap = new Map<string, { count: number; lastOccurred: string; mitigation: string; ids: string[] }>();

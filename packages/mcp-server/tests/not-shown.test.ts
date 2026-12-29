@@ -27,7 +27,10 @@ describe("a record that an earlier version held in place", () => {
   const fill = (collection: string) => {
     q.col(collection).set(A, record("shown"));
     q.col(collection).set(B, record("held", { quarantine_status: "quarantined" }));
-    q.searchHits[collection] = [A, B];
+    q.col(collection).set(id(3), record("retired", { retired_by_rollback: "rb" }));
+    const more = Array.from({ length: 19 }, (_, i) => id(100 + i)); // more than any of the limits, and before the one to show
+    for (const x of more) q.col(collection).set(x, record("held", { quarantine_status: "quarantined" }));
+    q.searchHits[collection] = [B, ...more, A, id(3)];
   };
   it.each([
     ["learnings", "learning", { operation: "search", query: "x" }], ["learnings", "learning", { operation: "apply", query: "x" }],
@@ -36,13 +39,18 @@ describe("a record that an earlier version held in place", () => {
   ])("is in no answer of a search: %s, %s %j", async (collection, tool, args) => {
     fill(collection);
     const r = await callTool(tool, args);
-    expect([r.isError ?? false, r.text.includes("shown "), r.text.includes("held ")], r.text).toEqual([false, true, false]);
+    expect([r.isError ?? false, r.text.includes("shown "), r.text.includes("held "), r.text.includes("retired ")], r.text).toEqual([false, true, false, false]);
+  });
+  it("does not make the answer longer than asked for", async () => {
+    for (let n = 1; n <= 9; n++) q.col("learnings").set(id(n), record("shown"));
+    q.searchHits.learnings = Array.from({ length: 9 }, (_, i) => id(i + 1));
+    expect((await callTool("learning", { operation: "search", query: "x", limit: 2 })).json?.learnings).toHaveLength(2);
   });
   it("gives no error pattern", async () => {
     const { SelfAssessment } = await import("../src/advanced-memory.js");
     for (const c of ["learnings", "trajectories"]) fill(c);
     const patterns = JSON.stringify(await new SelfAssessment({ ...q.deps(), logAudit: async () => null } as any).preloadErrorPatterns("x"));
-    expect([patterns.includes("shown "), patterns.includes("held ")], patterns).toEqual([true, false]);
+    expect([patterns.includes("shown "), patterns.includes("held "), patterns.includes("retired ")], patterns).toEqual([true, false, false]);
   });
 });
 
@@ -52,12 +60,33 @@ describe("a causal analysis", () => {
     return new CausalDebugger({ ...q.deps(), logAudit: async () => null, ollamaGenerate: async () => null, storeDeps: q.deps(), mayShow: () => true, ...more } as any);
   };
   const QUOTE = `the agent did not know that ${TEXT}`;
-  it.each([["deleted", null], ["not available", undefined], ["there", TEXT]])("shows what the model wrote from a memory only while that one may be shown: %s", async (name, text) => {
-    q.col("causal_analysis").set(B, { id: B, memories_in_context: [{ id: A, score: 1 }], memories_available_not_recalled: [], divergence_assessment: QUOTE, counterfactual_outcome: QUOTE });
+  it.each<[string, Json | null, Json, boolean]>([
+    ["it is there", {}, { collection: LT }, true],
+    ["it is deleted", null, { collection: LT }, false],
+    ["it is held", { quarantine_status: "quarantined" }, { collection: LT }, false],
+    ["the reference does not say which copy it was", {}, {}, false],
+  ])("shows what the model wrote from a memory only while that copy may be shown: %s", async (_name, there, ref, shown) => {
+    const memory = { content: TEXT, type: "fact", project: "p" };
+    if (there) q.col(LT).set(A, { ...memory, ...there });
+    q.col("memories_warm").set(A, { ...memory, content: "another copy" }); // it may be shown, and is not the one that was read
+    q.col("causal_analysis").set(B, { id: B, memories_in_context: [{ id: A, score: 1, ...ref }], memories_available_not_recalled: [], divergence_assessment: QUOTE, counterfactual_outcome: QUOTE });
     const prompts: string[] = [];
-    const d = await debuggerWith({ lookUpTexts: async () => new Map(text === undefined ? [] : [[A, text]]), ollamaGenerate: async (p: string) => { prompts.push(p); return null; } });
+    const d = await debuggerWith({ mayShow: (p: Json) => p.quarantine_status !== "quarantined", ollamaGenerate: async (p: string) => { prompts.push(p); return null; } });
     const r = await d.runCounterfactual({ original_analysis_id: B, include_memory_ids: [], exclude_memory_ids: [], decision_context: "x" });
-    expect([r.original_analysis!.divergence_assessment === QUOTE, r.original_analysis!.counterfactual_outcome === QUOTE, prompts.join().includes(TEXT)]).toEqual(Array(3).fill(name === "there"));
+    const o = r.original_analysis!;
+    expect([o.divergence_assessment === QUOTE, o.counterfactual_outcome === QUOTE, o.memories_in_context[0].content === TEXT, prompts.join().includes(TEXT)]).toEqual(Array(4).fill(shown));
+    expect(JSON.stringify(r)).not.toContain("another copy");
+  });
+  it("stores with each memory the collection it was read from", async () => {
+    q.col("memories_warm").set(A, { content: TEXT, type: "fact", project: "p", id_str: A });
+    q.searchHits.memories_warm = [A, B];
+    q.col("memories_warm").set(B, { content: "the other", type: "fact", project: "p" });
+    const d = await debuggerWith({});
+    const made = await d.analyzeDecision({ decision_point: "a door", recalled_memory_ids: [A], query_used: "door", outcome: "opened", collection: "memories_warm" });
+    const [stored] = [...q.col("causal_analysis").values()] as Json[];
+    expect([...stored.memories_in_context, ...stored.memories_available_not_recalled]).toEqual([expect.objectContaining({ id: A, collection: "memories_warm" }), expect.objectContaining({ id: B, collection: "memories_warm" })]);
+    const o = (await d.runCounterfactual({ original_analysis_id: made.id, include_memory_ids: [], exclude_memory_ids: [], decision_context: "x" })).original_analysis!;
+    expect([o.memories_in_context[0].content, o.memories_available_not_recalled[0].content]).toEqual([TEXT, "the other"]);
   });
   it("is not stored from a copy of a memory that is deleted while the model writes", async () => {
     const memory = { content: TEXT, type: "fact", project: "p", created_at: "2026-01-01T00:00:00.000Z" };
@@ -69,6 +98,7 @@ describe("a causal analysis", () => {
     } });
     const r = await d.analyzeDecision({ decision_point: "a door", recalled_memory_ids: [A], query_used: "door", outcome: "opened" }) as Json;
     expect(r.left_out_being_deleted).toEqual([A]);
+    expect(JSON.stringify(r)).not.toContain(TEXT);
     expect(JSON.stringify([...q.col("causal_analysis").values()])).not.toContain(TEXT);
   });
 });

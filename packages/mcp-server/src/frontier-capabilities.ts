@@ -200,8 +200,11 @@ export interface ConsolidationCycle {
   /** Memories that were due and stay for the next run, and why the last of them was refused. */
   not_moved?: number;
   not_moved_reason?: string;
-  /** Episodes that were being deleted: nothing extracted from them was kept, and the others were read again. */
+  /** Episodes that are retired, held in quarantine or being deleted: nothing extracted from them was kept, and the others were read again. */
   held_back?: string[];
+  /** Extracted items that were not stored, and why the last of them was not. */
+  not_stored?: number;
+  not_stored_reason?: string;
 }
 
 export interface TierTransferRecord {
@@ -1170,7 +1173,7 @@ export class HippocampalConsolidation {
 
     // Phase 2: Extraction - Use LLM to extract facts and patterns from episodes
     cycle.current_phase = "extraction";
-    let toRead = recentEpisodes.filter((e) => !isQuarantined(e.payload)).slice(0, 20);
+    let toRead = recentEpisodes.filter((e) => !isQuarantined(e.payload) && !isRetired(e.payload)).slice(0, 20);
     for (let again = toRead.length > 0; again;) {
       again = false;
       const fence = promptFence("episode record");
@@ -1238,7 +1241,12 @@ Respond with a JSON object:
                   recall_count: 0,
                   // No tagged sources: `generated`, no polarity, no gov field.
                   ...derivedPolarityFields([], "llm"),
-                }, toRead.filter((e) => extractedFrom.includes(String(e.id))).map((e) => ({ id: e.id, read: e.payload })));
+                }, toRead.filter((e) => extractedFrom.includes(String(e.id))).map((e) => ({ id: e.id, read: e.payload }))).catch((err: unknown) => {
+                  cycle.not_stored = (cycle.not_stored ?? 0) + 1;
+                  cycle.not_stored_reason = err instanceof Error ? err.message : String(err);
+                  return null;
+                });
+                if (!held) { cycle.extractions--; continue; }
                 if (held.length > 0) {
                   // An episode is being deleted, and every item was made from all of them: again, from the others.
                   cycle.held_back = [...(cycle.held_back ?? []), ...held];

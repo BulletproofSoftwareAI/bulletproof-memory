@@ -38,7 +38,7 @@ const PLACES: Entry[] = [
   { file: "advanced-memory.ts", read: "scrollPoints(collection, { should: scopeConditions },", check: "isRetired(memPayload)" },
   { file: "advanced-memory.ts", read: "searchPoints(collection, existingEmb,", check: "!isRetired(e.payload)" },
   { file: "advanced-memory.ts", read: "searchPoints(collection, embedding,", check: "!isRetired(m.payload)" },
-  ...["scrollPoints(collection, filter, 1)", "searchPoints(collection, embedding, limit + excludeIds.length", 'scrollPoints("claude_memories", memFilter, 1)']
+  ...["scrollPoints(collection, filter, 1)", "searchPoints(collection, embedding, limit + excludeIds.length", 'scrollPoints("claude_memories", memFilter, 1)', "scrollPoints(collection, { should: where }, 10)"]
     .map((read) => ({ file: "dx-tooling.ts", read, check: "this.deps.mayShow(" })),
 
   { file: "index.ts", read: "getPoint(collection, id) as { payload?: Record<string, unknown> } | null; if (now?.payload && now.payload.pinned", check: "!isRetired(now.payload)", within: 2 }, // recall deletes an expired one

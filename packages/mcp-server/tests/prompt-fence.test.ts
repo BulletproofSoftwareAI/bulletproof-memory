@@ -160,7 +160,7 @@ describe("dx-tooling CausalDebugger prompt is fenced", () => {
       logAudit: async () => null,
       generateUUID: () => "00000000-0000-4000-8000-000000000001",
       ollamaGenerate: async (prompt: string) => { prompts.push(prompt); return null; },
-      mayShow: () => true, lookUpTexts: async () => new Map(), storeDeps: keepingPoints({ storePoint: noop }) as any,
+      mayShow: () => true, storeDeps: keepingPoints({ storePoint: noop }) as any,
     };
     await new CausalDebugger(deps).analyzeDecision({
       decision_point: plant("DECISION"),

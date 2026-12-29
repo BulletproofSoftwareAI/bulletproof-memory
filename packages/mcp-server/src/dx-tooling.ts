@@ -14,7 +14,8 @@
 import { createHash } from "crypto";
 // Stage #8 dual-write mirror (flag-gated, non-fatal)
 import { mirrorBenchmarkRuns } from "./postgres-mirror.js";
-import { normalizePointId } from "./erasure.js";
+import { isPointId, normalizePointId, qdrantPointId } from "./erasure.js";
+import { maskCredentials } from "./memory-guard.js";
 import { promptFence } from "./prompt-fence.js";
 import { COPIED_BY, isUnfinished, storeDerived, type StoreDeps } from "./stored-text.js";
 import { checkOllamaPin } from "./model-pin.js";
@@ -40,8 +41,6 @@ export interface DxToolingDeps {
   ollamaGenerate: (prompt: string) => Promise<string | null>;
   /** Whether recall itself could return this memory with include_superseded (index.ts). */
   mayShow: (payload: Record<string, unknown>) => boolean;
-  /** The texts of these memories as they are now, by id; null for a deleted one, no entry for one that may not be shown. */
-  lookUpTexts: (ids: string[]) => Promise<ReadonlyMap<string, string | null>>;
   /** For a text built from memories (stored-text.ts storeDerived). */
   storeDeps: StoreDeps;
 }
@@ -146,7 +145,7 @@ export interface CausalAnalysis {
   divergence_assessment: string;
   counterfactual_outcome: string;
   confidence: number;
-  /** The analysis is not kept: these memories were deleted while it was made. */
+  /** The analysis is not kept, and nothing of these memories is in it: they were deleted, retired or held while it was made. */
   left_out_being_deleted?: string[];
 }
 
@@ -823,6 +822,7 @@ Output format: JSON with keys "findings" (array of strings), "severity" ("low"|"
 // ============================================================================
 
 const NOT_SHOWN = "(not shown: a memory it was written from is deleted or not available)";
+const NOT_AVAILABLE = "(not available)";
 
 export class CausalDebugger {
   private readonly deps: DxToolingDeps;
@@ -923,13 +923,19 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
     const embeddingText = `causal analysis ${params.decision_point} ${params.query_used}`;
     const embedding = await this.deps.generateEmbedding(embeddingText);
     if (embedding) {
-      // Ids only: the texts are looked up when the analysis is read (withTexts). The assessment was written from them.
-      const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => rest);
+      // Ids and their collection only: the texts are looked up when the analysis is read (withTexts). The assessment was written from them.
+      const ids = (list: Array<{ id: string; content: string }>) => list.map(({ content: _content, ...rest }) => ({ ...rest, collection }));
       const gone = await storeDerived(this.deps.storeDeps, { collection: DX_COLLECTIONS.CAUSAL_ANALYSIS, id: analysisId }, embedding,
         { ...analysis, memories_in_context: ids(memoriesInContext), memories_available_not_recalled: ids(alternativeMemories) },
         // Without who may see it: the analysis has the caller's own words, so it stays the caller's.
         [...memoriesInContext, ...alternativeMemories].map((m) => { const { visibility: _visibility, ...read } = reads.get(m.id) ?? {}; return { id: m.id, read }; }));
-      if (gone.length > 0) analysis.left_out_being_deleted = gone;
+      if (gone.length > 0) {
+        const without = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => gone.includes(normalizePointId(m.id)) ? { ...m, content: NOT_AVAILABLE } : m);
+        Object.assign(analysis, {
+          left_out_being_deleted: gone, divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN,
+          memories_in_context: without(memoriesInContext), memories_available_not_recalled: without(alternativeMemories),
+        });
+      }
     }
 
     await this.deps.logAudit("causal_analysis", {
@@ -977,19 +983,24 @@ Output as JSON: {"divergence_assessment": "...", "counterfactual_outcome": "..."
   }
 
   /**
-   * A stored analysis with the texts its memories have now. A text stored by an earlier version is not used, and what the
-   * model wrote from them only while each of them may be shown: it may quote any of them.
+   * A stored analysis with the texts its memories have now, each from the collection it was read from: another copy can have
+   * another text. A text stored by an earlier version is not used, and what the model wrote from them only while each of them
+   * may be shown: it may quote any of them. An earlier version did not store the collection either: then none is shown.
    */
   private async withTexts(stored: CausalAnalysis): Promise<CausalAnalysis> {
     const { [COPIED_BY]: _mark, ...analysis } = stored as CausalAnalysis & Record<string, unknown>;
-    const lists = [stored.memories_in_context ?? [], stored.memories_available_not_recalled ?? []];
-    const texts = await this.deps.lookUpTexts([...new Set(lists.flat().map((m) => normalizePointId(m.id)))]);
-    const filled = <T extends { id: string; content: string }>(list: T[]) => list.map((m) => {
-      const text = texts.get(normalizePointId(m.id));
-      return { ...m, content: text === null ? "(deleted)" : text ?? "(not available)" };
-    });
-    const written = lists.flat().every((m) => typeof texts.get(normalizePointId(m.id)) === "string") ? {} : { divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN };
-    return { ...(analysis as unknown as CausalAnalysis), ...written, memories_in_context: filled(stored.memories_in_context ?? []), memories_available_not_recalled: filled(stored.memories_available_not_recalled ?? []) };
+    let all = true;
+    const textNow = async ({ id, collection }: { id: string; collection?: unknown }): Promise<string> => {
+      const where = [{ key: "id_str", match: { value: id } }, ...(isPointId(normalizePointId(id)) ? [{ has_id: [qdrantPointId(normalizePointId(id))] }] : [])];
+      const found = typeof collection !== "string" ? [] : await this.deps.scrollPoints(collection, { should: where }, 10).catch(() => []) as Array<{ payload?: Record<string, unknown> }>;
+      const text = found.length > 0 && found.every((p) => p.payload && this.deps.mayShow(p.payload)) ? found[0].payload!.content : undefined;
+      if (typeof text === "string") return maskCredentials(text).text;
+      all = false;
+      return NOT_AVAILABLE;
+    };
+    const filled = <T extends { id: string; content: string }>(list: T[] = []) => Promise.all(list.map(async (m) => ({ ...m, content: await textNow(m) })));
+    const lists = { memories_in_context: await filled(stored.memories_in_context), memories_available_not_recalled: await filled(stored.memories_available_not_recalled) };
+    return { ...(analysis as unknown as CausalAnalysis), ...lists, ...(all ? {} : { divergence_assessment: NOT_SHOWN, counterfactual_outcome: NOT_SHOWN }) };
   }
 
   /**

@@ -150,7 +150,7 @@ describe("a summary that is being stored while its source changes", () => {
     expect(made(), answer.text).toEqual([]);
   });
 
-  it.each([[true, 0], [false, 1]])("when the source cannot be read again: team %s, texts kept %i", async (team, kept) => {
+  it.each([true, false])("is not stored when the source cannot be read again: team %s", async (team) => {
     const { storeDerived } = await import("../src/stored-text.js"), { withViewerSource } = await import("../src/visibility.js"); // of one module graph
     const col = new Map<unknown, Json>(), who: Viewer = { team, person: team ? { id: "alice", assurance: "self-declared" } : null, projects: ["*"] };
     const run = withViewerSource(() => who, () => storeDerived({
@@ -160,8 +160,8 @@ describe("a summary that is being stored while its source changes", () => {
       changePayload: async (_c: string, id: any, fields: Json) => { for (const [k, v] of Object.entries(fields)) if (v === null) delete col.get(id)![k]; else col.get(id)![k] = v; },
       readAll: async () => { throw new Error("the store does not answer"); },
     }, { collection: MAIN, id: uuid(5) }, [1], { content: "made" }, [{ id: uuid(1), read: mem("alice", "project") }]));
-    if (team) await expect(run).rejects.toThrow("the store does not answer"); else expect(await run).toEqual([]);
-    expect(col.size).toBe(kept);
+    await expect(run).rejects.toThrow("the store does not answer");
+    expect(col.size).toBe(0);
   });
 
   it("does not take over an owner that the payload copied", async () => {

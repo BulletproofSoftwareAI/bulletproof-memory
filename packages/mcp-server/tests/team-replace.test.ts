@@ -55,7 +55,7 @@ describe("a summary of a memory with a retired copy", () => {
     put(b.store, "short_term_memory", OLD, memory);
     put(b.store, "memories_warm", OLD, { ...memory, status: "retired" });
     const answer = (await b.server.call("memory_summarize", { memory_ids: [OLD], tier: "short_term" })).text;
-    expect(answer).toContain("every source is retired or being deleted; no summary was kept");
+    expect(answer).toContain("every source is retired, held in quarantine or being deleted; no summary was kept");
     expect([...b.store.col("short_term_memory").keys()]).toEqual([OLD]);
   });
 });

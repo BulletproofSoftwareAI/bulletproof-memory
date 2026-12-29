@@ -1,6 +1,7 @@
 // Which facts and principles a derived text names as its sources, and what it takes over from them.
 // A delete finds a principle only through the sources it names (src/erasure.ts DERIVED_LINK_FIELDS).
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { HippocampalConsolidation } from "../src/frontier-capabilities.js";
 import { AbstractionEngine } from "../src/memory-enhancements.js";
 import { createQdrantStub, type Json, type QdrantStub } from "./helpers/qdrant-erasure-stub.js";
 
@@ -68,4 +69,39 @@ it("a text that was not stored is counted in the answer", async () => {
   const e = engine() as any;
   e.extractFacts = async () => items([{}, { project: "other" }, {}]);
   expect(await e.consolidate([])).toMatchObject({ principles: [], not_stored_sources_unclear: 1 });
+});
+
+describe("a source that cannot be used any more", () => {
+  const EP = id(601), OTHER = id(602), episodes = [{ id: EP, content: "an episode", project: "p" }, { id: OTHER, content: "another episode", project: "p" }];
+  const reading = (readAll: (ids: string[]) => Promise<Json[]>, ollamaGenerate?: (prompt: string) => Promise<string>): any => ({ ...q.deps(), readAll,
+    ollamaGenerate: ollamaGenerate ?? (async (prompt: string) => (prompt.includes('"facts"') ? JSON.stringify({ facts: ["the first fact"] }) : prompt.includes("JSON array of strings") ? JSON.stringify(["the first fact"]) : "[]")) });
+  const held = async (ids: string[]) => ids.filter((x) => x === EP).map((x) => ({ id: x, payload: { quarantine_status: "quarantined" } }));
+  const broken = async () => { throw new Error("the store does not answer"); };
+
+  it("is left out when it was put into quarantine meanwhile", async () => {
+    const r = await new AbstractionEngine(reading(held)).consolidate(episodes);
+    expect([r.held_back, r.facts.map((f) => f.source_ids)]).toEqual([[EP], [[OTHER]]]);
+  });
+  it("stops the text, and the answer says so, when it cannot be read: facts", async () => {
+    const r = await new AbstractionEngine(reading(broken)).consolidate(episodes);
+    expect([r.facts, r.not_stored_errors, q.col("claude_memories").size]).toEqual([[], ["the store does not answer"], 0]);
+  });
+  it("stops the text, and the answer says so, when it cannot be read: a consolidation cycle", async () => {
+    q.col("episodes").set(EP, { content: "an episode", created_at: new Date().toISOString() });
+    const r = await new HippocampalConsolidation(reading(broken)).runConsolidationCycle();
+    expect([r.extractions, r.not_stored, r.not_stored_reason, q.col("memories_warm").size]).toEqual([0, 1, "the store does not answer", 0]);
+  });
+  it("is named only in the answer to the call that used it", async () => {
+    let go = () => {};
+    const both = new Promise<void>((r) => { go = r; });
+    const e = new AbstractionEngine(reading(held, async (prompt) => {
+      if (!prompt.includes("JSON array of strings")) return "[]";
+      if (prompt.includes("another episode")) { await both; return JSON.stringify(["the second fact"]); } // this call waits until the other one is over
+      return JSON.stringify(["the first fact"]);
+    }));
+    const second = e.consolidate([episodes[1]]);
+    const first = await e.consolidate([episodes[0]]);
+    go();
+    expect([first.held_back, (await second).held_back]).toEqual([[EP], undefined]);
+  });
 });

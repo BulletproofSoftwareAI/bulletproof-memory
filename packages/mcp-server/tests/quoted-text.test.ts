@@ -158,7 +158,7 @@ describe("a word of a deleted memory", () => {
   const engine = (): any => {
     const d = watched(q.deps());
     return {
-      ...d, storeDeps: d, mayShow: () => true, lookUpTexts: async () => new Map(),
+      ...d, storeDeps: d, mayShow: () => true,
       logAudit: async (action: string, details: Json) => { const x = d.generateUUID(); await d.storePoint("audit_log", x, V, { action, details, timestamp: new Date().toISOString() }); return x; },
       ollamaGenerate: async (prompt: string) => {
         const said = prompt.includes(WORD) ? SAID : "something else that was said";
@@ -398,9 +398,9 @@ describe("a record that a tool keeps about memories", () => {
   it("shows a stored analysis with the texts of now, and none of a deleted or hidden memory", async () => {
     const { CausalDebugger } = await import("../src/dx-tooling.js");
     q.col("causal_analysis").set(id(980), analysis());
-    const d = { ...q.deps(), logAudit: async () => null, ollamaGenerate: async () => null, storeDeps: q.deps(), mayShow: (p: Json) => !p.retired_by_rollback, lookUpTexts: async () => new Map([[A, null]]) } as any;
+    const d = { ...q.deps(), logAudit: async () => null, ollamaGenerate: async () => null, storeDeps: q.deps(), mayShow: (p: Json) => !p.retired_by_rollback } as any;
     const r = await new CausalDebugger(d).runCounterfactual({ original_analysis_id: id(980), include_memory_ids: [], exclude_memory_ids: [], decision_context: "x" });
-    expect(r.original_analysis?.memories_available_not_recalled.map((m) => m.content)).toEqual(["(deleted)", "(not available)"]);
+    expect(r.original_analysis?.memories_available_not_recalled.map((m) => m.content)).toEqual(["(not available)", "(not available)"]);
     erased({ retired_by_rollback: "rb" });
     q.searchHits[LT] = [A];
     expect(await new CausalDebugger(d).findAlternativeMemories("door", [])).toEqual([]);

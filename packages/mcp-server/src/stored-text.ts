@@ -355,11 +355,12 @@ export async function storeNew(deps: StoreDeps, from: { collection?: string; id:
  * Store a text built from memories (a summary, a merge, an extracted fact) under a new id. Every such text goes through
  * here. It is UNFINISHED, so shown to nobody, until the notes of all its sources have been looked at again: a delete
  * that began before has its note there, and one that begins later finds this point. The sources themselves are read
- * again too: one that was retired meanwhile counts as deleted, and when one is no longer shared the text is not either.
+ * again too: one that was retired or put into quarantine meanwhile counts as deleted, and when one is no longer shared
+ * the text is not either.
  *
- * Returns the ids of the sources that are retired or being deleted: then nothing is kept, and the caller builds it from the
- * others or says that it was held back. [] when it is stored. Throws when a note or the point cannot be read
- * back; then nothing is kept either.
+ * Returns the ids of the sources that are retired, held in quarantine or being deleted: then nothing is kept, and the
+ * caller builds it from the others or says that it was held back. [] when it is stored. Throws when a note, a source or
+ * the point cannot be read; then nothing is kept either.
  */
 export async function storeDerived(deps: StoreDeps, to: { collection: string; id: PointId }, vector: number[], payload: Payload, sources: ReadonlyArray<{ id: PointId; read: Payload | undefined }>): Promise<string[]> {
   // In team mode a text made from memories is shared only when all of them are shared with the same
@@ -369,8 +370,8 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
     payload = { ...withoutOwner(payload), ...(project === null ? {} : { project, visibility: "project" }) };
   }
   const deleted = async (now: ReadonlyArray<{ id: string; payload: Payload }> = []) => {
-    const out: string[] = [];
-    for (const s of sources) if (isRetired(s.read) || now.some((r) => r.id === normalizePointId(s.id) && isRetired(r.payload)) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
+    const out: string[] = [], hidden = (p: Payload | undefined) => isRetired(p) || isQuarantined(p);
+    for (const s of sources) if (hidden(s.read) || now.some((r) => r.id === normalizePointId(s.id) && hidden(r.payload)) || await isBeingDeleted(deps, s.id, s.read, true)) out.push(normalizePointId(s.id));
     return out;
   };
   const before = await deleted();
@@ -380,9 +381,7 @@ export async function storeDerived(deps: StoreDeps, to: { collection: string; id
   const places = [to.collection, QUARANTINED]; // the write screen may have held it
   try {
     const ids = [...new Set(sources.map((s) => normalizePointId(s.id)))];
-    const team = currentViewer().team;
-    // One person: nothing can be shown to a teammate, so a store that does not answer here does not stop the text.
-    const now = deps.readAll && ids.length > 0 ? await asSystem(() => deps.readAll!(ids)).catch((err: unknown) => { if (team) throw err; return []; }) : [];
+    const now = deps.readAll && ids.length > 0 ? await asSystem(() => deps.readAll!(ids)) : [];
     const after = await deleted(now);
     // Who takes a source back after this read finds the text, and takes it back too (memory-share.ts).
     const shared = project !== null && ids.every((id) => now.some((r) => r.id === id)) && sharedAudience(now.map((r) => r.payload)) === project;
