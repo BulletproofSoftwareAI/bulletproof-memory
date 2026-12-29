@@ -15,15 +15,20 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory could get its text and then be deleted with it, also when it was pinned. Similar memories now stay as they are, and
   `conflicts_resolved` in the answer is always 0. The update does not bring back what was lost; a backup from before may still have it.
 - **Moves, merges and deletes work with the memory as it is now.** Restoring from the cold tier, handing over, consolidating and
-  repeating a delete could use a record that had changed or been retired in the meantime. The daily exact dedup keeps the links of a
-  copy that it removes, and does not record a copy as removed that is still there.
+  repeating a delete could use a record that had changed or been retired in the meantime. The daily exact dedup leaves a copy
+  that has links, and one whose id is also in another tier: both copies stay.
+- **A repeated delete leaves an unrelated memory alone that got the same scratch key later.** While a collection cannot be read, a
+  memory that was moved is not deleted; the answer says so.
 - **A delete that could not read a memory collection says so.** It said that the memory was removed. Confirm and Release in the
   dashboard change nothing while a copy cannot be read.
-- **Some answers used memories that are held in quarantine, retired or deleted.** They are left out now.
+- **Some answers used memories that are held in quarantine, retired or deleted.** They are left out now. A summary, merge or extracted fact is
+  not stored when one of its sources cannot be read again, and the answer says so. A stored `causal_debug` analysis from before this
+  version no longer shows memory texts, nor what the model wrote from them: it does not say which copy was read.
+- **A hand-over to a teammate includes the records of the other tools**, such as self-assessments and causal analyses, so its count can be higher.
 - **Workflows:** the verify sweep checks the copy it read, the weekly benchmark reads the whole audit log, and the visual formatter
   escapes the text it is given and links only to http, https and mailto addresses. Import the workflow files again to get this.
 - The dashboard says when a person's past sessions could not be read, and `init/seed-canary-fixtures.sh` takes the team settings from
-  `.env`.
+  `.env`. It stops with a message when one of them holds a `$` there.
 
 - **The recall hooks of Claude Code read their input on Linux also when it comes through a socket.** Before, they found no
   memories there and did not say so. macOS was not affected.
