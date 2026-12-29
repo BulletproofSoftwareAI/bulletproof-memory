@@ -797,13 +797,13 @@ export async function eraseMemory(
    * Decides once, before anything is written, which ids are this memory's: `asked`, the copies that name them and the ids
    * it had before it was moved. A copy keeps the date of its memory, so an id under which something of another date is
    * found, or was copied from, is another memory's. In a repeat that is what was made after the delete began (`began`).
-   * Returns the ids it had before. Throws when a read that this needs fails.
+   * What it had before is read only where this delete looks. Returns those ids. Throws when a read that this needs fails.
    */
   const decide = async (asked: ReadonlySet<string>, copies: Copies, began?: number): Promise<Set<string>> => {
     const earlier = new Set<string>();
-    const pointsOf = async (id: string) => {
+    const pointsOf = async (id: string, within: readonly ErasureCollection[] = everywhere) => {
       const out: Array<Record<string, unknown> | undefined> = [];
-      for (const c of everywhere) {
+      for (const c of within) {
         const p = await anywhere.getPoint(c.name, qdrantPointId(id)).catch((err: unknown) => {
           // Of the asked id in a first try nothing is compared; the removal reports what it cannot read.
           if (isMissingCollection(err) || (began === undefined && id === rootId)) return null;
@@ -820,7 +820,7 @@ export async function eraseMemory(
     };
     for (const id of doomed) {
       for (const x of copies.get(id) ?? []) await add(x.id, x.at);
-      for (const p of await pointsOf(id)) for (const k of ownEarlierIds(p)) {
+      for (const p of await pointsOf(id, collections)) for (const k of ownEarlierIds(p)) {
         await add(k, madeAt(p));
         if (doomed.has(k)) earlier.add(k);
       }

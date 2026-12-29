@@ -190,6 +190,23 @@ describe("a delete by an id the memory had before it was moved", () => {
         q.col("audit_log").clear();
       }
     });
+    it("a delete limited to one collection leaves a summary of the later entry there", async () => {
+      const { old, kept } = await reuse();
+      q.col(WORK).set(B, { content: OTHER, created_at: OLD });
+      const s = await callTool("memory_summarize", { memory_ids: [old, B], tier: "working" });
+      expect(s.isError, s.text).toBeFalsy();
+      await move(old);
+      const before = JSON.stringify([...q.col(WORK)]);
+      expect(before).toContain(NEW);
+      await callTool("memory_forget", { mode: "delete", memory_ids: [kept], collection: "working", confirm: true });
+      expect(JSON.stringify([...q.col(WORK)])).toBe(before);
+    });
+    it("a delete limited to one collection does not follow the ids that another memory with this id had elsewhere", async () => {
+      q.col("memories_warm").set(A, { content: TEXT, created_at: OLD }).set(B, { content: OTHER, created_at: OLD });
+      q.col("memories_hot").set(A, { content: OTHER, created_at: OLD, original_id: B, original_ids: [B], transferred_from: "warm" });
+      expect((await callTool("memory_forget", { mode: "delete", memory_ids: [A], collection: "warm", confirm: true })).json?.success).toBe(true);
+      expect([...q.col("memories_warm").keys()]).toEqual([B]);
+    });
     it("a delete by its own id removes it", async () => {
       const { old } = await reuse();
       expect((await forget(old)).json?.success).toBe(true);
