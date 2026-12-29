@@ -141,7 +141,7 @@ describe("a repeated delete and an unrelated memory that had the same scratch ke
     expect([q.col(LT).has(A), q.col(WARM).has(B), left()]).toEqual([false, true, []]);
   });
 
-  const LATE = new Date(Date.now() + 60_000).toISOString();
+  const LATE = new Date(Date.now() + 86_400_000).toISOString(); // read when the file is loaded: a full run may reach these tests minutes later
   /** A first try that removes the memory and does not finish the search in the other records. */
   const firstTry = async (x: string) => {
     q.failScroll = (c) => c === "causal_analysis";
