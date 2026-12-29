@@ -26,8 +26,15 @@ export interface Handover { from: string; to: string; includePrivate: boolean }
 export class HandoverRefused extends Error {}
 
 const AUDIT = "audit_log";
+/** What the other tools store for a person (index.ts ensureCollection). */
+const TOOL_RECORDS = [
+  "a2a_agents", "a2a_tasks", "agent_identities", "agent_marketplace", "benchmark_runs", "bft_consensus", "causal_analysis", "compiled_workflows", "compliance_dashboard", "consolidation_cycles",
+  "constitutional_assessments", "constitutional_contracts", "cost_routing", "delegation_tokens", "dev_environments", "discovered_skills", "federation_registry", "formal_verification",
+  "meta_agent_assessments", "multimodal_artifacts", "nhi_lifecycle", "nhi_transitions", "pheromone_trails", "predictive_patterns", "red_team_campaigns", "sandbox_runs", "self_assessments", "semantic_diffs",
+  "session_recordings", "sovereignty_zones", "swarm_runs", "task_specialization", "temporal_plans", "workflow_flows", "workflow_optimizations", "world_model",
+];
 /** Every collection whose records name an owner, those the workflows write included. The audit log keeps saying who did what. */
-export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name), ...WRITE_TARGETS.filter((c) => c !== AUDIT)])];
+export const HANDED_OVER: readonly string[] = [...new Set([...QDRANT_COLLECTIONS, ...ALL_ERASURE_COLLECTIONS.map((c) => c.name), ...WRITE_TARGETS.filter((c) => c !== AUDIT), ...TOOL_RECORDS])];
 
 /** The Postgres tables with an owner. A past session is always private: it has no column and no field that shares it. */
 const SHARED_ROW = "(payload->>'visibility' = 'project' AND coalesce(payload->>'project', '') <> '')";

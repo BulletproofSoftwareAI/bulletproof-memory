@@ -254,3 +254,21 @@ it("covers every collection the server stores memories in, and leaves the audit 
   expect(names.filter((n) => !HANDED_OVER.includes(n))).toEqual(["obsidian_docs", "audit_log"]);
   expect(WRITE_TARGETS.filter((n) => !HANDED_OVER.includes(n))).toEqual(["audit_log"]); // what the workflows write has an owner too
 });
+
+it("covers what the other tools store for a person", () => {
+  const src = new URL("../src/", import.meta.url), text = readdirSync(src).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(new URL(f, src), "utf8"));
+  const all = text.join("\n"), asked = [...all.matchAll(/ensureCollection\((\w+_COLLECTIONS)\.(\w+)\)/g)];
+  const names = asked.map(([, group, key]) => {
+    const file = text.find((t) => t.includes(`export const ${group} = {`))!;
+    const value = new RegExp(`\\b${key}: ([\\w"]+)`).exec(file.slice(file.indexOf(`export const ${group} = {`)))![1];
+    return value.startsWith('"') ? value.slice(1, -1) : new RegExp(`const ${value} = "(\\w+)"`).exec(file)![1];
+  });
+  expect(names.length).toBeGreaterThan(30);
+  expect(names.filter((n) => !HANDED_OVER.includes(n))).toEqual([]);
+});
+
+it("hands over a record of another tool", async () => {
+  put(store, "self_assessments", SHARED, mem("alex", "private"));
+  expect(await go("--from", "alex", "--to", "bob", "--include-private", "--confirm", "5")).toBe(0);
+  expect(owner("self_assessments", SHARED)).toBe("bob");
+});
