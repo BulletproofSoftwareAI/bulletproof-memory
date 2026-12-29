@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -178,7 +179,7 @@ describe("done: private memories stay on this computer", () => {
       expect(out).toMatch(/Backup complete/);
       await team.stop();
       restored = await dockerStores();
-      await restored.restore(folder);
+      expect(await restored.restore(folder)).toMatch(/Restore complete: \d+ collections and Postgres/);
       const [was, is] = [await docker.records(), await restored.records()];
       const count = Object.values(was).flat().length;
       expect(count).toBeGreaterThan(0);
@@ -217,7 +218,7 @@ describe("done: private memories stay on this computer", () => {
         ["operational.audit_log", "id, qdrant_id, payload", `${id}, 'x', '{"details":{"deep":[{"reason":"a quokka diary"}]}}'`],
         ["audit.recall_trace", "trace_id, query", `${id}, ${words}`], ["audit.recall_trace", "trace_id, query, project", `${id}, 'sha256:${"0".repeat(64)}', ${words}`],
         ["audit.security_events", "id, ts, kind, flagged, payload", `${id}, now(), 'guard_decision', false, '{"decision":{"reason":"a quokka diary"}}'`],
-        ["memory.beliefs", "id, content, confidence", `'x', ${words}, 1`], ["memory.session_transcripts", "id, qdrant_id, session_id, payload", `${id}, 'x', 'x', '{}'`],
+        ["memory.beliefs", "id, content, confidence", `'x', ${words}, 1`], ["memory.session_transcripts", "id, qdrant_id, session_id, expires_at, payload", `${id}, 'x', 'x', now(), '{}'`],
         ["memory.episodes", "id, qdrant_id, payload", `${id}, 'x', '{}'`], ["operational.forensic_events", "id, qdrant_id, payload", `${id}, 'x', '{}'`],
         ["telemetry.sessions", "session_id, project_slug", `${id}, 'x'`],
       ];
@@ -228,7 +229,31 @@ describe("done: private memories stay on this computer", () => {
         expect([table, found]).toEqual([table, n === 0 ? [] : [{ place: `${table} in Postgres`, count: 1 }]]); // the first is the control: a row without words
       }
       expect(await rowsNotShared(sql, cold)).toEqual([]);
-    }, 2 * MINUTES);
+    }, 6 * MINUTES);
+
+    it("1. with something in the databases that is not shared there is no backup", async () => {
+      const docker = stores as DockerStores;
+      const refused = async (): Promise<string> => { const r = await docker.runBackup({}, mkdtempSync(join(tmpdir(), "backup-private-"))); expect(r.code, r.out + r.err).toBe(1); return r.out + r.err; };
+      await docker.qdrant("PUT", "/collections/session_transcripts", { vectors: { size: 768, distance: "Cosine" } });
+      await docker.qdrant("PUT", "/collections/session_transcripts/points?wait=true", { points: [{ id: uuid(91), vector: new Array(768).fill(0.1), payload: { content: "quokkasession" } }] });
+      const said = await refused();
+      expect(said).toMatch(/1 in session_transcripts/);
+      expect(said).not.toContain("quokkasession");
+      await docker.qdrant("POST", "/collections/session_transcripts/points/delete?wait=true", { points: [uuid(91)] });
+      // n8n is not in this stack: a table of its name, with a run in it.
+      await docker.sql("CREATE TABLE public.execution_data (data text); INSERT INTO public.execution_data VALUES ('quokkarun')");
+      expect(await refused()).toMatch(/data of 1 runs/);
+      await docker.sql("DROP TABLE public.execution_data");
+      expect((await docker.backup()).out).toMatch(/Backup complete/); // control: what is left is shared
+    }, 6 * MINUTES);
+
+    it("a restore that fails leaves what writes stopped, and Postgres as it was", async () => {
+      const at = restored!, { folder } = await (stores as DockerStores).backup();
+      const before = await at.sql("SELECT count(*) FROM memory.memories_cold");
+      writeFileSync(join(folder, "postgres.sql.gz"), gzipSync("DROP SCHEMA memory CASCADE;\nSELECT no_such_function();\n-- PostgreSQL database dump complete\n"));
+      await expect(at.restore(folder)).rejects.toThrow(/Postgres was not restored/);
+      expect(await at.sql("SELECT count(*) FROM memory.memories_cold")).toBe(before);
+    }, 3 * MINUTES);
 
     it("a backup that is not complete says so and keeps its .partial name", async () => {
       const docker = stores as DockerStores;

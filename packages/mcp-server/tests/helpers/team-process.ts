@@ -6,13 +6,12 @@
 // Nothing here has a default port: a store that runs on this machine is never reached.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import { createServer as createSocket, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
 import { PROJECT, createStore } from "./two-people.js";
 import { QDRANT_URL } from "./qdrant-erasure-stub.js";
 
@@ -113,7 +112,7 @@ export interface DockerStores extends Stores {
   backup: () => Promise<{ folder: string; out: string }>;
   runBackup: (env: Record<string, string>, folder: string) => Promise<Run>;
   /** The documented restore of such a folder into this project. */
-  restore: (folder: string) => Promise<void>;
+  restore: (folder: string) => Promise<string>;
   records: () => Promise<Record<string, Json[]>>;
   sql: (statement: string) => Promise<string>;
 }
@@ -131,6 +130,8 @@ export async function dockerStores(): Promise<DockerStores> {
   const down = async (): Promise<void> => { await must(compose(["down", "--volumes", "--timeout", "1"])); };
   try {
     await must(compose(["up", "--detach", "--wait", "--pull", "never", "qdrant", "postgres"]));
+    // Healthy can still be the server that only fills the new volume, and then stops. That one does not listen on TCP.
+    await must(compose(["exec", "-T", "postgres", "sh", "-c", "for i in $(seq 120); do pg_isready -q -h 127.0.0.1 && exit 0; sleep 1; done; exit 1"]));
     const port = async (service: string, inside: string): Promise<string> => (await must(compose(["port", service, inside]))).out.trim();
     const url = `http://${await port("qdrant", "6333")}`, [pgHost, pgPort] = (await port("postgres", "5432")).split(":");
     const model = await fakeModel();
@@ -142,7 +143,11 @@ export async function dockerStores(): Promise<DockerStores> {
       if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
       return r.json() as Promise<Json>;
     };
-    const runBackup = (more: Record<string, string>, folder: string): Promise<Run> => run("bash", ["init/backup.sh", folder], { ...env, HOME: dir, ...more });
+    // The team server is not in a container here: what the script runs in its container runs on this checkout instead.
+    const server: Record<string, string> = { QDRANT_URL: url, QDRANT_API_KEY: key, CLAUDE_MEMORY_PG_HOST: pgHost!, CLAUDE_MEMORY_PG_PORT: pgPort!, CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory", CLAUDE_MEMORY_PG_PASSWORD: password, BPM_TEAM: "on", BPM_SHARED_ONLY: "on" };
+    const docker = join(dir, "docker");
+    writeFileSync(docker, `#!/bin/sh\ncase "$*" in\n  *"exec -T mcp-server node dist/"*) cd "${PACKAGE}" && ${Object.entries(server).map(([k, v]) => `${k}='${v}'`).join(" ")} exec "${process.execPath}" --import tsx src/shared-only-check.ts ;;\n  *"exec -T mcp-server"*) printf on ;;\n  *) exec docker "$@" ;;\nesac\n`, { mode: 0o700 });
+    const runBackup = (more: Record<string, string>, folder: string): Promise<Run> => run("bash", ["init/backup.sh", folder], { ...env, HOME: dir, DOCKER: docker, ...more });
     return {
       env: { QDRANT_URL: url, QDRANT_API_KEY: key, OLLAMA_URL: model.url, CLAUDE_MEMORY_PG_HOST: pgHost, CLAUDE_MEMORY_PG_PORT: pgPort, CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory", CLAUDE_MEMORY_PG_PASSWORD: password, STAGE_8_DUAL_WRITE: "true" },
       qdrant, runBackup,
@@ -157,13 +162,7 @@ export async function dockerStores(): Promise<DockerStores> {
         const to = scratch("backup"), { out } = await must(runBackup({}, to)), [folder] = readdirSync(to);
         return { folder: join(to, folder!), out };
       },
-      restore: async (folder) => {
-        for (const file of readdirSync(join(folder, "qdrant"))) {
-          const collection = file.replace(/-\d{4}-\d{2}-\d{2}\.snapshot$/, "");
-          await must(run("curl", ["-fsS", "-X", "POST", `${url}/collections/${collection}/snapshots/upload?priority=snapshot`, "-H", `api-key: ${key}`, "-F", `snapshot=@${join(folder, "qdrant", file)}`], {}));
-        }
-        await must(compose(["exec", "-T", "postgres", "psql", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-U", "memory", "memory"], gunzipSync(readFileSync(join(folder, "postgres.sql.gz")))));
-      },
+      restore: async (folder) => (await must(run("bash", ["init/restore.sh", folder], { ...env, HOME: dir, DOCKER: docker }))).out,
       close: async () => { await model.close(); await down(); },
     };
   } catch (err) {

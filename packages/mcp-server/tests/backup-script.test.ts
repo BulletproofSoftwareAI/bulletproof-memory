@@ -28,11 +28,14 @@ beforeEach(async () => {
 afterEach(async () => { http.closeAllConnections(); await new Promise<void>((r) => http.close(() => r())); rmSync(dir, { recursive: true, force: true }); });
 
 /** The script, with a docker that knows the published port of Qdrant and prints this dump. */
-function run(o: { dump?: string; dumpExit?: number; portExit?: number; key?: string; args?: string[] } = {}): Promise<{ code: number | null; out: string; made: string[] }> {
+function run(o: { dump?: string; dumpExit?: number; portExit?: number; key?: string; args?: string[]; env?: Record<string, string>; server?: string; checks?: number[]; runs?: string } = {}): Promise<{ code: number | null; out: string; made: string[] }> {
   writeFileSync(join(dir, "dump"), o.dump ?? DUMP);
-  writeFileSync(join(dir, "docker"), `#!/bin/sh\ncase "$*" in *" port qdrant 6333") echo ${port}; exit ${o.portExit ?? 0} ;; *pg_dump*) cat "${join(dir, "dump")}"; exit ${o.dumpExit ?? 0} ;; esac\nexit 9\n`, { mode: 0o755 });
+  // The check of the server's container: one exit status per run.
+  writeFileSync(join(dir, "checks"), (o.checks ?? []).join("\n") + "\n");
+  const inside = `*"exec -T mcp-server node dist/shared-only-check.js") echo check >> "${join(dir, "calls")}"; exit "$(sed -n "$(grep -c check "${join(dir, "calls")}")p" "${join(dir, "checks")}")" ;; *"exec -T mcp-server"*) printf %s "${o.server ?? ""}"; exit 0 ;; *"exec -T postgres sh -c psql"*) cat >/dev/null; echo "${o.runs ?? "0"}"; exit 0 ;;`;
+  writeFileSync(join(dir, "docker"), `#!/bin/sh\ncase "$*" in ${inside} *" port qdrant 6333") echo ${port}; exit ${o.portExit ?? 0} ;; *pg_dump*) echo dump >> "${join(dir, "calls")}"; cat "${join(dir, "dump")}"; exit ${o.dumpExit ?? 0} ;; esac\nexit 9\n`, { mode: 0o755 });
   return new Promise((resolve) => {
-    const child = spawn("bash", [script, ...(o.args ?? [join(dir, "to")])], { env: { PATH: process.env.PATH, HOME: dir, DOCKER: join(dir, "docker"), QDRANT_API_KEY: o.key ?? "made-up", BPM_ENV_FILE: "/dev/null" }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("bash", [script, ...(o.args ?? [join(dir, "to")])], { env: { PATH: process.env.PATH, HOME: dir, DOCKER: join(dir, "docker"), QDRANT_API_KEY: o.key ?? "made-up", BPM_ENV_FILE: "/dev/null", ...o.env }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     for (const s of [child.stdout, child.stderr]) s.on("data", (d) => { out += String(d); });
     child.on("close", (code) => { let made: string[] = []; try { made = readdirSync(join(dir, "to")); } catch { /* nothing was made */ } resolve({ code, out, made }); });
@@ -66,6 +69,38 @@ describe("init/backup.sh", () => {
     expect(r.out).toMatch(why);
     expect(r.out).not.toContain("Backup complete:");
     expect(r.made).toEqual([expect.stringMatching(/\.partial$/)]);
+  });
+
+  it("takes Qdrant from this stack only: an inherited address of another one is refused", async () => {
+    const other = await run({ env: { QDRANT_URL: "http://127.0.0.1:9" } });
+    expect(other.code).toBe(1);
+    expect(other.out).toMatch(/another Qdrant than the one of this stack/);
+    expect(other.made).toEqual([expect.stringMatching(/\.partial$/)]);
+    const same = await run({ env: { QDRANT_URL: `http://localhost:${port.split(":")[1]}/` }, args: [join(dir, "to2")] });
+    expect(same.code, same.out).toBe(0);
+  });
+
+  const calls = (): string[] => { try { return readFileSync(join(dir, "calls"), "utf8").trim().split("\n"); } catch { return []; } };
+  it.each<[string, Parameters<typeof run>[0]]>([["set here", { env: { BPM_SHARED_ONLY: "on" } }], ["set in the running server", { server: "on" }], ["set to something unusable", { env: { BPM_SHARED_ONLY: "yes" } }]])("shared memories only, %s: looked at before and after both databases are copied", async (_name, o) => {
+    const r = await run({ ...o, checks: [0, 0] });
+    expect(r.code, r.out).toBe(0);
+    expect(calls()).toEqual(["check", "dump", "check"]);
+  });
+  it.each<[string, Parameters<typeof run>[0], RegExp, string[]]>([
+    ["something private is there", { checks: [1, 0] }, /not sure/, ["check"]],
+    ["something private came while it was copied", { checks: [0, 1] }, /not sure/, ["check", "dump", "check"]],
+    ["n8n keeps the data of runs", { checks: [0, 0], runs: "3" }, /data of 3 runs/, ["check"]],
+    ["n8n's tables cannot be read", { checks: [0, 0], runs: "" }, /not sure/, ["check"]],
+  ])("shared memories only, %s: it is not called a backup", async (_name, o, why, after) => {
+    const r = await run({ ...o, env: { BPM_SHARED_ONLY: "on" } });
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(why);
+    expect(r.made).toEqual([expect.stringMatching(/\.partial$/)]);
+    expect(calls()).toEqual(after);
+  });
+  it("without the setting nothing is looked at", async () => {
+    expect((await run({ env: { BPM_SHARED_ONLY: "off" }, server: "off", checks: [1, 1] })).code).toBe(0);
+    expect(calls()).toEqual(["dump"]);
   });
 
   it.each([[["--help"]], [["a", "b"]]])("%j: says how it is used and makes nothing", async (args) => {
