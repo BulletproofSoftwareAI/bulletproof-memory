@@ -149,15 +149,16 @@ You see `Backup complete:` and the new folder, by default in `~/.bulletproof-mem
 If anything fails, the exit status is not 0 and the folder keeps `.partial` at the end of its name: that is not a
 backup. Both databases are always those of this stack: when `QDRANT_URL` is set to another Qdrant, the command ends. Run it on
 the machine of the stack: a Docker on another machine (`DOCKER_HOST` or a Docker context with `tcp://` or `ssh://`) is refused, by the
-restore too. On a server with `BPM_SHARED_ONLY` it also checks that they hold shared memories only, and leaves out what n8n keeps
-([Private memory](PRIVATE-MEMORY.md#backups)). When the running memory server does not say whether it has that setting, there is no backup.
+restore too. A local Docker socket that forwards to another machine is not recognised. On a server with `BPM_SHARED_ONLY` it also checks that they hold shared memories only, and leaves out what n8n keeps
+([Private memory](PRIVATE-MEMORY.md#backups)). The setting counts when `.env` or the memory server's container has it, running or not; when that container cannot be read, there is no backup.
 The two databases are read one after the other, so a memory stored in between can be in one and not in the other.
 The command deletes no older backups. `.env` is not in it: keep that file in a safe place as well. Without its
 `N8N_ENCRYPTION_KEY`, for example, n8n cannot read its stored credentials.
 
 ### Restore
 
-Into a new installation of the same version, or over the one you have. **A restore replaces what is there now.** The
+Into a new installation of the same version, or over the one you have. **A restore replaces what is there now.** Nothing may
+change the backup folder while it runs: the files are checked first and read again later. The
 databases must be running:
 
 ```bash

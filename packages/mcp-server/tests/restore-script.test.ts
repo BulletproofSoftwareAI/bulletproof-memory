@@ -43,14 +43,15 @@ beforeEach(async () => {
 afterEach(async () => { http.closeAllConnections(); await new Promise<void>((r) => http.close(() => r())); rmSync(dir, { recursive: true, force: true }); });
 
 /** The script; its docker keeps which services run in the file `up`, and gives this exit status for a command.
- *  `server`: BPM_SHARED_ONLY in the running memory server, null when it cannot be read. */
+ *  `server`: BPM_SHARED_ONLY in the container of the memory server, null when it cannot be read. */
 async function run(o: { fails?: string; args?: string[]; env?: Record<string, string>; stays?: boolean; server?: string | null; endpoint?: string } = {}): Promise<{ code: number | null; out: string }> {
   writeFileSync(join(dir, "docker"), `#!/bin/bash
 [ "$1 $2" = "context inspect" ] && { echo "${o.endpoint ?? "unix:///run/docker.sock"}"; exit 0; }
+case "$*" in "container inspect"*BPM_SHARED_ONLY*c-server) echo "setting=BPM_SHARED_ONLY=${o.server ?? ""}"; exit ${o.server === null ? 1 : 0} ;; esac
 [ "$1 $2" = "compose -f" ] || exit 9
 shift 3
 case "$*" in
-  "exec -T mcp-server"*) ${o.server === null ? "exit 1" : `printf %s "setting=${o.server ?? ""}"; exit 0`} ;;
+  "ps --all --quiet mcp-server") echo c-server; exit 0 ;;
   "port qdrant 6333") echo ${port}; exit 0 ;;
   ps*) cat "${join(dir, "up")}"; exit 0 ;;
   *psql*) sql="$(cat)"; what=psql; [ "$sql" = "SELECT 1;" ] && what=ping; echo "$what" >> "${join(dir, "calls")}"; [ "$what" = psql ] && printf '%s\\n' "$sql" > "${join(dir, "sql")}" ;;
@@ -83,6 +84,16 @@ describe("init/restore.sh", () => {
     const r = await run(o);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("Restore complete: 2 collections and Postgres");
+  });
+
+  it("can be repeated after it failed, with the server stopped, and still takes no personal backup", async () => {
+    manifest("shared-only");
+    expect((await run({ server: "on", fails: "psql" })).code).toBe(1);
+    const again = await run({ server: "on" });
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain("Restore complete: 2 collections and Postgres");
+    manifest("normal");
+    expect((await run({ server: "on" })).out).toMatch(/keeps shared memories only, and the backup is not/);
   });
 
   it("starts nothing that was not running", async () => {
@@ -128,8 +139,8 @@ describe("init/restore.sh", () => {
     ["a snapshot too many", () => writeFileSync(at("qdrant", `episodes-${DAY}.snapshot`), "SNAPSHOT episodes"), /episodes-\S+ is not in the manifest/],
     ["another dump", () => writeFileSync(at("postgres.sql.gz"), gzipSync(`SELECT 2;\n${DUMP}`)), /postgres\.sql\.gz is not the file that was backed up/],
     ["a personal backup, and a stack for shared memories only", () => ({ env: { BPM_SHARED_ONLY: "on" } }), /keeps shared memories only, and the backup is not/],
-    ["the same when only the running server has the setting", () => ({ server: "on" }), /keeps shared memories only, and the backup is not/],
-    ["the running server does not say what it takes", () => ({ server: null }), /does not say whether it takes shared memories only/],
+    ["the same when only the server's container has the setting, and it does not run", () => { writeFileSync(join(dir, "up"), "qdrant\npostgres\n"); return { server: "on" }; }, /keeps shared memories only, and the backup is not/],
+    ["the server's container does not say what it takes", () => ({ server: null }), /does not say whether it takes shared memories only/],
     ["docker on another machine", () => ({ endpoint: "tcp://192.0.2.1:2375" }), /works on another machine/],
     ["docker over ssh", () => ({ endpoint: "ssh://me@192.0.2.1" }), /works on another machine/],
     ["a wrong key", () => ({ env: { QDRANT_API_KEY: "wrong" } }), /Qdrant does not answer/],

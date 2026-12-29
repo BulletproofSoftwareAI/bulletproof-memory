@@ -18,27 +18,31 @@ shared_only() {
 
 same_address() { printf '%s\n' "${1%/}" | sed -E 's#^http://(localhost|0\.0\.0\.0|\[::1?\]):#http://127.0.0.1:#'; }
 
-# Is this a stack for shared memories only? Sets MODE to shared-only or normal. The running server may have the setting
-# although it is no longer in .env; one that runs and does not say is not taken for one without it.
+# One variable of the containers of a service, running or not, as "setting=<value>"; "none" without a container.
+# Only this variable is printed, never the rest of the environment: it has the secrets.
+container_setting() { # service variable
+    local ids said
+    ids="$(compose ps --all --quiet "$1" </dev/null)" || return 1
+    [ -n "$ids" ] || { echo none; return 0; }
+    # shellcheck disable=SC2086 # ids of containers
+    said="$("${DOCKER:-docker}" container inspect --format "setting={{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"$2\"}}{{.}}{{end}}{{end}}" $ids </dev/null 2>/dev/null)" || return 1
+    printf '%s\n' "${said//setting=$2=/setting=}"
+}
+
+# Is this a stack for shared memories only? Sets MODE to shared-only or normal. The memory server may have the setting
+# although it is no longer in .env, also while it is stopped or restarts; one that does not say is not taken for one without it.
 stack_mode() {
-    local up said
+    local said
     MODE=shared-only
     if shared_only; then return 0; fi
-    up="$(compose ps --services --status running --status paused </dev/null)" || { WHY="cannot see what is running"; return 1; }
-    if grep -qx mcp-server <<<"$up"; then
-        # shellcheck disable=SC2016 # the variable is the container's
-        said="$(compose exec -T mcp-server sh -c 'printf "setting=%s" "${BPM_SHARED_ONLY:-}"' </dev/null 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" || said=""
-        case "$said" in
-            setting=|setting=off) ;;
-            setting=*) return 0 ;;
-            *) WHY="the running memory server does not say whether it takes shared memories only"; return 1 ;;
-        esac
-    fi
+    said="$(container_setting mcp-server BPM_SHARED_ONLY)" || { WHY="the container of the memory server does not say whether it takes shared memories only"; return 1; }
+    if tr -d ' \t\r' <<<"$said" | tr '[:upper:]' '[:lower:]' | grep -vxE 'none|setting=(off)?' >/dev/null; then return 0; fi
     # shellcheck disable=SC2034 # read by the script that sources this
     MODE=normal
 }
 
 # The published address of Qdrant is one of the machine that docker works on, and curl asks it from here.
+# A socket of this machine that forwards to another one is not recognised.
 local_docker() {
     local at
     # What docker itself uses: DOCKER_HOST, DOCKER_CONTEXT or the current context.

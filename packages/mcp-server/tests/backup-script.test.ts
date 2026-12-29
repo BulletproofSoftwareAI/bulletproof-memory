@@ -30,13 +30,14 @@ beforeEach(async () => {
 afterEach(async () => { http.closeAllConnections(); await new Promise<void>((r) => http.close(() => r())); rmSync(dir, { recursive: true, force: true }); });
 
 /** The script, with a docker that knows the published port of Qdrant and prints this dump. `server`: BPM_SHARED_ONLY in the
- *  running memory server, null when it cannot be read; when it is left out, that server does not run. */
-function run(o: { dump?: string; dumpExit?: number; portExit?: number; key?: string; args?: string[]; env?: Record<string, string>; server?: string | null; endpoint?: string; checks?: number[] } = {}): Promise<{ code: number | null; out: string; made: string[] }> {
+ *  container of the memory server, which may be stopped, null when it cannot be read; when it is left out, only a stack
+ *  that has the setting itself has such a container. `database`: the one that server uses. */
+function run(o: { dump?: string; dumpExit?: number; portExit?: number; key?: string; args?: string[]; env?: Record<string, string>; server?: string | null; endpoint?: string; checks?: number[]; database?: string } = {}): Promise<{ code: number | null; out: string; made: string[] }> {
   writeFileSync(join(dir, "dump"), o.dump ?? DUMP);
   // The check of the server's container: one exit status per run.
   writeFileSync(join(dir, "checks"), (o.checks ?? []).join("\n") + "\n");
-  const inside = `*"exec -T mcp-server node dist/shared-only-check.js") echo check >> "${join(dir, "calls")}"; exit "$(sed -n "$(grep -c check "${join(dir, "calls")}")p" "${join(dir, "checks")}")" ;; *"exec -T mcp-server"*) ${typeof o.server === "string" ? `printf %s "setting=${o.server}"; exit 0` : "exit 1"} ;; *" ps "*) printf '%s\\n' qdrant postgres ${o.server === undefined ? "" : "mcp-server"}; exit 0 ;; "context inspect"*) echo "${o.endpoint ?? "unix:///run/docker.sock"}"; exit 0 ;;`;
-  writeFileSync(join(dir, "docker"), `#!/bin/sh\ncase "$*" in ${inside} *" port qdrant 6333") echo ${port}; exit ${o.portExit ?? 0} ;; *pg_dump*) for last; do :; done; echo dump $last >>"${join(dir, "calls")}"; cat "${join(dir, "dump")}"; exit ${o.dumpExit ?? 0} ;; esac\nexit 9\n`, { mode: 0o755 });
+  const inside = `*"exec -T mcp-server node dist/shared-only-check.js") echo check >> "${join(dir, "calls")}"; exit "$(sed -n "$(grep -c check "${join(dir, "calls")}")p" "${join(dir, "checks")}")" ;; *" ps --all --quiet mcp-server") ${o.server === undefined && (o.env?.BPM_SHARED_ONLY ?? "off") === "off" ? ":" : "echo c-server"}; exit 0 ;; *" ps --all --quiet postgres") echo c-postgres; exit 0 ;; *" ps "*) printf 'qdrant\\npostgres\\n'; exit 0 ;; "container inspect"*BPM_SHARED_ONLY*c-server) echo "setting=BPM_SHARED_ONLY=${o.server ?? ""}"; exit ${o.server === null ? 1 : 0} ;; "container inspect"*CLAUDE_MEMORY_PG_DB*c-server) echo "setting=${o.database === "" ? "" : `CLAUDE_MEMORY_PG_DB=${o.database ?? "memory"}`}"; exit 0 ;; "container inspect"*POSTGRES_DB*c-postgres) echo setting=POSTGRES_DB=memory; exit 0 ;; "context inspect"*) echo "${o.endpoint ?? "unix:///run/docker.sock"}"; exit 0 ;;`;
+  writeFileSync(join(dir, "docker"), `#!/bin/sh\ncase "$*" in ${inside} *" port qdrant 6333") echo ${port}; exit ${o.portExit ?? 0} ;; *pg_dump*) while [ "$1" != sh ] || [ "$2" = -c ]; do shift; done; shift; echo dump $* >>"${join(dir, "calls")}"; cat "${join(dir, "dump")}"; exit ${o.dumpExit ?? 0} ;; esac\nexit 9\n`, { mode: 0o755 });
   return new Promise((resolve) => {
     const child = spawn("bash", [script, ...(o.args ?? [join(dir, "to")])], { env: { PATH: process.env.PATH, HOME: dir, DOCKER: join(dir, "docker"), QDRANT_API_KEY: o.key ?? "made-up", BPM_ENV_FILE: "/dev/null", ...o.env }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
@@ -69,7 +70,9 @@ describe("init/backup.sh", () => {
     ["docker on another machine", { endpoint: "tcp://192.0.2.1:2375" }, /works on another machine/],
     ["docker over ssh", { endpoint: "ssh://me@192.0.2.1" }, /works on another machine/],
     ["docker does not say where it works", { endpoint: "" }, /does not say where/],
-    ["the running server does not say what it takes", { server: null }, /does not say whether it takes shared memories only/],
+    ["the server's container does not say what it takes", { server: null }, /does not say whether it takes shared memories only/],
+    ["shared memories only, and the server uses another database", { env: { BPM_SHARED_ONLY: "on" }, database: "other" }, /uses another Postgres database than the one that would be copied/],
+    ["shared memories only, and the server has no database", { env: { BPM_SHARED_ONLY: "on" }, database: "" }, /no Postgres database/],
   ])("%s: it is not called a backup", async (_name, o, why) => {
     if (o.snapshot !== undefined) snapshot = o.snapshot;
     const r = await run(o);
@@ -89,16 +92,16 @@ describe("init/backup.sh", () => {
   });
 
   const calls = (): string[] => { try { return readFileSync(join(dir, "calls"), "utf8").trim().split("\n"); } catch { return []; } };
-  it.each<[string, Parameters<typeof run>[0]]>([["set here", { env: { BPM_SHARED_ONLY: "on" } }], ["set in the running server", { server: "on" }], ["set to something unusable", { env: { BPM_SHARED_ONLY: "yes" } }]])("shared memories only, %s: looked at before and after both databases are copied", async (_name, o) => {
+  it.each<[string, Parameters<typeof run>[0]]>([["set here", { env: { BPM_SHARED_ONLY: "on" } }], ["set only in the server's container, which does not run", { server: "on" }], ["set to something unusable", { env: { BPM_SHARED_ONLY: "yes" } }]])("shared memories only, %s: looked at before and after both databases are copied", async (_name, o) => {
     const r = await run({ ...o, checks: [0, 0] });
     expect(r.code, r.out).toBe(0);
-    expect(calls()).toEqual(["check", "dump --exclude-schema=public", "check"]);
+    expect(calls()).toEqual(["check", "dump --exclude-schema=public --no-large-objects", "check"]);
     expect(readFileSync(join(dir, "to", r.made[0]!, "manifest"), "utf8")).toContain("\nmode shared-only\n");
     expect(r.out).toMatch(/What n8n keeps is not in it/);
   });
   it.each<[string, Parameters<typeof run>[0], RegExp, string[]]>([
     ["something private is there", { checks: [1, 0] }, /not sure/, ["check"]],
-    ["something private came while it was copied", { checks: [0, 1] }, /not sure/, ["check", "dump --exclude-schema=public", "check"]],
+    ["something private came while it was copied", { checks: [0, 1] }, /not sure/, ["check", "dump --exclude-schema=public --no-large-objects", "check"]],
   ])("shared memories only, %s: it is not called a backup", async (_name, o, why, after) => {
     const r = await run({ ...o, env: { BPM_SHARED_ONLY: "on" } });
     expect(r.code).toBe(1);

@@ -13,7 +13,9 @@
 #
 # With BPM_SHARED_ONLY (docs/PRIVATE-MEMORY.md) it also has to be sure that the databases hold shared memories only,
 # before and after they are copied: the check that the server makes at its start. The schema "public" of Postgres, where n8n
-# keeps workflows, their runs and credentials, is not looked at, and is left out of such a backup.
+# keeps workflows, their runs and credentials, and large objects are not looked at, and are left out of such a backup.
+#
+# Run it on the machine that runs the stack: a local Docker socket that forwards to another machine is not recognised.
 set -uo pipefail
 umask 077
 
@@ -40,7 +42,13 @@ stack_qdrant || fail "$WHY"
 
 stack_mode || fail "$WHY"
 LEAVE_OUT=""
-[ "$MODE" = normal ] || LEAVE_OUT="--exclude-schema=public"
+if [ "$MODE" != normal ]; then
+    LEAVE_OUT="--exclude-schema=public --no-large-objects"
+    # What is checked is the database of the memory server, what is copied is the one of the Postgres container.
+    CHECKED="$(container_setting mcp-server CLAUDE_MEMORY_PG_DB)" && COPIED="$(container_setting postgres POSTGRES_DB)" || fail "cannot see which database the memory server and Postgres use"
+    case "$CHECKED" in none|setting=) fail "the memory server has no container, or no Postgres database" ;; esac
+    [ "$CHECKED" = "$COPIED" ] || fail "the memory server uses another Postgres database than the one that would be copied (CLAUDE_MEMORY_PG_DB and POSTGRES_DB differ)"
+fi
 only_shared_memories() { [ "$MODE" = normal ] || compose exec -T mcp-server node dist/shared-only-check.js </dev/null; }
 NOT_ONLY="it is not sure that the databases hold shared memories only (see above)"
 only_shared_memories || fail "$NOT_ONLY"
@@ -50,8 +58,8 @@ for f in "$PART"/qdrant/*.snapshot; do
 done
 
 # --clean: a restore replaces the tables that a new stack has already created.
-# shellcheck disable=SC2016 # the variables are the container's
-compose exec -T postgres sh -c 'pg_dump --clean --if-exists ${1:+"$1"} -U "$POSTGRES_USER" "$POSTGRES_DB"' sh "$LEAVE_OUT" </dev/null \
+# shellcheck disable=SC2016,SC2086 # the variables are the container's; LEAVE_OUT is a list of options
+compose exec -T postgres sh -c 'pg_dump --clean --if-exists "$@" -U "$POSTGRES_USER" "$POSTGRES_DB"' sh $LEAVE_OUT </dev/null \
     | gzip > "$PART/postgres.sql.gz" || fail "Postgres was not backed up"
 # pg_dump writes this line last.
 gunzip -c "$PART/postgres.sql.gz" | tail -n 20 | grep -q '^-- PostgreSQL database dump complete' || fail "the Postgres dump is cut off"

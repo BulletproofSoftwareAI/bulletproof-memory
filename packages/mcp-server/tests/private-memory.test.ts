@@ -24,7 +24,7 @@ const HERE = dirname(fileURLToPath(import.meta.url)), REPO = join(HERE, "..", ".
 const STACK = process.env.BPM_STACK_TEST === "1", MAIN = "claude_memories", MINUTES = 60_000;
 const ALICE = secret(), HOOKS = secret(), realFetch = globalThis.fetch;
 /** Words that are only in private memories. */
-const MARKERS = { tool: "quokkaprivatetool", bridge: "quokkaprivatebridge", session: "quokkaprivatesession" };
+const MARKERS = { tool: "quokkaprivatetool", bridge: "quokkaprivatebridge", session: "quokkaprivatesession", episode: "quokkaprivateepisode" };
 const SHARED = "The staging database is rebuilt every Monday, zebrashared.";
 
 let stores: Stores, team: TeamProcess, line: Awaited<ReturnType<typeof recorder>>;
@@ -58,7 +58,12 @@ beforeAll(async () => {
   cleanEnvironment();
   own = createStore(); own.install();
   const stub = globalThis.fetch;
-  globalThis.fetch = ((to: string, init?: RequestInit) => (String(to).startsWith(line.url) ? realFetch : stub)(to, init)) as typeof fetch;
+  globalThis.fetch = (async (to: string, init?: RequestInit) => {
+    if (String(to).startsWith(line.url)) return realFetch(to, init);
+    // The model of this computer, asked for the facts of the episodes.
+    if (String(to).endsWith("/api/generate") && String(init?.body).includes("distinct factual statements")) return Response.json({ response: JSON.stringify(String(init?.body).match(/quokkaprivateepisode/) ? [`A fact about ${MARKERS.episode}`] : []) });
+    return stub(to, init);
+  }) as typeof fetch;
   app = await serve({ GOVERNANCE_API_KEY: HOOKS, GOVERNANCE_HTTP_PORT: "0", BPM_TEAM_SERVER_URL: line.url, BPM_TEAM_SERVER_KEY: ALICE }, (q) => { asked.push(q.message); return person(q); });
   bridge = createServer((req, res) => { void app.idx.governanceRequestHandler(req, res); });
   await new Promise<void>((r) => bridge.listen(0, "127.0.0.1", r));
@@ -106,6 +111,7 @@ describe("done: private memories stay on this computer", () => {
     await hook("session-warm-start.sh", { ...input, hook_event_name: "SessionStart" }, env);
 
     // The upkeep that the workflows and the assistant start.
+    own.col("episodes").set(uuid(60), { task: `Wrote about ${MARKERS.episode}`, status: "completed", project: PROJECT, created_at: new Date().toISOString() });
     const upkeep: Array<[string, Json]> = [
       ["memory_recall", { query: MARKERS.bridge }], ["memory_organize", { operation: "cluster", query: MARKERS.tool }], ["contradiction_check", { operation: "detect", content: `Not ${MARKERS.bridge}` }], ["self_assess", { operation: "assess", task_type: MARKERS.tool }],
       ["compliance_dashboard", { operation: "overall" }], ["memory_consolidate", { operation: "consolidate" }], ["memory_prune", { operation: "identify" }], ["hippocampal_consolidation", { operation: "run_cycle" }],
@@ -119,6 +125,7 @@ describe("done: private memories stay on this computer", () => {
     for (const [tool, args] of upkeep) {
       const answers = [await app.call(tool, args), ...(onBridge.includes(tool) ? [await here(tool, args)] : [])];
       for (const a of answers) expect([tool, a.isError ?? a.status !== 200, notRun.test(JSON.stringify(a))], JSON.stringify(a)).toEqual([tool, false, false]);
+      if (tool === "memory_consolidate") expect((answers[0] as Json).json, "control: it had something to work on").toMatchObject({ episodes_processed: 1, facts_extracted: 1 });
     }
     findable();
 
@@ -196,7 +203,8 @@ describe("done: private memories stay on this computer", () => {
       expect(is).toEqual(was);
       const extensions = "SELECT extname, extversion, extnamespace::regnamespace FROM pg_extension ORDER BY 1";
       expect(await restored.sql(extensions)).toBe(await docker.sql(extensions));
-      expect(await restored.sql(extensions)).toContain("vector|");
+      // A new database has it already, so the dump itself has to bring it.
+      expect(gunzipSync(readFileSync(join(folder, "postgres.sql.gz"))).toString()).toContain("CREATE EXTENSION IF NOT EXISTS vector ");
       const rows = "SELECT to_jsonb(m) FROM memory.memories_cold m ORDER BY qdrant_id";
       expect(await restored.sql(rows)).toBe(await docker.sql(rows));
       expect(await restored.sql(rows)).toContain("zebracold");
@@ -255,12 +263,15 @@ describe("done: private memories stay on this computer", () => {
       await docker.qdrant("POST", "/collections/session_transcripts/points/delete?wait=true", { points: [uuid(91)] });
       // n8n is not in this stack: a table of its name, with a run in it.
       await docker.sql("CREATE TABLE public.execution_data (data text); INSERT INTO public.execution_data VALUES ('quokkarun')");
+      // A large object is in no table, so the check does not see it.
+      await docker.sql("SELECT lo_from_bytea(0, 'quokkablob')");
       const { folder, out } = await docker.backup();
       expect(out).toMatch(/Backup complete[^]*What n8n keeps is not in it/);
       expect(readFileSync(join(folder, "manifest"), "utf8")).toContain("\nmode shared-only\n");
       const dump = gunzipSync(readFileSync(join(folder, "postgres.sql.gz"))).toString();
       expect(dump, "control: the rest is there").toContain("zebracold");
       expect(dump).not.toMatch(/quokkarun|execution_data/);
+      expect(dump).not.toContain(Buffer.from("quokkablob").toString("hex"));
       await docker.sql("DROP TABLE public.execution_data");
       expect((await docker.backup()).out).toMatch(/Backup complete/); // control: what is left is shared
     }, 6 * MINUTES);

@@ -92,7 +92,7 @@ For that last check it reads every record of every Qdrant collection, and every 
 
 It then names the places and the numbers, not the texts. **Never run the server without the setting, not even for a short
 time.** What it writes then usually keeps it from starting with the setting again, but not every such run leaves something that the
-check finds. It does not look into the schema `public`, where n8n keeps workflows, their runs and credentials, the old snapshots that Qdrant keeps, the graph database of the optional profile `graph`,
+check finds. It does not look into the schema `public`, where n8n keeps workflows, their runs and credentials, at large objects of Postgres, the old snapshots that Qdrant keeps, the graph database of the optional profile `graph`,
 the files of the journal service and the proof log, or container logs from before.
 
 It cannot tell whether a shared text says something private. The words of a search go to its embedding model and are
@@ -132,9 +132,10 @@ The backup of the team server holds the shared memories, the backup of your comp
 memories, so without a backup of your own they are gone when your disk is.
 
 On the team server the command makes the check of the start before and after it copies the databases. If it finds something, or
-cannot look, there is no backup. The memory server must be running for this, and Postgres must be set up in it.
+cannot look, there is no backup. The memory server must be running for this, and Postgres must be set up in it,
+with the same database name as in the Postgres container (`MEMPG_DB` sets both).
 
-**What n8n keeps is not in that backup.** The check does not look into the schema `public`, so the command leaves it out. After a
+**What n8n keeps is not in that backup.** The check does not look into the schema `public`, so the command leaves it out, and large objects of Postgres too. After a
 restore on a new stack, import the workflows with `bash workflows/import-workflows.sh` and enter the n8n credentials again.
 
 Such a stack takes back only a backup that was made with `BPM_SHARED_ONLY` on. The backup says so itself, in its file `manifest`. That

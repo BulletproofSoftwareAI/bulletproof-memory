@@ -123,7 +123,7 @@ export async function dockerStores(): Promise<DockerStores> {
   const project = `${process.env.BPM_STACK_PREFIX ?? "bpm-test-"}${randomBytes(3).toString("hex")}`, key = secret(), password = secret(), dir = scratch("compose");
   const image = process.env.BPM_STACK_QDRANT_IMAGE;
   // The default bridge: a network of its own would need a free address range.
-  writeFileSync(join(dir, "override.yml"), `services:\n  qdrant:\n    network_mode: bridge\n${image ? `    image: ${image}\n` : ""}  postgres:\n    network_mode: bridge\n`);
+  writeFileSync(join(dir, "override.yml"), `services:\n  qdrant:\n    network_mode: bridge\n${image ? `    image: ${image}\n` : ""}  postgres:\n    network_mode: bridge\n    environment:\n      BPM_SHARED_ONLY: "on"\n      CLAUDE_MEMORY_PG_DB: memory\n`);
   const env: Record<string, string> = {
     COMPOSE_PROJECT_NAME: project, COMPOSE_DISABLE_ENV_FILE: "1", DOCKER_CLI_HINTS: "false", BIND_ADDR: "127.0.0.1", QDRANT_PORT: "0", MEMPG_PORT: "0",
     QDRANT_API_KEY: key, MEMPG_PASSWORD: password, GOVERNANCE_API_KEY: secret(), N8N_ENCRYPTION_KEY: secret(), SESSION_SECRET: secret(), WEBHOOK_API_KEY: secret(),
@@ -145,15 +145,16 @@ export async function dockerStores(): Promise<DockerStores> {
       if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
       return r.json() as Promise<Json>;
     };
-    // The team server is not in a container here: what the script runs in its container runs on this checkout instead.
+    // The team server is not in a container here: what the script runs in its container runs on this checkout instead, and
+    // the settings of its container are read from the Postgres container, which has them too, or from Qdrant's, which has none.
     const server: Record<string, string> = { QDRANT_URL: url, QDRANT_API_KEY: key, CLAUDE_MEMORY_PG_HOST: pgHost!, CLAUDE_MEMORY_PG_PORT: pgPort!, CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory", CLAUDE_MEMORY_PG_PASSWORD: password, BPM_TEAM: "on", BPM_SHARED_ONLY: "on" };
     const docker = join(dir, "docker");
-    writeFileSync(join(dir, "mode"), "on");
-    writeFileSync(docker, `#!/bin/sh\ncase "$*" in\n  *"exec -T mcp-server node dist/"*) cd "${PACKAGE}" && ${Object.entries(server).map(([k, v]) => `${k}='${v}'`).join(" ")} exec "${process.execPath}" --import tsx src/shared-only-check.ts ;;\n  *"exec -T mcp-server"*) printf 'setting=%s' "$(cat "${join(dir, "mode")}")" ;;\n  *" ps --services --status running --status paused"*) echo mcp-server ;;\n  *) exec docker "$@" ;;\nesac\n`, { mode: 0o700 });
+    writeFileSync(join(dir, "stands-in"), "postgres");
+    writeFileSync(docker, `#!/bin/sh\ncase "$*" in\n  *"exec -T mcp-server node dist/"*) cd "${PACKAGE}" && ${Object.entries(server).map(([k, v]) => `${k}='${v}'`).join(" ")} exec "${process.execPath}" --import tsx src/shared-only-check.ts ;;\n  *" ps --all --quiet mcp-server") exec docker compose -f "${join(REPO, "docker-compose.yml")}" ps --all --quiet "$(cat "${join(dir, "stands-in")}")" ;;\n  *) exec docker "$@" ;;\nesac\n`, { mode: 0o700 });
     const runBackup = (more: Record<string, string>, folder: string): Promise<Run> => run("bash", ["init/backup.sh", folder], { ...env, HOME: dir, DOCKER: docker, ...more });
     return {
       env: { QDRANT_URL: url, QDRANT_API_KEY: key, OLLAMA_URL: model.url, CLAUDE_MEMORY_PG_HOST: pgHost, CLAUDE_MEMORY_PG_PORT: pgPort, CLAUDE_MEMORY_PG_USER: "memory", CLAUDE_MEMORY_PG_DB: "memory", CLAUDE_MEMORY_PG_PASSWORD: password, STAGE_8_DUAL_WRITE: "true" },
-      qdrant, runBackup, normal: () => writeFileSync(join(dir, "mode"), ""),
+      qdrant, runBackup, normal: () => writeFileSync(join(dir, "stands-in"), "qdrant"),
       records: () => records(qdrant),
       sql: async (statement) => (await must(compose(["exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-At", "-U", "memory", "memory"], Buffer.from(statement)))).out.trim(),
       holds: async () => ({

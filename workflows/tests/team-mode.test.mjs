@@ -419,6 +419,12 @@ for (const [hooks, says] of [["1", "asked for"], ["", "by default"]]) {
     assert.match(other.out, /ran install-hooks/);
   });
 }
+test("install.sh takes BPM_SHARED_ONLY of the shell before an empty one in the settings, for the hooks too", () => {
+  const r = install("install.sh", { dotenv: "BPM_TEAM=on\nBPM_SHARED_ONLY=\n", container: SHARED, server: "shared-only", host: { BPM_SHARED_ONLY: "on", BPM_CLAUDE_HOOKS: "1" } });
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /ran install-hooks/);
+  assert.match(r.out, /not registered: they would send/);
+});
 test("install.sh does not ask without BPM_SHARED_ONLY", () => {
   const r = install("install.sh", { dotenv: "BPM_SHARED_ONLY=off\n" });
   assert.equal(r.status, 0, r.out);

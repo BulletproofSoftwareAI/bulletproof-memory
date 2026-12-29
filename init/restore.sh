@@ -9,6 +9,9 @@
 # 3. Restores each Qdrant collection, then Postgres in one transaction. The first error ends it.
 # 4. Only when all of it worked: starts again what it stopped.
 # After an error those programs stay stopped, as the two databases may not belong together. Correct the cause and run it again.
+#
+# Run it on the machine that runs the stack: a local Docker socket that forwards to another machine is not recognised.
+# Nothing may change the backup folder while this runs: its files are checked first and read again later.
 set -euo pipefail
 umask 077
 
