@@ -63,13 +63,18 @@ describe("the TTL sweep, along its connections", () => {
     expect([...q.col(LT).keys()]).toEqual([B]);
   });
   it("the exact dedup removes nothing when the copy that would stay gets a date meanwhile", async () => {
-    q.col(LT).set(A, { content: "one", created_at: "2019-02-01T00:00:00.000Z" }).set(B, { content: "one", created_at: OLD });
-    // After the kept copy was written and read back, before the look at it that comes right before the removal.
-    let written = false, reads = 0;
-    q.onChange = (c, op) => { if (c === LT && op === "payload") written = true; };
-    q.failRead = (c) => { if (c === LT && written && ++reads === 2) q.col(LT).set(A, { ...q.col(LT).get(A)!, expires_at: FUTURE }); return false; };
-    await runWorkflow("memory-exact-dedup-daily-2am.json", { url: "http://127.0.0.1:1", key: "k", close: async () => {} });
-    expect([reads >= 2, [...q.col(LT).keys()]]).toEqual([true, [A, B]]);
+    const run = async (at: number): Promise<number> => { // the date comes right before this read of the collection; how many reads there were before the removal
+      q.col(LT).clear(); q.col(LT).set(A, { content: "one", created_at: "2019-02-01T00:00:00.000Z" }).set(B, { content: "one", created_at: OLD });
+      let reads = 0, removed = 0;
+      q.failRead = (c) => { if (c === LT && ++reads === at) q.col(LT).set(A, { ...q.col(LT).get(A)!, expires_at: FUTURE }); return false; };
+      q.onDelete = (c) => { if (c === LT) removed ||= reads; };
+      await runWorkflow("memory-exact-dedup-daily-2am.json", { url: "http://127.0.0.1:1", key: "k", close: async () => {} });
+      return removed;
+    };
+    const last = await run(0);
+    expect([last > 1, q.col(LT).size]).toEqual([true, 1]); // without a date it does remove one
+    await run(last);
+    expect([...q.col(LT).keys()].sort()).toEqual([A, B]);
   });
   it("a collection that does not exist does not end the run", async () => {
     q.missing.add("short_term_memory"); q.col(LAST).set(A, mem());

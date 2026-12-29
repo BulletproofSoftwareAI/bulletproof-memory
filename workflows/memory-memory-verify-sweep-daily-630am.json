@@ -244,7 +244,7 @@
               }
             ]
           },
-          "jsonBody": "={{ JSON.stringify({tool:'memory_verify', args:{memory_id: $json.memory_id, collection: 'memories_warm'}}) }}",
+          "jsonBody": "={{ JSON.stringify({tool:'memory_verify', args:{memory_id: String($json.memory_id), collection: 'memories_warm'}}) }}",
           "method": "POST",
           "options": {},
           "sendBody": true,
@@ -577,7 +577,7 @@
             }
           ]
         },
-        "jsonBody": "={{ JSON.stringify({tool:'memory_verify', args:{memory_id: $json.memory_id, collection: 'memories_warm'}}) }}",
+        "jsonBody": "={{ JSON.stringify({tool:'memory_verify', args:{memory_id: String($json.memory_id), collection: 'memories_warm'}}) }}",
         "method": "POST",
         "options": {},
         "sendBody": true,

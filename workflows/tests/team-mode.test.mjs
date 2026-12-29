@@ -399,6 +399,20 @@ for (const [dotenv, said] of [["BPM_TEAM=on\n", /^==> Team mode: the canary fixt
   });
 }
 
+for (const line of ["BPM_TEAM=${MODE}", 'BPM_PERSON="$WHO"', "BPM_SHARED_ONLY=$X # me"]) {
+  test("the canary script stops at a $ in .env, unless the shell has the value: " + line, () => {
+    const tmp = mkdtempSync(join(tmpdir(), "canary-")), name = line.split("=")[0];
+    try {
+      writeFileSync(join(tmp, ".env"), line + "\n");
+      const go = (env) => spawnSync("bash", [fileURLToPath(new URL("../init/seed-canary-fixtures.sh", dir))], { cwd: tmp, encoding: "utf8", env: { PATH: process.env.PATH, HOME: tmp, MEMORY_GATEWAY_URL: "http://127.0.0.1:9", ...env } });
+      const r = go({ WEBHOOK_API_KEY: "hook" });
+      assert.deepEqual([r.status, r.stdout], [1, ""]);
+      assert.match(r.stderr, new RegExp(`^${name} in \\.env holds a \\$`));
+      assert.equal(go({ BPM_TEAM: "on", BPM_PERSON: "ana", BPM_SHARED_ONLY: "off" }).status, 0);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+}
+
 const SHARED = { BPM_TEAM: "on", BPM_SHARED_ONLY: "on" };
 for (const value of ["on", "ON ", "true"]) {
   test("install.sh goes on when the running server says it takes shared memories only: " + value, () => {
@@ -584,7 +598,7 @@ test("canary fixtures: one person as before; a team shares them with a person's 
 
 /** Whether a record meets the store's conditions. */
 const meets = (id, payload, flt) => (flt.should ? flt.should.some((f) => meets(id, payload, f)) : true)
-  && (flt.must ?? []).every((c) => c.has_id ? c.has_id.includes(id) : c.is_empty ? (payload[c.is_empty.key] ?? null) === null : payload[c.key] === c.match.value)
+  && (flt.must ?? []).every((c) => c.has_id ? c.has_id.includes(id) : c.is_empty ? (payload[c.is_empty.key] ?? null) === null : c.values_count ? [payload[c.key]].flat().length === c.values_count.gte : [payload[c.key]].flat().includes(c.match.value))
   && !(flt.must_not ?? []).some((c) => payload[c.key] === c.match.value);
 /** Runs the dedup over `payloads` (all with the same project and text) and gives the numbers of those that stay.
  *  `before(op, records)` is called before each request, to change a record in between. */
@@ -595,7 +609,7 @@ async function dedup(payloads, before = () => {}) {
   const httpRequest = async ({ url, body }) => {
     const [, , coll, , op] = new URL(url).pathname.split("/"), b = JSON.parse(body);
     if (coll === "workflow_runs") return { result: {} };
-    if (coll !== "claude_memories") return { result: { points: [], next_page_offset: null } };
+    if (coll !== "claude_memories") return { result: op === "scroll" ? { points: [], next_page_offset: null } : [] };
     before(op ?? "read", [...left.values()]);
     if (op === "scroll") return { result: { points: [...left.keys()].map(point), next_page_offset: null } };
     const hit = () => [...left].filter(([id, p]) => meets(id, p, b.filter)).map(([id]) => id);
@@ -625,8 +639,8 @@ test("dedup: nothing goes when the owner, the visibility or the expiry date of e
   const shared = by("ana", "project");
   for (const which of [0, 1]) { // 1 is the copy that is kept, 0 the one that goes
     for (const change of [{ visibility: "private" }, { owner: "ben" }, { owner_assurance: "self-declared" }, { expires_at: "2999-01-01T00:00:00Z" }]) {
-      // before: the ids are noted on the kept copy, it is read back, both are looked at a last time, the delete
-      for (const [op, nth] of [["payload", 1], ["read", 1], ["read", 2], ["delete", 1]]) {
+      // before: it is looked for elsewhere, the kept one is looked at a last time, the delete
+      for (const [op, nth] of [["read", 1], ["read", 2], ["delete", 1]]) {
         if (op === "delete" && which === 1) continue; // the store cannot check one record while it deletes another
         let count = 0;
         const stay = await dedup([shared, shared], (now, records) => { if (now === op && ++count === nth) Object.assign(records[which], change); });

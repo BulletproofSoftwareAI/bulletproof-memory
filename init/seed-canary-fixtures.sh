@@ -27,6 +27,13 @@ from_env_file() {
   sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 |
     sed -E -e "s/^\"([^\"]*)\".*/\1/" -e "s/^'([^']*)'.*/\1/" -e 's/(^|[[:space:]])#.*$//'
 }
+for name in BPM_TEAM BPM_PERSON BPM_SHARED_ONLY; do
+  [ -z "${!name+set}" ] || continue
+  case "$(from_env_file "$name")" in *'$'*)
+    echo "$name in .env holds a \$, which this script does not resolve. Set $name in the shell and run this script again. Nothing was seeded." >&2
+    exit 1 ;;
+  esac
+done
 TEAM=""
 case "$(printf %s "${BPM_TEAM-$(from_env_file BPM_TEAM)}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in ""|off) ;; *) TEAM=1 ;; esac
 [ -z "$(printf %s "${BPM_PERSON-$(from_env_file BPM_PERSON)}" | tr -d '[:space:]')" ] || TEAM=1

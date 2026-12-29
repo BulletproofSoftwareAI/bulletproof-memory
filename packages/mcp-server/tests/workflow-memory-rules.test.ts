@@ -25,9 +25,9 @@ const request = async (o: Json) => {
   if (!r.ok) throw Object.assign(new Error(`Request failed with status code ${r.status}`), { statusCode: r.status, response: { status: r.status } });
   return body;
 };
-async function run(wf: Json, name: string, input: Json, seen: Record<string, Json> = {}): Promise<Json[]> {
+async function run(wf: Json, name: string, input: Json, seen: Record<string, Json> = {}, httpRequest = request): Promise<Json[]> {
   const n = nodes(wf).find((x) => x.name === name)!;
-  const ctx: Json = { $json: input, $env: { QDRANT_API_KEY: "k" }, helpers: { httpRequest: request }, console, $input: { first: () => ({ json: input }), all: () => (Array.isArray(input) ? input : [input]).map((json: Json) => ({ json })) }, $: (x: string) => ({ first: () => ({ json: seen[x] }) }) };
+  const ctx: Json = { $json: input, $env: { QDRANT_API_KEY: "k" }, helpers: { httpRequest }, console, $input: { first: () => ({ json: input }), all: () => (Array.isArray(input) ? input : [input]).map((json: Json) => ({ json })) }, $: (x: string) => ({ first: () => ({ json: seen[x] }) }) };
   if (n.type.endsWith(".code")) return (await vm.runInNewContext(`(async () => {${n.parameters.jsCode}\n})()`, ctx)).map((x: Json) => x.json);
   const expr = (s: string) => (s.startsWith("=") ? s.slice(1).replace(/\{\{([\s\S]+?)\}\}/g, (_m, e) => { const v = vm.runInNewContext(e, ctx); return typeof v === "string" ? v : JSON.stringify(v); }) : s);
   return [await request({ method: n.parameters.method, url: expr(n.parameters.url), body: expr(n.parameters.jsonBody) })];
@@ -117,59 +117,91 @@ describe("exact dedup", () => {
     await cycle();
     expect([...q.col(LT).keys()].sort()).toEqual([A, C, S].sort());
   });
-  it.each(["payload", "delete"])("removes nothing when the one that stays was given an expiry date meanwhile (%s)", async (at) => {
-    let done = false;
-    q.onChange = (c, op) => { if (!done && c === LT && op === at) { done = true; q.col(LT).get(at === "payload" ? A : B)!.expires_at = "2999-01-01T00:00:00Z"; } };
-    await cycle();
-    expect([done, q.col(LT).size]).toEqual([true, 3]);
+  it.each([["was given an expiry date", (p: Json) => { p.expires_at = "2999-01-01T00:00:00Z"; }], ["was edited", (p: Json) => { p.content = "edited"; }], ["went to another project", (p: Json) => { p.project = "other"; }],
+    ["was retired", (p: Json) => { p.retired_by_rollback = "rb"; }], ["was removed", null]] as Array<[string, ((p: Json) => void) | null]>)("removes nothing when the one that stays %s meanwhile", async (_n, change) => {
+    q.failRead = (c) => { if (c === "memories_cold") { if (change) change(q.col(LT).get(A)!); else q.col(LT).delete(A); } return false; }; // the last thing it looks at before the copies
+    const r = await cycle();
+    expect([q.col(LT).has(B), q.col(LT).get(A)?.original_ids, r.deleted[LT], r.errors.length]).toEqual([true, undefined, 0, 1]);
   });
-  it.each([["edited", { content: "edited" }], ["pinned", { pinned: true }]])("leaves one that was %s meanwhile, and says so", async (_n, change) => {
+  it.each([["edited", { content: "edited" }], ["pinned", { pinned: true }], ["moved to another project", { project: "other" }], ["made a procedure", { type: "procedure" }], ["shared", { visibility: "project" }], ["given an owner", { owner: "ana" }]])("leaves one that was %s meanwhile, and says so", async (_n, change) => {
     let done = false;
     q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; Object.assign(q.col(LT).get(B)!, change); } };
     const r = await cycle();
     expect([done, q.col(LT).size, r.deleted[LT], r.errors.length]).toEqual([true, 3, 0, 1]);
-    expect(q.col(LT).get(A)?.original_ids).toEqual([]); // else a delete of A would remove B
+    expect(q.col(LT).get(A)?.original_ids).toBeUndefined(); // else a delete of A would remove B
   });
-  it("takes back only the ids of the copies that stay, also when the delete fails", async () => {
-    q.col(LT).get(A)!.original_ids = [C];
-    q.col(LT).get(B)!.original_ids = [id(905)];
-    q.col(LT).set(S, { content: SAME, created_at: OLD });
-    let done = false;
-    q.onChange = (c, op) => { if (!done && c === LT && op === "delete") { done = true; q.col(LT).get(B)!.pinned = true; } };
-    await cycle();
-    expect([q.col(LT).has(B), q.col(LT).has(S), q.col(LT).get(A)?.original_ids]).toEqual([true, false, [C, S]]);
-    q.col(LT).set(S, { content: SAME, created_at: OLD });
-    q.col(LT).get(A)!.original_ids = [C];
-    delete q.col(LT).get(B)!.pinned;
+  it("lists no copy that is still there when the delete fails", async () => {
     q.failWrite = (c, op) => c === LT && op === "delete";
     const r = await cycle();
-    expect([r.errors.length, q.col(LT).has(S), q.col(LT).get(A)?.original_ids]).toEqual([1, true, [C]]);
+    expect([r.errors.length, r.deleted[LT], q.col(LT).has(B), q.col(LT).get(A)?.original_ids]).toEqual([1, 0, true, undefined]);
   });
-  it("moves the links of the copy that went to the one that stays", async () => {
-    const link = (n: number, source_id: string, target_id: string, edge_type = "related") => q.col("memory_links").set(id(n), { source_id, target_id, edge_type });
-    link(1, B, C); link(2, C, B, "caused"); link(3, A, B); link(4, C, A, "caused");
+  it("says so when the copy that stays could not record the one that went", async () => {
+    q.failWrite = (c, op) => c === LT && op === "payload";
     const r = await cycle();
-    expect([...q.col("memory_links")].sort()).toEqual([[id(1), { source_id: A, target_id: C, edge_type: "related" }], [id(4), { source_id: C, target_id: A, edge_type: "caused" }]]);
-    expect([r.links_moved, r.links_deleted, r.errors]).toEqual([1, 2, []]);
+    expect([q.col(LT).get(A)?.content, q.col(LT).has(B), r.deleted[LT], r.errors]).toEqual([SAME, false, 1, [expect.stringContaining(`${B} was removed, but ${A} could not record that`)]]);
   });
-  it.each(["memories_hot", "memories_warm", "short_term_memory"])("leaves the links of a copy whose id is also in %s", async (tier) => {
-    q.col(tier).set(B, { content: "the same id in another tier", created_at: OLD });
-    q.col("memory_links").set(id(1), { source_id: B, target_id: C, edge_type: "related" });
+  it("keeps what another job adds to the list meanwhile, and what is on it already", async () => {
+    q.col(LT).get(A)!.original_ids = [id(905)];
+    q.col(LT).get(B)!.original_ids = [id(906)];
+    let done = false;
+    q.onChange = (c, op) => { if (!done && c === LT && op === "payload") { done = true; q.col(LT).get(A)!.original_ids = [id(905), id(907)]; } };
+    const r = await cycle();
+    expect([done, r.errors, q.col(LT).get(A)?.original_ids.sort()]).toEqual([true, [], [B, id(905), id(906), id(907)].sort()]);
+  });
+  it.each([["from it", { source_id: B, target_id: C }], ["to it", { source_id: C, target_id: B.toUpperCase() }]])("leaves a copy with a link %s, and the link", async (_n, link) => {
+    q.col("memory_links").set(id(1), { ...link, edge_type: "related" });
+    const r = await cycle();
+    expect([q.col(LT).size, q.col(LT).get(A)?.original_ids, r.deleted[LT], r.linked, r.errors]).toEqual([3, undefined, 0, 1, []]);
+    expect([...q.col("memory_links")]).toEqual([[id(1), { ...link, edge_type: "related" }]]);
+  });
+  it("removes a copy without links beside one whose links stay as they are", async () => {
+    q.col("memory_links").set(id(1), { source_id: A, target_id: C, edge_type: "related" });
     await cycle();
-    expect([q.col(LT).has(B), q.col("memory_links").get(id(1))]).toEqual([false, { source_id: B, target_id: C, edge_type: "related" }]);
+    expect([[...q.col(LT).keys()], q.col("memory_links").size]).toEqual([[A, C], 1]);
   });
-  it("removes nothing when the one that stays was edited or removed meanwhile", async () => {
-    for (const gone of [false, true]) {
-      let done = false;
-      q.onChange = (c, op) => { if (!done && c === LT && op === "payload") { done = true; if (gone) q.col(LT).delete(A); else q.col(LT).get(A)!.content = "edited"; } };
-      await cycle();
-      expect([done, q.col(LT).has(B)]).toEqual([true, true]);
-      q.col(LT).set(A, { content: SAME, tags: ["x", "y"], created_at: OLD });
+  it("removes nothing when the links cannot be read; without the collection there are none", async () => {
+    q.failScroll = (c) => c === "memory_links";
+    const r = await cycle();
+    expect([q.col(LT).size, r.deleted[LT], r.errors]).toEqual([3, 0, [expect.stringContaining("memory_links could not be read")]]);
+    q.failScroll = null; q.missing.add("memory_links");
+    expect((await cycle()).deleted[LT]).toBe(1);
+  });
+  it.each(["memories_hot", "memories_warm", "short_term_memory", "working_memory", "memories_cold"])("leaves a copy whose id is also in %s: a delete of the other would remove that one too", async (tier) => {
+    q.col(tier).set(B, { content: "the same id in another tier", created_at: OLD });
+    await cycle();
+    expect([q.col(LT).has(B), q.col(LT).get(A)?.original_ids]).toEqual([true, undefined]);
+  });
+});
+
+describe("a list whose next page is the same one again", () => {
+  let asked = 0;
+  const again = async (o: Json) => {
+    if (!String(o.url).endsWith("/points/scroll")) return request(o);
+    if (++asked > 60) throw new Error("endless");
+    return { result: { points: [{ id: 1, payload: { owner: "ana" } }], next_page_offset: "5" } };
+  };
+  beforeEach(() => { asked = 0; });
+  it("exact dedup says so and removes nothing", async () => {
+    const [r] = await run(load("memory-exact-dedup-daily-2am.json"), "Dedup Cycle", {}, {}, again);
+    expect(r.errors[0]).toMatch(/same page twice/);
+  });
+  it.each(["Compute Weekly Metrics", "Team Mode Check"])("weekly benchmark, %s: ends with an error", async (node) => {
+    const wf = load("memory-benchmark-auto-record-weekly-sun-6am.json");
+    for (const v of [{ nodes: wf.nodes }, wf.activeVersion]) {
+      asked = 0;
+      await expect(run(v, node, { result: { points: [], next_page_offset: "5" } }, {}, again)).rejects.toThrow(/same page twice/);
     }
   });
 });
 
 describe("verify sweep", () => {
+  it("sends a number id as text, as the tool wants it", () => {
+    const wf = load("memory-memory-verify-sweep-daily-630am.json");
+    for (const list of [wf.nodes, wf.activeVersion.nodes] as Json[][]) {
+      const call = list.find((n) => n.name === "Call Memory Verify")!.parameters.jsonBody;
+      expect(JSON.parse(vm.runInNewContext(call.slice(3, -2), { $json: { memory_id: 7 } })).args.memory_id).toBe("7");
+    }
+  });
   it("asks for the warm copy, and leaves one that was verified in the last 30 days", async () => {
     const wf = load("memory-memory-verify-sweep-daily-630am.json"), call = nodes(wf).find((n) => n.name === "Call Memory Verify")!.parameters.jsonBody;
     q.col("memories_warm").set(A, { content: "one", created_at: OLD }).set(B, { content: "two", created_at: OLD, last_verified_date: new Date().toISOString() });
