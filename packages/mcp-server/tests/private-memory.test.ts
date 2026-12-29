@@ -194,6 +194,7 @@ describe("done: private memories stay on this computer", () => {
       await docker.sql(`INSERT INTO memory.memories_cold (id, qdrant_id, content, payload) VALUES ('${uuid(78)}', '${uuid(78)}', 'An old rule, zebracold.', '${JSON.stringify({ content: "An old rule, zebracold.", type: "fact", owner: "alice", visibility: "project", project: PROJECT })}')`);
       const { folder, out } = await docker.backup();
       expect(out).toMatch(/Backup complete/);
+      expect(readFileSync(join(folder, "manifest"), "utf8")).toContain("\nmode shared-only\n");
       await team.stop();
       restored = await dockerStores();
       expect(await restored.restore(folder)).toMatch(/Restore complete: \d+ collections and Postgres/);

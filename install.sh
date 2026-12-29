@@ -106,7 +106,7 @@ bash init/seed-canary-fixtures.sh || \
 # backup; integrations/claude-code/install-hooks.sh --uninstall removes them.
 # Never with BPM_SHARED_ONLY: they send the beginning of each prompt to the server of this checkout.
 CLAUDE_HOOKS_NOTE=""
-if [ "$SHARED_ONLY" = yes ]; then
+if [ "$SHARED_ONLY" != no ]; then
   CLAUDE_HOOKS_NOTE="not registered: they would send the beginning of each of your prompts to this server, which is for shared memories only. They belong to the memory on a person's own computer (docs/PRIVATE-MEMORY.md)"
 elif [ "${BPM_CLAUDE_HOOKS:-1}" = "0" ]; then
   CLAUDE_HOOKS_NOTE="skipped (BPM_CLAUDE_HOOKS=0); add them with: bash integrations/claude-code/install-hooks.sh"

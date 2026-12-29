@@ -133,7 +133,9 @@ memories, so without a backup of your own they are gone when your disk is.
 
 On the team server the command makes the check of the start before and after it copies the databases. If it finds something, or
 cannot look, there is no backup. The memory server must be running for this, and Postgres must be set up in it,
-with the same database name as in the Postgres container (`MEMPG_DB` sets both).
+with the same database name as in the Postgres container (`MEMPG_DB` sets both). The check asks the
+database that the memory server uses: a compose override that points the memory server at another Postgres server, and
+`CLAUDE_MEMORY_PG_DB_FILE`, are not supported for this backup.
 
 **What n8n keeps is not in that backup.** The check does not look into the schema `public`, so the command leaves it out, and large objects of Postgres too. After a
 restore on a new stack, import the workflows with `bash workflows/import-workflows.sh` and enter the n8n credentials again.
