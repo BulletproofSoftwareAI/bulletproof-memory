@@ -131,36 +131,56 @@ The other workflows that change memories (exact dedup, conflict resolver, TTL sw
 
 ## Backups
 
-Your data is in the Docker volumes. Two things to back up regularly:
-
-### Qdrant (vectors)
-
-A helper is included:
+Your data is in two databases: Qdrant (the memories) and Postgres (cold tier, episodes, transcripts, audit, n8n). One
+command backs up both while the stack runs:
 
 ```bash
-bash init/backup-qdrant.sh          # snapshots every collection; exits non-zero if one fails
+bash init/backup.sh                  # or: bash init/backup.sh /path/to/folder
 ```
 
-Or snapshot the volume directly:
+You see `Backup complete:` and the new folder, by default in `~/.bulletproof-memory/backups`:
+
+```text
+2026-01-31-030000/qdrant/<collection>-2026-01-31.snapshot     one file per collection
+2026-01-31-030000/postgres.sql.gz
+2026-01-31-030000/manifest                                    kind of server, and the SHA-256 of each file
+```
+
+If anything fails, the exit status is not 0 and the folder keeps `.partial` at the end of its name: that is not a
+backup. Both databases are always those of this stack: when `QDRANT_URL` is set to another Qdrant, the command ends. Run it on
+the machine of the stack: a Docker on another machine (`DOCKER_HOST` or a Docker context with `tcp://` or `ssh://`) is refused, by the
+restore too. A local Docker socket that forwards to another machine is not recognised. On a server with `BPM_SHARED_ONLY` it also checks that they hold shared memories only, and leaves out what n8n keeps
+([Private memory](PRIVATE-MEMORY.md#backups)). The setting counts when `.env` or the memory server's container has it, running or not; when that container cannot be read, there is no backup.
+The two databases are read one after the other, so a memory stored in between can be in one and not in the other.
+The command deletes no older backups. `.env` is not in it: keep that file in a safe place as well. Without its
+`N8N_ENCRYPTION_KEY`, for example, n8n cannot read its stored credentials.
+
+### Restore
+
+Into a new installation of the same version, or over the one you have. **A restore replaces what is there now.** Nothing may
+change the backup folder while it runs: the files are checked first and read again later. The
+databases must be running:
 
 ```bash
-docker run --rm -v bulletproof-memory_qdrant_data:/data -v "$PWD/backups:/backup" \
-  alpine tar czf /backup/qdrant-$(date +%F).tar.gz -C /data .
+bash init/restore.sh ~/.bulletproof-memory/backups/2026-01-31-030000
 ```
 
-### Postgres (cold tier, episodes, transcripts, audit, n8n)
+It looks at the whole backup first, and changes nothing when the manifest is missing, a file in it is missing or differs, or there is a
+snapshot that is not in it. A stack with `BPM_SHARED_ONLY` takes only a backup that was made with that setting. Then it stops everything of this
+stack but the databases, restores each Qdrant collection, then Postgres in one transaction, and starts again what it
+stopped. You see `Restore complete:`.
 
-```bash
-docker compose exec -T postgres pg_dump -U "${MEMPG_USER:-memory}" "${MEMPG_DB:-memory}" \
-  | gzip > backups/postgres-$(date +%F).sql.gz
-```
+The first error ends it, and the exit status is not 0. The programs that write then stay stopped, because the two databases may
+not belong together. Do not start them: correct the cause and run the same command again. When it succeeds after that, start the rest
+with `docker compose up -d`.
 
-Restore:
+Stop programs of your own that write to these databases before. A collection that is not in the backup stays as it is.
 
-```bash
-gunzip -c backups/postgres-YYYY-MM-DD.sql.gz \
-  | docker compose exec -T postgres psql -U "${MEMPG_USER:-memory}" "${MEMPG_DB:-memory}"
-```
+Over an installation that went on after the backup, the `memory-journal` service then reports `tampered` with
+`journal truncated`: its anchor file, in the volume `memory_journal_state`, knows later entries than the restored journal.
+That is what a restore of an older state looks like to it, and it stays unhealthy until somebody moves that file away.
+
+### What a backup holds
 
 A backup of Qdrant holds all memory text, also in two internal collections that no page or tool shows:
 `open_deletes` (what an unfinished delete still needs) and `earlier_wordings` (what memories said before an
@@ -172,6 +192,8 @@ the delete (`delete_started` in `audit_log`) is still there, a memory older than
 without `created_at`, still counts as being deleted: recall finds it, but it is not moved, copied or
 put into a summary. To remove it, delete it again. To keep it, store its text as a new memory and
 delete the old one.
+
+`bash init/backup-qdrant.sh` is the Qdrant part of the command alone.
 
 Store backups off-box. Test a restore periodically — an untested backup is a hope, not a
 plan.
@@ -963,7 +985,8 @@ breaks; flipping it in a major release is tracked in [#124](https://github.com/B
 **Several people on one store.** Give each principal a `person` (an id such as
 `"person": "alex"`) and its own `key_env`: memories are then hidden from teammates unless they
 are shared with the project. They are not encrypted per person: whoever runs the server, and anyone
-with the store's keys or a backup, can read them. Set `BPM_TEAM=on` as well. The dashboard and n8n
+with the store's keys or a backup, can read them ([Private memory](PRIVATE-MEMORY.md) keeps them on each
+person's computer instead). Set `BPM_TEAM=on` as well. The dashboard and n8n
 do not read the policy, so they need that setting. The shipped `docker-compose.yml` passes
 `BPM_TEAM` and `BPM_PERSON` from `.env` to the server, the dashboard and n8n, and
 `BPM_UNOWNED_OWNER` to the server. Before you turn it on for a store that is in use, read

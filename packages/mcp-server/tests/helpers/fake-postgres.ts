@@ -19,7 +19,7 @@ export interface FakePostgres {
   module: Json;
 }
 /** Settings with which the server asks it; the host does not exist, and nothing connects to it. */
-export const PG_SETTINGS = { CLAUDE_MEMORY_PG_HOST: "postgres.invalid", CLAUDE_MEMORY_PG_USER: "u", CLAUDE_MEMORY_PG_DB: "d", CLAUDE_MEMORY_PG_PASSWORD: "p" };
+export const PG_SETTINGS = { CLAUDE_MEMORY_PG_HOST: "postgres.invalid", CLAUDE_MEMORY_PG_PORT: "5432",CLAUDE_MEMORY_PG_USER: "u", CLAUDE_MEMORY_PG_DB: "d", CLAUDE_MEMORY_PG_PASSWORD: "p" };
 
 const text = (r: Row): string | null => r.content ?? r.payload.content ?? null;
 type Condition = (m: RegExpExecArray, id: string, r: Row, p: any[]) => boolean;
@@ -48,6 +48,7 @@ const CONDITIONS: Array<[RegExp, Condition]> = [
   [/^payload->>'(\w+)' IS NOT NULL$/, (m, _id, r) => r.payload[m[1]] != null],
   [/^payload->>'(\w+)' IS DISTINCT FROM '(\w+)'$/, (m, _id, r) => r.payload[m[1]] !== m[2]],
   [/^payload->>'(\w+)' <> ''$/, (m, _id, r) => r.payload[m[1]] != null && r.payload[m[1]] !== ""],
+  [/^payload->>'(\w+)' = ''$/, (m, _id, r) => r.payload[m[1]] === ""],
   [/^false$/, () => false],
 ];
 /** The parts of a condition between this word, without those inside brackets. */
@@ -100,6 +101,7 @@ export function fakePostgres(): FakePostgres {
           else throw new Error(`fake Postgres: unknown update ${sql}`);
         }
       }
+      if (/^\s*SELECT count\(\*\)/.test(sql)) return answer([{ n: hit.length }]);
       return answer(hit.map(([id, r]) => ({ id, qdrant_id: id, content: r.content, stored: r.payload.content ?? null, payload: structuredClone(r.payload) })));
     },
   };

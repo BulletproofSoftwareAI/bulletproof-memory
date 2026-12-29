@@ -87,14 +87,13 @@ function runHook(script: string, url: string, input: unknown, extraEnv: Record<s
   temps.push(dir);
   const key = randomBytes(16).toString("hex");
   writeFileSync(join(dir, "env"), `GOVERNANCE_API_KEY=${key}\nQDRANT_API_KEY=${key}\n`);
-  // The hooks read /dev/stdin, which Linux cannot open when stdin is the socket pair
-  // node gives a child, so the payload is redirected from a file.
-  writeFileSync(join(dir, "input.json"), JSON.stringify(input));
   return new Promise<{ code: number; stdout: string; stderr: string; key: string }>((resolve) => {
-    execFile("bash", ["-c", 'exec bash "$1" < "$2"', "bash", join(HOOKS, script), join(dir, "input.json")], {
+    // The input comes through the socket pair node gives a child, which Linux cannot open as /dev/stdin.
+    const child = execFile("bash", [join(HOOKS, script)], {
       cwd: dir,
       env: { PATH: process.env.PATH, HOME: dir, BPM_ENV_FILE: join(dir, "env"), OLLAMA_URL: url, QDRANT_URL: url, BPM_GOVERNANCE_URL: url, ...extraEnv },
     }, (err, stdout, stderr) => resolve({ code: err ? ((err as any).code ?? 1) : 0, stdout, stderr, key }));
+    child.stdin?.end(JSON.stringify(input));
   });
 }
 

@@ -15,6 +15,55 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory could get its text and then be deleted with it, also when it was pinned. Similar memories now stay as they are, and
   `conflicts_resolved` in the answer is always 0. The update does not bring back what was lost; a backup from before may still have it.
 
+- **The recall hooks of Claude Code read their input on Linux also when it comes through a socket.** Before, they found no
+  memories there and did not say so. macOS was not affected.
+
+### Private memories on your own computer
+
+- **New set-up: private memories stay on each person's computer, and a team server keeps the shared ones only.** Everything is off
+  until you set it; without the new settings nothing changes. [Private memory](docs/PRIVATE-MEMORY.md) says how to set it up, what
+  the team server sees, and what this does not protect against.
+- **Team server: `BPM_SHARED_ONLY=on`.** It takes a memory only when it is stored for a named project, and refuses anything else
+  before the text goes to a model, a log or the store. That holds for every key and every caller. A shared memory cannot be made
+  private again there, only deleted. The server does not start when Qdrant or Postgres holds something that is private, or that was
+  written without this setting, so use a new installation and set it before the first install. It does not start either when only some
+  of the Postgres settings are there. `install.sh` stops when the server's image does not know the setting, and does not register the
+  recall hooks of Claude Code there, as they send the beginning of each prompt.
+- **What such a server does not do.** All shipped n8n workflows are off there, so their regular tier transfer, summaries and sweep of
+  expired memories are missing. A recall still deletes expired memories that it meets, and can move memories to another tier. Held memories are answered with a reason from a fixed list and without a note, and the operator's key cannot answer them.
+- **Your own computer: `BPM_TEAM_SERVER_URL` and `BPM_TEAM_SERVER_KEY`.** With both there are three more tools. `team_search`
+  searches this computer and the team server; the words of the search go there. `team_share` shows you the exact text and the
+  project, and sends it only after your yes; an app that cannot show the question cannot share. `team_forget` deletes a shared
+  memory. All three send nothing to a server that does not say that it takes shared memories only. They are not in `contracts/mcp-tools-v1.json`, which describes a default install.
+- **The key sheet of `init/team-person.sh` says where the assistant key belongs**: not in the hooks' settings when the person has
+  a memory server of their own. The hooks would send every session's summary to the team server.
+
+### Backups
+
+- **`bash init/backup.sh` backs up Qdrant and Postgres in one command**, and says whether the backup is complete. It ends
+  when `QDRANT_URL` names another Qdrant than the one of the stack, or when Docker works on another machine. A file `manifest` in the
+  backup holds the SHA-256 of each part. With `BPM_SHARED_ONLY` the backup leaves out what n8n keeps: import the workflows and enter
+  the n8n credentials again after a restore on a new stack.
+- **`bash init/restore.sh <folder>` restores both.** It changes nothing when the backup does not match its manifest or has none, or when
+  a stack with `BPM_SHARED_ONLY` gets a backup made without it. It ends at the first error, and starts nothing that writes unless
+  all of it was restored.
+
+### Workflow import
+
+- **`workflows/import-workflows.sh` no longer says "Done" when n8n did not say which workflows it has or which are active.** It
+  ends with an error, and `install.sh` with it. What has to be off is read back from n8n.
+
+### Not tested
+
+- The question of `team_share` was tested with the MCP library's own client, not in Claude Code, Codex or another app.
+- The restore was tested with Qdrant and Postgres and the memory server, without n8n's tables and the journal service.
+
+### Known limits
+
+- An `Elicitation` hook that you install can answer the question for you, and an assistant with a shell can send text without this program.
+- An existing team store cannot be changed to `BPM_SHARED_ONLY`.
+- Behind one address all team servers must run with `BPM_SHARED_ONLY`: the check and the request after it are two requests.
+
 ## 3.4.2 — 2026-12-27 Compaction keeps whole texts, and the TTL sweep deletes
 
 ### Before you update

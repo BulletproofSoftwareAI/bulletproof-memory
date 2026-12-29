@@ -7,6 +7,9 @@ set -euo pipefail
 cd -P -- "$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd -P)"
 
 DOCKER="${DOCKER:-docker}"
+ROOT="$PWD"
+# shellcheck source=init/stack-lib.sh
+. init/stack-lib.sh
 
 say() { printf "\n\033[1m==> %s\033[0m\n" "$1"; }
 die() { printf "\n\033[31mERROR: %s\033[0m\n" "$1" >&2; exit 1; }
@@ -29,6 +32,9 @@ bash init/ensure-secrets.sh .env
 bash init/ensure-session-secret.sh .env
 # Scoped Qdrant tokens for n8n and the journal service (compose falls back to the admin key).
 bash init/ensure-qdrant-tokens.sh .env
+# For shared memories only (docs/PRIVATE-MEMORY.md)? Decided once, as compose does: the shell before .env, which is sourced below.
+INSTALL_FOR_SHARED_ONLY=no
+if shared_only; then INSTALL_FOR_SHARED_ONLY=yes; fi
 
 # 3. Bring up the backends first, so the Postgres roles exist before any service uses them
 say "Starting Qdrant + Postgres"
@@ -50,6 +56,26 @@ done
 if [ "${BPM_PG_ROLES:-1}" != "0" ]; then
   say "Creating the Postgres roles (init/init-pg-roles.sh)"
   bash init/init-pg-roles.sh --compose .env
+fi
+
+# 4c. A server for shared memories only (docs/PRIVATE-MEMORY.md): an image from before BPM_SHARED_ONLY ignores the
+# setting and would take private memories. The running server has to say itself that it has it.
+if [ "$INSTALL_FOR_SHARED_ONLY" = yes ]; then
+  say "Starting the memory server alone, to see that it takes shared memories only"
+  $DOCKER compose up -d mcp-server
+  ANSWER=""
+  for i in $(seq 1 60); do
+    # shellcheck disable=SC2016 # the variables are the container's
+    ANSWER="$($DOCKER compose exec -T mcp-server node -e 'fetch(`http://127.0.0.1:${process.env.GOVERNANCE_HTTP_PORT || 5681}/governance/health`, { headers: { "x-api-key": process.env.GOVERNANCE_API_KEY || "" } }).then((r) => r.json()).then((h) => { console.log(h.shared_only === true ? "shared-only" : h.ok === true ? "takes-private" : ""); }).catch(() => {})' </dev/null 2>/dev/null || true)"
+    echo "   [$i] ${ANSWER:-no answer yet}"
+    [ -z "$ANSWER" ] || break
+    sleep 5
+  done
+  if [ "$ANSWER" != "shared-only" ]; then
+    $DOCKER compose stop mcp-server n8n dashboard || true
+    [ "$ANSWER" != "takes-private" ] || die "BPM_SHARED_ONLY is set, but the memory server in this release's image does not know it and would take private memories. It was stopped. Use a release whose image has it (docs/PRIVATE-MEMORY.md)."
+    die "BPM_SHARED_ONLY is set, but the memory server did not say that it takes shared memories only. It was stopped. Its log has the reason: docker compose logs mcp-server"
+  fi
 fi
 
 say "Starting the rest of the stack (docker compose up -d)"
@@ -78,8 +104,11 @@ bash init/seed-canary-fixtures.sh || \
 # 6c. Claude Code recall hooks, on by default when Claude Code is on this machine
 # (BPM_CLAUDE_HOOKS=0 skips). Merges two entries into its user settings.json, with a
 # backup; integrations/claude-code/install-hooks.sh --uninstall removes them.
+# Never with BPM_SHARED_ONLY: they send the beginning of each prompt to the server of this checkout.
 CLAUDE_HOOKS_NOTE=""
-if [ "${BPM_CLAUDE_HOOKS:-1}" = "0" ]; then
+if [ "$INSTALL_FOR_SHARED_ONLY" != no ]; then
+  CLAUDE_HOOKS_NOTE="not registered: they would send the beginning of each of your prompts to this server, which is for shared memories only. They belong to the memory on a person's own computer (docs/PRIVATE-MEMORY.md)"
+elif [ "${BPM_CLAUDE_HOOKS:-1}" = "0" ]; then
   CLAUDE_HOOKS_NOTE="skipped (BPM_CLAUDE_HOOKS=0); add them with: bash integrations/claude-code/install-hooks.sh"
 elif command -v claude >/dev/null 2>&1 || [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
   say "Registering the Claude Code recall hooks"

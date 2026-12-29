@@ -32,7 +32,7 @@ let pool: Pool | null = null;
  */
 export const COLD_QUERY_TIMEOUT_MS = 6_000;
 
-function buildPoolConfig(): PoolConfig {
+export function coldPoolConfig(): PoolConfig {
   const user = readEnv("CLAUDE_MEMORY_PG_USER");
   const database = readEnv("CLAUDE_MEMORY_PG_DB");
   const password = readEnv("CLAUDE_MEMORY_PG_PASSWORD");
@@ -54,7 +54,7 @@ function buildPoolConfig(): PoolConfig {
 
 function getPool(): Pool {
   if (pool === null) {
-    pool = guardPgPool(new Pool(buildPoolConfig()));
+    pool = guardPgPool(new Pool(coldPoolConfig()));
     pool.on("error", (err) => {
       process.stderr.write(`[postgres-cold][pool-error] ${safeBackendError(err)}\n`);
     });
@@ -65,7 +65,7 @@ function getPool(): Pool {
 /** Whether this server has a cold tier in Postgres at all: without one, a read of it would only log an error. */
 export function coldTierConfigured(): boolean {
   if (pool !== null) return true;
-  try { buildPoolConfig(); return true; } catch { return false; }
+  try { coldPoolConfig(); return true; } catch { return false; }
 }
 
 /** Test-only: swap in a poisoned pool for failure-mode testing. */
@@ -75,7 +75,7 @@ export function setPoolForTests(p: Pool | null): void {
 
 /** Test-only: the resolved pool config (where the credentials came from). */
 export function __buildPoolConfigForTests(): PoolConfig {
-  return buildPoolConfig();
+  return coldPoolConfig();
 }
 
 /** Test-only: end the current pool and clear it. */
@@ -443,6 +443,17 @@ export async function coldMemories(): Promise<Array<{ id: string; payload: Recor
     return (r.rows as Array<{ id: string; payload: Record<string, unknown> | null; content?: unknown }>).filter((row) => seesPayload(row.payload ?? {})).map((row) => ({ id: String(row.id), payload: { ...row.payload, content: row.content ?? row.payload?.content } }));
   } catch (err) {
     if (noTable(err)) return [];
+    throw err;
+  }
+}
+
+/** How many rows no project sees: what isShared in visibility.ts says of their payload. Throws; a table that does not exist has none. */
+export async function coldRowsNotShared(): Promise<number> {
+  try {
+    const r = await getPool().query("SELECT count(*)::int AS n FROM memory.memories_cold WHERE payload->>'visibility' IS DISTINCT FROM 'project' OR payload->>'owner' IS NULL OR jsonb_typeof(payload->'project') IS DISTINCT FROM 'string' OR payload->>'project' = ''");
+    return Number((r.rows[0] as { n: unknown }).n);
+  } catch (err) {
+    if (noTable(err)) return 0;
     throw err;
   }
 }

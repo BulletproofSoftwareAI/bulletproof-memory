@@ -169,6 +169,7 @@ describe("every place that stores a point", () => {
     "erasure.ts c.name": [1, "the delete rewrites a summary"], "erasure.ts c": [1, "the same, for a caller that gives no rewriteStored"], "erasure.ts collection": [1, "the delete takes text out of an audit entry"],
     "advanced-memory.ts c": [2, "handed to the delete"],
     "earlier-wordings.ts EARLIER_WORDINGS": [1, "what a memory said before an edit: only the delete code reads it, and removes it with the memory"],
+    "shared-only.ts raw PUT undefined": [1, "stores nothing: the pattern that recognises such a request, to put the mark on it"],
     "memory-handover.ts raw PUT AUDIT": [1, "an audit entry of a hand-over: two names and counts, no text"],
     "open-delete.ts OPEN_DELETES": [1, "what an unfinished delete still has to look for: only the delete code reads it, and removes it"],
   };

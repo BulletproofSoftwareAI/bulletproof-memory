@@ -22,6 +22,11 @@ backend is needed. Every environment variable is cleared first, so the manifest 
 the surface of a default install. A setting can still change what a deployment advertises:
 `BPM_MAX_MEMORY_CHARS`, for example, sets `memory_store.content`'s maximum length.
 
+**Optional tools are not in the manifest.** `team_search`, `team_share` and `team_forget` exist only on a server
+with `BPM_TEAM_SERVER_URL` and `BPM_TEAM_SERVER_KEY` set (docs/PRIVATE-MEMORY.md). A default install has none of them, so
+a consumer must not count on them; adding or changing one does not change the version. `tests/team-client.test.ts` pins
+their names and that they are missing without the settings.
+
 ```sh
 cd packages/mcp-server
 npm run contract:check                         # exit 1 if the registry and the manifest differ

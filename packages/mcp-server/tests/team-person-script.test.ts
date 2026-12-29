@@ -102,6 +102,16 @@ describe("init/team-person.sh add", () => {
     writeFileSync(at(".env"), `${text(".env")}BPM_UNOWNED_OWNER=alex\n`);
     expect(run("add", "kim", "--projects", "website").out).not.toContain("BPM_UNOWNED_OWNER");
   });
+
+  it("the key sheet keeps the assistant key away from the hooks, unless everything is on the team server", () => {
+    const place = (): string => text("team/people/alex.txt").split("Assistant key. ")[1]!.split("\n")[0]!;
+    run("add", "alex", "--projects", "website");
+    expect(place()).toMatch(/^It goes into BPM_TEAM_SERVER_KEY .*own computer, never into GOVERNANCE_API_KEY.*Only if you have no memory server of your own/);
+    writeFileSync(at(".env"), `${text(".env")}BPM_SHARED_ONLY=on\n`);
+    run("new-key", "alex");
+    expect(place()).toMatch(/^It goes into BPM_TEAM_SERVER_KEY .*never into GOVERNANCE_API_KEY/);
+    expect(place()).not.toContain("Claude Code hooks");
+  });
 });
 
 describe("init/team-person.sh refuses, and changes nothing", () => {

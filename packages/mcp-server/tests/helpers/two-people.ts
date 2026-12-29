@@ -14,7 +14,7 @@ export const PROJECT = "alpha";
 export const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 const CLEARED = [
-  "BPM_PERSON", "BPM_TEAM", "BPM_UNOWNED_OWNER", "BPM_ACCESS_POLICY", "BPM_ACCESS_DEFAULT", "BPM_PRINCIPAL", "BPM_AUTHZ",
+  "BPM_PERSON", "BPM_TEAM", "BPM_UNOWNED_OWNER", "BPM_SHARED_ONLY", "BPM_TEAM_SERVER_URL", "BPM_TEAM_SERVER_KEY", "BPM_ACCESS_POLICY", "BPM_ACCESS_DEFAULT", "BPM_PRINCIPAL", "BPM_AUTHZ",
   "BPM_MEMORY_WRITE_RATE_PER_MIN", "GOVERNANCE_API_KEY", "BPM_WORKFLOW_KEY", "WEBHOOK_API_KEY", "QDRANT_API_KEY", "RERANK_ENABLED",
   "CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD", "CLAUDE_MEMORY_PG_HOST", "CLAUDE_MEMORY_PG_PORT",
   "STAGE_8_DUAL_WRITE", "STAGE_11_DUAL_WRITE", "STAGE_13_DUAL_WRITE",
@@ -44,6 +44,8 @@ export function createStore(): Store {
   const stub = createQdrantStub();
   const asked = new Set<string>();
   const known = new Set<string>();
+  /** What a test put its records into itself. */
+  const filled = new Set<string>(), { col } = stub;
   const { install: installStub } = stub;
   const install = (): void => {
     installStub();
@@ -52,7 +54,7 @@ export function createStore(): Store {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input), method = init?.method ?? "GET";
       const path = url.startsWith(QDRANT_URL) ? url.slice(QDRANT_URL.length).split("?")[0] : "";
-      if (path === "/collections") return new Response(JSON.stringify({ result: { collections: [...known].map((name) => ({ name })) }, status: "ok" }), { status: 200 });
+      if (path === "/collections") return new Response(JSON.stringify({ result: { collections: [...new Set([...known, ...[...filled].filter((c) => col(c).size > 0)])].map((name) => ({ name })) }, status: "ok" }), { status: 200 });
       const m = /^\/collections\/([^/]+)(?:\/points(?:\/(.+))?)?$/.exec(path);
       if (!m) return inner(input, init);
       const collection = m[1], op = m[2] ?? "";
@@ -78,6 +80,7 @@ export function createStore(): Store {
   };
   return Object.assign(stub, {
     asked, install,
+    col: (c: string) => { filled.add(c); return col(c); },
     dump: () => Object.fromEntries([...known].map((c) => [c, Object.fromEntries([...stub.col(c)].map(([id, p]) => [id, structuredClone(p)]))])),
     empty: () => { for (const c of known) { stub.col(c).clear(); delete stub.searchHits[c]; } },
   }) as Store;
@@ -100,8 +103,11 @@ export function restoreEnvironment(): void {
   for (const k of TOUCHED) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
 }
 
-/** A server with its own module graph, started with these settings. */
-export async function serve(env: Record<string, string>): Promise<Server> {
+/** The person at the app, asked by the server (MCP elicitation). */
+export type Person = (question: { message: string; requestedSchema?: unknown }) => Promise<Json>;
+
+/** A server with its own module graph, started with these settings. Without a `person`, its app cannot show a question. */
+export async function serve(env: Record<string, string>, person?: Person): Promise<Server> {
   vi.resetModules();
   process.env.PROOF_STATE_DIR = mkdtempSync(join(tmpdir(), "two-people-proof-")); // a server signs with its own state
   const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
@@ -117,7 +123,8 @@ export async function serve(env: Record<string, string>): Promise<Server> {
   // The start of production, engines included, on this transport instead of stdin and stdout.
   transport = serverT;
   await idx.start();
-  const client = new Client({ name: "two-people", version: "0.0.0" });
+  const client = new Client({ name: "two-people", version: "0.0.0" }, person ? { capabilities: { elicitation: {} } } : {});
+  if (person) client.setRequestHandler((await import("@modelcontextprotocol/sdk/types.js")).ElicitRequestSchema, (r) => person(r.params as Parameters<Person>[0]) as never);
   await client.connect(clientT);
   return {
     idx,

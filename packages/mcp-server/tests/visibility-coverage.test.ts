@@ -278,8 +278,9 @@ describe("every way to the store goes through the guard", () => {
     // One each: search, touch, delete, read by id; the current copy for supersede; the two changes of one memory, and the text of its copy after an edit; the four of a delete (read, scan, delete, rewrite); the valid memories for past sessions.
     expect(matching(/\bvisibilitySql\("payload"/g)).toEqual({ "postgres-cold.ts": 10, "memory-journal.ts": 1, "index.ts": 2 });
     // Every statement on the table: a new one that serves a caller needs the rule. Without it are rollback
-    // (index.ts, refused in team mode), the copies of a superseded memory (index.ts), the retired texts to hide, the journal's own scan, and mirror and polarity in postgres-cold.ts.
-    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 22, "memory-journal.ts": 2, "index.ts": 8 });
+    // (index.ts, refused in team mode), the copies of a superseded memory (index.ts), the retired texts to hide, the journal's own scan, and mirror and polarity in postgres-cold.ts,
+    // and the number of rows that no project sees, at the start of a server for shared memories only.
+    expect(matching(/\b(?:FROM|UPDATE|INTO) memory\.memories_cold\b/g)).toEqual({ "postgres-cold.ts": 23, "memory-journal.ts": 2, "index.ts": 8 });
   });
 
   it("the files that make a request themselves are these; the Qdrant ones use the guard", () => {
@@ -287,6 +288,8 @@ describe("every way to the store goes through the guard", () => {
       "index.ts": 4, // the guarded Qdrant request, the wait for Qdrant at the start, two to Ollama
       "stigmergy-tools.ts": 2, // the guarded Qdrant request, one to Ollama
       "constitutional-monitor.ts": 1, "dx-tooling.ts": 1, "guardrail-proofs.ts": 1, "model-pin.ts": 1, "security-events.ts": 2, // not Qdrant
+      "shared-only-check.ts": 1, // counts what is not shared, for the backup
+      "team-client.ts": 1, // the team server of a person's own computer
       "memgraph-link-import.ts": 2, "memory-journal-cli.ts": 1, "memory-handover-cli.ts": 1, "polarity-backfill-cli.ts": 2, "store-init.ts": 1, // the operator's commands
     });
   });

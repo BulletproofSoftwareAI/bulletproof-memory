@@ -57,7 +57,7 @@ async function importWith(importer: Importer) {
     "    exit 0 ;;",
     '  rm|rmdir) exec "$@" ;;',
     "  psql) echo project-1 ;;",
-    '  sh) case "$*" in *"grep -vcE"*) echo 33 ;; esac ;;',
+    '  sh) case "$*" in *"list:workflow"*) echo "count 33" ;; esac ;;',
     "esac",
     "exit 0",
     "",

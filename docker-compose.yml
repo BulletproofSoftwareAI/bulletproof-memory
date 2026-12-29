@@ -110,6 +110,7 @@ services:
       # Several people on one store: the same settings as mcp-server. See docs/TEAM-MEMORY.md.
       BPM_TEAM: ${BPM_TEAM:-}
       BPM_PERSON: ${BPM_PERSON:-}
+      BPM_SHARED_ONLY: ${BPM_SHARED_ONLY:-}
       # Team mode only: the key the workflows use for their closed list of calls on the memory
       # server. Only n8n and mcp-server get it.
       BPM_WORKFLOW_KEY: ${BPM_WORKFLOW_KEY:-}
@@ -190,6 +191,12 @@ services:
       BPM_TEAM: ${BPM_TEAM:-}
       BPM_PERSON: ${BPM_PERSON:-}
       BPM_UNOWNED_OWNER: ${BPM_UNOWNED_OWNER:-}
+      # on = the server keeps shared memories only (a team server). See docs/PRIVATE-MEMORY.md.
+      BPM_SHARED_ONLY: ${BPM_SHARED_ONLY:-}
+      # On a person's own computer: the team server the tools team_search, team_share and team_forget
+      # use, and that person's key for it. Empty = there are no such tools.
+      BPM_TEAM_SERVER_URL: ${BPM_TEAM_SERVER_URL:-}
+      BPM_TEAM_SERVER_KEY: ${BPM_TEAM_SERVER_KEY:-}
       # Team mode only: the key of the n8n workflows. Only n8n and mcp-server get it.
       BPM_WORKFLOW_KEY: ${BPM_WORKFLOW_KEY:-}
       # Who may do what: the file named by BPM_ACCESS_POLICY_FILE, mounted below. Empty = no policy.

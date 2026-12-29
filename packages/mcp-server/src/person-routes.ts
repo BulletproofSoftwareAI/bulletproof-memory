@@ -61,9 +61,9 @@ export function rightsOn(caller: Caller, payload: Payload): Record<Action, boole
   const { principal, viewer } = caller, mine = isOwner(viewer, payload), shared = payload.visibility === "project";
   return Object.fromEntries(ACTIONS.map((action) => {
     const rule = ACTION_RULES[action];
-    const possible = action === "share" ? !shared && projectOf(payload) !== undefined : action === "take_back" ? shared : true;
+    const possible = action === "share" ? !shared && projectOf(payload) !== undefined : action === "take_back" ? shared && !viewer.sharedOnly : true;
     return [action, possible && (!rule.owner || mine) && (!rule.signIn || principal.signIn === true)
-      && actionRequests(action, payload, caller.activeProject).every((r) => authorize(principal, r).allowed && teamRefusal(principal, viewer.person !== null, r) === null)];
+      && actionRequests(action, payload, caller.activeProject).every((r) => authorize(principal, r).allowed && teamRefusal(principal, viewer.person !== null, r, viewer.sharedOnly) === null)];
   })) as Record<Action, boolean>;
 }
 

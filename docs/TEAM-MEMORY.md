@@ -5,6 +5,9 @@ unless it was stored for the project. **Private means hidden from teammates, not
 runs the memory server, and anyone with the store's keys or a backup, can read it.** With no person
 configured, a server works as before.
 
+If that is not enough, each person can keep their private memories on their own computer, with a team server that takes
+shared ones only: [Private memory](PRIVATE-MEMORY.md).
+
 ## The rule
 
 A memory has two fields that decide who sees it, next to the `project` it already had:
@@ -95,7 +98,7 @@ With the shipped `docker-compose.yml`, on the server, in the folder of bulletpro
    ```
 
    You see `Added alex. The keys are in team/people/alex.txt`. The file holds two keys: one to sign in to the
-   dashboard, one for the assistant. Hand it over on a safe channel, then delete it.
+   dashboard, one for the assistant. It says where each belongs. Hand it over on a safe channel, then delete it.
 2. Name who the memories without an owner belong to, for example those from before team mode:
    `BPM_UNOWNED_OWNER=alex` in `.env`. Until then nobody sees them.
 3. Apply it:
@@ -140,7 +143,9 @@ unless `BPM_PERSON` names its person. The rest of this section is for a set-up b
 One server that all use, each person with their own bridge key (`verified`): give every principal
 in the [access policy](ADMINISTRATOR.md#per-principal-access) a `person`, a `key_env` and its
 `projects`, and set `BPM_TEAM=on` as well, so that an unreadable policy file cannot turn team
-mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then that person's own key.
+mode off. In the env file of the Claude Code hooks, `GOVERNANCE_API_KEY` is then that person's own key: the hooks store and
+search on this server. **Not so when the person's private memories are on their own computer:** there the key belongs in
+`BPM_TEAM_SERVER_KEY`, and never where the hooks read theirs ([Private memory](PRIVATE-MEMORY.md)).
 What a person stored with their own key is switched with that key: `memory_share` is one of the tools of `POST /tools/call`.
 
 `"sign_in": true` in an entry says that its key is for a person signing in to a program such as the
@@ -166,7 +171,7 @@ workflow one group at a time, so no summary, prompt or report mixes what differe
 - **Expiry, exact dedup and trail decay** go by date, use, or an identical text of the same owner and visibility. Exact dedup leaves memories with an expiry date alone.
 - **The memory gateway** answers with the rights of the caller, who sends their own bridge key in `x-api-key`
   instead of `WEBHOOK_API_KEY`. Someone limited to certain projects cannot use its document search
-  (`rag_search`, 403). The formatter needs the caller's own key too.
+  (`rag_search`, 403). The formatter needs the caller's own key too. With `BPM_SHARED_ONLY=on` every shipped workflow is switched off.
 - **`memory-semantic-diff` stays off.** It would compare the texts of several people.
 
 Where the access policy names the people, someone who is no longer in it gets no summaries, reports or moves; only expiry, exact dedup and trail
@@ -298,7 +303,7 @@ names somebody. That person then sees every row without an owner. The server nev
 | `memory.episodes` | the server, when `STAGE_13_DUAL_WRITE` is on | `owner` and `owner_assurance` in `payload`: those of the stored episode, or of the caller for a new one |
 | `memory.session_transcripts` | your own capture program, through `mirrorSessionTranscript` or directly; the stage-13 migration, which copies the payload as it is | the same two fields in `payload` |
 | `memory.session_concepts` (summaries) | your own summary program; bulletproof-memory ships none | the columns `owner` and `owner_assurance`, which `bulletproof-memory-init` adds |
-| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A key without a person cannot store it: the hook's log then has `summary=bridge-failed`, and the server's audit log the reason |
+| The summary that the session-end hook stores | `memory_store`, with the key in the hook's settings | it is a memory, not a row here: private to the person of that key. A server with `BPM_SHARED_ONLY=on` does not take it. A key without a person cannot store it: the hook's log then has `summary=bridge-failed`, and the server's audit log the reason |
 
 A program that writes transcripts or summaries itself must fill in both fields: `owner` is the
 person's id in the access policy, and `owner_assurance` is `verified` only if the program knows
@@ -365,7 +370,8 @@ through it: it keeps counts for up to a minute (names of projects for five), and
 - **`self-declared` is not proof.** Whoever can change the launch configuration can name another
   person. Use a key per person where people must not read each other's memories.
 - **Whoever holds the store's own credentials reads everything**: the Qdrant key, Postgres, a
-  backup, the maintenance commands. Memories are not encrypted per person.
+  backup, the maintenance commands. Memories are not encrypted per person. Private memories that the operator must not
+  have belong on the person's own computer ([Private memory](PRIVATE-MEMORY.md)).
 - **The dashboard password is the operator's and names nobody.** In team mode it shows and
   counts project memories only, and changes nothing. A person signs in with a key of their own
   instead ("The dashboard" above). While people are signed in, the dashboard holds their keys in

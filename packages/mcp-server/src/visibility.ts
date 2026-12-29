@@ -34,6 +34,8 @@ export interface Viewer {
   system?: true;
   /** A workflow at work on one group: it sees the records of exactly this group, and nothing else. */
   group?: Group;
+  /** The server keeps memories that are shared with a project, and no others (shared-only.ts). */
+  sharedOnly?: true;
 }
 type Payload = Record<string, unknown>;
 
@@ -58,25 +60,31 @@ export interface Group {
 /** Owner of what a workflow notes for everyone in a project. Not a valid person id: nobody can be it. */
 export const WORKFLOWS_OWNER = "_workflows";
 
-export interface TeamSettings { team: boolean; person: Person | null; unownedOwner?: string; problem?: string }
+export interface TeamSettings { team: boolean; person: Person | null; unownedOwner?: string; sharedOnly?: true; problem?: string }
 
 /**
- * BPM_PERSON, BPM_TEAM and BPM_UNOWNED_OWNER. A value that cannot be used turns team mode
- * on with no person: such a caller sees project memories only.
+ * BPM_PERSON, BPM_TEAM, BPM_UNOWNED_OWNER and BPM_SHARED_ONLY. A value that cannot be used turns
+ * team mode on with no person: such a caller sees project memories only. An unknown value of
+ * BPM_SHARED_ONLY counts as "on", and with it every problem stops the server at its start.
  */
 export function loadTeamSettings(env: NodeJS.ProcessEnv, policyNamesPeople: boolean): TeamSettings {
   const of = (name: string): string => (env[name] ?? "").trim();
-  const person = of("BPM_PERSON"), mode = of("BPM_TEAM").toLowerCase(), unowned = of("BPM_UNOWNED_OWNER");
-  const failed = (problem: string): TeamSettings => ({ team: true, person: null, problem });
+  const person = of("BPM_PERSON"), mode = of("BPM_TEAM").toLowerCase(), unowned = of("BPM_UNOWNED_OWNER"), only = of("BPM_SHARED_ONLY").toLowerCase();
+  const sharedOnly = ["", "off"].includes(only) ? {} : { sharedOnly: true as const };
+  const failed = (problem: string): TeamSettings => ({ team: true, person: null, problem, ...sharedOnly });
+  if (!["", "on", "off"].includes(only)) return failed('BPM_SHARED_ONLY must be "on" or "off"');
   if (!["", "on", "off"].includes(mode)) return failed('BPM_TEAM must be "on" or "off"');
   if (person !== "" && !PERSON_ID.test(person)) return failed("BPM_PERSON is not a valid person id");
   if (unowned !== "" && !PERSON_ID.test(unowned)) return failed("BPM_UNOWNED_OWNER is not a valid person id");
   if (mode === "off" && (person !== "" || policyNamesPeople)) return failed("BPM_TEAM is off, but a person is configured");
+  if (only === "on" && person !== "") return failed("BPM_SHARED_ONLY is on, so BPM_PERSON must be empty: everybody uses this server with a key of their own");
   const team = mode === "on" || person !== "" || policyNamesPeople;
+  if (only === "on" && !team) return failed("BPM_SHARED_ONLY is on, but team mode is off: set BPM_TEAM=on");
   return {
     team,
     person: person === "" ? null : { id: person, assurance: "self-declared" },
     ...(team && unowned !== "" ? { unownedOwner: unowned } : {}),
+    ...sharedOnly,
   };
 }
 
@@ -92,6 +100,7 @@ export function viewerOf(principal: Principal, settings: TeamSettings): Viewer {
     return {
       team: true, person: id === undefined ? null : { id, assurance: g.assurance }, projects: [], group: g,
       ...(settings.unownedOwner ? { unownedOwner: settings.unownedOwner } : {}),
+      ...(settings.sharedOnly ? { sharedOnly: true } : {}),
     };
   }
   const own = principal.person ?? null, set = settings.person;
@@ -102,6 +111,7 @@ export function viewerOf(principal: Principal, settings: TeamSettings): Viewer {
   return {
     team: settings.team, person, projects: settings.team ? principal.projects : ["*"],
     ...(settings.unownedOwner ? { unownedOwner: settings.unownedOwner } : {}),
+    ...(settings.sharedOnly ? { sharedOnly: true } : {}),
   };
 }
 
@@ -125,7 +135,8 @@ export function asSystem<T>(fn: () => T): T {
 
 const isUnowned = (p: Payload): boolean => p.owner === undefined || p.owner === null;
 const projectOf = (p: Payload): string | null => (typeof p.project === "string" && p.project !== "" ? p.project : null);
-const isShared = (p: Payload): boolean => p.visibility === "project" && projectOf(p) !== null && !isUnowned(p);
+/** Whether the people of a project see the record. Any other one is private, also one that lacks a field. */
+export const isShared = (p: Payload): boolean => p.visibility === "project" && projectOf(p) !== null && !isUnowned(p);
 /** The caller's project patterns. "global" is the shared project: whoever may read any project reads it. */
 const patternsOf = (v: Viewer): readonly string[] => (v.projects.length === 0 ? [] : [...new Set([...v.projects, "global"])]);
 

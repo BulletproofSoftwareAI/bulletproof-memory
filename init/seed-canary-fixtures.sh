@@ -23,6 +23,11 @@ GATEWAY_URL="${MEMORY_GATEWAY_URL:-http://localhost:${N8N_PORT:-5679}/webhook/me
 TEAM=""
 case "$(printf %s "${BPM_TEAM:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in ""|off) ;; *) TEAM=1 ;; esac
 [ -z "$(printf %s "${BPM_PERSON:-}" | tr -d '[:space:]')" ] || TEAM=1
+case "$(printf %s "${BPM_SHARED_ONLY:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+  ""|off) ;;
+  *) echo "==> This server keeps shared memories only (BPM_SHARED_ONLY): the canary fixtures were not seeded, as the memory gateway is off, and the recall canary stays off (docs/PRIVATE-MEMORY.md)."
+     exit 0 ;;
+esac
 if [ -n "$TEAM" ] && [ -z "${MEMORY_PERSON_KEY:-}" ]; then
   echo "==> Team mode: the canary fixtures were not seeded, and the recall canary stays off. They need a person's own key: set MEMORY_PERSON_KEY and run this script again (docs/TEAM-MEMORY.md)."
   exit 0

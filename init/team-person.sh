@@ -153,13 +153,17 @@ def main(args):
     keys = without(keys, variables)
     if action != "remove":
         new = [secrets.token_hex(32) for _ in both]
+        # With this key in the hooks' settings, they send every session's summary to this server.
+        where = "It goes into BPM_TEAM_SERVER_KEY in the .env of bulletproof-memory on your own computer, never into GOVERNANCE_API_KEY (docs/PRIVATE-MEMORY.md)"
+        if setting(env, "BPM_SHARED_ONLY").lower() in ("", "off"):
+            where += ". Only if you have no memory server of your own and your private memories are to be on the team's: GOVERNANCE_API_KEY in the env file of your Claude Code hooks"
         keys += ("" if not keys or keys.endswith("\n") else "\n") + "".join(f"{v}={k}\n" for v, k in zip(variables, new))
         write(sheet, f"""Keys of {name}. Whoever has them can act as {name}: keep them like a password, then delete this file.
 
 Dashboard key (paste it on the sign-in page):
 {new[1]}
 
-Assistant key (GOVERNANCE_API_KEY in the env file of your Claude Code hooks):
+Assistant key. {where}:
 {new[0]}
 """, 0o600)
     elif os.path.exists(sheet):

@@ -20,7 +20,8 @@ RENDER="$HOOK_DIR/render-recall.py"
 # a runaway server cannot make the hook hold an unbounded response in memory.
 MAX_BYTES=1048576
 
-SESSION_DATA=$(cat /dev/stdin 2>/dev/null)
+# Plain cat: Linux cannot open /dev/stdin when the caller passes the input through a socket, as node does.
+SESSION_DATA=$(cat 2>/dev/null)
 CWD=$(echo "$SESSION_DATA" | jq -r '.cwd // empty' 2>/dev/null)
 [ -n "$CWD" ] || exit 0
 

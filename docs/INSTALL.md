@@ -69,7 +69,8 @@ later, see [Upgrades](ADMINISTRATOR.md#upgrades).
    an existing `~/.claude` / `$CLAUDE_CONFIG_DIR`), runs
    `integrations/claude-code/install-hooks.sh`, which adds the prompt-recall and
    project-memory hooks to Claude Code's user `settings.json` (backup first, nothing else in
-   the file changed, a second run adds nothing). `BPM_CLAUDE_HOOKS=0` skips this step;
+   the file changed, a second run adds nothing). `BPM_CLAUDE_HOOKS=0` skips this step, and
+   so does [`BPM_SHARED_ONLY`](PRIVATE-MEMORY.md#setting-up-the-team-server);
    `install-hooks.sh --uninstall` removes the entries. See
    [`integrations/claude-code/README.md`](../integrations/claude-code/README.md#install).
 
