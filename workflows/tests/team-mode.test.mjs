@@ -327,6 +327,9 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
     for (const f of ["ensure-secrets", "ensure-session-secret", "ensure-qdrant-tokens", "init-pg-roles", "run-init", "seed-canary-fixtures"]) exe(join(repo, "init", f + ".sh"), `echo "ran ${f}"`);
     cpSync(new URL("../init/stack-lib.sh", dir), join(repo, "init", "stack-lib.sh"));
     exe(join(bin, "sleep"), "exit 0");
+    mkdirSync(join(repo, "integrations", "claude-code"), { recursive: true });
+    exe(join(repo, "integrations", "claude-code", "install-hooks.sh"), 'echo "ran install-hooks"');
+    exe(join(bin, "claude"), "exit 0");
     const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n") + "\ntheirOwn1|A workflow of the user's own";
     // n8n 2.45.7 on Postgres 16 writes these lines of its log to the same output as the list.
     writeFileSync(join(tmp, "list"), "Postgres 16 is outside the supported range and receives compatibility support only. Upgrade to Postgres 17 or newer.\nAcquiring database migration lock...\n" + list + "\n");
@@ -403,6 +406,18 @@ for (const value of ["on", "ON ", "true"]) {
       assert.deepEqual([r.active, r.inactive, r.imported], [[], [], []]);
     });
   }
+}
+for (const [hooks, says] of [["1", "asked for"], ["", "by default"]]) {
+  test("install.sh does not register the hooks, which send prompts, on a server for shared memories only: " + says, () => {
+    const r = install("install.sh", { dotenv: "BPM_TEAM=on\nBPM_SHARED_ONLY=on\n", container: SHARED, server: "shared-only", host: { BPM_CLAUDE_HOOKS: hooks } });
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /ran install-hooks/);
+    assert.match(r.out, /not registered: they would send the beginning of each of your prompts to this server/);
+    // Control: any other installation registers them.
+    const other = install("install.sh", { host: { BPM_CLAUDE_HOOKS: hooks } });
+    assert.equal(other.status, 0, other.out);
+    assert.match(other.out, /ran install-hooks/);
+  });
 }
 test("install.sh does not ask without BPM_SHARED_ONLY", () => {
   const r = install("install.sh", { dotenv: "BPM_SHARED_ONLY=off\n" });

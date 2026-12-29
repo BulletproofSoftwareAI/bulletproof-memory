@@ -101,8 +101,11 @@ bash init/seed-canary-fixtures.sh || \
 # 6c. Claude Code recall hooks, on by default when Claude Code is on this machine
 # (BPM_CLAUDE_HOOKS=0 skips). Merges two entries into its user settings.json, with a
 # backup; integrations/claude-code/install-hooks.sh --uninstall removes them.
+# Never with BPM_SHARED_ONLY: they send the beginning of each prompt to the server of this checkout.
 CLAUDE_HOOKS_NOTE=""
-if [ "${BPM_CLAUDE_HOOKS:-1}" = "0" ]; then
+if shared_only; then
+  CLAUDE_HOOKS_NOTE="not registered: they would send the beginning of each of your prompts to this server, which is for shared memories only. They belong to the memory on a person's own computer (docs/PRIVATE-MEMORY.md)"
+elif [ "${BPM_CLAUDE_HOOKS:-1}" = "0" ]; then
   CLAUDE_HOOKS_NOTE="skipped (BPM_CLAUDE_HOOKS=0); add them with: bash integrations/claude-code/install-hooks.sh"
 elif command -v claude >/dev/null 2>&1 || [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
   say "Registering the Claude Code recall hooks"
