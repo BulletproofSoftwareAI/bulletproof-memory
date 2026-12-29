@@ -329,7 +329,7 @@ function install(script, { host = {}, container = {}, dotenv = "", broken = "", 
     const list = files.map((f) => { const { id, name } = read(f); return id + "|" + name; }).join("\n") + "\ntheirOwn1|A workflow of the user's own";
     // n8n 2.45.7 on Postgres 16 writes these lines of its log to the same output as the list.
     writeFileSync(join(tmp, "list"), "Postgres 16 is outside the supported range and receives compatibility support only. Upgrade to Postgres 17 or newer.\nAcquiring database migration lock...\n" + list + "\n");
-    exe(join(bin, "n8n"), 'case "$1" in list:workflow) cat "' + join(tmp, "list") + '" ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; grep -q "^${2#--id=}|" "' + join(tmp, "list") + '" || exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) for a in "$@"; do case "$a" in --input=*) cp -R "${a#--input=}" "' + join(tmp, "imported") + '" ;; esac; done; ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
+    exe(join(bin, "n8n"), 'case "$1" in list:workflow) if [ "${2:-}" = --active=true ]; then sed -n "s/^--id=\\(.*\\) --active=true$/\\1|on/p" "' + log + '"; else cat "' + join(tmp, "list") + '"; fi ;; update:workflow) [ "$2" = "--id=' + broken + '" ] && exit 1; grep -q "^${2#--id=}|" "' + join(tmp, "list") + '" || exit 1; echo "$2 $3" >> "' + log + '" ;; import:workflow) for a in "$@"; do case "$a" in --input=*) cp -R "${a#--input=}" "' + join(tmp, "imported") + '" ;; esac; done; ' + (broken === "import" ? "exit 1" : ":") + ' ;; esac');
     writeFileSync(log, "");
     const inside = Object.entries({ BPM_TEAM: "", BPM_PERSON: "", ...ready, ...container }).map(([k, v]) => k + "='" + v + "'").join(" ");
     exe(join(bin, "docker"), [

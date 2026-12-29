@@ -39,9 +39,10 @@ if [ -n "$WANTED" ] && [ -z "$TEAM" ]; then
   echo "  docker compose restart n8n" >&2
   exit 1
 fi
-# A server for shared memories only (docs/PRIVATE-MEMORY.md): the workflows that take a text from
-# a caller stay inactive, as n8n would keep the text, and the caller's key, for a while. Any
-# value but "off" counts as on, as in the server.
+# A server for shared memories only (docs/PRIVATE-MEMORY.md): every shipped workflow stays
+# inactive. Some take a text from a caller, which n8n would keep for a while; the others write to
+# the stores themselves, past the server that refuses what is private. Any value but "off"
+# counts as on, as in the server.
 ONLY_SHARED='s=$(printf %s "${BPM_SHARED_ONLY:-}" | tr -d "[:space:]" | tr "[:upper:]" "[:lower:]")
   case "$s" in ""|off) ;; *) echo shared ;; esac'
 SHARED_WANTED="$(BPM_SHARED_ONLY="${BPM_SHARED_ONLY-$(from_env_file BPM_SHARED_ONLY)}" sh -c "$ONLY_SHARED")"
@@ -142,32 +143,44 @@ if [ -n "$TEAM" ]; then
   fi
 fi
 
-if [ -n "$SHARED" ] && [ "$IMPORT_STATUS" -eq 0 ]; then
-  for name in claude-memory-gateway agent-output-visual-formatter; do
-    INACTIVE+=("$(id_of "$(dirname -- "$0")/$name.json")")
-  done
-  echo "==> Shared memories only: the memory gateway and the visual formatter are off, as n8n would keep the text a caller sends, and the recall canary with them. Restart n8n to stop those that are loaded: docker compose restart n8n"
+if [ -n "$SHARED" ]; then
+  INACTIVE=("${IMPORTED[@]}")
+  echo "==> Shared memories only: all ${#INACTIVE[@]} shipped workflows are off, and the recall canary with them (docs/PRIVATE-MEMORY.md). Restart n8n to stop those that are loaded: docker compose restart n8n"
 fi
 
-[ "$IMPORT_STATUS" -ne 0 ] || echo "==> Activating imported workflows (also those you had switched off by hand)"
-NOT_SET="$($DOCKER exec "$N8N_CONTAINER" sh -c '
+[ "$IMPORT_STATUS" -ne 0 ] || [ -n "$SHARED" ] || echo "==> Activating imported workflows (also those you had switched off by hand)"
+STATE_STATUS=0
+STATE="$($DOCKER exec "$N8N_CONTAINER" sh -c '
   # n8n also writes lines of its log here; a workflow is a line "id|name".
-  for id in $(n8n list:workflow 2>/dev/null | grep -E "^[A-Za-z0-9_-]+[|]" | cut -d"|" -f1); do
-    case " $3 " in *" $id "*) ;; *) continue ;; esac
+  ids() { out="$(n8n list:workflow "$@" 2>/dev/null)" && printf "%s\n" "$out" | sed -n "s/^\([A-Za-z0-9_-][A-Za-z0-9_-]*\)|.*/\1/p"; }
+  all="$(ids)" || exit 1
+  for id in $3; do
+    case " $(echo $all) " in *" $id "*) ;; *) [ "$2" != 0 ] || echo "missing $id"; continue ;; esac
     case " $1 " in *" $id "*) active=false ;; *) [ "$2" = 0 ] || continue; active=true ;; esac
     n8n update:workflow --id="$id" --active="$active" >/dev/null 2>&1 || echo "$active $id"
   done
-' sh "${INACTIVE[*]-}" "$IMPORT_STATUS" "${IMPORTED[*]}")" || echo "   (activation had non-fatal errors — activate in the n8n UI if needed)"
-STATE_STATUS=0
-while read -r active id; do
-  case "$active" in
+  # What n8n says now, not what the commands above said.
+  on="$(ids --active=true)" || exit 1
+  for id in $1; do
+    case " $(echo $on) " in *" $id "*) echo "false $id" ;; esac
+  done
+  echo "count $(echo $all | wc -w)"
+' sh "${INACTIVE[*]-}" "$IMPORT_STATUS" "${IMPORTED[*]}")" || STATE_STATUS=1
+COUNT=""
+while read -r what id; do
+  case "$what" in
     true) echo "WARNING: workflow $id could not be activated; activate it in the n8n UI" >&2 ;;
     false) echo "ERROR: workflow $id could not be switched off; switch it off in the n8n UI" >&2; STATE_STATUS=1 ;;
+    missing) echo "ERROR: workflow $id is not in n8n after the import" >&2; STATE_STATUS=1 ;;
+    count) COUNT="$id" ;;
   esac
-done <<< "$NOT_SET"
+done <<< "$STATE"
+if [ -z "$COUNT" ]; then
+  echo "ERROR: n8n did not say which workflows it has or which are active, so it is not known what is switched on. Look at the n8n UI, or run this again." >&2
+  STATE_STATUS=1
+fi
 
-COUNT=$($DOCKER exec "$N8N_CONTAINER" sh -c 'n8n list:workflow 2>/dev/null | grep -cE "^[A-Za-z0-9_-]+[|]" || true' | tr -d ' ')
-[ "$IMPORT_STATUS" -ne 0 ] || echo "==> Done. Workflows present in n8n: $COUNT"
+[ "$IMPORT_STATUS" -ne 0 ] || [ "$STATE_STATUS" -ne 0 ] || echo "==> Done. Workflows present in n8n: $COUNT"
 
 # After a successful import, remove the files prepare-import.mjs wrote, each by its own
 # name, then the directory with rmdir, which fails unless it is empty: nothing this script

@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -404,10 +404,16 @@ describe("the mark on what is written with the setting on", () => {
 
 describe("n8n and the canary", () => {
   const ROOT = join(import.meta.dirname, "..", "..", ".."), WORKFLOWS = join(ROOT, "workflows");
-  const idOf = (name: string): string => JSON.parse(readFileSync(join(WORKFLOWS, `${name}.json`), "utf8")).id;
+  const ALL = readdirSync(WORKFLOWS).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(WORKFLOWS, f), "utf8")).id as string);
   /** Run a script with a fake docker whose container has these settings. */
-  async function run(script: string, here: Json, container: Json): Promise<{ code: number; out: string; off: string }> {
+  async function run(script: string, here: Json, container: Json, n8n: { list?: string; active?: string; update?: number; exec?: number } = {}): Promise<{ code: number; out: string; off: string }> {
     const dir = mkdtempSync(join(tmpdir(), "shared-only-n8n-")), docker = join(dir, "docker"), off = join(dir, "off");
+    writeFileSync(join(dir, "all"), `a line of its log\n${ALL.map((id) => `${id}|x`).join("\n")}\n`);
+    // n8n itself: which are on is what the updates made of it.
+    writeFileSync(join(dir, "n8n"), ["#!/usr/bin/env bash", `case "$1 \${2:-}" in`,
+      `  "list:workflow --active=true") ${n8n.active ?? `cat "${dir}/on" 2>/dev/null; exit 0`} ;;`,
+      `  list:workflow*) ${n8n.list ?? `cat "${dir}/all"`} ;;`,
+      `  update:workflow*) [ "$3" = --active=true ] && echo "\${2#--id=}|x" >> "${dir}/on" || printf '%s ' "\${2#--id=}" >> "${off}"; exit ${n8n.update ?? 0} ;;`, "esac", ""].join("\n"), { mode: 0o755 });
     writeFileSync(docker, [
       "#!/usr/bin/env bash",
       `if [ "$1" = compose ]; then [ "$4" = n8n ] && echo n8n-id || echo pg-id; exit 0; fi`, "shift 2",
@@ -415,7 +421,7 @@ describe("n8n and the canary", () => {
       `  *BPM_SHARED_ONLY*) exec env BPM_SHARED_ONLY="${container.BPM_SHARED_ONLY ?? ""}" "$@" ;;`,
       `  *BPM_WORKFLOW_KEY*) ;;`,
       `  *BPM_PERSON*) echo team ;;`,
-      `  *update:workflow*) printf '%s' "$5" > "${off}" ;;`,
+      `  *update:workflow*) ${n8n.exec ? `exit ${n8n.exec}` : `PATH="${dir}:$PATH" exec "$@"`} ;;`,
       `  *prepare-import*) echo "${dir}/none" ;;`, "esac", "exit 0", "",
     ].join("\n"));
     chmodSync(docker, 0o755);
@@ -423,16 +429,31 @@ describe("n8n and the canary", () => {
     const r = await promisify(execFile)("bash", [join(ROOT, script)], { cwd: dir, env }).then((x) => ({ code: 0, out: x.stdout + x.stderr }), (e) => ({ code: e.code as number, out: `${e.stdout}${e.stderr}` }));
     return { ...r, off: existsSync(off) ? readFileSync(off, "utf8") : "" };
   }
-  const GATEWAY = idOf("claude-memory-gateway"), FORMATTER = idOf("agent-output-visual-formatter");
 
-  it("the workflows that take a caller's text are switched off", async () => {
+  it("every shipped workflow is switched off", async () => {
     const r = await run("workflows/import-workflows.sh", ON, ON);
     expect(r.code, r.out).toBe(0);
-    expect(r.off.split(" ")).toEqual(expect.arrayContaining([GATEWAY, FORMATTER]));
+    expect(r.off.trim().split(" ").sort()).toEqual([...ALL].sort());
     expect(r.out).toContain("Shared memories only");
     const team = await run("workflows/import-workflows.sh", {}, {}); // control: a team server that keeps private memories
-    expect(team.off).not.toBe("");
-    expect(team.off).not.toContain(GATEWAY);
+    expect(team.code, team.out).toBe(0);
+    expect(team.off.trim().split(" ").length).toBeLessThan(ALL.length);
+  });
+
+  it.each<[string, Parameters<typeof run>[3], RegExp]>([
+    ["the list fails", { list: "exit 1" }, /did not say which workflows/],
+    ["the list of the active ones fails", { active: "exit 1" }, /did not say which workflows/],
+    ["the list is empty", { list: "echo 'a line of its log'" }, /is not in n8n after the import/],
+    ["docker exec fails", { exec: 1 }, /did not say which workflows/],
+    ["a workflow is still on although n8n said it was switched off", { active: `echo "${ALL[0]}|x"` }, new RegExp(`${ALL[0]} could not be switched off`)],
+    ["switching off fails", { update: 1 }, /could not be switched off/],
+  ])("%s: that is an error, and it does not say done", async (_name, n8n, why) => {
+    for (const settings of n8n!.update || n8n!.active?.startsWith("echo") ? [ON] : [ON, {}]) {
+      const r = await run("workflows/import-workflows.sh", settings, settings, n8n);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(why);
+      expect(r.out).not.toContain("==> Done.");
+    }
   });
 
   it("nothing is imported while n8n does not have the setting yet", async () => {
