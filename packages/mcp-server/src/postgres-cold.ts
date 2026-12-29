@@ -450,7 +450,7 @@ export async function coldMemories(): Promise<Array<{ id: string; payload: Recor
 /** How many rows no project sees: what isShared in visibility.ts says of their payload. Throws; a table that does not exist has none. */
 export async function coldRowsNotShared(): Promise<number> {
   try {
-    const r = await getPool().query("SELECT count(*)::int AS n FROM memory.memories_cold WHERE payload->>'visibility' IS DISTINCT FROM 'project' OR payload->>'owner' IS NULL OR payload->>'project' IS NULL OR payload->>'project' = ''");
+    const r = await getPool().query("SELECT count(*)::int AS n FROM memory.memories_cold WHERE payload->>'visibility' IS DISTINCT FROM 'project' OR payload->>'owner' IS NULL OR jsonb_typeof(payload->'project') IS DISTINCT FROM 'string' OR payload->>'project' = ''");
     return Number((r.rows[0] as { n: unknown }).n);
   } catch (err) {
     if (noTable(err)) return 0;

@@ -292,10 +292,11 @@ import {
   mirrorEpisode,
 } from "./postgres-mirror.js";
 // Stage #11 cold-tier postgres search (replaces Qdrant memories_cold search in recall)
-import { changeColdRow, changeColdText, coldMemories, coldRowsLinked, coldRowsNotShared,coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
+import { changeColdRow, changeColdText, coldMemories, coldRowsLinked,coldTierConfigured, retiredColdTexts, searchColdPostgresOutcome, touchColdAccess, getColdRow, deleteColdRow } from "./postgres-cold.js";
 import { switchVisibility, type ShareResult, type Visibility } from "./memory-share.js";
 import { TEAM_SERVER_KEY, registerTeamTools, teamServer } from "./team-client.js";
-import { HOLDS_PRIVATE, NOT_FOR_PROJECT, NO_TAKE_BACK, assertStaysShared, isForProject, notSharedIn, typedText } from "./shared-only.js";
+import { HOLDS_PRIVATE, NOT_FOR_PROJECT, NO_TAKE_BACK, assertStaysShared, isForProject, notSharedIn, typedText, withMark, withoutMark } from "./shared-only.js";
+import { tablesNotShared } from "./shared-only-tables.js";
 import { everyPoint, NOTE_COLLECTION, deleteTimes, isBeingDeleted, noteId, partIsGoing, unfinishedDeletes } from "./deletion-note.js";
 import { INTERNAL_COLLECTIONS, openDeletes } from "./open-delete.js";
 import { COPIED_BY, dateAsRead, dropUnfinished, hasDate, lastingDate, isOrLacks, isUnfinished, unfinishedUntil, storeNew, ONLY_IF_ABSENT, REV_FIELD, MAX_TRIES, asRead, removeAsRead, sameEntry, settleCopy, storeOver, storeDerived, UNFINISHED, type StoreDeps } from "./stored-text.js";
@@ -1251,12 +1252,19 @@ async function qdrantRequest(method: string, path: string, body?: unknown): Prom
   }
 }
 
-async function sendQdrantRequest(
+async function sendQdrantRequest(method: string, path: string, body?: unknown): Promise<unknown> {
+  if (teamSettings.sharedOnly) {
+    assertStaysShared(method, path, body);
+    body = withMark(method, path, body);
+  }
+  return withoutMark(await askQdrant(method, path, body));
+}
+
+async function askQdrant(
   method: string,
   path: string,
   body?: unknown
 ): Promise<unknown> {
-  if (teamSettings.sharedOnly) assertStaysShared(method, path, body);
   // A collection name taken from a tool argument goes into this path unencoded. Refuse any
   // collection segment that is not a plain name, and any fragment, so no argument can steer
   // the request to another collection or endpoint (e.g. "memory%5Fquarantine/points#").
@@ -14045,7 +14053,7 @@ async function main() {
 
   const qdrantReady = await waitForQdrant();
   if (teamSettings.sharedOnly) {
-    const found = await notSharedIn({ store: sendQdrantRequest, cold: coldTierConfigured() ? coldRowsNotShared : null }).catch((err: unknown) => refuseStart(`BPM_SHARED_ONLY is on, and the store could not be read to see that it holds no private memory: ${safeBackendError(err)}`));
+    const found = await notSharedIn({ store: askQdrant, tables: coldTierConfigured() ? tablesNotShared : null }).catch((err: unknown) => refuseStart(`BPM_SHARED_ONLY is on, and the store could not be read to see that it holds no private memory: ${safeBackendError(err)}`));
     if (found.length > 0) refuseStart(`${HOLDS_PRIVATE} ${found.map((f) => `${f.count} in ${f.place}`).join(", ")}.`);
   }
   if (!qdrantReady) {

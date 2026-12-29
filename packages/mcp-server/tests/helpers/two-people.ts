@@ -44,6 +44,8 @@ export function createStore(): Store {
   const stub = createQdrantStub();
   const asked = new Set<string>();
   const known = new Set<string>();
+  /** What a test put its records into itself. */
+  const filled = new Set<string>(), { col } = stub;
   const { install: installStub } = stub;
   const install = (): void => {
     installStub();
@@ -52,7 +54,7 @@ export function createStore(): Store {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input), method = init?.method ?? "GET";
       const path = url.startsWith(QDRANT_URL) ? url.slice(QDRANT_URL.length).split("?")[0] : "";
-      if (path === "/collections") return new Response(JSON.stringify({ result: { collections: [...known].map((name) => ({ name })) }, status: "ok" }), { status: 200 });
+      if (path === "/collections") return new Response(JSON.stringify({ result: { collections: [...new Set([...known, ...[...filled].filter((c) => col(c).size > 0)])].map((name) => ({ name })) }, status: "ok" }), { status: 200 });
       const m = /^\/collections\/([^/]+)(?:\/points(?:\/(.+))?)?$/.exec(path);
       if (!m) return inner(input, init);
       const collection = m[1], op = m[2] ?? "";
@@ -78,6 +80,7 @@ export function createStore(): Store {
   };
   return Object.assign(stub, {
     asked, install,
+    col: (c: string) => { filled.add(c); return col(c); },
     dump: () => Object.fromEntries([...known].map((c) => [c, Object.fromEntries([...stub.col(c)].map(([id, p]) => [id, structuredClone(p)]))])),
     empty: () => { for (const c of known) { stub.col(c).clear(); delete stub.searchHits[c]; } },
   }) as Store;

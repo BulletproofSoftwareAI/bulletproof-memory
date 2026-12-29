@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROJECT, cleanEnvironment, createStore, put, restoreEnvironment, serve, uuid, type Person, type Server, type Store } from "./helpers/two-people.js";
+import { rowsNotShared } from "../src/shared-only-tables.js";
 import { dockerStores, recorder, secret, stubStores, teamProcess, type DockerStores, type Stores, type TeamProcess } from "./helpers/team-process.js";
 
 type Json = Record<string, any>;
@@ -203,6 +204,31 @@ describe("done: private memories stay on this computer", () => {
       const back = await team.start();
       expect(back.running, back.log).toBe(true);
     }, 6 * MINUTES);
+
+    it("4. every table of Postgres is looked at: one row that may hold words is found, and none after normal use", async () => {
+      const docker = stores as DockerStores;
+      const sql = async (text: string): Promise<{ rows: Json[] }> => ({ rows: JSON.parse((await docker.sql(`SELECT coalesce(json_agg(t), '[]') FROM (${text}) t`)) || "[]") as Json[] });
+      const cold = async (): Promise<number> => 0;
+      expect(await rowsNotShared(sql, cold)).toEqual([]);
+      expect(Number(await docker.sql("SELECT count(*) FROM operational.audit_log")), "control: there are rows").toBeGreaterThan(0);
+      const id = `'${uuid(90)}'`, words = "'a quokka diary'";
+      const rows: Array<[string, string, string]> = [
+        ["operational.audit_log", "id, qdrant_id, payload", `${id}, 'x', '{}'`], ["operational.audit_log", "id, qdrant_id, project, payload", `${id}, 'x', ${words}, '{}'`],
+        ["operational.audit_log", "id, qdrant_id, payload", `${id}, 'x', '{"details":{"deep":[{"reason":"a quokka diary"}]}}'`],
+        ["audit.recall_trace", "trace_id, query", `${id}, ${words}`], ["audit.recall_trace", "trace_id, query, project", `${id}, 'sha256:${"0".repeat(64)}', ${words}`],
+        ["audit.security_events", "id, ts, kind, flagged, payload", `${id}, now(), 'guard_decision', false, '{"decision":{"reason":"a quokka diary"}}'`],
+        ["memory.beliefs", "id, content, confidence", `'x', ${words}, 1`], ["memory.session_transcripts", "id, qdrant_id, session_id, payload", `${id}, 'x', 'x', '{}'`],
+        ["memory.episodes", "id, qdrant_id, payload", `${id}, 'x', '{}'`], ["operational.forensic_events", "id, qdrant_id, payload", `${id}, 'x', '{}'`],
+        ["telemetry.sessions", "session_id, project_slug", `${id}, 'x'`],
+      ];
+      for (const [n, [table, columns, values]] of rows.entries()) {
+        await docker.sql(`INSERT INTO ${table} (${columns}) VALUES (${values})`);
+        const found = await rowsNotShared(sql, cold), key = columns.split(",")[0]!;
+        await docker.sql(`SET session_replication_role = replica; DELETE FROM ${table} WHERE ${key} = ${values.split(",")[0]}`);
+        expect([table, found]).toEqual([table, n === 0 ? [] : [{ place: `${table} in Postgres`, count: 1 }]]); // the first is the control: a row without words
+      }
+      expect(await rowsNotShared(sql, cold)).toEqual([]);
+    }, 2 * MINUTES);
 
     it("a backup that is not complete says so and keeps its .partial name", async () => {
       const docker = stores as DockerStores;

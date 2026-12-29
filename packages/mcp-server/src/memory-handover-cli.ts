@@ -16,6 +16,8 @@ import { closeJournalPool, getJournalPool } from "./memory-journal.js";
 import { checkHandover, countOwned, handOver, HandoverRefused, toMove, type Counts, type Handover, type HandoverDeps } from "./memory-handover.js";
 import { coldTierConfigured } from "./postgres-cold.js";
 import { mirrorAuditLog } from "./postgres-mirror.js";
+import { withMark } from "./shared-only.js";
+import { loadTeamSettings } from "./visibility.js";
 
 const USAGE = "usage: memory-handover-cli --from <person> --to <person> [--include-private] [--confirm <count>]";
 
@@ -40,7 +42,7 @@ async function qdrant(method: string, path: string, body?: unknown): Promise<any
     res = await fetch(`${process.env.QDRANT_URL || "http://localhost:6334"}${path}`, {
       method, redirect: "error", signal: AbortSignal.timeout(120_000),
       headers: { "Content-Type": "application/json", ...(key ? { "api-key": key } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : JSON.stringify(loadTeamSettings(process.env, false).sharedOnly ? withMark(method, path, body) : body),
     });
   } catch { throw new Error(`Qdrant did not answer (${method} ${where})`); }
   if (res.status === 404) return null;

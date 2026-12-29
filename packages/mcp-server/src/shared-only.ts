@@ -6,10 +6,11 @@
 //   making one private      memory_share and /memory/change take_back (NO_TAKE_BACK)
 //   what else takes a text  closed for people's keys (access-control.ts SHARED_ONLY_OPEN)
 //   every write             a last look at what goes to the store (assertStaysShared)
-//   the start               not on a store that holds a private memory (notSharedIn)
+//   the start               not on a store with anything that was not written with the setting on, or that is private
+//                           (notSharedIn, shared-only-tables.ts); the backup asks the same (shared-only-check.ts)
 //
 // The server's own bookkeeping (audit log, earlier wordings, notes of deletes, links) is private to
-// whoever caused it, and is made from shared memories here: it is neither refused nor counted.
+// whoever caused it, and is made from shared memories here: written with the setting on, it is not refused.
 
 import { ALL_ERASURE_COLLECTIONS, isMissingCollection } from "./erasure.js";
 import { isShared } from "./visibility.js";
@@ -19,7 +20,7 @@ type Payload = Record<string, unknown>;
 export const NOT_FOR_PROJECT = 'This server keeps shared memories only. Memory NOT stored: a memory for everybody in a project needs visibility "project" and the name of the project. Keep a private one in the memory on your own computer.';
 /** Shown for memory_share and the dashboard's "take back" (person-change.ts adds that nothing was changed). */
 export const NO_TAKE_BACK = "this server keeps shared memories only, so none can be made private again: delete the memory instead";
-export const HOLDS_PRIVATE = "BPM_SHARED_ONLY is on, but the store holds memories that are private or belong to nobody. Use a new, empty store for the team (docs/PRIVATE-MEMORY.md). Found:";
+export const HOLDS_PRIVATE = "BPM_SHARED_ONLY is on, but the store holds records that are private, or that were written without this setting. Use a new, empty store for the team (docs/PRIVATE-MEMORY.md). Found:";
 
 /** Whether this call of memory_store says that the memory is for everybody in a project it names. */
 export const isForProject = (args: { visibility?: unknown; project?: unknown }): boolean =>
@@ -53,27 +54,55 @@ export function assertStaysShared(method: string, path: string, body: unknown): 
   if (!stays) throw new Error("refused: this server keeps shared memories only (BPM_SHARED_ONLY)");
 }
 
-export interface SharedOnlyDeps {
-  /** One request to Qdrant, past the rule of who sees what. */
-  store: (method: string, path: string, body?: unknown) => Promise<unknown>;
-  /** How many rows of the cold tier in Postgres are not shared; null when there is none. */
-  cold: (() => Promise<number>) | null;
+/**
+ * On every record that is written while the setting is on, in every collection: transcripts, notes, earlier wordings and
+ * held memories have no "who sees it" that could be looked at. One without it was there before, and nobody knows what it holds.
+ */
+export const MARK = "stored_shared_only";
+const isPutOfPoints = (method: string, path: string): "points" | "payload" | null => {
+  const m = method === "PUT" ? /^\/collections\/[^/?]+\/points(\/payload)?(?:\?|$)/.exec(path) : null;
+  return m ? (m[1] ? "payload" : "points") : null;
+};
+/** The same request with the mark on what it stores. Throws for one that stores or clears in another way. */
+export function withMark(method: string, path: string, body: unknown): unknown {
+  if (/^\/collections\/[^/?]+\/points\/(?:batch|payload\/clear)(?:\?|$)/.test(path)) throw new Error("refused: this server keeps shared memories only (BPM_SHARED_ONLY)");
+  const kind = isPutOfPoints(method, path), b = (body ?? {}) as { points?: unknown; payload?: Payload };
+  if (kind === "payload") return { ...b, payload: { ...b.payload, [MARK]: true } };
+  if (kind === null) return body;
+  if (!Array.isArray(b.points)) throw new Error("refused: this server keeps shared memories only (BPM_SHARED_ONLY)");
+  return { ...b, points: b.points.map((p: { payload?: Payload } | null) => ({ ...p, payload: { ...p?.payload, [MARK]: true } })) };
 }
-/** Where the store holds memories that no project sees, and how many. Throws when it cannot be read. */
-export async function notSharedIn(deps: SharedOnlyDeps): Promise<Array<{ place: string; count: number }>> {
-  const found: Array<{ place: string; count: number }> = [];
-  for (const place of MEMORIES) {
+/** An answer of Qdrant without the mark: it is about the store, not about the memory, and a record that is stored again gets it anew. */
+export function withoutMark(answer: unknown): unknown {
+  const result = (answer as { result?: unknown } | null)?.result, r = result as { points?: unknown; payload?: unknown } | unknown[] | null | undefined;
+  const records = Array.isArray(r) ? r : r && typeof r === "object" ? (Array.isArray(r.points) ? r.points : [r]) : [];
+  for (const p of records) if (p && typeof p === "object" && p.payload && typeof p.payload === "object") delete (p.payload as Payload)[MARK];
+  return answer;
+}
+
+export interface SharedOnlyDeps {
+  /** One request to Qdrant, past the rule of who sees what, and with the mark in its answer. */
+  store: (method: string, path: string, body?: unknown) => Promise<unknown>;
+  /** What Postgres holds that is not shared (shared-only-tables.ts); null when there is none. */
+  tables: (() => Promise<Place[]>) | null;
+}
+export interface Place { place: string; count: number }
+/** Where the store holds what may be private, and how many records. Throws when it cannot be read. */
+export async function notSharedIn(deps: SharedOnlyDeps): Promise<Place[]> {
+  const found: Place[] = [];
+  const all = await deps.store("GET", "/collections") as { result?: { collections?: Array<{ name: string }> } };
+  if (!Array.isArray(all.result?.collections)) throw new Error("no answer about the collections");
+  for (const { name: place } of all.result.collections) {
     let count = 0;
     for (let offset: unknown; ;) {
-      const page = await deps.store("POST", `/collections/${place}/points/scroll`, { limit: 1000, with_payload: DECIDES, with_vector: false, ...(offset === undefined ? {} : { offset }) })
+      const page = await deps.store("POST", `/collections/${place}/points/scroll`, { limit: 1000, with_payload: [MARK, ...DECIDES], with_vector: false, ...(offset === undefined ? {} : { offset }) })
         .catch((err: unknown) => { if (isMissingCollection(err)) return { result: { points: [] } }; throw err; }) as { result?: { points?: Array<{ payload?: Payload }>; next_page_offset?: unknown } };
       if (!Array.isArray(page.result?.points)) throw new Error(`no answer about ${place}`);
-      count += page.result.points.filter((p) => !isShared(p.payload ?? {})).length;
+      count += page.result.points.filter((p) => p.payload?.[MARK] !== true || (MEMORIES.has(place) && !isShared(p.payload))).length;
       offset = page.result.next_page_offset ?? undefined;
       if (offset === undefined) break;
     }
     if (count > 0) found.push({ place, count });
   }
-  const cold = deps.cold ? await deps.cold() : 0;
-  return cold > 0 ? [...found, { place: "the cold tier in Postgres", count: cold }] : found;
+  return [...found, ...(deps.tables ? await deps.tables() : [])];
 }

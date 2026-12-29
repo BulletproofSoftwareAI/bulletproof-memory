@@ -10,9 +10,10 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { DASHBOARD, MAIN, owned, personBridge, type Reply } from "./helpers/person-bridge.js";
 import { fakePostgres, PG_SETTINGS } from "./helpers/fake-postgres.js";
+import { QDRANT_URL } from "./helpers/qdrant-erasure-stub.js";
 import { PROJECT, put, serve, uuid } from "./helpers/two-people.js";
 import { OPERATIONS, TEAM_RULES, teamRefusal, type AccessRequest, type Principal } from "../src/access-control.js";
-import { assertStaysShared, NOT_FOR_PROJECT } from "../src/shared-only.js";
+import { assertStaysShared, MARK, NOT_FOR_PROJECT, withMark, withoutMark } from "../src/shared-only.js";
 import { loadTeamSettings } from "../src/visibility.js";
 
 type Json = Record<string, any>;
@@ -239,10 +240,12 @@ describe("the start", () => {
     const text = (id: string): string => b.store.col(MAIN).get(id)!.content;
     expect((await change("alice-dashboard", { action: "edit", id: one, content_sha256: sha(text(one)), fields: { content: "deploy: port 9443" } })).status).toBe(200);
     expect((await change("alice-dashboard", { action: "forget", id: two, content_sha256: sha(text(two)) })).status).toBe(200);
-    put(b.store, "memory_quarantine", uuid(7), owned("alice", "project", { quarantine_status: "pending" }));
-    // The server's own notes are private to whoever caused them: they are there, and do not count.
+    put(b.store, "memory_quarantine", uuid(7), owned("alice", "project", { quarantine_status: "pending", [MARK]: true }));
+    // The server's own notes are private to whoever caused them: they are there, written with the setting on.
     const notes = Object.entries(b.store.dump()).filter(([, r]) => Object.values(r).some((p) => p.visibility !== "project")).map(([c]) => c);
     expect(notes).toContain("audit_log");
+    expect(Object.values(b.store.dump()).flatMap((r) => Object.values(r)).filter((p) => p[MARK] !== true)).toEqual([]);
+    expect((await tool("bob", "memory_recall", { query: "deploy" })).text).not.toContain(MARK);
     expect(await startAgain(TEAM)).toBeNull();
   });
 
@@ -252,15 +255,21 @@ describe("the start", () => {
     ["a shared one without a project", "memories_hot", owned("alice", "project", { project: "", content: MARKER })],
     ["a private held memory", "memory_quarantine", owned("alice", "private", { content: MARKER })],
     ["a private one in the cold tier", "memories_cold", owned("alice", "private", { content: MARKER })],
+    ["a shared one from before the setting", MAIN, owned("alice", "project", { content: MARKER, [MARK]: undefined })],
+    ["a past session", "session_transcripts", { content: MARKER, session_id: "s-1" }],
+    ["an earlier wording", "earlier_wordings", { content: MARKER, owner: "alice" }],
+    ["an audit entry from before the setting", "audit_log", { action: "store", details: { reason: MARKER } }],
+    ["a record in a collection nobody knows", "something_new", { note: MARKER }],
   ])("refuses a store with %s, and says how many and where, never the text", async (_name, collection, payload) => {
-    put(b.store, collection, uuid(1), payload);
+    b.store.missing.delete(collection);
+    b.store.col(collection).set(uuid(1), JSON.parse(JSON.stringify({ [MARK]: !("session_id" in payload || "details" in payload || "note" in payload || collection === "earlier_wordings"), ...payload })));
     const said = await startAgain(TEAM);
     expect(said).toContain(`1 in ${collection}`);
     expect(said).not.toContain(MARKER);
   });
 
   it("finds a private memory behind the first thousand", async () => {
-    for (let n = 1; n <= 1001; n++) b.store.col(MAIN).set(uuid(n), owned("alice", n === 1001 ? "private" : "project"));
+    for (let n = 1; n <= 1001; n++) b.store.col(MAIN).set(uuid(n), owned("alice", n === 1001 ? "private" : "project", { [MARK]: true }));
     expect(await startAgain(TEAM)).toContain(`1 in ${MAIN}`);
   });
 
@@ -272,8 +281,53 @@ describe("the start", () => {
     expect(await startAgain(TEAM)).toBeNull();
     pg.rows.set(uuid(2), { content: MARKER, payload: owned("alice", "private") });
     const said = await startAgain(TEAM);
-    expect(said).toContain("1 in the cold tier in Postgres");
+    expect(said).toContain("1 in memory.memories_cold in Postgres");
     expect(said).not.toContain(MARKER);
+  });
+
+  it("the cold tier is judged like every other: a project that is not a text is none", async () => {
+    const pg = fakePostgres();
+    vi.doMock("pg", () => pg.module);
+    Object.assign(process.env, PG_SETTINGS);
+    pg.rows.set(uuid(1), { content: MARKER, payload: owned("alice", "project", { project: { name: PROJECT } }) });
+    expect(await startAgain(TEAM)).toContain("1 in memory.memories_cold in Postgres");
+  });
+
+  it("asks every table that Postgres has: one without a rule must be empty", async () => {
+    const pg = fakePostgres(), holds: Record<string, number> = { "memory.session_transcripts": 0, "memory.something_new": 0, "operational.audit_log": 0 };
+    vi.doMock("pg", () => pg.module);
+    Object.assign(process.env, PG_SETTINGS);
+    pg.other = (sql) => sql.includes("FROM pg_class") ? Object.keys(holds).map((name) => ({ name })) : Object.entries(holds).filter(([t]) => sql.startsWith("SELECT count") && sql.includes(`FROM ${t}`)).map(([, n]) => ({ n }));
+    expect(await startAgain(TEAM)).toBeNull();
+    for (const table of Object.keys(holds)) {
+      holds[table] = 2;
+      expect(await startAgain(TEAM)).toContain(`2 in ${table} in Postgres`);
+      holds[table] = 0;
+    }
+    expect(pg.calls.map((c: any) => c.sql)).toContain("SELECT count(*)::int AS n FROM memory.something_new");
+    pg.other = () => { throw new Error("no"); };
+    expect(await startAgain(TEAM)).toContain("could not be read");
+  });
+
+  it("the command for the backup says the same as the start", async () => {
+    const said: string[] = [], env = { QDRANT_URL: "http://qdrant.invalid" };
+    vi.resetModules();
+    Object.assign(process.env, TEAM, env);
+    const { check } = await import("../src/shared-only-check.js");
+    const real = globalThis.fetch, seen: string[] = [];
+    globalThis.fetch = ((to: string, init?: RequestInit) => { seen.push(String(to)); return real(String(to).replace(env.QDRANT_URL, QDRANT_URL), init); }) as typeof fetch;
+    try {
+      expect([await check((l) => said.push(l)), said.pop()]).toEqual([0, "Shared memories only: nothing else was found."]);
+      b.store.col("session_transcripts").set(uuid(1), { content: MARKER });
+      expect(await check((l) => said.push(l))).toBe(1);
+      expect(said.pop()).toContain("1 in session_transcripts");
+      b.store.failing.add("memories_warm"); b.store.col("memories_warm");
+      expect([await check((l) => said.push(l)), said.pop()]).toEqual([1, "the stores could not be read, so it is not known what they hold"]);
+      process.env.BPM_SHARED_ONLY = "off";
+      expect(await check((l) => said.push(l))).toBe(1);
+      expect(said.pop()).toContain("BPM_SHARED_ONLY is not on");
+    } finally { globalThis.fetch = real; delete process.env.BPM_SHARED_ONLY; delete process.env.QDRANT_URL; }
+    expect(seen.every((u) => u.startsWith(env.QDRANT_URL))).toBe(true);
   });
 
   it("refuses a store it cannot read", async () => {
@@ -331,6 +385,20 @@ describe("the parts", () => {
     ["a new collection", "PUT", `/collections/${MAIN}`, {}],
   ])("the last look lets %s through", (_name, method, path, body) => {
     expect(() => assertStaysShared(method, path, body)).not.toThrow();
+  });
+});
+
+describe("the mark on what is written with the setting on", () => {
+  const at = "/collections/audit_log/points";
+  it("is on every record, whatever the caller says, and in no answer", () => {
+    expect(withMark("PUT", `${at}?wait=true`, { points: [{ id: 1, payload: { a: 1, [MARK]: false } }, { id: 2 }] })).toEqual({ points: [{ id: 1, payload: { a: 1, [MARK]: true } }, { id: 2, payload: { [MARK]: true } }] });
+    expect(withMark("PUT", `${at}/payload`, { payload: { a: 1 }, points: [1] })).toEqual({ payload: { a: 1, [MARK]: true }, points: [1] });
+    expect(withMark("POST", `${at}/scroll`, { limit: 1 })).toEqual({ limit: 1 });
+    const p = (): Json => ({ id: 1, payload: { a: 1, [MARK]: true } }), q = { id: 1, payload: { a: 1 } };
+    expect([withoutMark({ result: [p()] }), withoutMark({ result: { points: [p()] } }), withoutMark({ result: p() }), withoutMark({ result: true }), withoutMark(null)]).toEqual([{ result: [q] }, { result: { points: [q] } }, { result: q }, { result: true }, null]);
+  });
+  it.each<[string, string, unknown]>([["PUT", at, { batch: {} }], ["POST", `${at}/batch`, {}], ["POST", `${at}/payload/clear?wait=true`, {}]])("refuses a request that would leave it out: %s %s", (method, path, body) => {
+    expect(() => withMark(method, path, body)).toThrow(/shared memories only/);
   });
 });
 
