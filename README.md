@@ -186,7 +186,8 @@ above, and `claude-memory`, which older installs use. The conductor-kernel and c
 list each memory tool under both prefixes, and the governance plugin's memory guards match both, so
 either registration works (in the releases after conductor-kernel 0.2.10, conductor-dev 1.2.10 and
 governance 0.3.15; those releases and earlier recognise `claude-memory` only). Under any other name
-those agents cannot call the tools and those guards do not see them.
+those agents cannot call the tools, and not every one of those guards sees them (the credential-write
+guard does recognise `memory_store` under any name).
 
 The server is published on GitHub only: as signed images and as source. It is not on npm, so do
 not install a package of this name from there.
@@ -198,23 +199,20 @@ and when it runs.
 
 ## Place in the Bulletproof suite
 
-[bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) installs
-the whole Bulletproof toolset as one Docker Compose stack, and this repo's server and
-dashboard are among its services. That suite's release one,
-[v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0), was
-published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use this repo's
-`docker-compose.yml` or `install.sh`. What that release records:
+[bulletproofsoftware](https://github.com/BulletproofSoftwareAI/bulletproofsoftware) runs
+the Bulletproof tools as one Docker Compose stack, and this repo's server and
+dashboard are among its services. The stack does not use this repo's
+`docker-compose.yml` or `install.sh`. What suite release
+[v1.1.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.1.0) records:
 
-- `components.lock` pins this repo at tag `v1.1.27`, commit
-  `b091451ae03d304f98a3367f85de322362f6ac5f` (this repo's `main` on 2026-11-24; `main` has since
-  moved to `v3.5.1`), for its `workspace`,
+- `components.lock` pins this repo at tag `v3.4.2`, commit
+  `8580245cb3ab0468c27b70e4c2d6d3b91a1e4d55` (`v3.5.0` and later are not in the stack's images), for its `workspace`,
   `node-services` and `python-services` images.
-- Its `compose.yaml` runs three services from this repo, each in its own container: `memory` (the governance
+- Its `compose.yaml` runs four services from this repo, each in its own container: `memory` (the governance
   HTTP server from `packages/mcp-server`, built by the suite's `build/components/memory.sh`),
-  `memory-setup` (a one-shot that runs `bulletproof-memory-init` for Postgres, then Qdrant)
-  and `memory-dashboard`. memory and memory-dashboard reach Ollama only through the stack's
-  `ollama-relay`. Nothing
-  under its `images/workspace/` installs the MCP server yet.
+  `memory-setup` (a one-shot that runs `bulletproof-memory-init` for Postgres, then Qdrant),
+  `memory-dashboard` and `memory-mcp` (the MCP server for the Claude Code in the stack's terminal). memory and memory-dashboard reach Ollama only through the stack's
+  `ollama-relay`.
 - The stack's front door shows the dashboard's own pages inside the home app's frame, under
   `/memory/` (the suite's `docs/dashboard.md`, "Full views inside the frame"), read-only:
   `DASHBOARD_BASE_PATH=/memory` and `DASHBOARD_READ_ONLY=true`, and only `GET`, `HEAD` and a
@@ -223,14 +221,12 @@ published on 2026-11-28 (tag `v1.0.0`, commit `b3fc93e`). The suite does not use
   signed in to the stack's home page is its only sign-in. The home app also reads the
   dashboard's numbers with its read-only token for its overview. The front door routes none
   of the `memory` server's paths.
-- The suite has no scheduler in release one, so none of the 33 n8n workflows in
+- The suite has no scheduler, so none of the 33 n8n workflows in
   [`workflows/`](workflows/) runs there.
 
-Later suite releases: since [v1.0.2](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.2)
-the stack also runs `memory-mcp`, this repo's MCP server for the Claude Code in the stack's terminal, in its
-own container. Suite v1.0.6 pins this repo at `v1.1.31`, v1.0.7 at `v3.1.0` (commit `cff806c`)
-and [v1.0.8](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.8)
-at `v3.4.2` (commit `8580245`). There is still no scheduler in the suite.
+Earlier suite releases: v1.0.0 pins `v1.1.27`, v1.0.6 `v1.1.31`, v1.0.7 `v3.1.0` and
+[v1.0.8](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.8)
+`v3.4.2`. `memory-mcp` is part of the stack since v1.0.2.
 
 ## License
 
