@@ -38,7 +38,7 @@ const memoryId = z.string().regex(POINT_ID, "not a memory id");
 const label = z.string().trim().min(1).max(200);
 
 export const QuarantineRequestSchema = z.discriminatedUnion("operation", [
-  z.strictObject({ operation: z.literal("list"), limit: z.number().int().min(1).max(500).optional().default(50), text: z.string().min(1).optional() }),
+  z.strictObject({ operation: z.literal("list"), limit: z.number().int().min(1).max(500).optional().default(50) }),
   z.strictObject({ operation: z.literal("release"), id: memoryId, actor: label, content_sha256: z.string().trim().toLowerCase().optional(), note: z.string().trim().max(1000).optional() }),
   z.strictObject({ operation: z.literal("reject"), id: memoryId, actor: label, reason: z.string().trim().min(1).max(1000) }),
 ]);
@@ -313,13 +313,7 @@ export async function handleQuarantine(
   req: QuarantineRequest,
   ctx: { operator: boolean; via: string },
 ): Promise<Record<string, unknown>> {
-  if (req.operation === "list") {
-    const list = await listQuarantine(deps, req.limit, { withPreview: ctx.operator });
-    if (req.text === undefined || !ctx.operator) return { success: true, ...list };
-    // Whether `text` is held already. It is compared as the write screen stores it, which may mask a credential.
-    const sha = contentSha256(deps.screen("claude_memories", { content: req.text }).payload.content);
-    return { success: true, ...list, text_held: (list.items as Array<Record<string, unknown>>).some((x) => x.content_sha256 === sha) };
-  }
+  if (req.operation === "list") return { success: true, ...(await listQuarantine(deps, req.limit, { withPreview: ctx.operator })) };
   if (!ctx.operator) {
     throw new QuarantineError("OperatorOnly",
       `${req.operation} is an operator action and is refused over MCP. ` +

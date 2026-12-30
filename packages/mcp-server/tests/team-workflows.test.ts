@@ -77,6 +77,12 @@ describe("the workflows that move records", () => {
     expect(audits("MEMORY_PRUNED_BATCH").map((a) => a.details.reasons.low_confidence)).toEqual(activeMarks.map(() => 1));
   });
 
+  it("pruning: an empty confidence is none, and the memory stays", async () => {
+    each("claude_memories", 1, () => ({ created_at: ago(5), confidence: "" }));
+    await run(PRUNING);
+    expect(audits("MEMORY_PRUNED_BATCH").filter((a) => a.details.reasons.low_confidence)).toEqual([]);
+  });
+
   it("rehydration: the most used of each group, not of all together", async () => {
     each("memories_warm", 25, (n) => ({ created_at: ago(9), access_count: n }));
     await run(REHYDRATION);

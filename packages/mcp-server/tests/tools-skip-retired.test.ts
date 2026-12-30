@@ -152,7 +152,7 @@ describe.each(Object.entries(RETIRED))("a retired memory, %s", (_shape, marks) =
   });
   it("is not in the answer of a search by jurisdiction", async () => {
     const { DataSovereignty } = await import("../src/advanced-memory.js");
-    const hits = [{ id: A, score: 0.9, payload: { content: "live" } }, { id: B, score: 0.9, payload: { content: "HIDDEN", ...marks } }];
+    const hits = [{ id: A, score: 0.9, payload: { content: "live", jurisdiction: "eu" } }, { id: B, score: 0.9, payload: { content: "HIDDEN", ...marks } }];
     const r = await new DataSovereignty({ ...q.deps(), searchPoints: async () => hits } as any).filterByJurisdiction("q", "eu");
     expect([ids(r.memories), r.total_found, r.filtered_out]).toEqual([[A], 1, 0]);
   });
@@ -180,6 +180,15 @@ describe.each(Object.entries(RETIRED))("retired memories take no place from live
       (await (await fetch(`${QDRANT_URL}/collections/${c}/points/search`, { method: "POST", body: JSON.stringify({ limit, filter }) })).json() as Json).result;
     const r = await new DataSovereignty({ ...q.deps(), generateEmbedding: async () => new Array(768).fill(0.01), searchPoints } as any).filterByJurisdiction("q", "eu", LT, 2);
     expect([ids(r.memories), r.filtered_out]).toEqual([[id(5)], 1]);
+  });
+  it("and what the limit of that search leaves out is not counted as of another jurisdiction", async () => {
+    const eu = { jurisdiction: "eu" };
+    live(1, eu); live(2, eu); retired(3, { ...marks, ...eu }); retired(4, { ...marks, ...eu }); live(5, eu); live(6, { jurisdiction: "global" });
+    const { DataSovereignty } = await import("../src/advanced-memory.js");
+    const searchPoints = async (c: string, _vector: number[], limit: number, _least: number, filter?: Json) =>
+      (await (await fetch(`${QDRANT_URL}/collections/${c}/points/search`, { method: "POST", body: JSON.stringify({ limit, filter }) })).json() as Json).result;
+    const r = await new DataSovereignty({ ...q.deps(), generateEmbedding: async () => new Array(768).fill(0.01), searchPoints } as any).filterByJurisdiction("q", "eu", LT, 2);
+    expect([r.total_found, r.filtered_out]).toEqual([2, 0]);
   });
   it("in a cluster, which reads 50", async () => {
     for (let n = 1; n <= 50; n++) retired(n, marks);

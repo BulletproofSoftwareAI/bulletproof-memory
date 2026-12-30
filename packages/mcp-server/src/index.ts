@@ -5828,10 +5828,11 @@ server.tool(
         case "clear": {
           const filter = task_id
             ? { must: [{ key: "task_id", match: { value: task_id } }] }
-            : undefined;
-          const points = await scrollPoints(COLLECTIONS.WORKING, filter, 1000);
+            : {};
+          const shown = notRetiredFilter({ ...filter, must_not: [{ key: "status", match: { value: "superseded" } }] }); // isHidden, before the limit
+          const points = await scrollPoints(COLLECTIONS.WORKING, shown, 1000);
           const ids: string[] = []; // an entry written since the read is a new one, and stays
-          for (const p of points as any[]) if (!isHidden(p.payload) && await removeAsRead(storeDeps, COLLECTIONS.WORKING, p.id, p.payload)) ids.push(p.id);
+          for (const p of points as any[]) if (await removeAsRead(storeDeps, COLLECTIONS.WORKING, p.id, p.payload)) ids.push(p.id);
           return {
             content: [{
               type: "text" as const,

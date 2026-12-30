@@ -1432,7 +1432,7 @@ export class DataSovereignty {
       })),
       total_found: filtered.length,
       jurisdiction_applied: jurisdiction,
-      filtered_out: Math.max(0, unfiltered.length - filtered.length),
+      filtered_out: unfiltered.filter((m) => ![jurisdiction, "global"].includes(m.payload?.jurisdiction)).length,
     };
   }
 }

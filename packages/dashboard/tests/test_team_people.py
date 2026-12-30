@@ -631,6 +631,7 @@ setTimeout(() => console.log(JSON.stringify(said)), 20);
     ({"turns": [{"index": 0, "role": "user", "text": "x", "cut": True}], "truncated": True}, ["This turn is longer; the rest is not shown."]),
     ({"turns": [{"index": 0, "role": "user", "text": "x"}], "truncated": True, "more": True}, ["Next part"]),
     ({"turns": [{"index": 0, "role": "user", "text": "x"}], "truncated": False}, []),
+    ({"turns": [{"index": 0, "role": "user", "text": "x"}], "truncated": True}, ["Next part"]),  # a server from before `more` and `cut`
 ])
 def test_the_page_offers_a_next_part_only_when_there_are_more_turns(answer, said):
     page = pathlib.Path(__file__).parents[1] / "app" / "static" / "my-sessions.js"
