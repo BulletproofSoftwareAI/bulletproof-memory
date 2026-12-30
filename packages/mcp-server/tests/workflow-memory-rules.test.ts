@@ -380,6 +380,9 @@ describe("daily conflict resolver", () => {
     const [clean] = await run(wf, "Log Clean", { unreadable_answers: 1 }, { "Prepare for Analysis": batches[0]! });
     expect(clean).toMatchObject({ batches: 3, unreadable_answers: 1, not_compared: "memories in different batches were not compared with each other" });
   });
+  it("counts an empty answer as one that cannot be read", async () => {
+    await expect(run(wf, "Parse Actions", [{ message: { content: "" } }, {}])).rejects.toThrow(/no JSON list in any of 2 answer/);
+  });
   it("fails visibly when no answer of the model can be read", async () => {
     await expect(run(wf, "Parse Actions", [{ message: { content: "no" } }, { message: { content: "[oops" } }])).rejects.toThrow(/no JSON list in any of 2 answer/);
     expect(await run(wf, "Parse Actions", [{ message: { content: "[]" } }])).toEqual([{ _empty: true, total_actions: 0, filtered_out: 0, unreadable_answers: 0 }]);

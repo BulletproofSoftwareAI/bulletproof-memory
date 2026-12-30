@@ -381,6 +381,24 @@ describe('memory_recall — collections_searched states only what genuinely ran'
     expect(audit.degraded()).toBe('');
   });
 
+  it('COLD rows left out because the notes of the deletes cannot be read: cold is NOT claimed', async () => {
+    const { index, pgCold } = await load();
+    index._setRerankGateForTests('ready');
+    pgCold.setPoolForTests(healthyPool([
+      { id: '00000000-0000-0000-0000-0000000000c1', score: 0.7, payload: { content: 'cold elephants', project: 'global' } },
+    ]));
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+      (/\/collections\/audit_log\/points$/.test(String(input)) && init?.method === 'POST' ? new Response('down', { status: 503 }) : inner(input, init))) as typeof fetch;
+    const audit = spyAudit();
+
+    const r = await recall(index);
+
+    expect(entryFor(r, 'cold').status).toBe('unavailable');
+    expect(audit.collections()).toContain('long_term');
+    expect(audit.collections()).not.toContain('cold');
+  });
+
   it('COLD unconfigured: cold is NOT claimed, and degraded names it as unconfigured', async () => {
     const { index } = await load(Object.fromEntries(PG_ENV_KEYS.map((k) => [k, undefined])));
     index._setRerankGateForTests('ready');

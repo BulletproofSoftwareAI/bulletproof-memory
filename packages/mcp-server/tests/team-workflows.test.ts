@@ -71,6 +71,12 @@ describe("the workflows that move records", () => {
     nothingCrossed();
   });
 
+  it("pruning: a confidence of 0 is the lowest, not none", async () => {
+    each("claude_memories", 1, () => ({ created_at: ago(5), confidence: 0 }));
+    await run(PRUNING);
+    expect(audits("MEMORY_PRUNED_BATCH").map((a) => a.details.reasons.low_confidence)).toEqual(activeMarks.map(() => 1));
+  });
+
   it("rehydration: the most used of each group, not of all together", async () => {
     each("memories_warm", 25, (n) => ({ created_at: ago(9), access_count: n }));
     await run(REHYDRATION);
@@ -321,6 +327,12 @@ describe("the workflows that compare memories", () => {
     expect(e?.message).toMatch(/^1 of 3 groups were not finished.*The language model gave no answer/);
     for (const m of marks) expect(e!.message).not.toContain(m);
     expect(audits("CONFLICT_RESOLUTION_CYCLE")).toHaveLength(2);
+  });
+
+  it("conflicts: an empty answer of the model is counted as unreadable", async () => {
+    each("claude_memories", 2, () => ({ created_at: ago(5), type: "fact" }));
+    await withModel(() => "", () => run(CONFLICTS).catch(() => undefined));
+    expect(audits("CONFLICT_RESOLUTION_CYCLE").map((a) => a.details.unreadable_answers)).toEqual([1, 1, 1]);
   });
 
   it("contradictions: at most ten checks a night, each with the texts of one group", async () => {

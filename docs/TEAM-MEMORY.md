@@ -50,7 +50,7 @@ for its owner, also a summary that is being stored at that moment:
 | The owner's summaries and other texts made from it | private as a whole, also what they took from other memories |
 | What the n8n workflows made from it (trails, session recordings, patterns, proposed skills) | deleted, also when they had other sources. A later run makes one again only from records it still looks at (see "The workflows' key") |
 | A preview in the owner's shared memory that replaced it | removed |
-| Teammates' own copies and texts made from it | stay. The answer names those the owner sees and counts the others |
+| Teammates' own copies and texts made from it | stay. The answer names those the owner sees; that there may be others it says only in general, without a number |
 | What teammates read, or wrote down in their own words | stays, and is not found |
 | A shared memory that it had replaced | stays retired, until `memory_supersede` with `undo` |
 

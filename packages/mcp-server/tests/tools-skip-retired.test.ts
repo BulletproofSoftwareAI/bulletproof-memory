@@ -172,6 +172,15 @@ describe.each(Object.entries(RETIRED))("retired memories take no place from live
     live(4); live(5);
     expect(ids(await compared(2))).toEqual([id(4), id(5)]);
   });
+  it("in a search by jurisdiction, whose limit is small", async () => {
+    for (const n of [1, 2, 3, 4]) retired(n, { ...marks, jurisdiction: "eu" });
+    live(5, { jurisdiction: "eu" }); live(6, { jurisdiction: "us" });
+    const { DataSovereignty } = await import("../src/advanced-memory.js");
+    const searchPoints = async (c: string, _vector: number[], limit: number, _least: number, filter?: Json) =>
+      (await (await fetch(`${QDRANT_URL}/collections/${c}/points/search`, { method: "POST", body: JSON.stringify({ limit, filter }) })).json() as Json).result;
+    const r = await new DataSovereignty({ ...q.deps(), generateEmbedding: async () => new Array(768).fill(0.01), searchPoints } as any).filterByJurisdiction("q", "eu", LT, 2);
+    expect([ids(r.memories), r.filtered_out]).toEqual([[id(5)], 1]);
+  });
   it("in a cluster, which reads 50", async () => {
     for (let n = 1; n <= 50; n++) retired(n, marks);
     live(51); live(52);

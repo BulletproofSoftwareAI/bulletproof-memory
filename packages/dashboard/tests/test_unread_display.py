@@ -75,6 +75,15 @@ def test_search_offers_a_collection_whose_count_could_not_be_read(tmp_path):
     assert not any("Episodes" in t for t in texts)  # an empty collection is still not offered
 
 
+def test_search_shows_who_sees_a_result(tmp_path):
+    whose = "Shared by ana with everybody in alpha"
+    texts = _page(tmp_path, "search.html", {
+        "/health": {"ollama": "ok"}, "/api/collections": {"collections": []}, "__query": "words", "__press_id": "search-btn",
+        "/api/search": {"count": 1, "results": [{"id": "p1", "type": "fact", "score": 0.9, "content": "x", "sharing": {"text": whose, "shared": True}}]},
+    })
+    assert whose in texts
+
+
 @pytest.mark.parametrize("answered", [True, False])
 def test_summary_card_for_a_count_that_could_not_be_read(tmp_path, answered):
     texts = _page(tmp_path, "summary.html", {"__endpoint": "/api/tiers", "/api/tiers": {

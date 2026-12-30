@@ -343,6 +343,14 @@ describe("sessionsRead", () => {
     expect(r.truncated).toBe(true);
   });
 
+  it("marks a turn that was cut, and says there are more turns only when there are", async () => {
+    const read = async (n: number, text: string) => { const r = await sessionsRead({ session_id: "S" }, fakes({ readJsonl: { turns: turnsOf(n, () => text) } }).deps); return [r.truncated, r.more, r.turns.at(-1)?.cut]; };
+    expect(await read(1, "a".repeat(5000))).toEqual([true, undefined, true]);
+    expect(await read(2, "short")).toEqual([false, undefined, undefined]);
+    expect(await read(READ_MAX_TURNS + 1, "short")).toEqual([true, true, undefined]);
+    expect(await read(10, "b".repeat(1500))).toEqual([true, true, undefined]); // the characters of an answer end before the turns do
+  });
+
   it("keeps the total at or under READ_MAX_CHARS", async () => {
     const f = fakes({ readJsonl: { turns: turnsOf(20, () => "b".repeat(1500)) } });
     const r = await sessionsRead({ session_id: "S" }, f.deps);

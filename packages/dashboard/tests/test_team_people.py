@@ -626,6 +626,30 @@ setTimeout(() => console.log(JSON.stringify(said)), 20);
     assert json.loads(out.stdout) == said
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("answer, said", [
+    ({"turns": [{"index": 0, "role": "user", "text": "x", "cut": True}], "truncated": True}, ["This turn is longer; the rest is not shown."]),
+    ({"turns": [{"index": 0, "role": "user", "text": "x"}], "truncated": True, "more": True}, ["Next part"]),
+    ({"turns": [{"index": 0, "role": "user", "text": "x"}], "truncated": False}, []),
+])
+def test_the_page_offers_a_next_part_only_when_there_are_more_turns(answer, said):
+    page = pathlib.Path(__file__).parents[1] / "app" / "static" / "my-sessions.js"
+    script = """
+const said = [], made = [];
+const el = (tag) => { const e = { tag, value: "", style: {}, on: {}, appendChild(c) { if (c.tag === "p" || c.textContent === "Next part") said.push(c.textContent); }, replaceChildren() {}, addEventListener(t, f) { this.on[t] = f; } }; made.push(e); return e; };
+const ids = {};
+globalThis.BASE = "";
+globalThis.document = { createElement: el, getElementById: (id) => (ids[id] ??= el("x")) };
+globalThis.fetch = async (url) => ({ ok: true, json: async () => (url === "/api/my-sessions" ? { sessions: [{ session_id: "s" }] } : JSON.parse(process.argv[2])) });
+(0, eval)(require("node:fs").readFileSync(process.argv[1], "utf8"));
+setTimeout(() => made.find((e) => e.textContent === "Read").on.click(), 20);
+setTimeout(() => console.log(JSON.stringify(said)), 40);
+"""
+    out = subprocess.run(["node", "-e", script, str(page), json.dumps(answer)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == said
+
+
 def test_an_outage_is_not_an_empty_list_of_past_sessions(two, monkeypatch):
     _, main, ana, _ = two
     answers = {"sessions": {"sessions": [], "sources": {"summary": DOWN, "transcript": DOWN, "jsonl": JSONL}},

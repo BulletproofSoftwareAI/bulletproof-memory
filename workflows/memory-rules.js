@@ -86,7 +86,7 @@ async function moveOnServer(workflow, move, items) {
 }
 // sha256 of a text in UTF-8. A Code node may not have the crypto module.
 function sha256(text) {
-  const bytes = Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0)), length = bytes.length * 8;
+  const bytes = Array.from(unescape(encodeURIComponent(String(text).toWellFormed())), (c) => c.charCodeAt(0)), length = bytes.length * 8;
   const rot = (x, n) => (x >>> n) | (x << (32 - n)), H = [], K = [];
   for (let n = 2; K.length < 64; n++) {
     let prime = true;

@@ -242,7 +242,8 @@ export async function sessionsRead(
   return withoutRetired(deps, (hide) => readHiding(args, deps, hide));
 }
 
-type ReadAnswer = { found: boolean; reason?: string; source?: "jsonl" | "transcript"; turns: Turn[]; truncated: boolean };
+/** `cut`: the turn is longer than its text here. `more`: turns after the last one here were asked for and left out. */
+type ReadAnswer = { found: boolean; reason?: string; source?: "jsonl" | "transcript"; turns: Array<Turn & { cut?: true }>; truncated: boolean; more?: true };
 
 async function readHiding(args: Parameters<typeof sessionsRead>[0], deps: PastSessionsDeps, hide: Hide): Promise<ReadAnswer> {
   const order: Array<"jsonl" | "transcript"> = args.source ? [args.source] : ["jsonl", "transcript"];
@@ -262,23 +263,23 @@ async function readHiding(args: Parameters<typeof sessionsRead>[0], deps: PastSe
     }
 
     const { from, to, narrowed } = readWindow(read.turns.length, args);
-    let truncated = narrowed;
+    let truncated = narrowed, more = narrowed;
     let budget = READ_MAX_CHARS;
-    const turns: Turn[] = [];
+    const turns: ReadAnswer["turns"] = [];
     for (const t of read.turns) {
       if (t.index < from || t.index > to) continue;
-      if (budget <= 0) { truncated = true; break; }
+      if (budget <= 0) { truncated = more = true; break; }
       // Mask the whole turn first, then cut: an edge can never split an unmasked secret, or a retired text.
       const masked = hide(mask(t.text));
       const cap = Math.min(READ_TURN_CHARS, budget);
-      if (masked.length > cap) truncated = true;
       const text = masked.slice(0, cap);
       budget -= text.length;
-      const out: Turn = { index: t.index, role: t.role, text };
+      const out: ReadAnswer["turns"][number] = { index: t.index, role: t.role, text };
+      if (masked.length > cap) truncated = out.cut = true;
       if (t.timestamp !== undefined) out.timestamp = mask(t.timestamp);
       turns.push(out);
     }
-    return { found: true, source: name, turns, truncated };
+    return { found: true, source: name, turns, truncated, ...(more ? { more } : {}) };
   }
   return { found: false, reason: mask(reasons.join("; ")), turns: [], truncated: false };
 }

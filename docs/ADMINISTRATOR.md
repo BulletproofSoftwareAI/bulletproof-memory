@@ -94,7 +94,7 @@ Notable safety-relevant workflows: `memory-drm-canary` (integrity canary),
 `memory-red-team-scan` (adversarial), `memory-formal-verify`, and `memory-ttl-sweep`
 (expiry).
 
-**Where the workflows reach the memory server.** One setting, `MEMORY_SERVER_URL` in `.env` (default `http://mcp-server:5681`, the container of this stack). Set it when the server runs elsewhere, then run `docker compose up -d n8n`. Test it from inside n8n with a call that changes nothing:
+**Where the workflows reach the memory server.** One setting, `MEMORY_SERVER_URL` in `.env` (default `http://mcp-server:5681`, the container of this stack). Write it without a slash at the end: some workflows put the path right after it, and the server does not know an address with two slashes. Set it when the server runs elsewhere, then run `docker compose up -d n8n`. Test it from inside n8n with a call that changes nothing:
 
 ```bash
 docker compose exec n8n node -e 'fetch(process.env.MEMORY_SERVER_URL + "/governance/health", { headers: { "x-api-key": process.env.GOVERNANCE_API_KEY } }).then(async (r) => console.log(r.status, await r.text()), (e) => console.log("not reachable:", e.cause?.code ?? e.message))'

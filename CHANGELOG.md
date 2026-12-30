@@ -7,6 +7,23 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Before you update
+
+- **Import the workflow files again after the update**; seven of them changed.
+
+### Fixed
+
+- **Small faults in answers, pages and workflows.** `memory_scratch` `clear` leaves entries that `list` does not show. A recall no
+  longer names the cold tier as searched when its rows had to be left out. Retired memories take no place in a search by
+  jurisdiction. `sessions_read` marks a turn that was cut (`cut`) and says when more turns follow (`more`); the page of past sessions
+  offers "Next part" only then. The dashboard says so when only the most accessed memories could not be read, and Search shows who
+  sees a result. Compaction holds a summary in quarantine only once, also when a credential in it was masked, and half of a
+  character in a memory no longer ends its run. The conflict resolver counts an empty answer of the model as unreadable, not as "no
+  conflicts". Active pruning takes a confidence of 0 as 0, not as 1. The guides say that `MEMORY_SERVER_URL` has no slash at its end,
+  and that taking a memory back gives no number of the teammates' copies that the owner cannot see.
+
 ## 3.5.1 — 2026-12-29 Moves, merges and deletes work with the memory as it is now
 
 ### Before you update
