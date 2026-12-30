@@ -5097,13 +5097,14 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
         ]);
 
         // A row whose memory was deleted is not shown, also while the delete could not remove it yet.
-        let coldResults = coldOutcome.status === "ok" ? coldOutcome.rows : [];
+        let coldResults = coldOutcome.status === "ok" ? coldOutcome.rows : [], coldShown = coldOutcome.status === "ok";
         try {
           const gone = await Promise.all(coldResults.map((r) => isBeingDeleted({ getPoint }, r.id, r.payload)));
           coldResults = coldResults.filter((_, i) => !gone[i]);
         } catch (err) {
           console.error(`[recall] cold rows left out, the notes of the deletes could not be read: ${rawErrorMessage(err)}`);
           coldResults = [];
+          coldShown = false;
           degraded.push({ component: "cold", kind: "tier", status: "unavailable", detail: classifyFailure(err) });
         }
 
@@ -5111,7 +5112,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
         // (empty-collection guard) is neither searched nor degraded.
         if (shouldSearchHot && hotRun.searched) collectionsSearched.push("hot");
         if (warmRun.searched) collectionsSearched.push("warm");
-        if (coldOutcome.status === "ok") collectionsSearched.push("cold");
+        if (coldShown) collectionsSearched.push("cold");
         collectionsSearched.push("long_term");
         if (shouldSearchShortTerm) collectionsSearched.push("short_term");
 
@@ -5827,8 +5828,9 @@ server.tool(
         case "clear": {
           const filter = task_id
             ? { must: [{ key: "task_id", match: { value: task_id } }] }
-            : undefined;
-          const points = await scrollPoints(COLLECTIONS.WORKING, filter, 1000);
+            : {};
+          const shown = notRetiredFilter({ ...filter, must_not: [{ key: "status", match: { value: "superseded" } }] }); // isHidden, before the limit
+          const points = await scrollPoints(COLLECTIONS.WORKING, shown, 1000);
           const ids: string[] = []; // an entry written since the read is a new one, and stays
           for (const p of points as any[]) if (await removeAsRead(storeDeps, COLLECTIONS.WORKING, p.id, p.payload)) ids.push(p.id);
           return {

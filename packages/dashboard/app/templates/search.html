@@ -142,6 +142,11 @@ async function doSearch() {
             content.className = 'content';
             content.textContent = r.content || '';
             card.appendChild(content);
+            if (r.sharing) {
+                var whose = createText('div', r.sharing.text, '');
+                whose.style.cssText = 'font-size:11px;color:var(--text-muted)';
+                card.appendChild(whose);
+            }
 
             /* Meta */
             var meta = document.createElement('div');

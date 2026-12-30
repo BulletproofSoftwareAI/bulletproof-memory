@@ -456,6 +456,18 @@ describe("the tools", () => {
     const r = await callTool("memory_scratch", args);
     expect([ran, q.col("working_memory").get(S)], r.text).toEqual([1, fresh]);
   });
+  it.each([["retired", { status: "retired", retired_by_rollback: "rb-1" }], ["superseded", { status: "superseded" }]])("memory_scratch clear leaves an entry that is %s, which list does not show", async (_n, marks) => {
+    q.col("working_memory").set(A, { key: "a", content: TEXT, created_at: OLD, ...marks }).set(B, { key: "b", content: TEXT, created_at: OLD });
+    const r = await callTool("memory_scratch", { operation: "clear" });
+    expect([r.json?.cleared, [...q.col("working_memory").keys()]], r.text).toEqual([1, [A]]);
+  });
+  it("memory_scratch clear reaches a live entry behind more hidden ones than it reads at once", async () => {
+    const col = q.col("working_memory"), last = "ffffffff-0000-4000-8000-000000000001";
+    for (let n = 0; n < 1000; n++) col.set(`00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, { key: `h${n}`, content: TEXT, created_at: OLD, ...(n % 2 ? { status: "superseded" } : { status: "retired", retired_by_rollback: "rb-1" }) });
+    col.set(last, { key: "live", content: TEXT, created_at: OLD });
+    const r = await callTool("memory_scratch", { operation: "clear" });
+    expect([r.json?.cleared, col.has(last), col.size], r.text).toEqual([1, false, 1000]);
+  });
   it("a recall leaves an expired memory that was edited since", async () => {
     q.col(LT).set(A, { content: TEXT, created_at: OLD, expires_at: OLD });
     q.searchHits[LT] = [A];

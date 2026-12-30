@@ -1006,8 +1006,9 @@ sessions_read(args: {
   found: boolean;
   reason?: string;                  // when found is false, one entry per source tried (masked)
   source?: "jsonl" | "transcript";
-  turns: Array<{ index: number; role: "user" | "assistant"; text: string; timestamp?: string }>;
+  turns: Array<{ index: number; role: "user" | "assistant"; text: string; timestamp?: string; cut?: true }>;  // cut: this turn is longer
   truncated: boolean;               // true when a cap cut turns or text
+  more?: true;                      // turns after the last one here were left out
 }
 ```
 

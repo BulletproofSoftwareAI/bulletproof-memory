@@ -63,6 +63,8 @@ const lookup = (key) => { if (!byKey.has(key)) byKey.set(key, el("stub:" + key))
 // Explorer reads these two <select> values before it fetches rows.
 lookup("kind").value = responses.__kind ?? "qdrant";
 lookup("target").value = responses.__target ?? "claude_memories";
+// Search reads this field when its button is pressed.
+lookup("search-query").value = responses.__query ?? "";
 
 const document = {
   createElement: (t) => el(t),
@@ -108,6 +110,10 @@ if (typeof ctx.render === "function") { await ctx.render(); }
 for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
 if (responses.__click) {
   for (const [node, fn] of clickListeners.slice()) fn.call(node, { target: null });
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+}
+if (responses.__press_id) {
+  for (const [node, fn] of clickListeners.slice()) if (node === lookup(responses.__press_id)) fn.call(node, { target: null });
   for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
 }
 for (const label of responses.__press ?? []) {

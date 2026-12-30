@@ -57,6 +57,16 @@ describe("what each workflow has the server do", () => {
     expect([where(D), [...q.col(LT).keys()]]).toEqual([[LT], [A, B, C, D]]);
     expect(out["Summarize Pruned"][0].json).toMatchObject({ candidates: 4, pruned: 3 });
   });
+  it("active pruning takes a confidence of 0 as the lowest, not as none", async () => {
+    q.col(LT).set(A, mem({ confidence: 0, created_at: new Date().toISOString() })).set(B, mem({ created_at: new Date().toISOString() }));
+    await runWorkflow(PRUNING);
+    expect([A, B].map((x) => q.col(COLD).get(x)?.prune_reason)).toEqual(["low_confidence", undefined]);
+  });
+  it.each([[""], [" "], ["unknown"], [null], [false], [[]]])("active pruning leaves a memory whose confidence is %j, no number", async (confidence) => {
+    q.col(LT).set(A, mem({ confidence, created_at: new Date().toISOString() }));
+    await runWorkflow(PRUNING);
+    expect([q.col(LT).has(A), q.col(COLD).size]).toEqual([true, 0]);
+  });
   it("consolidation copies to warm and cold and marks the source, so that the next run leaves it", async () => {
     q.col(LT).set(A, mem({ access_count: 3 })).set(B, mem()).set(C, mem({ pinned: true }));
     const out = await runWorkflow(CONSOLIDATION);
@@ -398,6 +408,10 @@ describe("the block for requests to the server", () => {
   it("makes the same sha256 as the server", () => {
     const sha256 = vm.runInNewContext(`${block}\nsha256`, { $env: {}, helpers: {} }) as (s: string) => string;
     for (const t of ["", "abc", "äöü 漢字 😀", ...[55, 56, 63, 64, 65, 119, 120, 5000].map((n) => "x".repeat(n))]) expect(sha256(t)).toBe(createHash("sha256").update(t).digest("hex"));
+  });
+  it("makes one of a text with half of a character too, as the server does", () => {
+    const sha256 = vm.runInNewContext(`${block}\nsha256`, { $env: {}, helpers: {} }) as (s: string) => string;
+    expect(sha256("a\uD83D b")).toBe(createHash("sha256").update("a\uD83D b").digest("hex"));
   });
 });
 

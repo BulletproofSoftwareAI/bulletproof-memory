@@ -210,6 +210,13 @@ def test_dashboard_most_accessed_says_could_not_be_read(tmp_path):
     assert "No accessed memories yet." not in texts
 
 
+def test_dashboard_most_accessed_unread_by_its_own_label(tmp_path):
+    texts = _page(tmp_path, "dashboard.html", {"counts": {}, "collections_answered": True, "unread": ["the most accessed memories"],
+                                               "timeline": [], "top_projects": [], "top_accessed": []})
+    assert "The most accessed memories could not be read." in texts
+    assert "No accessed memories yet." not in texts
+
+
 def test_dashboard_most_accessed_empty_store(tmp_path):
     texts = _page(tmp_path, "dashboard.html", {"counts": {}, "collections_answered": True, "unread": [],
                                                "timeline": [], "top_projects": [], "top_accessed": []})

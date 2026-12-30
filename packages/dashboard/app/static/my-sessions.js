@@ -68,8 +68,10 @@
                 var text = el('div', t.text);
                 text.style.cssText = 'white-space:pre-wrap;word-break:break-word;margin-bottom:12px;font-size:13px';
                 box.appendChild(text);
+                if (t.cut) box.appendChild(el('p', 'This turn is longer; the rest is not shown.'));
             });
-            if (b.truncated && turns.length) {
+            // A server from before `more` and `cut` says only `truncated`.
+            if ((b.more || (b.truncated && !turns.some(function(t) { return t.cut; }))) && turns.length) {
                 var more = el('button', 'Next part');
                 more.className = 'btn btn-ghost';
                 more.addEventListener('click', function() { read(id, turns[turns.length - 1].index + 1); });

@@ -1405,12 +1405,12 @@ export class DataSovereignty {
       embedding,
       limit,
       0.4,
-      {
+      notRetiredFilter({
         should: [
           { key: "jurisdiction", match: { value: jurisdiction } },
           { key: "jurisdiction", match: { value: "global" } },
         ],
-      }
+      })
     ) as any[]).filter((m) => !isRetired(m.payload));
 
     // Also get unfiltered count
@@ -1418,7 +1418,8 @@ export class DataSovereignty {
       collection,
       embedding,
       limit * 2,
-      0.4
+      0.4,
+      notRetiredFilter()
     ) as any[]).filter((m) => !isRetired(m.payload));
 
     return {
@@ -1431,7 +1432,7 @@ export class DataSovereignty {
       })),
       total_found: filtered.length,
       jurisdiction_applied: jurisdiction,
-      filtered_out: Math.max(0, unfiltered.length - filtered.length),
+      filtered_out: unfiltered.filter((m) => ![jurisdiction, "global"].includes(m.payload?.jurisdiction)).length,
     };
   }
 }
