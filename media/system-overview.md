@@ -42,8 +42,8 @@ copied back to the warm tier.
 - **Expiry sweep** (daily) deletes what is past its expiry date in `claude_memories`, `short_term_memory` and
   `working_memory`. A memory of the level `sensitive` gets a date 90 days ahead, one of the level `restricted` one hour.
   When you name no level, the server sets it from the text.
-- **Compaction** (every 6 hours) puts the oldest half of the short memories of one type, in a project with more than
-  50 of them, into one summary and deletes the originals. It takes only memories of at most 200 characters without an
+- **Compaction** (every 6 hours) puts the oldest half (at most 50) of the short memories of one type, in a project
+  with more than 50 of them, into one summary and deletes the originals. It takes only memories of at most 200 characters without an
   expiry date, and the summary has their whole text, with secrets masked.
 - **Active pruning** (weekly) copies stale memories to a separate Qdrant collection, `memories_cold`.
   It deletes nothing, so the originals stay recallable.
@@ -95,7 +95,8 @@ copy is gone, a later delete cannot find what quotes it.
 
 **Not covered in either case:** backups, links between memories, Memgraph, session transcripts, the optional copies in
 Postgres, and text that says the same in other words. A quote of fewer than 20 characters can stay without being named.
-Without team mode, what the scheduled workflows made from the memory stays too.
+Without team mode, the trails, session recordings, patterns and proposed skills that the workflows made from the
+memory stay too.
 Deleting a summary does not delete the memories it was made from.
 
 When the answer is not a success, it says what is open; in most cases you repeat the same call. While a delete is running, the server starts no
