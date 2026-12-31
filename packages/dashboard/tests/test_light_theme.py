@@ -1,7 +1,8 @@
-"""The dashboard's pages use the home app's light theme, and only it (W24, 1.1.26).
+"""The dashboard's pages use the home app's light theme (W24, 1.1.26).
 
 The pages are shown inside the BulletproofSoftware.ai frame and in their own tab; they must
-look like the home app around them: its light tokens, no dark backgrounds, no dark theme.
+look like the home app around them: its light tokens, and no dark colour outside the dark
+theme (test_dark_theme.py).
 """
 import re
 from pathlib import Path
@@ -106,22 +107,3 @@ def test_no_literal_background_is_dark():
     dark = [(p.name, m.group(1)) for p in PAGES for m in pattern.finditer(p.read_text())
             if _luminance(m.group(1)) < 0.2]
     assert dark == []
-
-
-def test_there_is_no_dark_theme_to_switch_to():
-    for p in PAGES:
-        text = p.read_text()
-        assert "prefers-color-scheme" not in text, p.name
-        assert 'data-theme' not in text, p.name
-
-
-def test_charts_take_light_axis_grid_and_legend_colours_from_the_layout():
-    layout = (TEMPLATES / "layout.html").read_text()
-    assert "Chart.defaults.color = '#44546b'" in layout
-    assert "Chart.defaults.borderColor = '#dbe3ee'" in layout
-    # the Chart defaults come after Chart.js is loaded, before any page's own script
-    assert layout.index("chart-4.4.7.umd.js") < layout.index("Chart.defaults.color")
-    assert layout.index("Chart.defaults.color") < layout.index("{% block scripts %}")
-    for p in PAGES:
-        if p.name != "layout.html":
-            assert "Chart.defaults" not in p.read_text(), p.name

@@ -1,0 +1,42 @@
+/* The home app's dark theme (bulletproofsoftware home/bphome/static/bphome.css), for layout.html
+   and login.html. It follows the system setting; data-theme="light" or "dark" on <html> wins, and
+   the home app sets that on the page in its frame. Screen only, so print stays light. */
+{% set dark %}
+            --bg: #0b1320;
+            --surface: #0e1828;
+            --surface-hover: #1a283c;
+            --border: #22324a;
+            --control-border: #6b7f9b;
+            --text: #e6edf7;
+            --text-2: #b4c1d4;
+            --text-muted: #8f9fb6;
+            --placeholder: #8f9fb6;
+            --primary: #60a5fa;
+            --primary-fill: #2563eb;
+            --primary-hover: #1d4ed8;
+            --primary-ink: #93c5fd;
+            --primary-wash: #172a4a;
+            --success: #4ade80;
+            --success-wash: #12301f;
+            --warning: #fbbf24;
+            --warning-wash: #33270d;
+            --danger: #f87171;
+            --danger-fill: #dc2626;
+            --danger-wash: #3a1717;
+            --danger-line: #7f1d1d;
+            --info: #22d3ee;
+            --meta: #c4b5fd;
+            --meta-wash: #2a2147;
+            --pink: #f472b6;
+            --orange: #fb923c;
+            --focus-ring: 0 0 0 1px #93c5fd;
+            --scrim: rgba(0,0,0,0.6);
+            --scrim-modal: rgba(0,0,0,0.6);
+            color-scheme: dark;
+{% endset %}
+        @media screen and (prefers-color-scheme: dark) {
+            :root:not([data-theme="light"]) { {{- dark -}} }
+        }
+        @media screen {
+            :root[data-theme="dark"] { {{- dark -}} }
+        }

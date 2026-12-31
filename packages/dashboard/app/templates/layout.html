@@ -11,28 +11,21 @@
     </script>{% if team_mode() %}
     <script src="{{ base }}/static/team.js"></script>{% endif %}
     <script src="{{ base }}/static/vendor/chart-4.4.7.umd.js"></script>
-    <script{{ nonce() }}>
-    // Charts in the light theme: tick, axis and legend text in the second ink, grid and
-    // axis lines in the line colour (the --text-2 and --border tokens below).
-    if (window.Chart) {
-        Chart.defaults.color = '#44546b';
-        Chart.defaults.borderColor = '#dbe3ee';
-        Chart.defaults.font.family = '"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif';
-    }
-    </script>
     <style>
         :root {
             /* The home app's light theme (bulletproofsoftware home/bphome/static/bphome.css):
                paper, surface, ink, line and blue are its tokens, so these pages look the
-               same in its frame and in their own tab. Light only; there is no dark theme. */
+               same in its frame and in their own tab. The dark theme is in _dark.css. */
             --bg: #f8fafc;
             --surface: #ffffff;
             --surface-hover: #eaeff6;
             --border: #dbe3ee;
+            --control-border: #dbe3ee;
             --text: #0f1b2d;
             --text-2: #44546b;
             --text-muted: #627189;
             --primary: #3b82f6;
+            --primary-fill: #1d4ed8;
             --primary-hover: #1e40af;
             --primary-ink: #1d4ed8;
             --primary-wash: #e8f0fe;
@@ -41,16 +34,20 @@
             --warning: #a84d08;
             --warning-wash: #fbefd9;
             --danger: #b91c1c;
+            --danger-fill: #b91c1c;
             --danger-wash: #fbe6e6;
             --info: #0e7490;
             --meta: #6d28d9;
             --meta-wash: #f1eafd;
             --pink: #be185d;
             --orange: #c2410c;
+            --scrim: rgba(15,27,45,0.25);
+            --scrim-modal: rgba(15,27,45,0.35);
             --font: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
             --sidebar-w: 200px;
             color-scheme: light;
         }
+        {% include "_dark.css" %}
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -134,7 +131,7 @@
         /* Overlay for mobile sidebar */
         .sidebar-overlay {
             display: none; position: fixed; inset: 0;
-            background: rgba(15,27,45,0.25); z-index: 200;
+            background: var(--scrim); z-index: 200;
         }
 
         /* Main content */
@@ -219,20 +216,22 @@
             padding: 7px 14px; border-radius: 6px; font-size: 13px;
             font-weight: 500; border: none; cursor: pointer; transition: all 0.15s;
         }
-        .btn-primary { background: var(--primary-ink); color: white; }
+        .btn-primary { background: var(--primary-fill); color: white; }
         .btn-primary:hover { background: var(--primary-hover); }
-        .btn-ghost { background: var(--surface); color: var(--text-2); border: 1px solid var(--border); }
+        .btn-ghost { background: var(--surface); color: var(--text-2); border: 1px solid var(--control-border); }
         .btn-ghost:hover { background: var(--surface-hover); color: var(--text); }
-        .btn-ghost.active { background: var(--primary-ink); color: white; border-color: var(--primary-ink); }
+        .btn-ghost.active { background: var(--primary-fill); color: white; border-color: var(--primary-fill); }
 
         /* Forms */
         .input {
             width: 100%; padding: 8px 12px;
-            background: var(--surface); border: 1px solid var(--border);
+            background: var(--surface); border: 1px solid var(--control-border);
             border-radius: 6px; color: var(--text); font-size: 13px;
             outline: none; transition: border-color 0.15s;
         }
-        .input:focus { border-color: var(--primary); }
+        .input:focus { border-color: var(--primary); box-shadow: var(--focus-ring, none); }
+        /* This and the ring are set in the dark only: the light theme keeps the browser's own grey. */
+        ::placeholder { color: var(--placeholder, revert); }
         select.input { appearance: none; cursor: pointer; }
 
         /* Filter bar */
@@ -286,7 +285,7 @@
 
         /* Modal */
         .modal-overlay {
-            position: fixed; inset: 0; background: rgba(15,27,45,0.35);
+            position: fixed; inset: 0; background: var(--scrim-modal);
             display: flex; align-items: center; justify-content: center;
             z-index: 100; padding: 16px;
         }
@@ -339,6 +338,7 @@
             table { font-size: 12px; }
         }
     </style>
+    <script src="{{ base }}/static/chart-theme.js"></script>
 </head>
 <body>
     <!-- Mobile top bar -->
