@@ -9,8 +9,9 @@ One clone, one command, and it runs.
 ![bulletproof-memory — overview](docs/media/infographic.png)
 
 > 📊 A [system-overview slide deck](media/system-overview-deck.pdf) and
-> [explainer video](media/system-overview.mp4) are in [`media/`](media/) (both describe
-> release 3.1.0; what later releases changed is in the [changelog](CHANGELOG.md)); full
+> [explainer video](media/system-overview.mp4) are in [`media/`](media/), with a
+> [briefing](media/system-overview.md). The picture above, the deck and the briefing describe 3.6.0;
+> the video is still the one for 3.1.0 (what later releases changed is in the [changelog](CHANGELOG.md)). Full
 > documentation (install, admin, how-to, SBOM, signed scan report) is in [`docs/`](docs/).
 
 ## What's in here
@@ -134,8 +135,8 @@ and run `docker compose up -d` to give it `read` and `write` only: erasure, bulk
 rollback, writes into the shared `global` project, all-project recall and verification stamps
 are then refused with `AccessDenied`, and you do those from a separate admin session or, except
 erasure, through the governance bridge. For per-agent keys and grants, use an access policy file
-(`BPM_ACCESS_POLICY`); the shipped `docker-compose.yml` does not pass it, so with Compose you
-add it, and a read-only mount of the file, to the `mcp-server` service yourself. See
+(`BPM_ACCESS_POLICY`); with the shipped `docker-compose.yml`, name the file in `.env` as
+`BPM_ACCESS_POLICY_FILE`, and Compose mounts it read-only and passes it to the server. See
 [Per-principal access](docs/ADMINISTRATOR.md#per-principal-access) for both. If Claude Code
 is started in `/`, the launcher scopes memories to `global`, where an `agent` session cannot
 write; start it in a project directory or set `CLAUDE_PROJECT`. The default stays
