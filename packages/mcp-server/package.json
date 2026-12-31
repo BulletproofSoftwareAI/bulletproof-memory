@@ -85,7 +85,7 @@
     "parity:stage-12": "tsx scripts/migrations/stage-12/parity-check.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "better-sqlite3": "^13.2.0",
     "neo4j-driver": "^6.3.2",
     "pg": "^8.23.1",
