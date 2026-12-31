@@ -37,7 +37,7 @@ def _images():
 
 
 # Written here, not taken from elsewhere: reviewed with the rest of the code, so without a hash.
-OWN = {"team.js", "my-sessions.js"}
+OWN = {"team.js", "my-sessions.js", "chart-theme.js"}
 
 
 def _script_tags():

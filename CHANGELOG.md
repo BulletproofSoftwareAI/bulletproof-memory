@@ -13,6 +13,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Import the workflow files again after the update**; seven of them changed.
 
+### Added
+
+- **A dark theme for the dashboard.** It follows the system's light or dark setting, and the suite's own switch when the suite shows
+  the dashboard. The charts change with it. The light theme looks as before, and print stays light.
+
 ### Fixed
 
 - **Small faults in answers, pages and workflows.** `memory_scratch` `clear` leaves entries that `list` does not show. A recall no
