@@ -24,7 +24,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Small faults in answers, pages and workflows.** `memory_scratch` `clear` leaves entries that `list` does not show. A recall no
   longer names the cold tier as searched when its rows had to be left out. Retired memories take no place in a search by
-  jurisdiction. `sessions_read` marks a turn that was cut (`cut`) and says when more turns follow (`more`); the page of past sessions
+  jurisdiction, and its `filtered_out` counts only matches of another jurisdiction or of none, no longer those cut by the limit.
+  `sessions_read` marks a turn that was cut (`cut`) and says when more turns follow (`more`); the page of past sessions
   offers "Next part" only then. The dashboard says so when only the most accessed memories could not be read, and Search shows who
   sees a result. Half of a character in a memory no longer ends the run of a workflow. The conflict resolver counts an empty answer
   of the model as unreadable, not as "no conflicts". Active pruning takes a confidence of 0 as 0, not as 1; one that is no number
