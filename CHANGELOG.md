@@ -7,17 +7,25 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.6.0 — 2026-12-30 A dark theme for the dashboard
 
 ### Before you update
 
-- **Import the workflow files again after the update**; seven of them changed.
+- **Import the workflow files again after the update.** Seven of them changed in what they do; the others that name the
+  version changed only in that. From a version before 3.4.2, "Before you update" of 3.4.2 below holds too.
+- The stores are not changed by the update.
+
+### Added
+
+- **A dark theme for the dashboard.** It follows the system's light or dark setting, and the suite's own switch when the suite shows
+  the dashboard. The charts change with it. The light theme looks as before, and print stays light.
 
 ### Fixed
 
 - **Small faults in answers, pages and workflows.** `memory_scratch` `clear` leaves entries that `list` does not show. A recall no
   longer names the cold tier as searched when its rows had to be left out. Retired memories take no place in a search by
-  jurisdiction. `sessions_read` marks a turn that was cut (`cut`) and says when more turns follow (`more`); the page of past sessions
+  jurisdiction, and its `filtered_out` counts only matches of another jurisdiction or of none, no longer those cut by the limit.
+  `sessions_read` marks a turn that was cut (`cut`) and says when more turns follow (`more`); the page of past sessions
   offers "Next part" only then. The dashboard says so when only the most accessed memories could not be read, and Search shows who
   sees a result. Half of a character in a memory no longer ends the run of a workflow. The conflict resolver counts an empty answer
   of the model as unreadable, not as "no conflicts". Active pruning takes a confidence of 0 as 0, not as 1; one that is no number

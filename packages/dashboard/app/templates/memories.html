@@ -435,7 +435,7 @@ function drawDetail(m) {
     if (!READ_ONLY && may(m, 'edit')) {
         var editBtn = document.createElement('button');
         editBtn.className = 'btn';
-        editBtn.style.cssText = 'background:var(--primary-ink);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        editBtn.style.cssText = 'background:var(--primary-fill);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         editBtn.textContent = 'Edit';
         editBtn.addEventListener('click', function() { showEditForm(m); });
         btnRow.appendChild(editBtn);
@@ -471,14 +471,14 @@ function drawDetail(m) {
 
     if (!READ_ONLY && m.quarantine_status === 'quarantined' && may(m, 'release')) {
         var releaseBtn = document.createElement('button');
-        releaseBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        releaseBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--control-border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         releaseBtn.textContent = 'Release';
         releaseBtn.title = 'Make it recallable again, as evidence only. It grants no trust.';
         releaseBtn.addEventListener('click', function() { trustAction('release', 'Release', releaseBtn); });
         btnRow.appendChild(releaseBtn);
     } else if (!READ_ONLY && m.quarantine_status !== 'quarantined' && !m.can_use_as_instruction && may(m, 'confirm')) {
         var confirmBtn = document.createElement('button');
-        confirmBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        confirmBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--control-border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         confirmBtn.textContent = 'Confirm as guidance';
         confirmBtn.title = 'You confirm this exact text: agents may follow it as an instruction. Editing the text later voids this.';
         confirmBtn.addEventListener('click', function() {
@@ -492,7 +492,7 @@ function drawDetail(m) {
 
     var auditBtn = document.createElement('button');
     auditBtn.className = 'btn btn-ghost';
-    auditBtn.style.cssText = 'padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px;border:1px solid var(--border);background:transparent;color:var(--text)';
+    auditBtn.style.cssText = 'padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px;border:1px solid var(--control-border);background:transparent;color:var(--text)';
     auditBtn.textContent = 'Audit Log';
     auditBtn.addEventListener('click', function() { showAuditLog(m.id); });
     btnRow.appendChild(auditBtn);
@@ -503,7 +503,7 @@ function drawDetail(m) {
 
     if (!READ_ONLY && may(m, 'forget')) {
         var delBtn = document.createElement('button');
-        delBtn.style.cssText = 'background:var(--danger);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
+        delBtn.style.cssText = 'background:var(--danger-fill);color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px';
         delBtn.textContent = 'Delete';
         delBtn.addEventListener('click', function() { confirmDelete(m); });
         btnRow.appendChild(delBtn);
@@ -536,7 +536,7 @@ function showEditForm(m) {
     /* Content */
     form.appendChild(createText('label', 'Content', ''));
     var contentArea = document.createElement('textarea');
-    contentArea.style.cssText = 'width:100%;min-height:120px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px;font-family:inherit;font-size:13px;resize:vertical';
+    contentArea.style.cssText = 'width:100%;min-height:120px;background:var(--bg);color:var(--text);border:1px solid var(--control-border);border-radius:6px;padding:8px;font-family:inherit;font-size:13px;resize:vertical';
     contentArea.value = m.full_content || m.content || '';
     form.appendChild(contentArea);
 
@@ -549,7 +549,7 @@ function showEditForm(m) {
         wrap.appendChild(createText('label', label, ''));
         var sel = document.createElement('select');
         sel.className = 'input';
-        sel.style.cssText = 'width:100%;margin-top:4px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px';
+        sel.style.cssText = 'width:100%;margin-top:4px;background:var(--bg);color:var(--text);border:1px solid var(--control-border);border-radius:6px;padding:6px';
         options.forEach(function(o) {
             var opt = document.createElement('option');
             opt.value = o; opt.textContent = o;
@@ -574,7 +574,7 @@ function showEditForm(m) {
     var projectInput = document.createElement('input');
     projectInput.type = 'text';
     projectInput.value = m.project || '';
-    projectInput.style.cssText = 'width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px;font-size:13px';
+    projectInput.style.cssText = 'width:100%;background:var(--bg);color:var(--text);border:1px solid var(--control-border);border-radius:6px;padding:6px;font-size:13px';
     form.appendChild(projectInput);
 
     /* Tags */
@@ -582,7 +582,7 @@ function showEditForm(m) {
     var tagsInput = document.createElement('input');
     tagsInput.type = 'text';
     tagsInput.value = (m.tags || []).join(', ');
-    tagsInput.style.cssText = 'width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px;font-size:13px';
+    tagsInput.style.cssText = 'width:100%;background:var(--bg);color:var(--text);border:1px solid var(--control-border);border-radius:6px;padding:6px;font-size:13px';
     form.appendChild(tagsInput);
 
     /* Buttons */
@@ -590,7 +590,7 @@ function showEditForm(m) {
     btnRow.style.cssText = 'display:flex;gap:8px;margin-top:8px';
 
     var saveBtn = document.createElement('button');
-    saveBtn.style.cssText = 'background:var(--primary-ink);color:#fff;border:none;padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px';
+    saveBtn.style.cssText = 'background:var(--primary-fill);color:#fff;border:none;padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px';
     saveBtn.textContent = 'Save';
     saveBtn.addEventListener('click', async function() {
         saveBtn.disabled = true;
@@ -634,7 +634,7 @@ function showEditForm(m) {
     btnRow.appendChild(saveBtn);
 
     var cancelBtn = document.createElement('button');
-    cancelBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--border);padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px';
+    cancelBtn.style.cssText = 'background:transparent;color:var(--text);border:1px solid var(--control-border);padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px';
     cancelBtn.textContent = 'Cancel';
     cancelBtn.addEventListener('click', function() { showDetail(m); });
     btnRow.appendChild(cancelBtn);
