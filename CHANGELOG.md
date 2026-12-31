@@ -7,11 +7,13 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 3.6.0 — 2026-12-30 A dark theme for the dashboard
 
 ### Before you update
 
-- **Import the workflow files again after the update**; seven of them changed.
+- **Import the workflow files again after the update.** Seven of them changed in what they do; the others that name the
+  version changed only in that. From a version before 3.4.2, "Before you update" of 3.4.2 below holds too.
+- The stores are not changed by the update.
 
 ### Added
 
