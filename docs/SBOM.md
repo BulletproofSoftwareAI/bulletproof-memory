@@ -32,10 +32,15 @@ PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says 
 `version` is 6, and the other 144 npm components were re-checked against the lock (version and
 SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
 inventory.
-**Releases 4.0.0 (2027-01-01), 3.6.0 (2026-12-30), 3.5.1 (2026-12-29), 3.5.0 (2026-12-29), 3.4.2 (2026-12-27), 3.4.1 (2026-12-26), 3.4.0 (2026-12-26), 3.3.1 (2026-12-26), 3.3.0 (2026-12-26), 3.2.0 (2026-12-25), 3.1.2 (2026-12-25) and 3.1.1 (2026-12-24) change no component**: the runtime entries of `package-lock.json` and the Python requirements are as in 3.1.0, so the CycloneDX file is unchanged.
+**Release 4.0.0 (2027-01-01) changes four runtime components**: npm `@modelcontextprotocol/sdk` 1.32.2 → 1.32.3
+(declared `^1.32.3`) and Python `uvicorn` 0.56.0 → 0.58.0, `pyyaml` 6.0.4 → 6.0.5 and `python-multipart`
+0.0.34 → 0.0.37. This document and the CycloneDX file describe 4.0.0. The four entries were edited in place (version,
+purl and the publisher hash from `package-lock.json` `integrity` or PyPI), not produced by a fresh Trivy run; the
+licences are unchanged. The dev-only `typescript` and `fast-check` moved too and are outside this inventory.
+**Releases 3.6.0 (2026-12-30), 3.5.1 (2026-12-29), 3.5.0 (2026-12-29), 3.4.2 (2026-12-27), 3.4.1 (2026-12-26), 3.4.0 (2026-12-26), 3.3.1 (2026-12-26), 3.3.0 (2026-12-26), 3.2.0 (2026-12-25), 3.1.2 (2026-12-25) and 3.1.1 (2026-12-24) change no component**: the runtime entries of `package-lock.json` and the Python requirements are as in 3.1.0, so the CycloneDX file was unchanged for them.
 **Release 3.1.0 (2026-12-23) changes two runtime components**: Python `fastapi` 0.165.0 → 0.166.0
 and `uvicorn` 0.55.0 → 0.56.0. `package-lock.json` is as in 3.0.2 apart from the version. This document
-and the CycloneDX file describe 3.1.0, 3.1.1, 3.1.2, 3.2.0, 3.3.0, 3.3.1, 3.4.0, 3.4.1, 3.4.2, 3.5.0, 3.5.1, 3.6.0 and 4.0.0. The two entries were edited in place (version, purl and the
+and the CycloneDX file described 3.1.0, 3.1.1, 3.1.2, 3.2.0, 3.3.0, 3.3.1, 3.4.0, 3.4.1, 3.4.2, 3.5.0, 3.5.1 and 3.6.0. The two entries were edited in place (version, purl and the
 publisher hash from PyPI), not produced by a fresh Trivy run; the licences are unchanged.
 **Releases 3.0.2, 3.0.1 and 3.0.0 (2026-12-13) change no component**: `package-lock.json` and the Python requirements are as in 2.0.0, so the CycloneDX file was unchanged for them.
 **Release 2.0.0 (2026-12-11) changes the npm runtime tree**: `better-sqlite3` 12.11.1 → 13.2.0
@@ -119,7 +124,7 @@ resolving to **118 total runtime components** (transitive included; dev dependen
 
 | Package | Range (`package.json`) | Locked | License |
 |---------|---------|--------|---------|
-| `@modelcontextprotocol/sdk` | ^1.32.2 | 1.32.2 | MIT |
+| `@modelcontextprotocol/sdk` | ^1.32.3 | 1.32.3 | MIT |
 | `better-sqlite3` | ^13.2.0 | 13.2.0 | MIT |
 | `neo4j-driver` | ^6.3.2 | 6.3.2 | Apache-2.0 |
 | `pg` | ^8.23.1 | 8.23.1 | MIT |
@@ -164,12 +169,12 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 | Package | Version | License | Role |
 |---------|---------|---------|------|
 | `fastapi` | 0.166.0 | MIT | Web framework |
-| `uvicorn` | 0.56.0 | BSD-3-Clause | ASGI server |
+| `uvicorn` | 0.58.0 | BSD-3-Clause | ASGI server |
 | `httpx` | 0.29.0 | BSD-3-Clause | Async HTTP client (talks to Qdrant/Ollama) |
 | `jinja2` | 3.1.6 | BSD-3-Clause | HTML templating |
-| `pyyaml` | 6.0.4 | MIT | Config parsing (`config.yaml`) |
+| `pyyaml` | 6.0.5 | MIT | Config parsing (`config.yaml`) |
 | `asyncpg` | 0.32.0 | Apache-2.0 | Async Postgres driver |
-| `python-multipart` | 0.0.34 | Apache-2.0 | Form parsing |
+| `python-multipart` | 0.0.37 | Apache-2.0 | Form parsing |
 | `itsdangerous` | 2.2.0 | BSD-3-Clause | Session-cookie signing |
 
 **All permissive** (MIT / BSD-3-Clause / Apache-2.0). Exact pinning means reproducible

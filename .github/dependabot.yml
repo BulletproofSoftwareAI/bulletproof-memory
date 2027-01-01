@@ -1,8 +1,10 @@
 version: 2
 updates:
+  # cooldown: offer a version only 14 days after its release, so a bad or hijacked release can be found first; security updates are not delayed.
   - package-ecosystem: "npm"
     directory: "/packages/mcp-server"
     schedule: { interval: "weekly" }
+    cooldown: { default-days: 14 }
     open-pull-requests-limit: 5
     ignore:
       # @types/node follows the Node major CI runs (22). A newer major
@@ -12,16 +14,20 @@ updates:
   - package-ecosystem: "pip"
     directory: "/packages/dashboard/app"
     schedule: { interval: "weekly" }
+    cooldown: { default-days: 14 }
     open-pull-requests-limit: 5
   - package-ecosystem: "docker"
     directory: "/packages/mcp-server"
     schedule: { interval: "weekly" }
+    cooldown: { default-days: 14 }
   - package-ecosystem: "docker"
     directory: "/packages/dashboard"
     schedule: { interval: "weekly" }
+    cooldown: { default-days: 14 }
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule: { interval: "weekly" }
+    cooldown: { default-days: 14 }
     groups:
       # CodeQL fails a run whose github/codeql-action steps (init, autobuild,
       # analyze, upload-sarif) are on different versions, so bump them together.

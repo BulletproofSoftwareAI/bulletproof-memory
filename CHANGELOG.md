@@ -32,6 +32,7 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **New installs say it.** `.env.example` sets `BPM_ACCESS_DEFAULT=agent`, and `install.sh` prints what the session may do. It leaves the
   setting of an existing `.env` alone. `init/team-person.sh` takes an empty setting for `agent`, as the server does.
 - **New overview picture, briefing and slide deck.** They describe 3.6.0 (before: 3.1.0, the briefing 3.1.1). The video is still the one for 3.1.0.
+- **Newer third-party packages.** MCP server: `@modelcontextprotocol/sdk` 1.32.3. Dashboard: `uvicorn` 0.58.0, `pyyaml` 6.0.5 and `python-multipart` 0.0.37. All were public for at least 14 days; Dependabot now waits that long again before it proposes a version (security updates are not delayed).
 
 ## 3.6.0 — 2026-12-30 A dark theme for the dashboard
 
