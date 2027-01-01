@@ -12,10 +12,12 @@ SHA-384 (app/static/vendor/README.md says where each came from).
 """
 import base64
 import hashlib
+import importlib.metadata
 import os
 import re
 
 import pytest
+from packaging.requirements import Requirement
 
 HERE = os.path.dirname(__file__)
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -99,3 +101,25 @@ def test_no_template_names_another_origin():
         text = open(os.path.join(TEMPLATES, name)).read()
         assert not re.search(r"(?:src|href|action)=[\"'](?:https?:)?//", text), name
         assert "unpkg.com" not in text and "cdn.jsdelivr.net" not in text, name
+
+
+def _unpinned(text):
+    """The packages that the pinned ones need on this system and that `text` doesn't pin itself."""
+    pins = {re.sub(r"[-_.]+", "-", name).lower(): version
+            for name, version in re.findall(r"^([A-Za-z0-9_.-]+)==([^\s;]+)$", text, flags=re.M)}
+    missing = set()
+    for name, version in pins.items():
+        assert importlib.metadata.version(name) == version, name
+        for need in map(Requirement, importlib.metadata.requires(name) or []):
+            if need.marker is None or need.marker.evaluate({"extra": ""}):
+                needed = re.sub(r"[-_.]+", "-", need.name).lower()
+                if needed not in pins:
+                    missing.add(needed)
+    return missing
+
+
+def test_every_package_the_dashboard_installs_is_pinned():
+    text = open(os.path.join(HERE, "..", "app", "requirements.txt")).read()
+    assert _unpinned(text) == set()
+    # The check sees a pin that is gone.
+    assert _unpinned(re.sub(r"(?m)^starlette==.*$", "", text)) == {"starlette"}

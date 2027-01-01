@@ -3,7 +3,7 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 10,
+  "version": 11,
   "metadata": {
     "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
@@ -66,6 +66,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "4.0.0 (2027-01-01): npm @modelcontextprotocol/sdk 1.32.2 -> 1.32.3; pypi fastapi 0.166.0 -> 0.168.3; pypi python-multipart 0.0.34 -> 0.0.37; pypi pyyaml 6.0.4 -> 6.0.5; pypi uvicorn 0.56.0 -> 0.58.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "4.0.0 (2027-01-01): pypi packages the dashboard's direct dependencies bring along added: annotated-doc 0.0.7; annotated-types 0.8.0; anyio 4.16.0; certifi 2026.11.20; click 8.5.1; h11 0.16.0; httpcore 1.0.9; idna 3.22; markupsafe 3.0.4; opentelemetry-api 1.46.2; pydantic 2.14.4; pydantic-core 2.50.5; starlette 1.11.0; typing-extensions 4.16.0; typing-inspection 0.4.5. Entries written from PyPI; not a fresh Trivy run."
       }
     ]
   },
@@ -4361,6 +4365,516 @@
           }
         }
       ]
+    },
+    {
+      "bom-ref": "pkg:pypi/annotated-doc@0.0.7",
+      "type": "library",
+      "name": "annotated-doc",
+      "version": "0.0.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/annotated-doc@0.0.7",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:annotated_doc-0.0.7-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:annotated-doc-0.0.7 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/annotated-types@0.8.0",
+      "type": "library",
+      "name": "annotated-types",
+      "version": "0.8.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/annotated-types@0.8.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:annotated_types-0.8.0-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:annotated-types-0.8.0 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/anyio@4.16.0",
+      "type": "library",
+      "name": "anyio",
+      "version": "4.16.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/anyio@4.16.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:anyio-4.16.0-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:anyio-4.16.0 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/certifi@2026.11.20",
+      "type": "library",
+      "name": "certifi",
+      "version": "2026.11.20",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/certifi@2026.11.20",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:certifi-2026.11.20-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:certifi-2026.11.20 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/click@8.5.1",
+      "type": "library",
+      "name": "click",
+      "version": "8.5.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/click@8.5.1",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:click-8.5.1-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:click-8.5.1 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/h11@0.16.0",
+      "type": "library",
+      "name": "h11",
+      "version": "0.16.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/h11@0.16.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:h11-0.16.0-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:h11-0.16.0 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/httpcore@1.0.9",
+      "type": "library",
+      "name": "httpcore",
+      "version": "1.0.9",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/httpcore@1.0.9",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:httpcore-1.0.9-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:httpcore-1.0.9 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/idna@3.22",
+      "type": "library",
+      "name": "idna",
+      "version": "3.22",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/idna@3.22",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:idna-3.22-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:idna-3.22 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/markupsafe@3.0.4",
+      "type": "library",
+      "name": "markupsafe",
+      "version": "3.0.4",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2e9ad7dd851bf45fab9f75cbff4cb493fee9979e8d8c7c9c3ee119022518edd6"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/markupsafe@3.0.4",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:markupsafe-3.0.4.tar.gz"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:markupsafe-3.0.4 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/opentelemetry-api@1.46.2",
+      "type": "library",
+      "name": "opentelemetry-api",
+      "version": "1.46.2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "fabde235081afc2c5a5203d5df75e15297720295c423a6258ac729b60d6ac15e"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/opentelemetry-api@1.46.2",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:opentelemetry_api-1.46.2-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:opentelemetry-api-1.46.2 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/pydantic@2.14.4",
+      "type": "library",
+      "name": "pydantic",
+      "version": "2.14.4",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/pydantic@2.14.4",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:pydantic-2.14.4-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:pydantic-2.14.4 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/pydantic-core@2.50.5",
+      "type": "library",
+      "name": "pydantic-core",
+      "version": "2.50.5",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/pydantic-core@2.50.5",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:pydantic_core-2.50.5.tar.gz"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:pydantic-core-2.50.5 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/starlette@1.11.0",
+      "type": "library",
+      "name": "starlette",
+      "version": "1.11.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8cb07cbf96149c297a2fd9221b9c1e37e4d1e5a2878945ce86f8bf97ef5b1c5b"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/starlette@1.11.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:starlette-1.11.0-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:starlette-1.11.0 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/typing-extensions@4.16.0",
+      "type": "library",
+      "name": "typing-extensions",
+      "version": "4.16.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "PSF-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/typing-extensions@4.16.0",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:typing_extensions-4.16.0-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:typing-extensions-4.16.0 info"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/typing-inspection@0.4.5",
+      "type": "library",
+      "name": "typing-inspection",
+      "version": "0.4.5",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:pypi/typing-inspection@0.4.5",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "pip"
+        },
+        {
+          "name": "bulletproof:hash-source",
+          "value": "pypi:typing_inspection-0.4.5-py3-none-any.whl"
+        },
+        {
+          "name": "bulletproof:license-source",
+          "value": "pypi:typing-inspection-0.4.5 info"
+        }
+      ]
     }
   ],
   "dependencies": [
@@ -5104,11 +5618,24 @@
     },
     {
       "ref": "pkg:pypi/fastapi@0.168.3",
-      "dependsOn": []
+      "dependsOn": [
+        "pkg:pypi/annotated-doc@0.0.7",
+        "pkg:pypi/anyio@4.16.0",
+        "pkg:pypi/opentelemetry-api@1.46.2",
+        "pkg:pypi/pydantic@2.14.4",
+        "pkg:pypi/starlette@1.11.0",
+        "pkg:pypi/typing-extensions@4.16.0",
+        "pkg:pypi/typing-inspection@0.4.5"
+      ]
     },
     {
       "ref": "pkg:pypi/httpx@0.29.0",
-      "dependsOn": []
+      "dependsOn": [
+        "pkg:pypi/anyio@4.16.0",
+        "pkg:pypi/certifi@2026.11.20",
+        "pkg:pypi/httpcore@1.0.9",
+        "pkg:pypi/idna@3.22"
+      ]
     },
     {
       "ref": "pkg:pypi/itsdangerous@2.2.0",
@@ -5116,7 +5643,9 @@
     },
     {
       "ref": "pkg:pypi/jinja2@3.1.6",
-      "dependsOn": []
+      "dependsOn": [
+        "pkg:pypi/markupsafe@3.0.4"
+      ]
     },
     {
       "ref": "pkg:pypi/python-multipart@0.0.37",
@@ -5128,7 +5657,89 @@
     },
     {
       "ref": "pkg:pypi/uvicorn@0.58.0",
+      "dependsOn": [
+        "pkg:pypi/click@8.5.1",
+        "pkg:pypi/h11@0.16.0"
+      ]
+    },
+    {
+      "ref": "pkg:pypi/annotated-doc@0.0.7",
       "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/annotated-types@0.8.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/anyio@4.16.0",
+      "dependsOn": [
+        "pkg:pypi/idna@3.22",
+        "pkg:pypi/typing-extensions@4.16.0"
+      ]
+    },
+    {
+      "ref": "pkg:pypi/certifi@2026.11.20",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/click@8.5.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/h11@0.16.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/httpcore@1.0.9",
+      "dependsOn": [
+        "pkg:pypi/certifi@2026.11.20",
+        "pkg:pypi/h11@0.16.0"
+      ]
+    },
+    {
+      "ref": "pkg:pypi/idna@3.22",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/markupsafe@3.0.4",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/opentelemetry-api@1.46.2",
+      "dependsOn": [
+        "pkg:pypi/typing-extensions@4.16.0"
+      ]
+    },
+    {
+      "ref": "pkg:pypi/pydantic@2.14.4",
+      "dependsOn": [
+        "pkg:pypi/annotated-types@0.8.0",
+        "pkg:pypi/pydantic-core@2.50.5",
+        "pkg:pypi/typing-extensions@4.16.0",
+        "pkg:pypi/typing-inspection@0.4.5"
+      ]
+    },
+    {
+      "ref": "pkg:pypi/pydantic-core@2.50.5",
+      "dependsOn": [
+        "pkg:pypi/typing-extensions@4.16.0"
+      ]
+    },
+    {
+      "ref": "pkg:pypi/starlette@1.11.0",
+      "dependsOn": [
+        "pkg:pypi/anyio@4.16.0"
+      ]
+    },
+    {
+      "ref": "pkg:pypi/typing-extensions@4.16.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:pypi/typing-inspection@0.4.5",
+      "dependsOn": [
+        "pkg:pypi/typing-extensions@4.16.0"
+      ]
     }
   ],
   "vulnerabilities": []

@@ -37,6 +37,8 @@ inventory.
 0.0.34 → 0.0.37. This document and the CycloneDX file describe 4.0.0. The five entries were edited in place (version,
 purl and the publisher hash from `package-lock.json` `integrity` or PyPI), not produced by a fresh Trivy run; the
 licences are unchanged. The dev-only `typescript` and `fast-check` moved too and are outside this inventory.
+The 15 Python packages that the dashboard's direct dependencies bring along are listed for the first time, because
+4.0.0 pins them too; before, a build took their newest versions.
 **Releases 3.6.0 (2026-12-30), 3.5.1 (2026-12-29), 3.5.0 (2026-12-29), 3.4.2 (2026-12-27), 3.4.1 (2026-12-26), 3.4.0 (2026-12-26), 3.3.1 (2026-12-26), 3.3.0 (2026-12-26), 3.2.0 (2026-12-25), 3.1.2 (2026-12-25) and 3.1.1 (2026-12-24) change no component**: the runtime entries of `package-lock.json` and the Python requirements are as in 3.1.0, so the CycloneDX file was unchanged for them.
 **Release 3.1.0 (2026-12-23) changes two runtime components**: Python `fastapi` 0.165.0 → 0.166.0
 and `uvicorn` 0.55.0 → 0.56.0. `package-lock.json` is as in 3.0.2 apart from the version. This document
@@ -97,7 +99,7 @@ is unchanged.
 
 A machine-readable CycloneDX 1.6 SBOM covering both packages is committed alongside this
 document at [`mcp-server.cyclonedx.json`](mcp-server.cyclonedx.json) (Trivy 0.69.1; 118 npm
-runtime components and the 8 pinned Python dependencies). Every library component carries a
+runtime components and the 23 pinned Python packages). Every library component carries a
 publisher integrity hash: npm components the lockfile's `integrity` digest (SHA-512), Python
 components PyPI's published SHA-256 for one named artifact; the source of each hash is
 recorded in a `bulletproof:hash-source` property. Code Hardener's
@@ -177,7 +179,27 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 | `python-multipart` | 0.0.37 | Apache-2.0 | Form parsing |
 | `itsdangerous` | 2.2.0 | BSD-3-Clause | Session-cookie signing |
 
-**All permissive** (MIT / BSD-3-Clause / Apache-2.0). Exact pinning means reproducible
+They bring along **15 more packages, exact-pinned in the same file**:
+
+| Package | Version | License | Needed by |
+|---------|---------|---------|-----------|
+| `annotated-doc` | 0.0.7 | MIT | `fastapi` |
+| `annotated-types` | 0.8.0 | MIT | `pydantic` |
+| `anyio` | 4.16.0 | MIT | `fastapi`, `httpx`, `starlette` |
+| `certifi` | 2026.11.20 | MPL-2.0 | `httpcore`, `httpx` |
+| `click` | 8.5.1 | BSD-3-Clause | `uvicorn` |
+| `h11` | 0.16.0 | MIT | `httpcore`, `uvicorn` |
+| `httpcore` | 1.0.9 | BSD-3-Clause | `httpx` |
+| `idna` | 3.22 | BSD-3-Clause | `anyio`, `httpx` |
+| `markupsafe` | 3.0.4 | BSD-3-Clause | `jinja2` |
+| `opentelemetry-api` | 1.46.2 | Apache-2.0 | `fastapi` |
+| `pydantic` | 2.14.4 | MIT | `fastapi` |
+| `pydantic-core` | 2.50.5 | MIT | `pydantic` |
+| `starlette` | 1.11.0 | BSD-3-Clause | `fastapi` |
+| `typing-extensions` | 4.16.0 | PSF-2.0 | `anyio`, `fastapi`, `opentelemetry-api`, `pydantic`, `pydantic-core`, `typing-inspection` |
+| `typing-inspection` | 0.4.5 | MIT | `fastapi`, `pydantic` |
+
+**All permissive** except `certifi` (MPL-2.0, file-level copyleft). Exact pinning means reproducible
 builds — the same versions install every time.
 
 Two browser scripts are vendored in
