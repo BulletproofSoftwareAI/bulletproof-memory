@@ -140,6 +140,9 @@ cat <<EOF
          claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
        Other MCP clients: see the README, "Using it with an MCP client".
 
+  The assistant's session may do: $(access_note).
+  Change BPM_ACCESS_DEFAULT in .env and re-run: docker compose up -d
+
   Several people on this store: bash init/team-person.sh add NAME --projects PROJECT
   (docs/TEAM-MEMORY.md). Not needed when you use it alone.
 

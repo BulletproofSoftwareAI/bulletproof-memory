@@ -19,6 +19,10 @@ It starts a stdio copy of the server inside the `mcp-server` container and scope
 the directory Claude Code runs in (set `CLAUDE_PROJECT` to override). See the
 [root README](../../README.md#claude-code-connect-to-the-running-stack-nothing-to-build).
 
+What the session may do is the container's `BPM_ACCESS_DEFAULT`, from the stack's `.env`: `agent`
+(the default since 4.0.0) is `read` and `write`; `admin` is every grant, which `memory_forget` and the
+bulk edits need. See [Per-principal access](../../docs/ADMINISTRATOR.md#per-principal-access).
+
 ## Hooks
 
 - **`hooks/prompt-memory-recall.sh`** — on each user prompt, recalls the memories relevant

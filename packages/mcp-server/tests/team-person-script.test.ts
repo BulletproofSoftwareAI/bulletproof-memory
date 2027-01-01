@@ -54,7 +54,7 @@ describe("init/team-person.sh add", () => {
     expect(r.out).toContain("docker compose up -d --force-recreate mcp-server dashboard n8n");
   });
 
-  it.each([["admin", [...OPERATIONS]], ["agent", ["read", "write"]], ["", [...OPERATIONS]]])("the stdio session keeps its rights (BPM_ACCESS_DEFAULT=%s)", (value, grants) => {
+  it.each([["admin", [...OPERATIONS]], ["agent", ["read", "write"]], ["", ["read", "write"]]])("the stdio session keeps its rights (BPM_ACCESS_DEFAULT=%s)", (value, grants) => {
     writeFileSync(at(".env"), text(".env").replace("BPM_ACCESS_DEFAULT=admin", `BPM_ACCESS_DEFAULT=${value}`));
     expect(run("add", "alex", "--projects", "website").code).toBe(0);
     const s = stdioPrincipal(policy());

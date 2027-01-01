@@ -159,7 +159,7 @@ async function fakeBridge(key: string, health: unknown = { ok: true, team: false
 }
 
 /** A scratch world: home, state dir, env file, fake claude, transcript. */
-function world(opts: { replies?: number; project?: string } = {}) {
+function world(opts: { replies?: number; project?: string; cwd?: string } = {}) {
   const dir = scratch();
   const key = randomBytes(16).toString("hex");
   const project = opts.project ?? `proj-${randomBytes(3).toString("hex")}`;
@@ -172,7 +172,7 @@ function world(opts: { replies?: number; project?: string } = {}) {
   writeFileSync(transcriptPath, transcript(opts.replies ?? 4));
   const sessionId = `sess-${randomBytes(4).toString("hex")}`;
   const input = join(dir, "end.json");
-  writeFileSync(input, JSON.stringify({ session_id: sessionId, transcript_path: transcriptPath, cwd: `/srv/work/${project}`, hook_event_name: "SessionEnd", reason: "prompt_input_exit" }));
+  writeFileSync(input, JSON.stringify({ session_id: sessionId, transcript_path: transcriptPath, cwd: opts.cwd ?? `/srv/work/${project}`, hook_event_name: "SessionEnd", reason: "prompt_input_exit" }));
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, BPM_ENV_FILE: join(dir, "env"),
     BPM_SESSION_STATE_DIR: state, BPM_SESSION_CLAUDE_BIN: claude, FAKE_CLAUDE_LOG: join(dir, "claude.log"),
@@ -368,6 +368,21 @@ describe("session-end.sh", () => {
       expect(rem.stdin).toContain(`project "${w.project}"`);
       expect(rem.stdin).not.toContain(SECRET_VALUE);
       expect(readdirSync(join(w.state, "runs"))).toEqual([]);
+    }, 30_000);
+
+    it("a session in / is the project no-project, as the server names it: summary, remember pass and warm start", async () => {
+      const w = world({ cwd: "/" });
+      const { url, calls } = await fakeBridge(w.key);
+      const env = { ...withServer(w), BPM_GOVERNANCE_URL: url, FAKE_MCP_TOOLS: "memory_recall,memory_store" };
+      await run("bash", ["-p", END_HOOK], env, w.input);
+      await waitForLog(w, /end=done/);
+      expect(calls.map((c) => c.args.project)).toEqual(["no-project"]);
+      const rem = claudeCalls(w)[1];
+      expect(rem.project).toBe("no-project");
+      expect(rem.stdin).toContain('project "no-project"');
+      const startInput = join(w.dir, "start-root.json");
+      writeFileSync(startInput, JSON.stringify({ session_id: "a-new-session", cwd: "/", source: "startup" }));
+      expect((await run("bash", ["-p", WARM_HOOK], w.env, startInput)).stdout).toContain("no-project");
     }, 30_000);
 
     it("negative: fails closed when the server's tools cannot be listed (nothing dispatched)", async () => {

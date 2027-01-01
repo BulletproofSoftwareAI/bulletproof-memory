@@ -16,6 +16,11 @@ updates:
     schedule: { interval: "weekly" }
     cooldown: { default-days: 14 }
     open-pull-requests-limit: 5
+  - package-ecosystem: "pip"
+    directory: "/packages/mcp-server/bench/amsb"
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 14 }
+    open-pull-requests-limit: 5
   - package-ecosystem: "docker"
     directory: "/packages/mcp-server"
     schedule: { interval: "weekly" }

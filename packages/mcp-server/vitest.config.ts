@@ -12,6 +12,9 @@ export default defineConfig({
     execArgv: Number(process.versions.node.split('.')[0]) < 24 ? ['--experimental-async-context-frame'] : [],
     // Points BULLETPROOF_MEMORY_REPLICAS at the replica1/replica2 fixture table.
     setupFiles: ['tests/setup/replicas-env.ts'],
+    // Most tests use tools that an assistant's session is refused by default (forget, bulk edits, writes into
+    // global). The default itself is tested in tests/access-control.test.ts, which clears this.
+    env: { BPM_ACCESS_DEFAULT: 'admin' },
     // On a busy machine: TEST_TIMEOUT_MS=60000 npm test
     testTimeout: Number(process.env.TEST_TIMEOUT_MS) || 10_000,
     // Stage-final / Sub-task A: integration tests against the live memgraph

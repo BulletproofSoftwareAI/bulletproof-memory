@@ -117,6 +117,7 @@ const recallArgs = (extra: Payload = {}) =>
 
 beforeEach(() => {
   for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+  process.env.BPM_ACCESS_DEFAULT = "admin";
   process.env.QDRANT_URL = QDRANT_URL;
   process.env.OLLAMA_URL = OLLAMA_URL;
   process.env.RERANK_ENABLED = "false";

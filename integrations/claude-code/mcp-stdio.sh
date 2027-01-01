@@ -15,7 +15,10 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 if [ -z "${CLAUDE_PROJECT:-}" ]; then
   CLAUDE_PROJECT="$(basename "${PWD:-/}")"
-  [ "$CLAUDE_PROJECT" = "/" ] && CLAUDE_PROJECT=global
+  # "/" has no name: the server is told just that and chooses (docs/ADMINISTRATOR.md, "Per-principal access").
+  [ "$CLAUDE_PROJECT" = "/" ] && CLAUDE_PROJECT=""
 fi
+NOWHERE=""
+[ -n "$CLAUDE_PROJECT" ] || NOWHERE=1
 exec "${DOCKER:-docker}" compose -f "$ROOT/docker-compose.yml" exec -T \
-  -e CLAUDE_PROJECT="$CLAUDE_PROJECT" ${BPM_PERSON:+-e "BPM_PERSON=$BPM_PERSON"} mcp-server node dist/index.js
+  -e CLAUDE_PROJECT="$CLAUDE_PROJECT" ${NOWHERE:+-e PWD=/} ${BPM_PERSON:+-e "BPM_PERSON=$BPM_PERSON"} mcp-server node dist/index.js

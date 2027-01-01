@@ -232,6 +232,13 @@ changes. The first line discards every local edit to `docker-compose.yml`, so ma
 changes again after the `mv` (for example a commented-out `ollama` service). `.env`, the
 volumes and `packages/mcp-server/keys` are untracked and are not touched.
 
+**To 4.0.0 from an earlier version: decide what the assistant's session may do.** `.env` keeps the
+`BPM_ACCESS_DEFAULT` it has. Without that line (or with an empty one) and without an access policy
+file, the session now holds `read` and `write` only, where it held every grant before. The server
+logs one line about it at start, and a refusal names the setting. To keep every grant, put
+`BPM_ACCESS_DEFAULT=admin` in `.env` before `docker compose up -d`. What is refused without it, and
+where a session started in `/` stores: [Per-principal access](#per-principal-access).
+
 - `qdrant`, `postgres`, `ollama`, `n8n` and `memgraph` are pinned in `docker-compose.yml` to
   a version and its registry digest, so `docker compose pull` does not move them. To update one,
   change its tag and digest there. An n8n data volume written by a newer n8n than the
@@ -905,9 +912,9 @@ raises `high_trust_creation`.
 OWASP Agent Memory Guard P2 item 16 (spec
 `packages/mcp-server/docs/specs/2026-12-21-amg-access-control-spec.md`; every setting in
 [CONFIGURATION.md](../packages/mcp-server/docs/CONFIGURATION.md#per-principal-access-owasp-amg-p2-item-16-p1-items-9-and-10)).
-Grants and access policy are unchanged until you opt in: without a policy file the stdio session can do everything
-it could before, and on the bridge `GOVERNANCE_API_KEY` is the principal `operator` with
-every grant. Some behaviour does change for everyone (see the CHANGELOG): the `memory_store`
+Without a policy file the stdio session holds `read` and `write` (since 4.0.0; every grant with
+`BPM_ACCESS_DEFAULT=admin`), and on the bridge `GOVERNANCE_API_KEY` is the principal `operator` with
+every grant. Some behaviour is the same with and without a policy (see the CHANGELOG): the `memory_store`
 rate limit is per principal, `verify_top` stamps only after its checks, recall promotion
 skips agent-generated memories, derived memories decay, and a write that repeats what the
 same principal recalled is flagged `self_reinforcement`.
@@ -942,10 +949,20 @@ can still read `global`, and is refused tools that have no project scope. That i
 `cluster` and the `graph_*` tools are confined to the `project` they are given. A refusal is
 `AccessDenied: ...` (a 403 on the bridge), is written to the audit log as `access`, and
 counts in `bpm_access_decisions_total` on `/metrics`. A project-limited bridge principal is
-refused `/metrics`, `/guard/screen` and `/governance/report`, which have no project. Under
-Docker without `CLAUDE_PROJECT` the active project is `global`, so an `agent` principal's
-`memory_store` and `episode` without `project`, and every `learning`, `procedure` and
-`trajectory` call, need `global_write`; set `CLAUDE_PROJECT`. The `verify` stamps
+refused `/metrics`, `/guard/screen` and `/governance/report`, which have no project.
+
+When nobody names a project (no `CLAUDE_PROJECT`, and the working directory is `/`), the active
+project is `global`, and writing there needs `global_write`. So that a session without that grant can
+still store, a stdio principal with `write`, without `global_write` and with projects `*` then works
+in the project `no-project`: `memory_store`, `episode`, `learning`, `procedure` and `trajectory` write
+there, and recall searches it and `global`. It gets no further grant. With `BPM_ACCESS_DEFAULT=admin`
+such a session writes into `global`, as before. The recall hooks and the session pipeline cannot see
+the grants: in `/` the pipeline always files a session's summary in `no-project`, and the hooks search
+that and `global`. With `admin`, set `CLAUDE_PROJECT=global` to keep everything in `global`. After a change from `agent` to `admin`, what it stored
+until then stays in `no-project`; a recall finds it with `project: "no-project"`. `CLAUDE_PROJECT=global` is taken at its word: a write
+without `global_write` is refused, not moved. The bridge is not affected.
+
+The `verify` stamps
 (`memory_verify`, `memory_boost`, `last_verified_date`, `verify_top`) have no project scope,
 so a project-limited principal never stamps, even with `verify`: the stamp is dropped or
 recall answers `unverified`.
@@ -964,11 +981,31 @@ Give n8n its key in place of the operator key in its governance credential, then
 the server. The startup log prints `Access policy <name> (sha256 <digest>): stdio principal
 "<name>", <n> bridge principal(s)` and one `Access policy:` line for each key it ignored.
 
-**The secure opt-in without a policy file: `BPM_ACCESS_DEFAULT=agent`.** It takes erasure,
-bulk edits, rollback, global writes, all-project recall and verification stamps away from the
-model-driven stdio session, leaving `read` and `write`. This is the recommended setting for an
-assistant session. Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
-or, except erasure, through the bridge with its operator key. Under Docker Compose, set it in `.env` and run
+**Without a policy file: `BPM_ACCESS_DEFAULT`.** `agent`, the default since 4.0.0, leaves the
+model-driven stdio session `read` and `write`. `admin` gives it every grant, the default before 4.0.0.
+Any other value refuses everything. When the setting is missing or empty the session is an `agent`,
+the server logs one line that says so, and an `AccessDenied` names the setting; write `agent` or
+`admin` and both are gone. An `agent` session is refused:
+
+- deleting: `memory_forget` (all but `search`) and `data_sovereignty` `cascading_delete`;
+- bulk edits: `memory_prune` `execute` and `memory_organize` `prune` with `dry_run: false`,
+  `memory_organize` `cluster` with `merge`, `memory_consolidate` (all but `weight`),
+  `hippocampal_consolidation` (all but `status`), `memory_scratch` `clear`, `stigmergy` `decay` and
+  `stigmergy_decay`;
+- retiring or restoring a memory by its id, also in the session's own project: `memory_supersede`
+  `link` and `undo`, `contradiction_check` `resolve`;
+- decisions on held memories: `memory_quarantine` `release` and `reject`;
+- verification: `memory_verify` and `memory_boost`. `memory_store` with `last_verified_date` and
+  `memory_recall` with `verify_top` work, but set no stamp;
+- storing into the project `global`; a `memory_store` that `supersedes` a memory there is refused
+  as if that memory did not exist. `pin_memory` and `memory_promote` need only `write`, also for a
+  memory in `global`;
+- all projects at once: `include_all_projects: true`, and `memory_organize` `cluster` without a `project`;
+- identity and other agents: `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`,
+  `a2a_protocol` `delegate`, and `agent_marketplace` (all but `search` and `list_installed`).
+
+Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
+or, for the tools that the bridge offers (not erasure), through the bridge with its operator key. Under Docker Compose, set it in `.env` and run
 `docker compose up -d`: the stdio copy that `integrations/claude-code/mcp-stdio.sh` starts
 inherits the container's setting. That setting is container-wide (the launcher does not
 forward it), so an admin stdio session overrides it per command:
@@ -979,8 +1016,7 @@ shipped `docker-compose.yml` takes a policy file from `BPM_ACCESS_POLICY_FILE` i
 container's user has to read it, and it holds no key) and the principals' `key_env` variables from the file
 named by `BPM_PEOPLE_KEYS_FILE` (mode 600). `init/team-person.sh` writes both. With a policy file,
 `BPM_ACCESS_DEFAULT` no longer applies: `BPM_PRINCIPAL` (or the policy's `stdio_principal`)
-decides the stdio grants, and the file must not be group- or world-writable. The default stays `admin` so that no existing install
-breaks; flipping it in a major release is tracked in [#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
+decides the stdio grants, and the file must not be group- or world-writable.
 
 **Several people on one store.** Give each principal a `person` (an id such as
 `"person": "alex"`) and its own `key_env`: memories are then hidden from teammates unless they

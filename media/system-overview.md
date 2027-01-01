@@ -61,7 +61,8 @@ collection, and a daily job deletes a pruned memory after 90 days unless it is p
   recall does not search. Credentials that the screen recognises are masked.
 - **Access per principal.** Each principal holds grants, such as `read`, `write` and `forget`. By
   default the assistant's session holds every grant. Set `BPM_ACCESS_DEFAULT=agent` in `.env` and run
-  `docker compose up -d` to give it `read` and `write` only. This is the recommended setting.
+  `docker compose up -d` to give it `read` and `write` only. This is the recommended setting, and the
+  default from 4.0.0 on.
 
 ## Several people
 

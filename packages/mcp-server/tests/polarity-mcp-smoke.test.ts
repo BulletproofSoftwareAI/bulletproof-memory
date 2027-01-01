@@ -34,7 +34,7 @@ const mode = process.env.STUB_MODE || "ollama";
 const faults = (process.env.STUB_FAULT || "").split(",");
 if (process.env.STUB_RECORD) {
   writeFileSync(process.env.STUB_RECORD, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(),
-    envKeys: Object.keys(process.env).sort(), parentLeak: Object.values(process.env).includes(${JSON.stringify(PARENT_VALUE)}) }));
+    access: process.env.BPM_ACCESS_DEFAULT, envKeys: Object.keys(process.env).sort(),parentLeak: Object.values(process.env).includes(${JSON.stringify(PARENT_VALUE)}) }));
 }
 console.error("stub server stderr: value=" + (process.env.STUB_REG_VALUE || ""));   // must be drained, not relayed
 const mem = new Map();
@@ -66,6 +66,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     return text({ success: true, trace_id: "t", project: a.project, memories: [OTHER, ...hits] });
   }
   if (name === "memory_forget") {
+    // As the real server: without this setting the session may not delete.
+    if (process.env.BPM_ACCESS_DEFAULT !== "admin") return { ...text({ error: "AccessDenied" }), isError: true };
     const deleted = [];
     if (!faults.includes("forget_noop")) for (const id of a.memory_ids || []) if (mem.delete(id)) deleted.push(id);
     return text({ success: true, mode: "delete", deleted, failed: [] });
@@ -194,6 +196,17 @@ describe("mcp-smoke against a stub MCP server", () => {
     const lab = run(["--config", writeConfig("lat2.json", stubReg("regex")), "--expect-mode", "off", "--latency", "2"]);
     expect(lab.code).toBe(1);
     expect(lab.out).toContain("labelled=2");
+  });
+
+  it("the server it starts may forget the probes, whatever the registration says; with --recall-only it gets no such right", { timeout: 60_000 }, () => {
+    const record = join(dir, "record-access.json");
+    const cfg = writeConfig("access.json", stubReg("off", { BPM_ACCESS_DEFAULT: "agent" }, record));
+    const r = run(["--config", cfg, "--expect-mode", "off"]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("probes_present=0/2");
+    expect(JSON.parse(readFileSync(record, "utf8")).access).toBe("admin");
+    run(["--config", cfg, "--recall-only", "--query", "q"]);
+    expect(JSON.parse(readFileSync(record, "utf8")).access).toBe("agent");
   });
 
   it("recall-only mode makes no store and reports counts only", { timeout: 60_000 }, () => {

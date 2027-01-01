@@ -7,12 +7,49 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 4.0.0 — 2027-01-01 The assistant's session reads and writes, and no more by default
+
+### Upgrading
+
+- **Decide what the assistant's session may do.** Look for `BPM_ACCESS_DEFAULT` in `.env`. If it is there with a value, the
+  session's grants stay as they are. If it is missing or empty, and you have no access policy file, the session now holds `read` and `write` only. To keep every
+  grant, put `BPM_ACCESS_DEFAULT=admin` in `.env` before `docker compose up -d`. A server that an MCP client starts itself takes the
+  setting from the `env` of that client's configuration.
+- **What is refused then.** The answer is `AccessDenied` and names the setting. The governance bridge, the workflows and the dashboard
+  are not affected.
+  - deleting: `memory_forget` (all but `search`) and `data_sovereignty` `cascading_delete`;
+  - bulk edits: `memory_prune` `execute` and `memory_organize` `prune` with `dry_run: false`, `memory_organize` `cluster` with `merge`,
+    `memory_consolidate` (all but `weight`), `hippocampal_consolidation` (all but `status`), `memory_scratch` `clear`, `stigmergy` `decay`
+    and `stigmergy_decay`;
+  - retiring or restoring a memory by its id, also in your own project: `memory_supersede` `link` and `undo`, `contradiction_check`
+    `resolve`;
+  - decisions on held memories: `memory_quarantine` `release` and `reject`;
+  - verification: `memory_verify` and `memory_boost`. `memory_store` with `last_verified_date` and `memory_recall` with `verify_top`
+    work, but set no stamp;
+  - storing into the project `global`; a `memory_store` that `supersedes` a memory there is refused as if that memory did not exist.
+    `pin_memory` and `memory_promote` need only `write`, also for a memory in `global`, as before;
+  - all projects at once: `include_all_projects: true`, and `memory_organize` `cluster` without a `project`;
+  - identity and other agents: `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, `a2a_protocol` `delegate`, and
+    `agent_marketplace` (all but `search` and `list_installed`).
+- **If you change to `admin` later:** a session started in `/` without `CLAUDE_PROJECT` then works in `global`. What it stored as an
+  `agent` stays in the project `no-project`; a recall finds it with `project: "no-project"`.
+- **Import the workflow files again after the update.** They changed only in the version they name. From a version before 3.4.2,
+  "Before you update" of 3.4.2 below holds too.
+- The stores are not changed by the update.
 
 ### Changed
 
+- **Breaking: without an access policy file and without `BPM_ACCESS_DEFAULT`, a stdio session is an `agent`** (`read` and `write`), no
+  longer an `admin` (#124). `BPM_ACCESS_DEFAULT=admin` is as before. The server logs one line at start when nobody has set it.
+- **A session that nobody gave a project can still store.** Started in `/` without `CLAUDE_PROJECT`, a session that may not write into
+  `global` stores in the project `no-project` and recalls that and `global`. With `admin` it stores in `global`, as before. The Claude
+  Code launcher leaves the choice to the server. The recall hooks and the session pipeline cannot see the grants: in `/` the pipeline
+  always files a session's summary in `no-project`, and the hooks search that and `global`. With `admin`, set `CLAUDE_PROJECT=global`
+  to keep everything in `global`.
+- **New installs say it.** `.env.example` sets `BPM_ACCESS_DEFAULT=agent`, and `install.sh` prints what the session may do. It leaves the
+  setting of an existing `.env` alone. `init/team-person.sh` takes an empty setting for `agent`, as the server does.
 - **New overview picture, briefing and slide deck.** They describe 3.6.0 (before: 3.1.0, the briefing 3.1.1). The video is still the one for 3.1.0.
-- **Newer third-party packages.** MCP server: `@modelcontextprotocol/sdk` 1.32.3. Dashboard: `uvicorn` 0.58.0, `pyyaml` 6.0.5 and `python-multipart` 0.0.37. All were public for at least 14 days; Dependabot now waits that long again before it proposes a version (security updates are not delayed).
+- **Newer third-party packages.** MCP server: `@modelcontextprotocol/sdk` 1.32.3. Dashboard: `fastapi` 0.168.3 (#174), `uvicorn` 0.58.0, `pyyaml` 6.0.5 and `python-multipart` 0.0.37. Security benchmark (CI only): `pyyaml` 6.0.5. The complete dashboard tests ran in a fresh environment with these versions (#174). All were public for at least 14 days; Dependabot now waits that long again before it proposes a version (security updates are not delayed).
 
 ## 3.6.0 — 2026-12-30 A dark theme for the dashboard
 

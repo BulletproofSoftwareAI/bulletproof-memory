@@ -64,6 +64,7 @@ fi
 # Project scope: the same rule as the MCP server (CLAUDE_PROJECT overrides the directory name).
 CWD=$(echo "$HOOK_DATA" | jq -r '.cwd // empty' 2>/dev/null)
 PROJECT_NAME="${CLAUDE_PROJECT:-$(basename "${CWD:-$PWD}")}"
+[ "$PROJECT_NAME" != "/" ] || PROJECT_NAME=no-project # as the server names a session in the root directory
 
 # Nothing derived from the prompt, and no key, goes on a command line: any local user can
 # read other processes' arguments (ps). The prompt reaches jq and curl on stdin, request

@@ -127,11 +127,12 @@ How the file is read and checked:
 
 `access-policy.example.json` ships in the package, and a test validates it.
 
-### Defaults: no breaking change
+### Defaults
 
-Without a policy file, grants change nothing for existing users:
-- The stdio principal `local` holds every grant.
-- On the bridge, only the operator exists.
+Without a policy file:
+- The stdio principal `local` holds `read` and `write` since 4.0.0, and every grant with
+  `BPM_ACCESS_DEFAULT=admin` (the default before 4.0.0).
+- On the bridge, only the operator exists. 4.0.0 changed nothing there.
 
 Some behaviour changes for everyone, policy file or not, and the CHANGELOG lists it: the
 `memory_store` rate limit is keyed by principal (every `source` of one principal shares a
@@ -139,14 +140,24 @@ bucket), `verify_top` stamps only after its checks, recall promotion skips `obse
 `generated` memories, derived memories are `decaying`, and a write that repeats what the same
 principal recalled is flagged `self_reinforcement`.
 
-`BPM_ACCESS_DEFAULT=agent` is the secure opt-in for a model-driven session, and the
-recommended setting. It allows read and write only. Any other value is refused. Docker Compose
-passes it from `.env` to the container, and the stdio copy the Claude Code launcher starts
-inherits it.
+`BPM_ACCESS_DEFAULT` takes `agent` or `admin`. Any other value is refused: every stdio call fails.
+Docker Compose passes it from `.env` to the container, unset as empty, and the stdio copy the
+Claude Code launcher starts inherits it.
 
-Flipping the default to `agent` would be secure by default. It would also break
-model-driven forget, global writes and all-project recall for every current user, so it is
-left as a decision for a major release (see "Open question").
+No release before 4.0.0 announced the change in its log. So when neither a policy file nor the
+variable is set, the server logs one line at start that names the change and the setting, and each
+refusal for a missing grant ends with the same text. Setting the variable, to either value, ends both.
+
+A session that nobody gave a project (no `CLAUDE_PROJECT`, working directory `/`) has the active
+project `global`, where an `agent` may not write, so it could store nothing. Three ways were
+considered:
+1. Grant `global_write` to such a session. Rejected: every project recalls `global`.
+2. Refuse and ask for `CLAUDE_PROJECT`. Rejected: a fresh install could not store.
+3. **Chosen: give the session a project of its own, `no-project`** (`stdioProject`). It stores
+   there and recalls that and `global`; it gets no grant for it. This holds for a stdio principal
+   with `write`, without `global_write` and with projects `*`, from the default or from a policy
+   file. An explicit `CLAUDE_PROJECT=global` stays refused, with the setting named, and is not
+   moved silently. With `admin` nothing moves.
 
 ## Grant source: the Bulletproof authz broker
 
@@ -449,8 +460,8 @@ broker. The URL guards were tightened and each one has a test with a mutation co
 - **Docker.** When the working directory has no basename, `ACTIVE_PROJECT` falls back to
   `global`. A `memory_store` or `episode` without `project`, and every `learning`,
   `procedure` and `trajectory` call, then writes into `global`, which needs `global_write`.
-  `BPM_ACCESS_DEFAULT=agent` cannot use those tools there. Set `CLAUDE_PROJECT` for `agent`
-  principals.
+  Since 4.0.0 a stdio session without that grant works in `no-project` instead (see
+  "Defaults"). A bridge principal without it still has to name a `project`.
 - **`verify` for a project-limited principal.** The verify stamps (`memory_verify`,
   `memory_boost`, `last_verified_date`, `verify_top`) have no project scope, so a
   project-limited principal never stamps, even when it holds `verify`. This fails closed: the
@@ -461,15 +472,13 @@ broker. The URL guards were tightened and each one has a test with a mutation co
 
 ## Default access: decided
 
-The maintainer chose to keep `admin` as the default for the stdio session without a policy
-file, and to document `BPM_ACCESS_DEFAULT=agent` as the secure opt-in. The README, the
-administrator guide, the configuration reference, `.env.example` and `docker-compose.yml` all
-say so. Flipping the default to `agent` in the next major release is proposed in
-[#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124). The options considered:
+Since 4.0.0 the default for the stdio session without a policy file is `agent`
+([#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124)). The 3.x releases
+kept `admin` and documented `BPM_ACCESS_DEFAULT=agent` as the secure opt-in. The options considered:
 
-1. **Keep `admin` and document `agent` (chosen).** No user breaks. Hardening is opt-in, one
+1. **Keep `admin` and document `agent` (3.x).** No user breaks. Hardening is opt-in, one
    variable.
-2. **Flip in the next major release** (the follow-up, #124). This is secure by default. Every
+2. **Flip in the next major release (chosen for 4.0.0).** This is secure by default. Every
    user whose assistant runs forget, global writes or all-project recall must add a policy or
    set `admin`.
 3. **Flip now with a deprecation warning.** This breaks within a minor release, which SemVer

@@ -184,9 +184,9 @@ services:
       # the container (mount it read-only). An unreadable or invalid file blocks every write.
       BPM_GUARD_POLICY: ${BPM_GUARD_POLICY:-default}
       # Per-principal access (AMG P2 item 16): the stdio session's grants when there is no
-      # access policy file. admin = every grant (unchanged default); agent = read and write
-      # only, the secure opt-in for an assistant session. See docs/ADMINISTRATOR.md.
-      BPM_ACCESS_DEFAULT: ${BPM_ACCESS_DEFAULT:-admin}
+      # access policy file. agent = read and write only; admin = every grant. Empty is agent since
+      # 4.0.0, and the server says so when it starts. See docs/ADMINISTRATOR.md.
+      BPM_ACCESS_DEFAULT: ${BPM_ACCESS_DEFAULT:-}
       # Several people on one store; empty = one person, unchanged. See docs/TEAM-MEMORY.md.
       BPM_TEAM: ${BPM_TEAM:-}
       BPM_PERSON: ${BPM_PERSON:-}

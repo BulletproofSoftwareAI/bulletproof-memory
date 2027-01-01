@@ -3,7 +3,7 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
   "serialNumber": "urn:uuid:44e242a3-ee8b-4a6c-8930-c94cce9ba41f",
-  "version": 9,
+  "version": 10,
   "metadata": {
     "timestamp": "2026-11-23T00:00:00+00:00",
     "tools": {
@@ -62,6 +62,10 @@
       {
         "name": "bulletproof:updated-in-place",
         "value": "3.1.0 (2026-12-23): pypi fastapi 0.165.0 -> 0.166.0; pypi uvicorn 0.55.0 -> 0.56.0. Entries edited from PyPI; not a fresh Trivy run."
+      },
+      {
+        "name": "bulletproof:updated-in-place",
+        "value": "4.0.0 (2027-01-01): npm @modelcontextprotocol/sdk 1.32.2 -> 1.32.3; pypi fastapi 0.166.0 -> 0.168.3; pypi python-multipart 0.0.34 -> 0.0.37; pypi pyyaml 6.0.4 -> 6.0.5; pypi uvicorn 0.56.0 -> 0.58.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
       }
     ]
   },
@@ -132,11 +136,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
+      "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.3",
       "type": "library",
       "group": "@modelcontextprotocol",
       "name": "sdk",
-      "version": "1.32.2",
+      "version": "1.32.3",
       "licenses": [
         {
           "license": {
@@ -144,11 +148,11 @@
           }
         }
       ],
-      "purl": "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
+      "purl": "pkg:npm/%40modelcontextprotocol/sdk@1.32.3",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "@modelcontextprotocol/sdk@1.32.2"
+          "value": "@modelcontextprotocol/sdk@1.32.3"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -162,7 +166,7 @@
       "hashes": [
         {
           "alg": "SHA-512",
-          "content": "496b15b47ff4bd42d2412b6867ac711f62b4f4b8bc7d7613302eb865ea2009da59dd74a2d5e08f381c95d4ea6e271b88dce7261e1a2c0d66328a2d3bb693ec2f"
+          "content": "4bab517874daf5147c598627a1f14f9cb1b89ea29601057a3aca38e7ae4744c68f7f4530c0c9df8ccd5233eef0c155a19e57974f1b9fd02d42e8202a52313dd3"
         }
       ]
     },
@@ -4141,11 +4145,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/fastapi@0.166.0",
+      "bom-ref": "pkg:pypi/fastapi@0.168.3",
       "type": "library",
       "name": "fastapi",
-      "version": "0.166.0",
-      "purl": "pkg:pypi/fastapi@0.166.0",
+      "version": "0.168.3",
+      "purl": "pkg:pypi/fastapi@0.168.3",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4153,17 +4157,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:fastapi-0.166.0-py3-none-any.whl"
+          "value": "pypi:fastapi-0.168.3-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:fastapi-0.166.0 info"
+          "value": "pypi:fastapi-0.168.3 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "1fe7c83e328de6931066ac4c46eb442a5591ea4aa7232373d61cc61e606b0011"
+          "content": "8e53f25ff06f116f30b2478938bce798b8456b2c0ae0d3ef91939ae423226fcb"
         }
       ],
       "licenses": [
@@ -4265,10 +4269,10 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/python-multipart@0.0.34",
+      "bom-ref": "pkg:pypi/python-multipart@0.0.37",
       "type": "library",
       "name": "python-multipart",
-      "version": "0.0.34",
+      "version": "0.0.37",
       "licenses": [
         {
           "license": {
@@ -4276,7 +4280,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/python-multipart@0.0.34",
+      "purl": "pkg:pypi/python-multipart@0.0.37",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4284,21 +4288,21 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:python_multipart-0.0.34-py3-none-any.whl"
+          "value": "pypi:python_multipart-0.0.37-py3-none-any.whl"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91"
+          "content": "d5b93904aa435d764f9fe8136daf870671aeaba51655be8c1112131bfe8369cd"
         }
       ]
     },
     {
-      "bom-ref": "pkg:pypi/pyyaml@6.0.4",
+      "bom-ref": "pkg:pypi/pyyaml@6.0.5",
       "type": "library",
       "name": "pyyaml",
-      "version": "6.0.4",
+      "version": "6.0.5",
       "licenses": [
         {
           "license": {
@@ -4306,7 +4310,7 @@
           }
         }
       ],
-      "purl": "pkg:pypi/pyyaml@6.0.4",
+      "purl": "pkg:pypi/pyyaml@6.0.5",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4314,22 +4318,22 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:pyyaml-6.0.4.tar.gz"
+          "value": "pypi:pyyaml-6.0.5.tar.gz"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a"
+          "content": "0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4"
         }
       ]
     },
     {
-      "bom-ref": "pkg:pypi/uvicorn@0.56.0",
+      "bom-ref": "pkg:pypi/uvicorn@0.58.0",
       "type": "library",
       "name": "uvicorn",
-      "version": "0.56.0",
-      "purl": "pkg:pypi/uvicorn@0.56.0",
+      "version": "0.58.0",
+      "purl": "pkg:pypi/uvicorn@0.58.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4337,17 +4341,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:uvicorn-0.56.0-py3-none-any.whl"
+          "value": "pypi:uvicorn-0.58.0-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:uvicorn-0.56.0 info"
+          "value": "pypi:uvicorn-0.58.0 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d"
+          "content": "438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e"
         }
       ],
       "licenses": [
@@ -4371,19 +4375,19 @@
       "ref": "3043bfb7-c411-432f-8cf8-5e09cac59ceb",
       "dependsOn": [
         "pkg:pypi/asyncpg@0.32.0",
-        "pkg:pypi/fastapi@0.166.0",
+        "pkg:pypi/fastapi@0.168.3",
         "pkg:pypi/httpx@0.29.0",
         "pkg:pypi/itsdangerous@2.2.0",
         "pkg:pypi/jinja2@3.1.6",
-        "pkg:pypi/python-multipart@0.0.34",
-        "pkg:pypi/pyyaml@6.0.4",
-        "pkg:pypi/uvicorn@0.56.0"
+        "pkg:pypi/python-multipart@0.0.37",
+        "pkg:pypi/pyyaml@6.0.5",
+        "pkg:pypi/uvicorn@0.58.0"
       ]
     },
     {
       "ref": "da44f97e-028d-459b-b1e7-f0c312fde93c",
       "dependsOn": [
-        "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
+        "pkg:npm/%40modelcontextprotocol/sdk@1.32.3",
         "pkg:npm/better-sqlite3@13.2.0",
         "pkg:npm/neo4j-driver@6.3.2",
         "pkg:npm/pg@8.23.1",
@@ -4397,7 +4401,7 @@
       ]
     },
     {
-      "ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.2",
+      "ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.3",
       "dependsOn": [
         "pkg:npm/%40hono/node-server@2.1.6",
         "pkg:npm/ajv-formats@3.0.1",
@@ -5099,7 +5103,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/fastapi@0.166.0",
+      "ref": "pkg:pypi/fastapi@0.168.3",
       "dependsOn": []
     },
     {
@@ -5115,15 +5119,15 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/python-multipart@0.0.34",
+      "ref": "pkg:pypi/python-multipart@0.0.37",
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/pyyaml@6.0.4",
+      "ref": "pkg:pypi/pyyaml@6.0.5",
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/uvicorn@0.56.0",
+      "ref": "pkg:pypi/uvicorn@0.58.0",
       "dependsOn": []
     }
   ],
