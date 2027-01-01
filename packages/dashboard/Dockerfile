@@ -8,11 +8,11 @@ RUN apt-get update && apt-get upgrade -y \
 WORKDIR /app
 
 COPY app/requirements.txt .
-# Upgrade the packaging toolchain, install the app's dependencies, then remove the
-# toolchain: nothing at runtime needs pip/setuptools/wheel, and pip's vendored copies of
-# urllib3/msgpack (plus the base image's setuptools) otherwise ship as HIGH findings.
-RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
-    && pip install --no-cache-dir -r requirements.txt \
+# Install the pinned packages, as wheels only, with the pip of the base image: a build
+# downloads no other package, so no build tool either. Then remove pip and whatever build
+# tools the base image has: nothing at runtime needs them, and pip's vendored copies of
+# urllib3/msgpack otherwise ship as HIGH findings.
+RUN pip install --no-cache-dir --only-binary :all: -r requirements.txt \
     && pip uninstall -y setuptools wheel \
     && python3 -m pip uninstall -y pip \
     && rm -rf /usr/local/lib/python3*/ensurepip
