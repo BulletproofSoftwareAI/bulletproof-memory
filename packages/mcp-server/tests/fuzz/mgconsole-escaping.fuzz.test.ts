@@ -16,9 +16,12 @@
  *   3. Sanitized identifiers always satisfy the `[a-zA-Z0-9_]+` allow-list.
  *   4. Numeric literals are always a finite number or `null` — never free text.
  *   5. The output parsers are total: they never throw on arbitrary bytes.
+ *
+ * `fc.assert` returns a promise (fast-check 5): always await it, or a failing
+ * property does not fail its test.
  */
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   escapeStringLit,
   escapeNumericLit,
@@ -100,8 +103,8 @@ const nastyString = fc.oneof(
 );
 
 describe("fuzz: escapeStringLit", () => {
-  it("never lets a value terminate the literal early (no Cypher breakout)", () => {
-    fc.assert(
+  it("never lets a value terminate the literal early (no Cypher breakout)", async () => {
+    await fc.assert(
       fc.property(nastyString, (input) => {
         const lit = escapeStringLit(input);
         const { closeIndex } = decodeCypherStringLit(lit);
@@ -114,8 +117,8 @@ describe("fuzz: escapeStringLit", () => {
     );
   });
 
-  it("round-trips any string exactly", () => {
-    fc.assert(
+  it("round-trips any string exactly", async () => {
+    await fc.assert(
       fc.property(nastyString, (input) => {
         const { body } = decodeCypherStringLit(escapeStringLit(input));
         expect(body).toBe(input);
@@ -124,8 +127,8 @@ describe("fuzz: escapeStringLit", () => {
     );
   });
 
-  it("is injective: distinct inputs never produce the same literal", () => {
-    fc.assert(
+  it("is injective: distinct inputs never produce the same literal", async () => {
+    await fc.assert(
       fc.property(nastyString, nastyString, (a, b) => {
         fc.pre(a !== b);
         expect(escapeStringLit(a)).not.toBe(escapeStringLit(b));
@@ -134,12 +137,12 @@ describe("fuzz: escapeStringLit", () => {
     );
   });
 
-  it("maps only null/undefined to a bare Cypher null", () => {
+  it("maps only null/undefined to a bare Cypher null", async () => {
     // A string "null" must stay a quoted literal, otherwise a caller could
     // inject a real null and change query semantics.
     expect(escapeStringLit(null)).toBe("null");
     expect(escapeStringLit(undefined)).toBe("null");
-    fc.assert(
+    await fc.assert(
       fc.property(nastyString, (input) => {
         expect(escapeStringLit(input)).not.toBe("null");
         expect(escapeStringLit(input).startsWith("'")).toBe(true);
@@ -152,8 +155,8 @@ describe("fuzz: escapeStringLit", () => {
 describe("fuzz: sanitizeIdentifier", () => {
   const IDENT_RE = /^[a-zA-Z0-9_]+$/;
 
-  it("always returns a value inside the allow-list", () => {
-    fc.assert(
+  it("always returns a value inside the allow-list", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(nastyString, fc.anything()),
         (input) => {
@@ -165,8 +168,8 @@ describe("fuzz: sanitizeIdentifier", () => {
     );
   });
 
-  it("never emits a character that was not in the input allow-listed set", () => {
-    fc.assert(
+  it("never emits a character that was not in the input allow-listed set", async () => {
+    await fc.assert(
       fc.property(nastyString, (input) => {
         const out = sanitizeIdentifier(input, "Fallback");
         const allowed = [...input].filter((c) => /[a-zA-Z0-9_]/.test(c)).join("");
@@ -177,8 +180,8 @@ describe("fuzz: sanitizeIdentifier", () => {
     );
   });
 
-  it("is idempotent", () => {
-    fc.assert(
+  it("is idempotent", async () => {
+    await fc.assert(
       fc.property(nastyString, (input) => {
         const once = sanitizeIdentifier(input, "Fallback");
         expect(sanitizeIdentifier(once, "Fallback")).toBe(once);
@@ -189,8 +192,8 @@ describe("fuzz: sanitizeIdentifier", () => {
 });
 
 describe("fuzz: escapeNumericLit", () => {
-  it("emits only a finite numeric literal or null", () => {
-    fc.assert(
+  it("emits only a finite numeric literal or null", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(fc.double(), fc.integer(), fc.anything(), nastyString),
         (input) => {
@@ -214,8 +217,8 @@ describe("fuzz: escapeNumericLit", () => {
 });
 
 describe("fuzz: parsers are total", () => {
-  it("parseCell never throws on arbitrary input", () => {
-    fc.assert(
+  it("parseCell never throws on arbitrary input", async () => {
+    await fc.assert(
       fc.property(fc.oneof(nastyString, fc.string()), (raw) => {
         expect(() => parseCell(raw)).not.toThrow();
       }),
@@ -223,7 +226,7 @@ describe("fuzz: parsers are total", () => {
     );
   });
 
-  it("parseTable never throws and always returns a well-formed result", () => {
+  it("parseTable never throws and always returns a well-formed result", async () => {
     // Generate both free-form noise and plausible mgconsole-shaped tables so
     // the fuzzer reaches the row/column logic rather than bailing at line 1.
     const tableish = fc
@@ -236,7 +239,7 @@ describe("fuzz: parsers are total", () => {
       )
       .map((lines) => lines.join("\n"));
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(tableish, nastyString), (stdout) => {
         let result: ReturnType<typeof parseTable>;
         expect(() => {
