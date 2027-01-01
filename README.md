@@ -133,8 +133,8 @@ running (`docker compose up -d`) for the server to connect.
 default (`BPM_ACCESS_DEFAULT=agent` in `.env`): erasure, bulk edits, retiring or restoring
 a memory by its id, quarantine decisions, verification stamps, writes into the shared `global`
 project, all-project recall, and the identity and agent-delegation tools are refused with
-`AccessDenied` ([full list](docs/ADMINISTRATOR.md#per-principal-access)), and you do those from a separate admin session or, except erasure, through the
-governance bridge. To give the session every grant, as before 4.0.0, set
+`AccessDenied` ([full list](docs/ADMINISTRATOR.md#per-principal-access)), and you do those from a separate admin session; the
+governance bridge offers some of them too, but not erasure. To give the session every grant, as before 4.0.0, set
 `BPM_ACCESS_DEFAULT=admin` and run `docker compose up -d`. For per-agent keys and grants, use an access policy file
 (`BPM_ACCESS_POLICY`); with the shipped `docker-compose.yml`, name the file in `.env` as
 `BPM_ACCESS_POLICY_FILE`, and Compose mounts it read-only and passes it to the server. See

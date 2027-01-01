@@ -956,7 +956,9 @@ project is `global`, and writing there needs `global_write`. So that a session w
 still store, a stdio principal with `write`, without `global_write` and with projects `*` then works
 in the project `no-project`: `memory_store`, `episode`, `learning`, `procedure` and `trajectory` write
 there, and recall searches it and `global`. It gets no further grant. With `BPM_ACCESS_DEFAULT=admin`
-such a session writes into `global`, as before. After a change from `agent` to `admin`, what it stored
+such a session writes into `global`, as before. The recall hooks and the session pipeline cannot see
+the grants: in `/` the pipeline always files a session's summary in `no-project`, and the hooks search
+that and `global`. With `admin`, set `CLAUDE_PROJECT=global` to keep everything in `global`. After a change from `agent` to `admin`, what it stored
 until then stays in `no-project`; a recall finds it with `project: "no-project"`. `CLAUDE_PROJECT=global` is taken at its word: a write
 without `global_write` is refused, not moved. The bridge is not affected.
 
@@ -995,14 +997,15 @@ the server logs one line that says so, and an `AccessDenied` names the setting; 
 - decisions on held memories: `memory_quarantine` `release` and `reject`;
 - verification: `memory_verify` and `memory_boost`. `memory_store` with `last_verified_date` and
   `memory_recall` with `verify_top` work, but set no stamp;
-- every write into the project `global`; a `memory_store` that `supersedes` a memory there is refused
-  as if that memory did not exist;
+- storing into the project `global`; a `memory_store` that `supersedes` a memory there is refused
+  as if that memory did not exist. `pin_memory` and `memory_promote` need only `write`, also for a
+  memory in `global`;
 - all projects at once: `include_all_projects: true`, and `memory_organize` `cluster` without a `project`;
 - identity and other agents: `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`,
   `a2a_protocol` `delegate`, and `agent_marketplace` (all but `search` and `list_installed`).
 
 Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
-or, except erasure, through the bridge with its operator key. Under Docker Compose, set it in `.env` and run
+or, for the tools that the bridge offers (not erasure), through the bridge with its operator key. Under Docker Compose, set it in `.env` and run
 `docker compose up -d`: the stdio copy that `integrations/claude-code/mcp-stdio.sh` starts
 inherits the container's setting. That setting is container-wide (the launcher does not
 forward it), so an admin stdio session overrides it per command:

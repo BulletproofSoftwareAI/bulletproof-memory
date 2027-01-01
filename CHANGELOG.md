@@ -26,7 +26,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - decisions on held memories: `memory_quarantine` `release` and `reject`;
   - verification: `memory_verify` and `memory_boost`. `memory_store` with `last_verified_date` and `memory_recall` with `verify_top`
     work, but set no stamp;
-  - every write into the project `global`; a `memory_store` that `supersedes` a memory there is refused as if that memory did not exist;
+  - storing into the project `global`; a `memory_store` that `supersedes` a memory there is refused as if that memory did not exist.
+    `pin_memory` and `memory_promote` need only `write`, also for a memory in `global`, as before;
   - all projects at once: `include_all_projects: true`, and `memory_organize` `cluster` without a `project`;
   - identity and other agents: `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`, `a2a_protocol` `delegate`, and
     `agent_marketplace` (all but `search` and `list_installed`).
@@ -42,7 +43,9 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   longer an `admin` (#124). `BPM_ACCESS_DEFAULT=admin` is as before. The server logs one line at start when nobody has set it.
 - **A session that nobody gave a project can still store.** Started in `/` without `CLAUDE_PROJECT`, a session that may not write into
   `global` stores in the project `no-project` and recalls that and `global`. With `admin` it stores in `global`, as before. The Claude
-  Code launcher, the recall hooks and the session pipeline follow the same rule.
+  Code launcher leaves the choice to the server. The recall hooks and the session pipeline cannot see the grants: in `/` the pipeline
+  always files a session's summary in `no-project`, and the hooks search that and `global`. With `admin`, set `CLAUDE_PROJECT=global`
+  to keep everything in `global`.
 - **New installs say it.** `.env.example` sets `BPM_ACCESS_DEFAULT=agent`, and `install.sh` prints what the session may do. It leaves the
   setting of an existing `.env` alone. `init/team-person.sh` takes an empty setting for `agent`, as the server does.
 - **New overview picture, briefing and slide deck.** They describe 3.6.0 (before: 3.1.0, the briefing 3.1.1). The video is still the one for 3.1.0.
