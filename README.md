@@ -30,10 +30,10 @@ One clone, one command, and it runs.
 ## Quickstart
 
 ```bash
-git clone --branch v3.6.0 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
+git clone --branch v4.0.0 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 # The compose file the release attaches, pinned to that release's signed images:
-base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v3.6.0
+base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v4.0.0
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
 # Moves the file in only if its checksum matches (macOS: shasum -a 256 -c …):
@@ -51,7 +51,7 @@ compose file pinned to that release's images, with its SHA-256 in
 verifying both images' signatures and checking that the MCP server it starts reports the
 release's version. `install.sh` and `integrations/claude-code/mcp-stdio.sh` read
 `docker-compose.yml` in the checkout, so the downloaded file goes there. To install another
-release, replace `v3.6.0` in both places. This leaves a tag checkout with a changed tracked
+release, replace `v4.0.0` in both places. This leaves a tag checkout with a changed tracked
 file, so `git pull` does not upgrade it: follow [Upgrades](docs/ADMINISTRATOR.md#upgrades).
 
 `install.sh` brings up **Qdrant + Postgres + Ollama + n8n + the MCP server + the
@@ -129,19 +129,18 @@ starts uses the container's settings (Qdrant, Postgres, Ollama inside the stack)
 the session ends; the stack's own server keeps the governance HTTP port. The stack must be
 running (`docker compose up -d`) for the server to connect.
 
-**Limit what the assistant may do (recommended).** By default the assistant's session holds
-every grant, as before per-principal access existed. Set `BPM_ACCESS_DEFAULT=agent` in `.env`
-and run `docker compose up -d` to give it `read` and `write` only: erasure, bulk edits,
-rollback, writes into the shared `global` project, all-project recall and verification stamps
-are then refused with `AccessDenied`, and you do those from a separate admin session or, except
-erasure, through the governance bridge. For per-agent keys and grants, use an access policy file
+**What the assistant may do.** Since 4.0.0 the assistant's session holds `read` and `write` by
+default (`BPM_ACCESS_DEFAULT=agent` in `.env`): erasure, bulk edits, rollback, writes into the
+shared `global` project, all-project recall and verification stamps are refused with
+`AccessDenied`, and you do those from a separate admin session or, except erasure, through the
+governance bridge. To give the session every grant, as before 4.0.0, set
+`BPM_ACCESS_DEFAULT=admin` and run `docker compose up -d`. For per-agent keys and grants, use an access policy file
 (`BPM_ACCESS_POLICY`); with the shipped `docker-compose.yml`, name the file in `.env` as
 `BPM_ACCESS_POLICY_FILE`, and Compose mounts it read-only and passes it to the server. See
 [Per-principal access](docs/ADMINISTRATOR.md#per-principal-access) for both. If Claude Code
-is started in `/`, the launcher scopes memories to `global`, where an `agent` session cannot
-write; start it in a project directory or set `CLAUDE_PROJECT`. The default stays
-`admin` in this release line; changing it is tracked in
-[#124](https://github.com/BulletproofSoftwareAI/bulletproof-memory/issues/124).
+is started in `/`, there is no directory to name the project after: an `agent` session then stores
+in the project `no-project` and recalls that and `global`. Start it in a project directory or set
+`CLAUDE_PROJECT` to choose another.
 
 **Several people on one store (optional).** With a person set for each caller (`BPM_PERSON`, or
 `person` in the access policy), a memory is private to the person who stored it, and

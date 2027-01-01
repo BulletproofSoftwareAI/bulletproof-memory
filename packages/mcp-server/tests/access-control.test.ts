@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
   OPERATIONS, TOOL_RULES, authorize, bridgeKeys, loadAccessPolicy, parseAccessPolicy, stdioPrincipal,
-  toolAccessRequest, type Principal,
+  stdioProject, toolAccessRequest, type Principal,
 } from "../src/access-control.js";
 
 const QDRANT_URL = "http://127.0.0.1:59871";
@@ -28,6 +28,7 @@ const OLLAMA_URL = "http://127.0.0.1:59873";
 const ENV_KEYS = [
   "QDRANT_URL", "OLLAMA_URL", "GOVERNANCE_API_KEY", "BPM_ACCESS_POLICY", "BPM_ACCESS_DEFAULT", "BPM_PRINCIPAL",
   "BPM_AUTHZ", "BPM_MEMORY_WRITE_RATE_PER_MIN", "TEST_N8N_BRIDGE_KEY", "TEST_ADMIN_BRIDGE_KEY", "RERANK_ENABLED",
+  "CLAUDE_PROJECT", "PWD",
   "CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD", "CLAUDE_MEMORY_PG_HOST", "CLAUDE_MEMORY_PG_PORT",
   "STAGE_8_DUAL_WRITE", "STAGE_11_DUAL_WRITE", "STAGE_13_DUAL_WRITE",
 ] as const;
@@ -141,6 +142,7 @@ beforeEach(() => {
   process.env.QDRANT_URL = QDRANT_URL;
   process.env.OLLAMA_URL = OLLAMA_URL;
   process.env.RERANK_ENABLED = "false";
+  process.env.PWD = "/work/home-project";
   tmp = mkdtempSync(join(tmpdir(), "bpm-access-"));
   calls = [];
   searchHits = {};
@@ -197,8 +199,14 @@ describe("access policy file", () => {
     expect(policy.principals.get("team-blue-bot")).toMatchObject({ projects: ["team-blue", "team-blue-*"], writeRatePerMin: 30 });
   });
 
-  it("without a file the stdio principal holds every grant; BPM_ACCESS_DEFAULT=agent narrows it to read and write", () => {
-    expect([...stdioPrincipal(loadAccessPolicy({})).grants].sort()).toEqual([...OPERATIONS].sort());
+  it("without a file the stdio principal may read and write; BPM_ACCESS_DEFAULT=admin gives it every grant", () => {
+    for (const env of [{}, { BPM_ACCESS_DEFAULT: "" }, { BPM_ACCESS_DEFAULT: "  " }]) {
+      expect(loadAccessPolicy(env)).toMatchObject({ name: "default-agent", defaultUnset: true });
+      expect([...stdioPrincipal(loadAccessPolicy(env)).grants].sort()).toEqual(["read", "write"]);
+    }
+    const admin = loadAccessPolicy({ BPM_ACCESS_DEFAULT: "admin" });
+    expect([admin.name, admin.defaultUnset, stdioPrincipal(admin).hint]).toEqual(["default", undefined, undefined]);
+    expect([...stdioPrincipal(admin).grants].sort()).toEqual([...OPERATIONS].sort());
     expect([...stdioPrincipal(loadAccessPolicy({ BPM_ACCESS_DEFAULT: "agent" })).grants].sort()).toEqual(["read", "write"]);
     expect(stdioPrincipal(loadAccessPolicy({ BPM_ACCESS_DEFAULT: "everyone" })).denyAll).toMatch(/BPM_ACCESS_DEFAULT/);
   });
@@ -614,8 +622,8 @@ describe("MCP tools refuse a principal without the grant (stdio principal from B
     expect(stored.isError, stored.text).toBeFalsy();
   });
 
-  it("no policy file: the default stdio principal keeps every grant (no behaviour change)", async () => {
-    const idx = await load({});
+  it("no policy file, BPM_ACCESS_DEFAULT=admin: the stdio principal keeps every grant, as before 4.0.0", async () => {
+    const idx = await load({ BPM_ACCESS_DEFAULT: "admin" });
     const res = await callTool(idx, "memory_forget", { mode: "delete", memory_ids: [ID(1)], confirm: true });
     await settle();
     expect(res.text).not.toMatch(/AccessDenied/);
@@ -627,6 +635,107 @@ describe("MCP tools refuse a principal without the grant (stdio principal from B
     const res = await callTool(idx, "memory_recall", { query: "q" });
     expect(JSON.parse(res.text).error).toMatch(/AccessDenied: access policy unusable/);
     expect(memoryCalls()).toEqual([]);
+  });
+});
+
+// ── The default since 4.0.0 (issue #124) ───────────────────────────────────
+
+describe("neither BPM_ACCESS_POLICY nor BPM_ACCESS_DEFAULT is set", () => {
+  const FORGET = { mode: "delete", memory_ids: [ID(1)], confirm: true };
+  const NOTE = { content: "The staging host is rebuilt every Monday morning.", type: "fact" };
+  /** The projects of the memories written since `calls` was emptied. */
+  const storedIn = (): unknown[] => memoryCalls().filter((c) => c.method === "PUT")
+    .flatMap((c) => c.body?.points ?? []).filter((p: any) => p.payload?.content === NOTE.content).map((p: any) => p.payload.project);
+  async function started(env: Record<string, string>): Promise<{ idx: Index; log: string[] }> {
+    for (const k of ["BPM_ACCESS_DEFAULT", "BPM_ACCESS_POLICY", "BPM_PRINCIPAL", "CLAUDE_PROJECT"]) delete process.env[k];
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const idx = await load(env);
+      return { idx, log: err.mock.calls.map((c) => c.join(" ")) };
+    } finally {
+      err.mockRestore();
+    }
+  }
+
+  it("one line at start names the change and the setting; none when somebody decided", async () => {
+    const said = (log: string[]) => log.filter((l) => l.startsWith("Access default"));
+    expect(said((await started({})).log)).toEqual([expect.stringMatching(/since 4\.0\.0.*read and write only.*BPM_ACCESS_DEFAULT=admin/)]);
+    expect(said((await started({ BPM_ACCESS_DEFAULT: "" })).log)).toHaveLength(1);
+    for (const env of [{ BPM_ACCESS_DEFAULT: "admin" }, { BPM_ACCESS_DEFAULT: "agent" }, { BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "agent-a" }]) {
+      expect(said((await started(env)).log), JSON.stringify(env)).toEqual([]);
+    }
+  });
+
+  it("a refused delete names the setting; BPM_ACCESS_DEFAULT=agent refuses without it, and admin deletes", async () => {
+    const unset = await callTool((await started({})).idx, "memory_forget", FORGET);
+    expect(unset.isError).toBe(true);
+    expect(JSON.parse(unset.text).error).toMatch(/^AccessDenied: principal "local" has no "forget" grant.*BPM_ACCESS_DEFAULT=admin/);
+    const agent = await callTool((await started({ BPM_ACCESS_DEFAULT: "agent" })).idx, "memory_forget", FORGET);
+    expect(JSON.parse(agent.text).error).toMatch(/has no "forget" grant/);
+    expect(agent.text).not.toContain("BPM_ACCESS_DEFAULT");
+    await settle();
+    expect(deleteCalls()).toEqual([]);
+    await callTool((await started({ BPM_ACCESS_DEFAULT: "admin" })).idx, "memory_forget", FORGET);
+    await settle();
+    expect(deleteCalls().length).toBeGreaterThan(0);
+  });
+
+  it("a session nobody gave a project stores in no-project, and recalls that and global", async () => {
+    const { idx } = await started({ PWD: "/" });
+    const r = await callTool(idx, "memory_store", NOTE);
+    expect(r.isError, r.text).toBeFalsy();
+    await settle();
+    expect(storedIn()).toEqual(["no-project"]);
+    calls = [];
+    const back = await callTool(idx, "memory_recall", { query: "staging host" });
+    expect(back.isError, back.text).toBeFalsy();
+    const filters = JSON.stringify(calls.filter((c) => /\/points\/search$/.test(c.path)).map((c) => c.body?.filter));
+    expect(filters).toContain('"no-project"');
+    expect(filters).toContain('"global"');
+  });
+
+  it("with admin that session stores in global, as before; a named global is refused and not moved", async () => {
+    const r = await callTool((await started({ PWD: "/", BPM_ACCESS_DEFAULT: "admin" })).idx, "memory_store", NOTE);
+    expect(r.isError, r.text).toBeFalsy();
+    await settle();
+    expect(storedIn()).toEqual(["global"]);
+    calls = [];
+    const named = await callTool((await started({ CLAUDE_PROJECT: "global" })).idx, "memory_store", NOTE);
+    expect(JSON.parse(named.text).error).toMatch(/has no "global_write" grant.*BPM_ACCESS_DEFAULT=admin/);
+    await settle();
+    expect(storedIn()).toEqual([]);
+  });
+
+  it("only a session that may write in every project but global moves", () => {
+    const p = (grants: readonly (typeof OPERATIONS)[number][], projects = ["*"]): Principal => ({ id: "x", via: "stdio", grants: new Set(grants), projects });
+    expect(stdioProject("global", false, p(["read", "write"]))).toBe("no-project");
+    expect(stdioProject("global", true, p(["read", "write"]))).toBe("global");
+    expect(stdioProject("website", false, p(["read", "write"]))).toBe("website");
+    expect(stdioProject("global", false, p(["read", "write"], ["alpha"]))).toBe("global");
+    expect(stdioProject("global", false, p(["read"]))).toBe("global");
+    expect(stdioProject("global", false, p(OPERATIONS))).toBe("global");
+  });
+
+  it("the bridge is as before: the operator merges memories, and its store without a project goes to global", async () => {
+    const key = randomBytes(24).toString("hex");
+    searchHits.claude_memories = [hit(1, "alpha one"), hit(2, "alpha two")];
+    const { idx } = await started({ PWD: "/", GOVERNANCE_API_KEY: key });
+    const server = createServer((req, res) => { void idx.governanceRequestHandler(req, res); });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const post = async (tool: string, args: unknown) => (await realFetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/tools/call`, {
+        method: "POST", headers: { "content-type": "application/json", "x-api-key": key }, body: JSON.stringify({ tool, args }),
+      })).json();
+      const merged = await post("memory_organize", { operation: "cluster", action: "merge", query: "q", min_cluster_size: 2 });
+      expect([merged.error, merged.isError], JSON.stringify(merged)).toEqual([undefined, undefined]);
+      const kept = await post("memory_store", NOTE);
+      expect([kept.error, kept.isError], JSON.stringify(kept)).toEqual([undefined, undefined]);
+      await settle();
+      expect(deleteCalls().length).toBeGreaterThan(0);
+      expect(storedIn()).toEqual(["global"]);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });
 

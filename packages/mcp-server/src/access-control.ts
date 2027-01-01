@@ -33,11 +33,10 @@
 //
 // and the projects it may touch (`projects`, default every project).
 //
-// Defaults keep every existing install as it was: without BPM_ACCESS_POLICY the stdio
-// principal holds every grant (BPM_ACCESS_DEFAULT=agent narrows it to read and write)
-// and the bridge knows only the operator. A policy file that cannot be read or does not
-// validate fails closed: the stdio principal is refused everything and only the
-// operator key authenticates on the bridge.
+// Without BPM_ACCESS_POLICY the stdio principal may read and write (since 4.0.0;
+// BPM_ACCESS_DEFAULT=admin gives it every grant, as before) and the bridge knows only the
+// operator. A policy file that cannot be read or does not validate fails closed: the stdio
+// principal is refused everything and only the operator key authenticates on the bridge.
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
@@ -63,6 +62,10 @@ export const ROLES: Readonly<Record<string, readonly Operation[]>> = {
 
 export const OPERATOR_PRINCIPAL = "operator";
 export const DEFAULT_STDIO_PRINCIPAL = "local";
+/** The project of a stdio session that nobody gave one and that may not write into "global" (stdioProject). */
+export const UNNAMED_PROJECT = "no-project";
+/** Said at start and in a refusal when neither BPM_ACCESS_POLICY nor BPM_ACCESS_DEFAULT is set. */
+export const UNSET_DEFAULT_HINT = "BPM_ACCESS_DEFAULT is not set, and since 4.0.0 that means read and write only; whoever runs this server can set BPM_ACCESS_DEFAULT=admin for every grant, as before";
 const PRINCIPAL_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 /** A person's id, as the core event format writes it. */
 export const PERSON_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
@@ -84,6 +87,8 @@ export interface Principal {
   writeRatePerMin?: number;
   /** Set when the principal must be refused everything (policy error, unknown principal). */
   denyAll?: string;
+  /** Added to the reason when a grant is missing. */
+  hint?: string;
   /** The person this principal acts for (src/visibility.ts): verified by its own bridge key, else self-declared. */
   person?: { id: string; assurance: "self-declared" | "verified" };
   /** Its key is made for signing in (the dashboard): only such a key confirms or releases a memory (person-routes.ts). */
@@ -134,6 +139,8 @@ export interface AccessPolicy {
   principals: ReadonlyMap<string, PolicyPrincipal>;
   /** Set when the file could not be used: everything but the operator is refused. */
   error?: string;
+  /** Neither a file nor BPM_ACCESS_DEFAULT: the built-in default decides, and the server says so. */
+  defaultUnset?: true;
   /** The file names a person, or holds the word in a form that could not be used: team mode is on. */
   namesPeople?: true;
 }
@@ -194,10 +201,10 @@ export function parseAccessPolicy(doc: unknown, source: string, sha256: string):
   };
 }
 
-/** The built-in policy when BPM_ACCESS_POLICY is unset. */
+/** The built-in policy when BPM_ACCESS_POLICY is unset: read and write, every grant with BPM_ACCESS_DEFAULT=admin. */
 export function defaultAccessPolicy(env: NodeJS.ProcessEnv): AccessPolicy {
   const mode = (env.BPM_ACCESS_DEFAULT ?? "").trim().toLowerCase();
-  const agent = mode === "agent";
+  const agent = mode !== "admin";
   const stdio = stdioPrincipalName(env, DEFAULT_STDIO_PRINCIPAL);
   return {
     name: agent ? "default-agent" : "default",
@@ -205,7 +212,8 @@ export function defaultAccessPolicy(env: NodeJS.ProcessEnv): AccessPolicy {
     sha256: "",
     stdioPrincipal: stdio,
     principals: new Map([[stdio, { id: stdio, grants: new Set(agent ? ROLES.agent : OPERATIONS), projects: ["*"] }]]),
-    ...(mode !== "" && mode !== "admin" && !agent ? { error: `BPM_ACCESS_DEFAULT must be "admin" or "agent", not "${mode}"` } : {}),
+    ...(mode === "" ? { defaultUnset: true as const } : {}),
+    ...(mode !== "" && mode !== "admin" && mode !== "agent" ? { error: `BPM_ACCESS_DEFAULT must be "admin" or "agent", not "${mode}"` } : {}),
   };
 }
 
@@ -264,7 +272,20 @@ export function stdioPrincipal(policy: AccessPolicy): Principal {
     id: p.id, via: "stdio", grants: p.grants, projects: p.projects, ...(p.writeRatePerMin ? { writeRatePerMin: p.writeRatePerMin } : {}),
     // Nobody signed in: the launch configuration says who this is.
     ...(p.person !== undefined ? { person: { id: p.person, assurance: "self-declared" as const } } : {}),
+    ...(policy.defaultUnset ? { hint: UNSET_DEFAULT_HINT } : {}),
   };
+}
+
+/**
+ * The project a stdio session uses when a call names none. `active` is the server's: "global"
+ * when nobody named one (`named`: CLAUDE_PROJECT is set) and the working directory has no name.
+ * A session that may write, but not into "global", then works in UNNAMED_PROJECT: it can store,
+ * and recalls that project and "global". It gets no grant for that, and a CLAUDE_PROJECT=global
+ * somebody chose stays what it is (a write into it is refused, not moved elsewhere).
+ */
+export function stdioProject(active: string, named: boolean, principal: Principal): string {
+  const moves = active === "global" && !named && principal.grants.has("write") && !principal.grants.has("global_write") && principal.projects.includes("*");
+  return moves ? UNNAMED_PROJECT : active;
 }
 
 export function operatorPrincipal(): Principal {
@@ -576,7 +597,7 @@ export function authorize(principal: Principal, req: AccessRequest): AccessDecis
   const deny = (reason: string): AccessDecision => ({ allowed: false, needed, reason, ...(project ? { project } : {}) });
   if (principal.denyAll) return deny(principal.denyAll);
   for (const n of needed) {
-    if (!principal.grants.has(n)) return deny(`principal "${principal.id}" has no "${n}" grant (${req.target})`);
+    if (!principal.grants.has(n)) return deny(`principal "${principal.id}" has no "${n}" grant (${req.target})${principal.hint ? `. ${principal.hint}` : ""}`);
   }
   const anyProject = principal.projects.includes("*");
   if (!anyProject && !req.ownRecord) {

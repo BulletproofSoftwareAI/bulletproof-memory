@@ -101,9 +101,9 @@ def main(args):
     first = not os.path.exists(policy_file)
     if first:
         # With a policy file BPM_ACCESS_DEFAULT no longer counts: the assistant's stdio session gets the same rights by name.
-        default = setting(env, "BPM_ACCESS_DEFAULT").lower() or "admin"
+        default = setting(env, "BPM_ACCESS_DEFAULT").lower() or "agent"
         if default not in ("admin", "agent"):
-            stop("BPM_ACCESS_DEFAULT in .env must be admin or agent (empty means admin); the memory server refuses any other value too")
+            stop("BPM_ACCESS_DEFAULT in .env must be admin or agent (empty means agent); the memory server refuses any other value too")
         grants = [default]
         policy = {"version": 1, "name": "team", "stdio_principal": "local", "principals": {"local": {"description": "The assistant's stdio session, with the rights it had before.", "grants": grants}}}
     else:

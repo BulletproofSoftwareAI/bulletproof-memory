@@ -59,12 +59,18 @@ describe("integrations/claude-code/mcp-stdio.sh", () => {
   it("passes the person of the client on: without it the server would write as the container's person", async () => {
     const r = await launch("/", { BPM_PERSON: "alice" });
     expect(r.code, r.stderr).toBe(0);
-    expect(r.args.slice(r.args.indexOf("-T") + 1)).toEqual(["-e", "CLAUDE_PROJECT=global", "-e", "BPM_PERSON=alice", "mcp-server", "node", "dist/index.js"]);
+    expect(r.args.slice(r.args.indexOf("-T") + 1)).toEqual(["-e", "CLAUDE_PROJECT=", "-e", "PWD=/", "-e", "BPM_PERSON=alice", "mcp-server", "node", "dist/index.js"]);
   });
 
-  it("uses global from the filesystem root, as the server does", async () => {
+  it("names no project from the filesystem root, so the server chooses (and not the container's /app)", async () => {
     const r = await launch("/");
     expect(r.code, r.stderr).toBe(0);
-    expect(r.args).toContain("CLAUDE_PROJECT=global");
+    expect(r.args.slice(r.args.indexOf("-T") + 1)).toEqual(["-e", "CLAUDE_PROJECT=", "-e", "PWD=/", "mcp-server", "node", "dist/index.js"]);
+  });
+
+  it("passes an explicit CLAUDE_PROJECT=global on as it is", async () => {
+    const r = await launch("/", { CLAUDE_PROJECT: "global" });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.args.slice(r.args.indexOf("-T") + 1)).toEqual(["-e", "CLAUDE_PROJECT=global", "mcp-server", "node", "dist/index.js"]);
   });
 });

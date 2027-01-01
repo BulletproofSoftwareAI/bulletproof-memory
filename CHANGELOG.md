@@ -7,10 +7,30 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 4.0.0 — 2027-01-01 The assistant's session reads and writes, and no more by default
+
+### Upgrading
+
+- **Decide what the assistant's session may do.** Look for `BPM_ACCESS_DEFAULT` in `.env`. If it is there with a value, the
+  session's grants stay as they are. If it is missing or empty, and you have no access policy file, the session now holds `read` and `write` only. To keep every
+  grant, put `BPM_ACCESS_DEFAULT=admin` in `.env` before `docker compose up -d`. A server that an MCP client starts itself takes the
+  setting from the `env` of that client's configuration.
+- **What is refused then:** `memory_forget` delete, bulk edits, rollback, quarantine decisions, writes into `global`, recall of all
+  projects, verification stamps and the identity tools. The answer is `AccessDenied` and names the setting. The governance bridge, the
+  workflows and the dashboard are not affected.
+- **Import the workflow files again after the update.** They changed only in the version they name. From a version before 3.4.2,
+  "Before you update" of 3.4.2 below holds too.
+- The stores are not changed by the update.
 
 ### Changed
 
+- **Breaking: without an access policy file and without `BPM_ACCESS_DEFAULT`, a stdio session is an `agent`** (`read` and `write`), no
+  longer an `admin` (#124). `BPM_ACCESS_DEFAULT=admin` is as before. The server logs one line at start when nobody has set it.
+- **A session that nobody gave a project can still store.** Started in `/` without `CLAUDE_PROJECT`, a session that may not write into
+  `global` stores in the project `no-project` and recalls that and `global`. With `admin` it stores in `global`, as before. The Claude
+  Code launcher and the recall hooks follow the same rule.
+- **New installs say it.** `.env.example` sets `BPM_ACCESS_DEFAULT=agent`, and `install.sh` prints what the session may do. It leaves the
+  setting of an existing `.env` alone. `init/team-person.sh` takes an empty setting for `agent`, as the server does.
 - **New overview picture, briefing and slide deck.** They describe 3.6.0 (before: 3.1.0, the briefing 3.1.1). The video is still the one for 3.1.0.
 
 ## 3.6.0 — 2026-12-30 A dark theme for the dashboard

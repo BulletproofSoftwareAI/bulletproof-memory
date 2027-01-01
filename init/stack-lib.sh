@@ -16,6 +16,17 @@ shared_only() {
     case "$(setting BPM_SHARED_ONLY | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in ""|off) return 1 ;; esac
 }
 
+# What the assistant's stdio session may do, in words, as the server decides it (docs/ADMINISTRATOR.md, "Per-principal access").
+access_note() {
+    if [ -n "$(setting BPM_ACCESS_POLICY_FILE)" ]; then echo "as the access policy file says (BPM_ACCESS_POLICY_FILE)"; return; fi
+    case "$(setting BPM_ACCESS_DEFAULT | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+        agent) echo "read and write (BPM_ACCESS_DEFAULT=agent); admin gives it every grant" ;;
+        admin) echo "every grant, erasure and bulk edits included (BPM_ACCESS_DEFAULT=admin); agent gives it read and write only" ;;
+        "") echo "read and write, the default since 4.0.0 (BPM_ACCESS_DEFAULT is not set); admin gives it every grant, as before" ;;
+        *) echo "nothing: BPM_ACCESS_DEFAULT must be agent or admin" ;;
+    esac
+}
+
 same_address() { printf '%s\n' "${1%/}" | sed -E 's#^http://(localhost|0\.0\.0\.0|\[::1?\]):#http://127.0.0.1:#'; }
 
 # One variable of the containers of a service, running or not, as "setting=<value>"; "none" without a container.

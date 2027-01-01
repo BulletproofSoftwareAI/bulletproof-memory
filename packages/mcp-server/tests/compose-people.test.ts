@@ -28,6 +28,11 @@ describe.skipIf(!available)("the people's settings in docker-compose.yml", () =>
     expect(server.volumes).toEqual([expect.objectContaining({ type: "bind", source: "/dev/null", target: TARGET, read_only: true })]);
   });
 
+  it("the access default: what is set reaches the server, and unset stays unset, so that the server can say so", () => {
+    expect(services({})["mcp-server"].environment.BPM_ACCESS_DEFAULT).toBe("");
+    for (const v of ["admin", "agent"]) expect(services({ BPM_ACCESS_DEFAULT: v })["mcp-server"].environment.BPM_ACCESS_DEFAULT).toBe(v);
+  });
+
   it("a team: the policy is mounted read-only and only mcp-server gets the keys", () => {
     const policy = join(dir, "access-policy.json"), keys = join(dir, "people.txt");
     writeFileSync(policy, "{}");

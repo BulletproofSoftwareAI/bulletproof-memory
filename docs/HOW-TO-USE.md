@@ -51,12 +51,16 @@ your running backends:
       "env": {
         "QDRANT_URL": "http://localhost:6333",
         "QDRANT_API_KEY": "<QDRANT_API_KEY from .env>",
-        "OLLAMA_URL": "http://localhost:11434"
+        "OLLAMA_URL": "http://localhost:11434",
+        "BPM_ACCESS_DEFAULT": "agent"
       }
     }
   }
 }
 ```
+
+`agent` lets the assistant read and write; `admin` gives it every grant, erasure and bulk edits
+included ([Per-principal access](ADMINISTRATOR.md#per-principal-access)).
 
 The key under `mcpServers` is the registration name, and Claude Code names each tool after it
 (`mcp__<name>__memory_recall`). The Bulletproof suite accepts two names: `bulletproof-memory`, as

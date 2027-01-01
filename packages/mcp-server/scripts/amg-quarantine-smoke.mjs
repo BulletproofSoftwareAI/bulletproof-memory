@@ -13,7 +13,7 @@ const PROJECT = `quarantine-smoke-${Date.now()}`;
 const base = {
   PATH: process.env.PATH, HOME: process.env.HOME,
   QDRANT_URL, OLLAMA_URL: process.env.OLLAMA_URL ?? "http://127.0.0.1:11434",
-  CLAUDE_PROJECT: PROJECT, RERANK_ENABLED: "false",
+  CLAUDE_PROJECT: PROJECT, RERANK_ENABLED: "false", BPM_ACCESS_DEFAULT: "admin",
 };
 const bridgePort = await new Promise((resolve) => {
   const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)); });

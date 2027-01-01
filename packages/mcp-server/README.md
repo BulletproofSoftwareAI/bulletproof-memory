@@ -106,12 +106,16 @@ Desktop, Claude Code, etc.) and point `node` at the built server:
       "env": {
         "QDRANT_URL": "http://localhost:6333",
         "QDRANT_API_KEY": "<QDRANT_API_KEY from .env>",
-        "OLLAMA_URL": "http://localhost:11434"
+        "OLLAMA_URL": "http://localhost:11434",
+        "BPM_ACCESS_DEFAULT": "agent"
       }
     }
   }
 }
 ```
+
+`agent` lets the assistant read and write; `admin` gives it every grant, erasure and bulk edits
+included.
 
 Restart the client and the memory tools appear.
 

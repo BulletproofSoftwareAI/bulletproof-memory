@@ -44,6 +44,7 @@ if [ -z "$GOVERNANCE_API_KEY" ]; then
 fi
 
 PROJECT_NAME="${CLAUDE_PROJECT:-$(basename "$CWD")}"
+[ "$PROJECT_NAME" != "/" ] || PROJECT_NAME=no-project # as the server names a session in the root directory
 REQUEST=$(jq -cn --arg p "$PROJECT_NAME" \
   '{tool:"memory_recall", args:{query:("project " + $p + " context preferences workflow decisions corrections"), project:$p, limit:10, include_short_term:true}}' 2>/dev/null)
 [ -n "$REQUEST" ] || exit 0

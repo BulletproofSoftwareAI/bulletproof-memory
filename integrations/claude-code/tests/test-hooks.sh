@@ -47,6 +47,12 @@ SOUT=$(printf '{"cwd":"/work/demo"}' | bash "$HOOKS/load-project-memory.sh")
 check "session hook output is fenced" "printf '%s' \"\$SOUT\" | grep -q '^<untrusted-memory nonce=\"[0-9a-f]\\{16\\}\">\$'"
 check "session hook neutralises the forged marker" "! printf '%s' \"\$SOUT\" | grep -q '=== END'"
 
+# ── A session in the root directory has no directory name: the server's name for it ──
+printf '{"message":{"content":"when do we deploy?"},"cwd":"/"}' | bash "$HOOKS/prompt-memory-recall.sh" >/dev/null
+printf '{"cwd":"/"}' | bash "$HOOKS/load-project-memory.sh" >/dev/null
+check "both hooks ask for no-project in the root directory, never for /" \
+  "[ \"\$(jq -r .body.args.project \"\$TMP/requests.log\" | grep -cx no-project)\" = 2 ] && ! jq -r .body.args.project \"\$TMP/requests.log\" | grep -qx /"
+
 # ── Fail closed ──────────────────────────────────────────────────────────────
 DEAD=$(BPM_GOVERNANCE_URL="http://127.0.0.1:9" bash "$HOOKS/prompt-memory-recall.sh" <<<'{"message":{"content":"deploy?"},"cwd":"/work/demo"}' | jq -r '.hookSpecificOutput.additionalContext')
 check "bridge down: prompt hook says recall unavailable" "printf '%s' \"\$DEAD\" | grep -q 'Memory recall unavailable'"

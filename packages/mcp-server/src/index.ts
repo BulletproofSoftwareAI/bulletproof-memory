@@ -349,7 +349,7 @@ import { SecretConfigError, configValue, loadServerFileSettings, registerHeldSec
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import {
   CONSEQUENTIAL_OPERATIONS, authorize, bridgeKeys, bridgePrincipal, loadAccessPolicy, matchBridgeKey,
-  operatorPrincipal, stdioPrincipal, teamRefusal, toolAccessRequest,
+  operatorPrincipal, stdioPrincipal, stdioProject, teamRefusal, toolAccessRequest, UNSET_DEFAULT_HINT,
   type AccessDecision, type AccessRequest, type Operation, type Principal,
   OPERATOR_PRINCIPAL, WORKFLOW_KEY_ENV,
 } from "./access-control.js";
@@ -545,10 +545,13 @@ function detectActiveProject(): string {
 const ACTIVE_PROJECT = detectActiveProject();
 
 // ── AMG P2 item 16: who is calling, and what it may do (src/access-control.ts) ──
-// Read once at start. Without BPM_ACCESS_POLICY nothing changes: the stdio principal
-// holds every grant and the bridge knows only the operator (GOVERNANCE_API_KEY).
+// Read once at start. Without BPM_ACCESS_POLICY the stdio principal may read and write (every
+// grant with BPM_ACCESS_DEFAULT=admin) and the bridge knows only the operator (GOVERNANCE_API_KEY).
 const accessPolicy = loadAccessPolicy(process.env);
 const STDIO_PRINCIPAL: Principal = stdioPrincipal(accessPolicy);
+/** The project of a stdio call that names none. The bridge keeps ACTIVE_PROJECT. */
+const STDIO_PROJECT = stdioProject(ACTIVE_PROJECT, Boolean(process.env.CLAUDE_PROJECT), STDIO_PRINCIPAL);
+if (accessPolicy.defaultUnset) console.error(`Access default: ${UNSET_DEFAULT_HINT}. BPM_ACCESS_DEFAULT=agent keeps read and write only, without this line (docs/ADMINISTRATOR.md, "Per-principal access").`);
 const teamSettings = loadTeamSettings(process.env, accessPolicy.namesPeople === true);
 /** Said to whoever asks for a visibility without team mode: it is never dropped silently. */
 const TEAM_OFF = "Team mode is off on this server, so it has no private or shared memories. It is on when BPM_PERSON or BPM_TEAM=on is set, or the access policy names a person (check the spelling; docs/TEAM-MEMORY.md).";
@@ -591,6 +594,10 @@ const UNBOUND_PRINCIPAL: Principal = {
  */
 export function currentPrincipal(): Principal {
   return principalStore.getStore() ?? UNBOUND_PRINCIPAL;
+}
+/** The project of the call being served when it names none. */
+function homeProject(): string {
+  return principalStore.getStore() === STDIO_PRINCIPAL ? STDIO_PROJECT : ACTIVE_PROJECT;
 }
 setViewerSource(() => viewerOf(currentPrincipal(), teamSettings));
 /** The name of a record that is found by its name: one per person in team mode. Whoever sees the records without an owner keeps the names they have. */
@@ -2031,7 +2038,7 @@ function supersessionDeps(): SupersessionDeps {
 /** Whether recall itself could return this memory with include_superseded: not a hidden, held, expired or unsettled one, and none of another project. */
 const mayShow = (p: Record<string, unknown>, inScope: (payload: Record<string, unknown>) => boolean): boolean =>
   !isRetired(p) && !isQuarantined(p) && !isUnfinished(p) && !isExpired({ payload: p } as Parameters<typeof isExpired>[0]) && inScope(p);
-const inProject = (project?: string, all?: boolean) => (p: Record<string, unknown>): boolean => all === true || p.project === (project || ACTIVE_PROJECT) || p.project === "global";
+const inProject = (project?: string, all?: boolean) => (p: Record<string, unknown>): boolean => all === true || p.project === (project || homeProject()) || p.project === "global";
 
 /**
  * The texts of these memories as they are now, by id: null for one that is deleted, and no entry for one that may not
@@ -2352,7 +2359,7 @@ export async function logAudit(
   action: string,
   details: Record<string, unknown>,
   sensitivity: string = "internal",
-  project: string = ACTIVE_PROJECT,
+  project: string = homeProject(),
   read: ReadonlyArray<{ id: unknown; payload?: Record<string, unknown> }> = [],
   more: Record<string, unknown> = {},
 ): Promise<string | null> {
@@ -2827,7 +2834,7 @@ const refuseQuarantineArgs = (handler: (...a: any[]) => any) =>
  */
 const requireToolAccess = (name: string, handler: (...a: any[]) => any) =>
   async (args: unknown, ...more: any[]) => {
-    const decision = await checkAccess(currentPrincipal(), toolAccessRequest(name, args, ACTIVE_PROJECT));
+    const decision = await checkAccess(currentPrincipal(), toolAccessRequest(name, args, homeProject()));
     return decision.allowed ? handler(args, ...more) : accessDeniedResult(decision.reason);
   };
 
@@ -2859,7 +2866,7 @@ let forgetHandler: ((args: unknown) => Promise<{ content: Array<{ text: string }
         // A result belongs to whoever may delegate: a poll needs the same grant here. The handler checks a delegate
         // itself; asking the broker twice would use one proof twice.
         if (request.operation === "poll") {
-          const decision = await checkAccess(currentPrincipal(), toolAccessRequest(name, { operation: "delegate" }, ACTIVE_PROJECT));
+          const decision = await checkAccess(currentPrincipal(), toolAccessRequest(name, { operation: "delegate" }, homeProject()));
           if (!decision.allowed) return accessDeniedResult(decision.reason);
         }
         return handler(request);
@@ -3648,7 +3655,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     const can_use_as_instruction = needsOperator ? false : usePolicy.can_use_as_instruction;
     const can_use_as_evidence = usePolicy.can_use_as_evidence;
     const requires_user_confirmation = needsOperator ? true : usePolicy.requires_user_confirmation;
-    const project = args.project || ACTIVE_PROJECT;
+    const project = args.project || homeProject();
 
     // Spec 2026-11-23 §4.1: validate `supersedes` BEFORE anything is written. An unknown
     // or malformed target rejects the whole store, so a typo never silently drops a link.
@@ -3661,7 +3668,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
         async (target, targetProject) => (await checkAccess(writer, {
           operation: "write", target: `memory_store supersedes ${target}`, scope: "explicit",
           ...(targetProject !== null ? { project: targetProject } : { unconfined: true }),
-          activeProject: ACTIVE_PROJECT,
+          activeProject: homeProject(),
         })).allowed, teamSettings.team ? newAudience(args.visibility, project) : undefined);
     } catch (err) {
       if (err instanceof SupersessionError) {
@@ -3678,7 +3685,7 @@ export async function handleMemoryStore(rawArgs: StoreMemoryArgs, deps: MemorySt
     // A caller-chosen last_verified_date is a verification stamp: only with the verify grant
     // (and the broker's allow when it is on), like memory_verify.
     const mayStamp = args.last_verified_date === undefined || (await checkAccess(writer, {
-      operation: "verify", target: "memory_store last_verified_date", scope: "none", activeProject: ACTIVE_PROJECT,
+      operation: "verify", target: "memory_store last_verified_date", scope: "none", activeProject: homeProject(),
     })).allowed;
     const payload = buildStorePayload(mayStamp ? args : { ...args, last_verified_date: undefined }, {
       now,
@@ -4979,7 +4986,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       // Project scoping: filter to current project + "global" unless include_all_projects
       const projectFilter = args.include_all_projects ? undefined : {
         should: [
-          { key: "project", match: { value: args.project || ACTIVE_PROJECT } },
+          { key: "project", match: { value: args.project || homeProject() } },
           { key: "project", match: { value: "global" } },
         ],
       };
@@ -5013,7 +5020,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       const route = await classifyAndResolve(args.query, embedding, projectFilter, {
         onAnchorFailure: (reason) => { anchorFailure = reason; },
       });
-      const activeProjectScope = args.include_all_projects ? undefined : (args.project || ACTIVE_PROJECT);
+      const activeProjectScope = args.include_all_projects ? undefined : (args.project || homeProject());
       let strategy: "graph-first" | "vector-first" = "vector-first";
       let merged: any[] | null = null;
       const degraded: DegradedComponent[] = [];
@@ -5082,7 +5089,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
           // so an unforeseen throw degrades the tier rather than the whole recall.
           searchColdPostgresOutcome(args.query, {
             limit: fetchLimit,
-            project: args.project ?? ACTIVE_PROJECT,
+            project: args.project ?? homeProject(),
             includeAllProjects: args.include_all_projects === true,
             createdAfter: args.created_after ?? null,
             lastAccessedAfter: args.last_accessed_after ?? null,
@@ -5273,7 +5280,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
         // not just what did, or a thin result set is unexplainable after the fact.
         degraded: degraded.map((d) => `${d.component}:${d.status}`).join(","),
         top_score: validResults.length > 0 ? (validResults[0] as any).score : null,
-        project_filter: args.include_all_projects ? "all" : (args.project || ACTIVE_PROJECT),
+        project_filter: args.include_all_projects ? "all" : (args.project || homeProject()),
       }, undefined, validResults as any[]);
 
       // Option 1: LRU Access Tracking — fire-and-forget update access_count and last_accessed_at
@@ -5332,7 +5339,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
           // Stamping verified is the verify grant's job (AMG P2 item 16), even from a recall.
           const failed = mem ? verifyTopCheck(topCollection, mem.payload) : [];
           if (mem && failed.length === 0 && !(await checkAccess(currentPrincipal(), {
-            operation: "verify", target: "memory_recall verify_top", scope: "none", activeProject: ACTIVE_PROJECT,
+            operation: "verify", target: "memory_recall verify_top", scope: "none", activeProject: homeProject(),
           })).allowed) failed.push("verify_grant");
           if (mem && failed.length > 0) {
             finalResults[0] = { ...top, verification: { verdict: "unverified", reasons: failed } };
@@ -5357,7 +5364,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       fireAndForget(() => writes.writeTrace({
         trace_id,
         query: args.query,
-        project: args.include_all_projects ? "all" : teamSettings.sharedOnly ? labelOrFingerprint(args.project || ACTIVE_PROJECT) : (args.project || ACTIVE_PROJECT),
+        project: args.include_all_projects ? "all" : teamSettings.sharedOnly ? labelOrFingerprint(args.project || homeProject()) : (args.project || homeProject()),
         strategy,
         results: (finalResults as any[]).slice(0, 50).map((r, i) => ({
           memory_id: r.id,
@@ -5389,7 +5396,7 @@ export async function handleMemoryRecall(args: z.infer<typeof RecallMemorySchema
       });
       const response: Record<string, unknown> = {
         success: true, trace_id,
-        project: args.include_all_projects ? "all" : (args.project || ACTIVE_PROJECT),
+        project: args.include_all_projects ? "all" : (args.project || homeProject()),
         strategy, memories: labelled,
         trust_notice: RECALL_TRUST_NOTICE,
       };
@@ -5537,7 +5544,7 @@ server.tool(
 
       // CISO C-S9B-E: emit audit event.
       const sensitivityField = (foundPayload as { sensitivity?: SensitivityLevel }).sensitivity || "internal";
-      const projectField = (foundPayload as { project?: string }).project || ACTIVE_PROJECT;
+      const projectField = (foundPayload as { project?: string }).project || homeProject();
       await logAudit("pin", {
         memory_id: args.memory_id,
         tier_collection: foundCollection,
@@ -6197,7 +6204,7 @@ server.tool(
 
           const episodeStartPayload = {
             task: args.task,
-            project: args.project || ACTIVE_PROJECT,
+            project: args.project || homeProject(),
             status: "active",
             started_at: new Date().toISOString(),
             agents_invoked: [],
@@ -6383,7 +6390,7 @@ server.tool(
             domain: args.domain || "general",
             agent: args.agent,
             error_type: args.error_type,
-            project: ACTIVE_PROJECT,
+            project: homeProject(),
             created_at: new Date().toISOString(),
             applied_count: 0,
             effectiveness_score: null,
@@ -6421,7 +6428,7 @@ server.tool(
           if (args.error_type) must.push({ key: "error_type", match: { value: args.error_type } });
 
           const projectShould = [
-            { key: "project", match: { value: ACTIVE_PROJECT } },
+            { key: "project", match: { value: homeProject() } },
             { key: "project", match: { value: "global" } },
           ];
           const filter = must.length > 0
@@ -6445,7 +6452,7 @@ server.tool(
           if (!embedding) throw new Error("Failed to generate embedding");
 
           const projectShould2 = [
-            { key: "project", match: { value: ACTIVE_PROJECT } },
+            { key: "project", match: { value: homeProject() } },
             { key: "project", match: { value: "global" } },
           ];
           const filter = args.agent
@@ -6643,7 +6650,7 @@ server.tool(
             steps: args.steps,
             notes: args.notes,
             source_episode: args.episode_id,
-            project: ACTIVE_PROJECT,
+            project: homeProject(),
             created_at: new Date().toISOString(),
             version: 1,
             times_used: 0,
@@ -6683,7 +6690,7 @@ server.tool(
           if (args.domain) procMust.push({ key: "domain", match: { value: args.domain } });
 
           const procProjectShould = [
-            { key: "project", match: { value: ACTIVE_PROJECT } },
+            { key: "project", match: { value: homeProject() } },
             { key: "project", match: { value: "global" } },
           ];
           const filterObj = procMust.length > 0
@@ -6896,7 +6903,7 @@ server.tool(
             execution_trace: args.execution_trace,
             key_decisions: args.key_decisions || [],
             outcome: args.outcome,
-            project: ACTIVE_PROJECT,
+            project: homeProject(),
             created_at: new Date().toISOString(),
             times_recalled: 0,
             helpfulness_score: null,
@@ -6931,7 +6938,7 @@ server.tool(
 
           const trajProjectFilter = {
             should: [
-              { key: "project", match: { value: ACTIVE_PROJECT } },
+              { key: "project", match: { value: homeProject() } },
               { key: "project", match: { value: "global" } },
             ],
           };
@@ -9679,7 +9686,7 @@ async function shareMemory(id: string, visibility: Visibility, seen?: string): P
   const result = await asSystem(() => switchVisibility({
     getPoint, scrollPoints, changePayload, deletePoints,
     cold: coldTierConfigured() ? { linked: coldRowsLinked, change: (row, owner, fields, read) => changeColdRow(row, fields, owner, read) } : null,
-    mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: ACTIVE_PROJECT })).allowed,
+    mayWrite: async (project) => (await checkAccess(caller, { operation: "write", target: "memory_share", scope: "explicit", project, activeProject: homeProject() })).allowed,
   }, viewer, id, visibility, seen));
   if (!result.changed?.length && !result.workflow_results_deleted) return result;
   const entry = await logAudit("visibility_change", { memory_id: result.memory_id, from: result.from, to: result.visibility, changed: result.changed, ...(result.workflow_results_deleted ? { workflow_results_deleted: result.workflow_results_deleted } : {}), complete: result.success }, "internal", result.project);
@@ -14480,7 +14487,7 @@ async function main() {
   bindStdioPrincipal(transport);
   await server.connect(transport);
   warmPolarityModel({ ollamaUrl: OLLAMA_URL }).catch(() => {});   // §2.2.12: keepAlive-gated, logs only, never throws
-  console.error(`${SERVER_NAME} MCP server v${SERVER_VERSION} running [project: ${ACTIVE_PROJECT}]`);
+  console.error(`${SERVER_NAME} MCP server v${SERVER_VERSION} running [project: ${STDIO_PROJECT}]`);
   exitWhenClientDisconnects();   // stdio client gone (pipe EOF) -> exit; /dev/null stdin (compose) keeps running
   // OBS-4: make the classification destination visible in every run's log. A wrong or
   // uninstalled model here degrades silently to `default`, which is exactly what went

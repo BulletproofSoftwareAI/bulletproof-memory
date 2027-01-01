@@ -122,7 +122,7 @@ const bridgePort = await freePort();
 const KEY = randomBytes(24).toString("hex");
 const env = (cls) => ({
   PATH: process.env.PATH, HOME: process.env.HOME, QDRANT_URL: qdrantUrl, OLLAMA_URL: deadOllama, RERANK_ENABLED: "false",
-  CLAUDE_PROJECT: "alpha", BPM_AUTHZ: "broker", AAB_URL: cfg.url, AAB_PEP_TOKEN: cfg.token, AAB_NODE_ID: cfg.nodeId,
+  CLAUDE_PROJECT: "alpha", BPM_ACCESS_DEFAULT: "admin", BPM_AUTHZ: "broker", AAB_URL: cfg.url, AAB_PEP_TOKEN: cfg.token, AAB_NODE_ID: cfg.nodeId,
   AAB_AGENT_KEY_FILE: keyPath(cls), AAB_AGENT_CLASS: cls, AAB_AGENT_VERSION: VERSION,
   GOVERNANCE_API_KEY: KEY, GOVERNANCE_HTTP_PORT: String(bridgePort), GOVERNANCE_BIND_ADDR: "127.0.0.1",
 });
