@@ -694,6 +694,53 @@ describe("neither BPM_ACCESS_POLICY nor BPM_ACCESS_DEFAULT is set", () => {
     expect(filters).toContain('"global"');
   });
 
+  it.each([
+    ["episode", "episodes", { operation: "start", task: "Rebuild the staging host" }],
+    ["learning", "learnings", { operation: "store", content: "The staging host needs a rebuild after an upgrade." }],
+    ["procedure", "procedures", { operation: "capture", name: "Rebuild the staging host", steps: [{ step: 1, action: "run the build" }] }],
+    ["trajectory", "trajectories", {
+      operation: "store", task_description: "Rebuild the staging host", execution_trace: [{ step: 1, action: "run the build", result: "done" }], outcome: { success: true },
+    }],
+  ])("%s of a session nobody gave a project is stored in no-project too", async (tool, collection, args) => {
+    const r = await callTool((await started({ PWD: "/" })).idx, tool, args);
+    expect(r.isError, r.text).toBeFalsy();
+    await settle();
+    const written = calls.filter((c) => c.collection === collection && c.method === "PUT").flatMap((c) => c.body?.points ?? []);
+    expect(written.map((p: any) => p.payload.project), r.text).toEqual(["no-project"]);
+  });
+
+  it("the administrator guide names every tool and operation that an agent session is refused", async () => {
+    const { idx } = await started({});
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await idx._connectServerForTests(serverT);
+    const client = new Client({ name: "access-control-test", version: "0.0.0" });
+    await client.connect(clientT);
+    const { tools } = await client.listTools();
+    await client.close();
+    const guide = readFileSync(join(import.meta.dirname, "../../../docs/ADMINISTRATOR.md"), "utf8");
+    const list = /An `agent` session is refused:\n([\s\S]*?)\nDo those operations/.exec(guide)![1].split(/^- /m);
+    const agent: Principal = { id: "x", via: "stdio", grants: new Set(["read", "write"]), projects: ["*"] };
+    const refused = (name: string, use: unknown) => !authorize(agent, toolAccessRequest(name, use, "mine")).allowed;
+    const missing: string[] = [];
+    for (const { name, inputSchema } of tools) {
+      const props = (inputSchema.properties ?? {}) as Record<string, { enum?: string[] }>;
+      let uses: Array<Record<string, unknown>> = [{ project: "mine", dry_run: false }];
+      for (const key of ["operation", "mode", "action"]) {
+        const values = props[key]?.enum;
+        if (values) uses = uses.flatMap((u) => values.map((v) => ({ ...u, [key]: v })));
+      }
+      const line = list.find((l) => l.includes(`\`${name}\``)) ?? "";
+      const whole = uses.every((u) => refused(name, u)) || line.includes(`\`${name}\` (all but`);
+      for (const use of uses.filter((u) => refused(name, u))) {
+        const named = [use.operation, use.mode].some((v) => line.includes(`\`${v}\``));
+        if (line === "" || !(whole || named)) missing.push(`${name} ${JSON.stringify(use)}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
   it("with admin that session stores in global, as before; a named global is refused and not moved", async () => {
     const r = await callTool((await started({ PWD: "/", BPM_ACCESS_DEFAULT: "admin" })).idx, "memory_store", NOTE);
     expect(r.isError, r.text).toBeFalsy();

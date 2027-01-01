@@ -69,7 +69,8 @@ def state_dir():
 
 
 def project_of(cwd):
-    return os.environ.get("CLAUDE_PROJECT") or os.path.basename(cwd.rstrip("/")) or "global"
+    # no-project: as the server names a session in the root directory
+    return os.environ.get("CLAUDE_PROJECT") or os.path.basename(cwd.rstrip("/")) or "no-project"
 
 
 def safe_name(value):

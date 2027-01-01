@@ -236,8 +236,8 @@ volumes and `packages/mcp-server/keys` are untracked and are not touched.
 `BPM_ACCESS_DEFAULT` it has. Without that line (or with an empty one) and without an access policy
 file, the session now holds `read` and `write` only, where it held every grant before. The server
 logs one line about it at start, and a refusal names the setting. To keep every grant, put
-`BPM_ACCESS_DEFAULT=admin` in `.env` before `docker compose up -d`. See
-[Per-principal access](#per-principal-access).
+`BPM_ACCESS_DEFAULT=admin` in `.env` before `docker compose up -d`. What is refused without it, and
+where a session started in `/` stores: [Per-principal access](#per-principal-access).
 
 - `qdrant`, `postgres`, `ollama`, `n8n` and `memgraph` are pinned in `docker-compose.yml` to
   a version and its registry digest, so `docker compose pull` does not move them. To update one,
@@ -956,7 +956,8 @@ project is `global`, and writing there needs `global_write`. So that a session w
 still store, a stdio principal with `write`, without `global_write` and with projects `*` then works
 in the project `no-project`: `memory_store`, `episode`, `learning`, `procedure` and `trajectory` write
 there, and recall searches it and `global`. It gets no further grant. With `BPM_ACCESS_DEFAULT=admin`
-such a session writes into `global`, as before. `CLAUDE_PROJECT=global` is taken at its word: a write
+such a session writes into `global`, as before. After a change from `agent` to `admin`, what it stored
+until then stays in `no-project`; a recall finds it with `project: "no-project"`. `CLAUDE_PROJECT=global` is taken at its word: a write
 without `global_write` is refused, not moved. The bridge is not affected.
 
 The `verify` stamps
@@ -979,11 +980,28 @@ the server. The startup log prints `Access policy <name> (sha256 <digest>): stdi
 "<name>", <n> bridge principal(s)` and one `Access policy:` line for each key it ignored.
 
 **Without a policy file: `BPM_ACCESS_DEFAULT`.** `agent`, the default since 4.0.0, leaves the
-model-driven stdio session `read` and `write`: no erasure, bulk edits, rollback, global writes,
-all-project recall or verification stamps. `admin` gives it every grant, the default before 4.0.0.
+model-driven stdio session `read` and `write`. `admin` gives it every grant, the default before 4.0.0.
 Any other value refuses everything. When the setting is missing or empty the session is an `agent`,
 the server logs one line that says so, and an `AccessDenied` names the setting; write `agent` or
-`admin` and both are gone. Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
+`admin` and both are gone. An `agent` session is refused:
+
+- deleting: `memory_forget` (all but `search`) and `data_sovereignty` `cascading_delete`;
+- bulk edits: `memory_prune` `execute` and `memory_organize` `prune` with `dry_run: false`,
+  `memory_organize` `cluster` with `merge`, `memory_consolidate` (all but `weight`),
+  `hippocampal_consolidation` (all but `status`), `memory_scratch` `clear`, `stigmergy` `decay` and
+  `stigmergy_decay`;
+- retiring or restoring a memory by its id, also in the session's own project: `memory_supersede`
+  `link` and `undo`, `contradiction_check` `resolve`;
+- decisions on held memories: `memory_quarantine` `release` and `reject`;
+- verification: `memory_verify` and `memory_boost`. `memory_store` with `last_verified_date` and
+  `memory_recall` with `verify_top` work, but set no stamp;
+- every write into the project `global`; a `memory_store` that `supersedes` a memory there is refused
+  as if that memory did not exist;
+- all projects at once: `include_all_projects: true`, and `memory_organize` `cluster` without a `project`;
+- identity and other agents: `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`,
+  `a2a_protocol` `delegate`, and `agent_marketplace` (all but `search` and `list_installed`).
+
+Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
 or, except erasure, through the bridge with its operator key. Under Docker Compose, set it in `.env` and run
 `docker compose up -d`: the stdio copy that `integrations/claude-code/mcp-stdio.sh` starts
 inherits the container's setting. That setting is container-wide (the launcher does not

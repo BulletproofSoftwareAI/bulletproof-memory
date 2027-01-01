@@ -32,9 +32,9 @@ PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says 
 `version` is 6, and the other 144 npm components were re-checked against the lock (version and
 SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
 inventory.
-**Release 4.0.0 (2027-01-01) changes four runtime components**: npm `@modelcontextprotocol/sdk` 1.32.2 → 1.32.3
-(declared `^1.32.3`) and Python `uvicorn` 0.56.0 → 0.58.0, `pyyaml` 6.0.4 → 6.0.5 and `python-multipart`
-0.0.34 → 0.0.37. This document and the CycloneDX file describe 4.0.0. The four entries were edited in place (version,
+**Release 4.0.0 (2027-01-01) changes five runtime components**: npm `@modelcontextprotocol/sdk` 1.32.2 → 1.32.3
+(declared `^1.32.3`) and Python `fastapi` 0.166.0 → 0.168.3, `uvicorn` 0.56.0 → 0.58.0, `pyyaml` 6.0.4 → 6.0.5 and `python-multipart`
+0.0.34 → 0.0.37. This document and the CycloneDX file describe 4.0.0. The five entries were edited in place (version,
 purl and the publisher hash from `package-lock.json` `integrity` or PyPI), not produced by a fresh Trivy run; the
 licences are unchanged. The dev-only `typescript` and `fast-check` moved too and are outside this inventory.
 **Releases 3.6.0 (2026-12-30), 3.5.1 (2026-12-29), 3.5.0 (2026-12-29), 3.4.2 (2026-12-27), 3.4.1 (2026-12-26), 3.4.0 (2026-12-26), 3.3.1 (2026-12-26), 3.3.0 (2026-12-26), 3.2.0 (2026-12-25), 3.1.2 (2026-12-25) and 3.1.1 (2026-12-24) change no component**: the runtime entries of `package-lock.json` and the Python requirements are as in 3.1.0, so the CycloneDX file was unchanged for them.
@@ -168,7 +168,7 @@ Pinned in [`packages/dashboard/app/requirements.txt`](../packages/dashboard/app/
 
 | Package | Version | License | Role |
 |---------|---------|---------|------|
-| `fastapi` | 0.166.0 | MIT | Web framework |
+| `fastapi` | 0.168.3 | MIT | Web framework |
 | `uvicorn` | 0.58.0 | BSD-3-Clause | ASGI server |
 | `httpx` | 0.29.0 | BSD-3-Clause | Async HTTP client (talks to Qdrant/Ollama) |
 | `jinja2` | 3.1.6 | BSD-3-Clause | HTML templating |

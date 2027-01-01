@@ -28,6 +28,9 @@
 // plus the registration's own env block, so the registration decides the polarity mode,
 // not the shell this runs from. `${VAR}` and `${VAR:-default}` in command, args, env and
 // cwd are expanded from this process's env, as Claude Code does for .mcp.json files.
+// Except with --recall-only it also gets BPM_ACCESS_DEFAULT=admin: forgetting the probes needs
+// the forget grant. That does not reach a server that the command starts in a container
+// (docker compose exec), and an access policy file goes before it: the grant must be given there.
 
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -198,7 +201,7 @@ async function main(argv) {
   const transport = new sdk.StdioClientTransport({
     command: reg.command,
     args: reg.args,
-    env: { ...sdk.getDefaultEnvironment(), ...reg.env },
+    env: { ...sdk.getDefaultEnvironment(), ...reg.env, ...(opts.recallOnly ? {} : { BPM_ACCESS_DEFAULT: "admin" }) },
     ...(reg.cwd ? { cwd: reg.cwd } : {}),
     stderr: "pipe", // server logs are drained, never relayed (they may carry anything)
   });

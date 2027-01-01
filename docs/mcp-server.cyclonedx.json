@@ -65,7 +65,7 @@
       },
       {
         "name": "bulletproof:updated-in-place",
-        "value": "4.0.0 (2027-01-01): npm @modelcontextprotocol/sdk 1.32.2 -> 1.32.3; pypi python-multipart 0.0.34 -> 0.0.37; pypi pyyaml 6.0.4 -> 6.0.5; pypi uvicorn 0.56.0 -> 0.58.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
+        "value": "4.0.0 (2027-01-01): npm @modelcontextprotocol/sdk 1.32.2 -> 1.32.3; pypi fastapi 0.166.0 -> 0.168.3; pypi python-multipart 0.0.34 -> 0.0.37; pypi pyyaml 6.0.4 -> 6.0.5; pypi uvicorn 0.56.0 -> 0.58.0. Entries edited from package-lock.json and PyPI; not a fresh Trivy run."
       }
     ]
   },
@@ -4145,11 +4145,11 @@
       ]
     },
     {
-      "bom-ref": "pkg:pypi/fastapi@0.166.0",
+      "bom-ref": "pkg:pypi/fastapi@0.168.3",
       "type": "library",
       "name": "fastapi",
-      "version": "0.166.0",
-      "purl": "pkg:pypi/fastapi@0.166.0",
+      "version": "0.168.3",
+      "purl": "pkg:pypi/fastapi@0.168.3",
       "properties": [
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -4157,17 +4157,17 @@
         },
         {
           "name": "bulletproof:hash-source",
-          "value": "pypi:fastapi-0.166.0-py3-none-any.whl"
+          "value": "pypi:fastapi-0.168.3-py3-none-any.whl"
         },
         {
           "name": "bulletproof:license-source",
-          "value": "pypi:fastapi-0.166.0 info"
+          "value": "pypi:fastapi-0.168.3 info"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "1fe7c83e328de6931066ac4c46eb442a5591ea4aa7232373d61cc61e606b0011"
+          "content": "8e53f25ff06f116f30b2478938bce798b8456b2c0ae0d3ef91939ae423226fcb"
         }
       ],
       "licenses": [
@@ -4375,7 +4375,7 @@
       "ref": "3043bfb7-c411-432f-8cf8-5e09cac59ceb",
       "dependsOn": [
         "pkg:pypi/asyncpg@0.32.0",
-        "pkg:pypi/fastapi@0.166.0",
+        "pkg:pypi/fastapi@0.168.3",
         "pkg:pypi/httpx@0.29.0",
         "pkg:pypi/itsdangerous@2.2.0",
         "pkg:pypi/jinja2@3.1.6",
@@ -5103,7 +5103,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:pypi/fastapi@0.166.0",
+      "ref": "pkg:pypi/fastapi@0.168.3",
       "dependsOn": []
     },
     {

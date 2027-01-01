@@ -130,9 +130,10 @@ the session ends; the stack's own server keeps the governance HTTP port. The sta
 running (`docker compose up -d`) for the server to connect.
 
 **What the assistant may do.** Since 4.0.0 the assistant's session holds `read` and `write` by
-default (`BPM_ACCESS_DEFAULT=agent` in `.env`): erasure, bulk edits, rollback, writes into the
-shared `global` project, all-project recall and verification stamps are refused with
-`AccessDenied`, and you do those from a separate admin session or, except erasure, through the
+default (`BPM_ACCESS_DEFAULT=agent` in `.env`): erasure, bulk edits, retiring or restoring
+a memory by its id, quarantine decisions, verification stamps, writes into the shared `global`
+project, all-project recall, and the identity and agent-delegation tools are refused with
+`AccessDenied` ([full list](docs/ADMINISTRATOR.md#per-principal-access)), and you do those from a separate admin session or, except erasure, through the
 governance bridge. To give the session every grant, as before 4.0.0, set
 `BPM_ACCESS_DEFAULT=admin` and run `docker compose up -d`. For per-agent keys and grants, use an access policy file
 (`BPM_ACCESS_POLICY`); with the shipped `docker-compose.yml`, name the file in `.env` as
