@@ -123,3 +123,10 @@ def test_every_package_the_dashboard_installs_is_pinned():
     assert _unpinned(text) == set()
     # The check sees a pin that is gone.
     assert _unpinned(re.sub(r"(?m)^starlette==.*$", "", text)) == {"starlette"}
+
+
+def test_the_image_installs_nothing_but_the_pinned_packages():
+    dockerfile = open(os.path.join(HERE, "..", "Dockerfile")).read()
+    installs = re.findall(r"pip3? install ([^\\\n&]*)", dockerfile)
+    assert [line.split() for line in installs] == [
+        ["--no-cache-dir", "--only-binary", ":all:", "-r", "requirements.txt"]]
