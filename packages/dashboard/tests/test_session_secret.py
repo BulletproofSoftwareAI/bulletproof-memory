@@ -24,6 +24,7 @@ PROTECTED = "/api/collections"
 def _load_main(monkeypatch, **env):
     for key in ("SESSION_SECRET", "DASHBOARD_USER"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     sys.modules.pop("main", None)

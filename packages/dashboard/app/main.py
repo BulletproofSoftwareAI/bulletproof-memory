@@ -92,7 +92,9 @@ except secret_files.SecretConfigError as _exc:
     raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
 
 # Auth config
-DASH_USER = secret_files.value("DASHBOARD_USER", "admin")
+# No preset name: unset or empty, nobody can sign in with the password, and the log and the
+# sign-in page say so.
+DASH_USER = secret_files.value("DASHBOARD_USER", "") or ""
 DASH_PASS_HASH = secret_files.value("DASHBOARD_PASS_HASH", "")
 
 # Trusted-header sign-in (trusted_header.py): off unless DASHBOARD_TRUSTED_HEADER_FILE
@@ -113,6 +115,13 @@ if TRUSTED_HEADER is not None:
         "as the dashboard user",
         trusted_header.SETTING,
     )
+NO_USER = (
+    "DASHBOARD_USER is not set, so nobody can sign in with the password. Set it to your user name "
+    "(in .env for docker compose) and start the dashboard again. Before, the name was admin when "
+    "it was not set: to keep it, set DASHBOARD_USER=admin."
+)
+if not DASH_USER:
+    log.warning("%s", NO_USER)
 
 # Serving under a path prefix (a front door that shows these pages at, say, /memory/).
 # The front door strips the prefix before it relays a request, so every route, the auth
@@ -305,7 +314,7 @@ def create_session_token(username: str) -> str:
 
 def get_session_user(request: Request) -> str | None:
     token = request.cookies.get("session")
-    if not token:
+    if not token or not DASH_USER:
         return None
     try:
         user = _signer.loads(token, max_age=SESSION_MAX_AGE)
@@ -769,8 +778,8 @@ templates.env.globals["read_only"] = lambda: READ_ONLY or (team.known() and peop
 templates.env.globals["team_mode"] = team.known
 templates.env.globals["person"] = people.viewer
 templates.env.globals["page_value"] = lambda: people.viewer().page if people.viewer() else people.OPERATOR_PAGE
-# The nonce attribute of every script element: in team mode the browser runs no other script (FrameHeaders).
-templates.env.globals["nonce"] = lambda: Markup(f' nonce="{_policy.get()["nonce"]}"') if _policy.get()["strict"] else ""
+# The nonce attribute of every script element: the browser runs no other script (FrameHeaders).
+templates.env.globals["nonce"] = lambda: Markup(f' nonce="{_policy.get()["nonce"]}"')
 # The pages' two third-party scripts (Chart.js, d3) are served from here, copied from
 # their npm releases (static/vendor/README.md), never from another origin: on a front
 # door's origin a script from a CDN would run with that origin's signed-in session.
@@ -778,8 +787,8 @@ app.mount("/static", StaticFiles(directory=str(_APP_DIR / "static")), name="stat
 
 # Public paths that don't require auth
 _PUBLIC_PATHS = {"/health", "/login", "/login/key", "/logout"}
-# How strict the answer of this request is; FrameHeaders makes it, the middleware may turn "strict" on.
-_policy: contextvars.ContextVar[dict] = contextvars.ContextVar("policy", default={"nonce": "", "strict": False})
+# The nonce of this answer, and whether the browser may keep a copy; FrameHeaders makes it, the middleware may turn "no_store" on.
+_policy: contextvars.ContextVar[dict] = contextvars.ContextVar("policy", default={"nonce": "", "no_store": False})
 
 
 def _at_base(path: str) -> str:
@@ -806,7 +815,7 @@ async def team_middleware(request: Request, call_next):
         rows = path in _ROW_ROUTES or path.startswith("/api/pg2/")
         await team.look_at_rows(ensure_mempg_pool if rows else _mempg_as_it_is, rows)
     if team.known():
-        _policy.get()["strict"] = True
+        _policy.get()["no_store"] = True
     if not team.signs_in() or team.on():
         for route in app.router.routes:
             if route.matches(request.scope)[0] is Match.FULL:
@@ -910,19 +919,14 @@ app.add_middleware(BackendErrorBarrier)
 
 class FrameHeaders:
     """Every answer may be shown in a frame only by a page of its own origin:
-    ``Content-Security-Policy: frame-ancestors 'self'``, and ``X-Frame-Options:
+    ``frame-ancestors 'self'`` in the Content-Security-Policy, and ``X-Frame-Options:
     SAMEORIGIN`` for a browser that does not read frame-ancestors. A front door that
     shows these pages inside its own frame serves both from one origin. Added last, so
     it is the outermost layer and the barrier's own 500 carries them too.
 
-    In team mode a page can show what a teammate wrote, next to the session of the one who reads
-    it. So there the browser runs only scripts of this app (its own files, and the elements that
-    carry the nonce of this one answer), sends requests only here, and keeps no copy."""
-
-    HEADERS = (
-        (b"content-security-policy", b"frame-ancestors 'self'"),
-        (b"x-frame-options", b"SAMEORIGIN"),
-    )
+    A page shows stored text next to the session of the one who reads it. So the browser runs only
+    scripts of this app (its own files, and the elements that carry the nonce of this one answer)
+    and sends requests only here. In team mode it also keeps no copy."""
 
     def __init__(self, inner):
         self.inner = inner
@@ -932,19 +936,20 @@ class FrameHeaders:
             await self.inner(scope, receive, send)
             return
 
-        policy = {"nonce": secrets.token_urlsafe(18), "strict": team.signs_in()}
+        policy = {"nonce": secrets.token_urlsafe(18), "no_store": team.signs_in()}
         _policy.set(policy)
         fixed = scope.get("path", "").startswith("/static/")
 
         async def framed_send(message):
             if message["type"] == "http.response.start":
-                own = list(self.HEADERS)
-                if policy["strict"]:
-                    own[0] = (own[0][0], (
+                own = [
+                    (b"content-security-policy", (
                         f"default-src 'self'; script-src 'self' 'nonce-{policy['nonce']}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                        "connect-src 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'").encode())
-                    if not fixed:
-                        own.append((b"cache-control", b"no-store"))
+                        "connect-src 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'").encode()),
+                    (b"x-frame-options", b"SAMEORIGIN"),
+                ]
+                if policy["no_store"] and not fixed:
+                    own.append((b"cache-control", b"no-store"))
                 names = {k for k, _ in own}
                 headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in names]
                 message = {**message, "headers": headers + own}
@@ -966,7 +971,7 @@ async def login_page(request: Request, error: str = Query(None)):
             return RedirectResponse(_at_base("/"), status_code=307)
         return templates.TemplateResponse(request, "login.html", {
             "request": request, "error": people.ERRORS.get(error, people.ERRORS["invalid"]) if error else None, "with_key": True,
-            "may_sign_in": people.may_sign_in_at(request, PUBLIC_ORIGIN), "with_password": TRUSTED_HEADER is None})
+            "may_sign_in": people.may_sign_in_at(request, PUBLIC_ORIGIN), "with_password": TRUSTED_HEADER is None, "no_user": None if DASH_USER else NO_USER})
     if get_request_user(request):
         return RedirectResponse(_at_base("/"), status_code=307)
     if TRUSTED_HEADER is not None:
@@ -976,7 +981,7 @@ async def login_page(request: Request, error: str = Query(None)):
             status_code=403,
         )
     return templates.TemplateResponse(request, "login.html", {
-        "request": request, "error": people.ERRORS["busy" if error == "busy" else "invalid"] if error else None, "with_key": False, "with_password": True})
+        "request": request, "error": people.ERRORS["busy" if error == "busy" else "invalid"] if error else None, "with_key": False, "with_password": True, "no_user": None if DASH_USER else NO_USER})
 
 
 @app.post("/login/key")

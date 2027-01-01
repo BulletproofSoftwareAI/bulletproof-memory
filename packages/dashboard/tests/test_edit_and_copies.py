@@ -25,8 +25,8 @@ NEW = "The key is somewhere else now"
 def env(monkeypatch):
     key = secrets.token_hex(32)
     monkeypatch.setenv("SESSION_SECRET", key)
-    for k in ("DASHBOARD_USER", "DASHBOARD_READ_ONLY"):
-        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
+    monkeypatch.delenv("DASHBOARD_READ_ONLY", raising=False)
     for m in ("main", "routes_extended"):
         sys.modules.pop(m, None)
     main = importlib.import_module("main")

@@ -38,7 +38,7 @@ Qdrant + Postgres + Ollama + n8n + the MCP server + this dashboard. Then, from t
 **repo root**, set your login and recreate the stack:
 
 ```bash
-# In .env, set DASHBOARD_PASS_HASH (double each "$", see .env.example), then:
+# In .env, set DASHBOARD_USER and DASHBOARD_PASS_HASH (double each "$", see .env.example), then:
 docker compose up -d
 ```
 
@@ -74,7 +74,7 @@ dashboard refuse to start. In the compose stack it is required (`install.sh` wri
 ```bash
 cd app
 pip install -r requirements.txt
-cp ../.env.example ../.env     # fill in backend URLs + DASHBOARD_PASS_HASH + SESSION_SECRET
+cp ../.env.example ../.env     # fill in backend URLs + DASHBOARD_USER + DASHBOARD_PASS_HASH + SESSION_SECRET
 set -a; . ../.env; set +a      # the app reads the environment only; it does not load .env
 uvicorn main:app --host 127.0.0.1 --port 8092
 ```
@@ -99,9 +99,10 @@ variable the app reads.
   lower-case letters, digits or `-`) is the prefix a front door strips before it relays a
   request. The routes still answer the unprefixed paths; every link, fetch, redirect and
   the cookie's `Path` carry the prefix. Every answer carries
-  `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so
-  only a page of the same origin can frame it. Chart.js and d3 are served from
-  `/static/vendor/` (`app/static/vendor/README.md`), never from a CDN.
+  `frame-ancestors 'self'` in its `Content-Security-Policy` and `X-Frame-Options: SAMEORIGIN`,
+  so only a page of the same origin can frame it. The same policy lets the browser run only
+  the dashboard's own scripts. Chart.js and d3 are served from `/static/vendor/`
+  (`app/static/vendor/README.md`), never from a CDN.
   `DASHBOARD_READ_ONLY=true` refuses `PUT`, `PATCH` and `DELETE` with 403 before any
   route runs, and the Memories page shows no Edit or Delete. Any other value than
   `true`, `false` or empty refuses to start, as does a bad prefix.
@@ -129,8 +130,8 @@ variable the app reads.
   header is then the only way in: no dashboard cookie is accepted and the password form
   answers 403. Nothing is stored: the header is checked on every request, so `/logout`
   cannot end that session (sign out at the front door; the dashboard's logout is
-  harmless). A file that breaks a rule refuses to start, and so does `FORWARDED_ALLOW_IPS`
-  in the environment.
+  harmless). A file that breaks a rule refuses to start, and so does `FORWARDED_ALLOW_IPS`,
+  `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` in the environment.
   **The trust boundary:** every process that can open a loopback connection to the
   dashboard is trusted as the operator, including any relay or sidecar in its network
   namespace and every client such a relay accepts. So the relay must accept only the front

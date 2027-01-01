@@ -31,6 +31,7 @@ def _load_main(monkeypatch, tmp_path, token=TOKEN, **env):
                  "BPM_REQUIRED_VARS", "DASHBOARD_USER", "DASHBOARD_USER_FILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SESSION_SECRET", SESSION)
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
     if token is not None:
         p = tmp_path / "read-token"
         p.write_text(token + "\n")

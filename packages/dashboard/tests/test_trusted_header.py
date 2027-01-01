@@ -34,7 +34,8 @@ QDRANT_OK = {"status": "ok", "result": {"points": [], "next_page_offset": None, 
 _IS_ROOT = hasattr(os, "getuid") and os.getuid() == 0
 _ENV = ("DASHBOARD_TRUSTED_HEADER", "DASHBOARD_TRUSTED_HEADER_FILE", "DASHBOARD_READ_TOKEN",
         "DASHBOARD_READ_TOKEN_FILE", "SESSION_SECRET", "SESSION_SECRET_FILE", "BPM_REQUIRED_VARS",
-        "DASHBOARD_USER", "DASHBOARD_USER_FILE", "FORWARDED_ALLOW_IPS")
+        "DASHBOARD_USER", "DASHBOARD_USER_FILE", "FORWARDED_ALLOW_IPS",
+        "UVICORN_FORWARDED_ALLOW_IPS", "UVICORN_PROXY_HEADERS")
 
 
 def _header_file(tmp_path, content=HEADER + "\n", mode=0o644, name="trusted-header"):
@@ -62,8 +63,7 @@ def _import_main(monkeypatch, owner_uid=None, **env):
 def _load_main(monkeypatch, tmp_path, mode_on=True, **env):
     if mode_on and "DASHBOARD_TRUSTED_HEADER_FILE" not in env:
         env["DASHBOARD_TRUSTED_HEADER_FILE"] = _header_file(tmp_path)
-    if mode_on:
-        env.setdefault("DASHBOARD_USER", USER)  # header mode requires it set explicitly
+    env.setdefault("DASHBOARD_USER", USER)  # there is no preset name
     main = _import_main(monkeypatch, owner_uid=os.getuid(), **env)
 
     async def fake_qdrant(method, path, body=None, timeout=10):
@@ -329,10 +329,29 @@ def test_why_the_image_turns_proxy_headers_off(monkeypatch, tmp_path):
         "/api/stats", headers=_hdr(**{"X-Forwarded-For": "127.0.0.1"})).status_code == 200
 
 
-@pytest.mark.parametrize("value", ["*", "127.0.0.1", ""])
-def test_forwarded_allow_ips_in_the_environment_refuses_to_start(monkeypatch, tmp_path, value):
-    msg = _refused(monkeypatch, _header_file(tmp_path), FORWARDED_ALLOW_IPS=value)
-    assert "FORWARDED_ALLOW_IPS" in msg and "--no-proxy-headers" in msg
+@pytest.mark.parametrize("name,value", [
+    ("FORWARDED_ALLOW_IPS", "*"), ("FORWARDED_ALLOW_IPS", "127.0.0.1"), ("FORWARDED_ALLOW_IPS", ""),
+    ("UVICORN_FORWARDED_ALLOW_IPS", "*"), ("UVICORN_FORWARDED_ALLOW_IPS", ""),
+    ("UVICORN_PROXY_HEADERS", "true"), ("UVICORN_PROXY_HEADERS", "1"), ("UVICORN_PROXY_HEADERS", "")])
+def test_uvicorns_proxy_settings_in_the_environment_refuse_to_start(monkeypatch, tmp_path, name, value):
+    msg = _refused(monkeypatch, _header_file(tmp_path), **{name: value})
+    assert f"and so is {name}:" in msg and "--no-proxy-headers" in msg
+
+
+@pytest.mark.parametrize("value", ["false", "False", "0", "no", "off"])
+def test_uvicorns_proxy_headers_switched_off_starts(monkeypatch, tmp_path, value):
+    assert _load_main(monkeypatch, tmp_path, UVICORN_PROXY_HEADERS=value).TRUSTED_HEADER == HEADER
+
+
+def test_uvicorns_command_line_reads_both_names(monkeypatch):
+    """Why the two names with the prefix are refused: uvicorn's own command line takes them."""
+    import click
+    from uvicorn.main import main as cli
+
+    monkeypatch.setenv("UVICORN_FORWARDED_ALLOW_IPS", "*")
+    monkeypatch.setenv("UVICORN_PROXY_HEADERS", "false")
+    ctx: click.Context = cli.make_context("uvicorn", ["main:app"], auto_envvar_prefix="UVICORN")
+    assert ctx.params["forwarded_allow_ips"] == "*" and ctx.params["proxy_headers"] is False
 
 
 def test_forwarded_allow_ips_with_the_mode_off_changes_nothing(monkeypatch, tmp_path):
@@ -458,7 +477,10 @@ def test_group_or_other_writable_file_refuses_to_start(monkeypatch, tmp_path, mo
 @pytest.mark.parametrize("mode", [0o4644, 0o2644, 0o1644, 0o645, 0o654, 0o655, 0o4444, 0o641, 0o610])
 def test_setuid_setgid_sticky_or_execute_file_refuses_to_start(monkeypatch, tmp_path, mode):
     p = _header_file(tmp_path)
-    os.chmod(p, mode)
+    try:
+        os.chmod(p, mode)
+    except OSError:
+        pass  # a kernel may refuse the sticky bit on a file; skipped below
     if os.stat(p).st_mode & 0o7777 != mode:
         pytest.skip(f"this filesystem does not keep mode {mode:04o} for this user")
     msg = _refused(monkeypatch, p)

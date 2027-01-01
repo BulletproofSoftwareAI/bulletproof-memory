@@ -10,8 +10,8 @@ module holds the rules for that header; main.py's auth middleware applies them.
   setgid, sticky, group or other write, or group or other execute bit, in directories
   that are each owned by uid 0 and not writable by group or others (or sticky), holding
   exactly one header name matching ``^[A-Za-z0-9-]{1,64}$`` (optionally followed by one
-  line ending). DASHBOARD_USER must be set explicitly, and FORWARDED_ALLOW_IPS must not
-  be set. A variable naming a file that fails any of these refuses to start; it never
+  line ending). DASHBOARD_USER must be set explicitly, and none of uvicorn's proxy-header
+  variables may be set (PROXY_HEADERS_ENV). A variable naming a file that fails any of these refuses to start; it never
   falls back to "on". Unset or empty: off. The file is read once, when main.py is
   imported.
 * The header is honoured only on a connection whose socket peer is 127.0.0.1 or ::1
@@ -58,10 +58,12 @@ REQUIRED_OWNER_UID = 0
 FORBIDDEN_MODE_BITS = 0o7000 | 0o011 | 0o022
 # Refused on a directory of the path, unless it is sticky: group or other write.
 DIR_FORBIDDEN_BITS = 0o022
-# uvicorn's list of peers whose X-Forwarded-For it believes. Set, the operator is running
-# uvicorn with proxy headers in mind, and a widened list would let a forged
-# X-Forwarded-For become the peer: refused with the mode on.
-PROXY_HEADERS_ENV = "FORWARDED_ALLOW_IPS"
+# uvicorn's list of peers whose X-Forwarded-For it believes, under both names it reads, and
+# its switch for proxy headers. Set, the operator is running uvicorn with proxy headers in
+# mind, and a widened list would let a forged X-Forwarded-For become the peer: refused with
+# the mode on. The switch may say "off", in the words uvicorn's command line reads as off.
+PROXY_HEADERS_ENV = ("FORWARDED_ALLOW_IPS", "UVICORN_FORWARDED_ALLOW_IPS", "UVICORN_PROXY_HEADERS")
+PROXY_HEADERS_OFF = frozenset({"0", "false", "f", "no", "n", "off"})
 LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
 
 
@@ -198,10 +200,13 @@ def resolve(env: Mapping[str, str], dash_user: str | None) -> str | None:
     path = env.get(SETTING, "")
     if not path:
         return None
-    if env.get(PROXY_HEADERS_ENV) is not None:
+    for name in PROXY_HEADERS_ENV:
+        said = env.get(name)
+        if said is None or (name == "UVICORN_PROXY_HEADERS" and said.strip().lower() in PROXY_HEADERS_OFF):
+            continue
         raise secret_files.SecretConfigError(
-            f"{SETTING} is set and so is {PROXY_HEADERS_ENV}: with the trusted header, uvicorn must not "
-            f"take the peer from X-Forwarded-For; unset {PROXY_HEADERS_ENV} and run uvicorn with --no-proxy-headers"
+            f"{SETTING} is set and so is {name}: with the trusted header, uvicorn must not "
+            f"take the peer from X-Forwarded-For; unset {name} and run uvicorn with --no-proxy-headers"
         )
     if not (env.get("DASHBOARD_USER", "") or env.get("DASHBOARD_USER_FILE", "")):
         raise secret_files.SecretConfigError(

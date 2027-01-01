@@ -7,8 +7,8 @@ that work, each tested here:
 * DASHBOARD_BASE_PATH: the prefix the front door strips before it relays a request. The
   routes and the auth rules still see the unprefixed path; only the URLs the pages write
   (links, fetches, redirects, the cookie's Path) carry the prefix. Empty: as before.
-* Every answer carries ``Content-Security-Policy: frame-ancestors 'self'`` and
-  ``X-Frame-Options: SAMEORIGIN``.
+* Every answer carries ``frame-ancestors 'self'`` and a script policy in its
+  ``Content-Security-Policy``, and ``X-Frame-Options: SAMEORIGIN``.
 * Scripts come from /static/vendor/ (test_supply_chain_pins.py pins the files).
 * DASHBOARD_READ_ONLY=true refuses PUT, PATCH and DELETE with 403 before any route runs,
   and the Memories page shows no Edit or Delete.
@@ -33,12 +33,15 @@ TEMPLATES = os.path.join(os.path.dirname(__file__), "..", "app", "templates")
 _ENV = ("DASHBOARD_BASE_PATH", "DASHBOARD_READ_ONLY", "DASHBOARD_TRUSTED_HEADER", "DASHBOARD_TRUSTED_HEADER_FILE",
         "DASHBOARD_READ_TOKEN", "DASHBOARD_READ_TOKEN_FILE", "SESSION_SECRET", "SESSION_SECRET_FILE",
         "BPM_REQUIRED_VARS", "DASHBOARD_USER", "DASHBOARD_USER_FILE", "DASHBOARD_PASS_HASH", "FORWARDED_ALLOW_IPS")
+USER = "admin"
 
 
 def _import(monkeypatch, **env):
     for name in _ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SESSION_SECRET", SESSION)
+    if USER is not None:
+        monkeypatch.setenv("DASHBOARD_USER", USER)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     for mod in ("main", "routes_extended", "secret_files", "trusted_header"):
@@ -267,7 +270,17 @@ def test_static_bypass_is_the_directory_only(monkeypatch):
 # Framing headers
 # ---------------------------------------------------------------------------
 def _assert_framed(r):
-    assert r.headers.get_list("content-security-policy") == ["frame-ancestors 'self'"], r.headers
+    policies = r.headers.get_list("content-security-policy")
+    assert len(policies) == 1, r.headers
+    policy = {d.split()[0]: d.split()[1:] for d in policies[0].split(";")}
+    assert policy["frame-ancestors"] == ["'self'"], policy
+    # The browser runs the dashboard's own files and what carries this answer's nonce, no other script.
+    own, nonce = policy["script-src"]
+    assert own == "'self'" and re.fullmatch(r"'nonce-[A-Za-z0-9_-]{24}'", nonce), policy
+    assert policy["default-src"] == policy["connect-src"] == policy["form-action"] == ["'self'"]
+    assert policy["object-src"] == policy["base-uri"] == ["'none'"]
+    for tag in re.findall(r"<script\b[^>]*>", r.text if "text/html" in r.headers.get("content-type", "") else ""):
+        assert "src=" in tag or f'nonce="{nonce[7:-1]}"' in tag, tag
     assert r.headers.get_list("x-frame-options") == ["SAMEORIGIN"], r.headers
 
 

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 
 def test_login_page_renders_from_a_source_checkout(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
     # Unreachable backends: the lifespan's pool attempts fail fast and are tolerated.
     for key, value in {
         "SESSION_SECRET": "s" * 64,
@@ -41,6 +42,7 @@ def test_every_page_renders_for_a_logged_in_user(monkeypatch):
     removed TemplateResponse(name, context); the old call raised TypeError on every page."""
     secret = "p" * 64
     monkeypatch.setenv("SESSION_SECRET", secret)
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
     monkeypatch.delenv("CONFIG_PATH", raising=False)
     sys.modules.pop("main", None)
     sys.modules.pop("routes_extended", None)

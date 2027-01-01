@@ -119,13 +119,14 @@
         </script>
         {% else %}<p class="subtitle">You cannot type your key here, because this address is not encrypted. Open the dashboard at its https address, or through an SSH tunnel at http://localhost. The operator can tell you how.</p>
         {% endif %}{% endif %}{% if with_password %}{% if with_key %}<p class="subtitle operator">Operator: the password shows shared memories only and changes nothing.</p>
-        {% endif %}<form method="post" action="{{ base }}/login">
+        {% endif %}{% if no_user %}<div class="error">{{ no_user }}</div>
+        {% else %}<form method="post" action="{{ base }}/login">
             <label for="username">Username</label>
             <input type="text" id="username" name="username" autocomplete="username"{% if not with_key %} autofocus{% endif %} required>
             <label for="password">Password</label>
             <input type="password" id="password" name="password" autocomplete="current-password" required>
             <button type="submit">Sign In</button>
-        </form>{% endif %}
+        </form>{% endif %}{% endif %}
     </div>
 </body>
 </html>

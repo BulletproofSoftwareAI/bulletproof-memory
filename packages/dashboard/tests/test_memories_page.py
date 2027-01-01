@@ -36,7 +36,7 @@ def _matches(payload, flt):
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("SESSION_SECRET", secrets.token_hex(32))
-    monkeypatch.delenv("DASHBOARD_USER", raising=False)
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
     monkeypatch.delenv("CONFIG_PATH", raising=False)
     sys.modules.pop("main", None)
     sys.modules.pop("routes_extended", None)

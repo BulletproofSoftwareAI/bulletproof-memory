@@ -7,6 +7,31 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Upgrading
+
+- **Set your dashboard user name.** Look for `DASHBOARD_USER` in `.env`. If it is there with a value, nothing changes. If it is
+  missing or empty, you signed in as `admin` until now: put `DASHBOARD_USER=admin` in `.env` (or a name you choose) and run
+  `docker compose up -d`. Without it nobody can sign in with the password; the sign-in page and the dashboard's log say so and name the
+  setting. People who sign in with their own key in team mode, and a dashboard that gets the setting from `DASHBOARD_USER_FILE`, are
+  not affected.
+
+### Changed
+
+- **The dashboard has no preset user name.** `docker-compose.yml`, `.env.example` and the dashboard no longer fill in `admin`. So with
+  the trusted-header sign-in on, a missing `DASHBOARD_USER` now refuses to start under the shipped compose file too.
+- **The browser runs only the dashboard's own scripts, in every mode.** The `Content-Security-Policy` that team mode had is now on every
+  answer. A proxy that adds scripts of its own to the pages no longer works.
+- **With the trusted-header sign-in on, the dashboard also refuses to start when `UVICORN_FORWARDED_ALLOW_IPS` or
+  `UVICORN_PROXY_HEADERS` is set** (`UVICORN_PROXY_HEADERS=false` is accepted), as it did for `FORWARDED_ALLOW_IPS`.
+
+### Documentation
+
+- The administrator guide says that `DASHBOARD_TRUSTED_HEADER` in the environment is refused whether the mode is on or off.
+- `SECURITY.md` no longer lists limits that are gone: the trailing-slash redirect, the workflow import that reported success after a
+  failure, and the missing test of the file owner. A new test calls every GET route of the dashboard and shows that none changes a store.
+
 ## 4.0.0 — 2027-01-01 The assistant's session reads and writes, and no more by default
 
 ### Upgrading
