@@ -16,7 +16,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `UVICORN_PROXY_HEADERS` with a value that does not switch it off. The dashboard then does not start, and the message names the
   variable. Remove the variable before you update (`UVICORN_PROXY_HEADERS=false` may stay). The shipped compose files set neither.
 - **The strict `Content-Security-Policy` now applies in every mode, not only in team mode.** Scripts that a proxy adds to the
-  dashboard's pages, inline or from another address, stop running. Turn that off in the proxy.
+  dashboard's pages, inline or from another address, stop running. Styles, images and fonts that it adds from another address, and
+  requests from the pages to one, are blocked too. Turn that off in the proxy.
 - **The `docker-compose.yml` in the repository still starts the 4.0.0 images** of the MCP server and the dashboard, also in the 4.1.0
   tag, until its digests move after the release. The changes to the dashboard come with the 4.1.0 image. The compose file
   attached to the release starts the 4.1.0 images ("Upgrades" in `docs/ADMINISTRATOR.md`).
@@ -35,7 +36,8 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **The browser runs only the dashboard's own scripts, in every mode.** The `Content-Security-Policy` that team mode had is now on every
-  answer. Scripts that a proxy adds, inline or from another address, no longer run.
+  answer. Scripts that a proxy adds, inline or from another address, no longer run; styles, images and fonts from another address,
+  and requests to one, are blocked.
 - **Breaking for a rare setup: with the trusted-header sign-in on, the dashboard also refuses to start when
   `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` is set** (`UVICORN_PROXY_HEADERS=false` is accepted), as it did for
   `FORWARDED_ALLOW_IPS`.
