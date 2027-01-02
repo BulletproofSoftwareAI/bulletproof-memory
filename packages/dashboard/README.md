@@ -133,6 +133,9 @@ variable the app reads.
   harmless). A file that breaks a rule refuses to start, and so does `FORWARDED_ALLOW_IPS`,
   `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` in the environment
   (`UVICORN_PROXY_HEADERS=false` is accepted).
+  Optional: `DASHBOARD_TRUSTED_HEADER_SECRET_FILE` names a file with a secret that the front door
+  must send as `X-Dashboard-Proxy-Secret` beside the header. Without it, what follows is all
+  there is.
   **The trust boundary:** every process that can open a loopback connection to the
   dashboard is trusted as the operator, including any relay or sidecar in its network
   namespace and every client such a relay accepts. So the relay must accept only the front

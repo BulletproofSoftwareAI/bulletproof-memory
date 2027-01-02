@@ -12,7 +12,7 @@
 // random per run; every CLAUDE_MEMORY_PG_* variable is cleared.
 import { deletedIds } from "./helpers/deleted-ids.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -28,7 +28,7 @@ const OLLAMA_URL = "http://127.0.0.1:59873";
 const ENV_KEYS = [
   "QDRANT_URL", "OLLAMA_URL", "GOVERNANCE_API_KEY", "BPM_ACCESS_POLICY", "BPM_ACCESS_DEFAULT", "BPM_PRINCIPAL",
   "BPM_AUTHZ", "BPM_MEMORY_WRITE_RATE_PER_MIN", "TEST_N8N_BRIDGE_KEY", "TEST_ADMIN_BRIDGE_KEY", "RERANK_ENABLED",
-  "CLAUDE_PROJECT", "PWD",
+  "CLAUDE_PROJECT", "PWD", "SESSIONS_JSONL_DIR",
   "CLAUDE_MEMORY_PG_USER", "CLAUDE_MEMORY_PG_DB", "CLAUDE_MEMORY_PG_PASSWORD", "CLAUDE_MEMORY_PG_HOST", "CLAUDE_MEMORY_PG_PORT",
   "STAGE_8_DUAL_WRITE", "STAGE_11_DUAL_WRITE", "STAGE_13_DUAL_WRITE",
 ] as const;
@@ -638,6 +638,86 @@ describe("MCP tools refuse a principal without the grant (stdio principal from B
   });
 });
 
+// ── What a session without all_projects reads ──────────────────────────────
+
+describe("without the all_projects grant a project is one project", () => {
+  const AGENTS: Array<[string, () => Record<string, string>]> = [
+    ["nothing set", () => ({})],
+    ["BPM_ACCESS_DEFAULT=agent", () => ({ BPM_ACCESS_DEFAULT: "agent" })],
+    ["a policy file", () => ({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "agent-a" })],
+  ];
+  const sessions = (): string => {
+    const dir = join(tmp, "sessions");
+    mkdirSync(join(dir, "all"), { recursive: true });
+    const said = (n: number, cwd: string) => {
+      const sessionId = `aaaaaaaa-0000-4000-8000-00000000000${n}`;
+      writeFileSync(join(dir, "all", `${sessionId}.jsonl`), JSON.stringify({
+        type: "user", sessionId, cwd, timestamp: new Date(Date.now() - 86_400_000).toISOString(), message: { role: "user", content: `quokka number ${n}` },
+      }) + "\n");
+    };
+    said(1, "/work/acme"); said(2, "/work/acme/api"); said(3, "/work/other");
+    return dir;
+  };
+  const found = (text: string): string[] => {
+    const r = JSON.parse(text);
+    return (r.hits ?? r.sessions).map((h: { session_id: string }) => h.session_id.slice(-1)).sort();
+  };
+
+  it.each(AGENTS)("%s: sessions_search and sessions_list refuse the root folder and name the setting", async (_n, env) => {
+    const idx = await load({ ...env(), SESSIONS_JSONL_DIR: sessions() });
+    for (const project of ["/", "//", "/.", " / ", "\\"]) {
+      for (const [tool, args] of [["sessions_search", { query: "quokka" }], ["sessions_list", {}]] as const) {
+        const res = await callTool(idx, tool, { ...args, project });
+        expect(res.isError, `${tool} ${project}`).toBe(true);
+        expect(JSON.parse(res.text).error).toMatch(/has no "all_projects" grant.*BPM_ACCESS_(DEFAULT|POLICY)/);
+      }
+    }
+  });
+
+  it.each(AGENTS)("%s: a named folder is exactly that folder; the start of one finds nothing", async (_n, env) => {
+    const idx = await load({ ...env(), SESSIONS_JSONL_DIR: sessions() });
+    for (const [tool, args] of [["sessions_search", { query: "quokka" }], ["sessions_list", {}]] as const) {
+      expect(found((await callTool(idx, tool, { ...args, project: "/work/acme" })).text), tool).toEqual(["1"]);
+      for (const project of ["/w", "/work", "/work/"]) expect(found((await callTool(idx, tool, { ...args, project })).text), `${tool} ${project}`).toEqual([]);
+    }
+  });
+
+  it("with the grant the start of a folder still matches, and \"/\" is every project", async () => {
+    const idx = await load({ BPM_ACCESS_DEFAULT: "admin", SESSIONS_JSONL_DIR: sessions() });
+    const search = async (project: string) => found((await callTool(idx, "sessions_search", { query: "quokka", project })).text);
+    expect(await search("/work/acme")).toEqual(["1", "2"]);
+    expect(await search("/")).toEqual(["1", "2", "3"]);
+  });
+
+  const searches = () => calls.filter((c) => /\/points\/search$/.test(c.path));
+  it.each(AGENTS)("%s: every search of memory_forget is limited to the session's project and global", async (_n, env) => {
+    const idx = await load({ ...env(), CLAUDE_PROJECT: "alpha" });
+    const res = await callTool(idx, "memory_forget", { mode: "search", query: "q" });
+    expect(JSON.parse(res.text)).toMatchObject({ success: true, searched_projects: ["alpha", "global"] });
+    expect(searches().length).toBeGreaterThan(5);
+    for (const c of searches()) {
+      expect(c.body.filter, c.path).toEqual({ should: [{ key: "project", match: { value: "alpha" } }, { key: "project", match: { value: "global" } }] });
+    }
+  });
+
+  it("with the grant memory_forget searches every project, as before", async () => {
+    const idx = await load({ BPM_ACCESS_DEFAULT: "admin", CLAUDE_PROJECT: "alpha" });
+    const res = await callTool(idx, "memory_forget", { mode: "search", query: "q" });
+    expect(JSON.parse(res.text).searched_projects).toBeUndefined();
+    expect(searches().length).toBeGreaterThan(5);
+    for (const c of searches()) expect(c.body.filter, c.path).toBeUndefined();
+  });
+
+  it("a refusal names what decides: the setting, or the policy file", () => {
+    const why = (env: Record<string, string>) => authorize(stdioPrincipal(loadAccessPolicy(env)), toolAccessRequest("sessions_list", { include_all_projects: true }, "p")).reason;
+    expect(why({})).toMatch(/BPM_ACCESS_DEFAULT is not set/);
+    expect(why({ BPM_ACCESS_DEFAULT: "agent" })).toMatch(/BPM_ACCESS_DEFAULT=agent decides this/);
+    const byFile = why({ BPM_ACCESS_POLICY: policyFile(POLICY), BPM_PRINCIPAL: "agent-a" });
+    expect(byFile).toMatch(/BPM_ACCESS_POLICY/);
+    expect(byFile).not.toContain("BPM_ACCESS_DEFAULT");
+  });
+});
+
 // ── The default since 4.0.0 (issue #124) ───────────────────────────────────
 
 describe("neither BPM_ACCESS_POLICY nor BPM_ACCESS_DEFAULT is set", () => {
@@ -671,8 +751,7 @@ describe("neither BPM_ACCESS_POLICY nor BPM_ACCESS_DEFAULT is set", () => {
     expect(unset.isError).toBe(true);
     expect(JSON.parse(unset.text).error).toMatch(/^AccessDenied: principal "local" has no "forget" grant.*BPM_ACCESS_DEFAULT=admin/);
     const agent = await callTool((await started({ BPM_ACCESS_DEFAULT: "agent" })).idx, "memory_forget", FORGET);
-    expect(JSON.parse(agent.text).error).toMatch(/has no "forget" grant/);
-    expect(agent.text).not.toContain("BPM_ACCESS_DEFAULT");
+    expect(JSON.parse(agent.text).error).toMatch(/has no "forget" grant.*BPM_ACCESS_DEFAULT=agent decides this/);
     await settle();
     expect(deleteCalls()).toEqual([]);
     await callTool((await started({ BPM_ACCESS_DEFAULT: "admin" })).idx, "memory_forget", FORGET);

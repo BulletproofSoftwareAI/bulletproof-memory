@@ -70,7 +70,7 @@ const PLACES: Entry[] = [
   { file: "index.ts", read: "getPoint(COLLECTIONS.LONG_TERM, current.id)", why: "memory_trace: a class and a score; previewsOf decides which text is shown" },
   { file: "index.ts", read: "getPoint(COLLECTIONS.LONG_TERM, edge.id)", why: "a score; previewsOf decides which text is shown" },
   { file: "index.ts", read: "getPoint(collection, args.memory_id)", why: "memory_verify: dates and a score, no text" },
-  { file: "index.ts", read: "searchPoints(col.name, embedding, 5, 0.3)", why: "memory_forget: the search before an erasure, which removes a retired memory too" },
+  { file: "index.ts", read: "searchPoints(col.name, embedding, 5, 0.3, own)", why: "memory_forget: the search before an erasure, which removes a retired memory too" },
   { file: "index.ts", read: 'scrollPoints(collection, { must: [{ key: "quarantine_status"', why: "the operator's quarantine review" },
   { file: "index.ts", read: 'scrollPoints(c, { should: ["original_id", "original_ids"]', why: "finds a moved memory; mayShow decides what is shown" },
   { file: "index.ts", read: "searchPoints(COLLECTIONS.LONG_TERM, embedding, 3, 0.82", why: "causal links: ids and a hash, no text" },

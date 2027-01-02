@@ -2,7 +2,9 @@
 // Spec: docs/specs/2026-07-02-openmemory-3-features-spec.md §3.6
 //
 // AC-7 (pre-sweep): seed an orphaned _selftest:true point in claude_memories, run
-// the pre-sweep, confirm it is cleared. Gated on a reachable Qdrant with a key.
+// the pre-sweep, confirm it is cleared. It writes into that collection and deletes from
+// it, so it runs only when asked for, and sends nothing before:
+//   SELF_TEST_LIVE=1 QDRANT_URL=... QDRANT_API_KEY=... npx vitest run tests/feature-self-test.test.ts
 //
 // The full dashboard / exit-code behavior (AC-1..AC-5, AC-8) is exercised by the
 // live run captured in the PR evidence; this file covers the pre-sweep unit + a
@@ -24,9 +26,10 @@ async function qdrantReachable(): Promise<boolean> {
   } catch { return false; }
 }
 
-const HAVE_QDRANT = await qdrantReachable();
+const ASKED = process.env.SELF_TEST_LIVE === "1";
+if (ASKED && !(await qdrantReachable())) throw new Error(`SELF_TEST_LIVE=1, but no Qdrant answers at ${QDRANT_URL}`);
 
-describe.runIf(HAVE_QDRANT)("AC-7 — MC0 pre-sweep clears orphaned _selftest points", () => {
+describe.runIf(ASKED)("AC-7 — MC0 pre-sweep clears orphaned _selftest points", () => {
   const headers: Record<string, string> = QDRANT_API_KEY
     ? { "Content-Type": "application/json", "api-key": QDRANT_API_KEY }
     : { "Content-Type": "application/json" };
@@ -62,7 +65,7 @@ describe.runIf(HAVE_QDRANT)("AC-7 — MC0 pre-sweep clears orphaned _selftest po
   });
 });
 
-describe.skipIf(HAVE_QDRANT)("AC-7 pre-sweep (skipped — Qdrant unreachable)", () => {
+describe.skipIf(ASKED)("AC-7 pre-sweep (skipped — SELF_TEST_LIVE is not 1)", () => {
   it("documents the skip", () => {
     expect(typeof presweepSelftestPoints).toBe("function");
   });

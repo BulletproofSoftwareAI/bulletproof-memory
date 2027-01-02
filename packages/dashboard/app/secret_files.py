@@ -52,6 +52,8 @@ DASHBOARD_FILE_SETTINGS: tuple[FileSetting, ...] = (
     # The read-only panel token (main.py, _READ_TOKEN_ROUTES). File only: new, so no
     # deployment passes it in the environment, and none ever should.
     FileSetting("DASHBOARD_READ_TOKEN", True, file_only=True),
+    # What the front door must send beside the trusted header (trusted_header.py). File only, for the same reason.
+    FileSetting("DASHBOARD_TRUSTED_HEADER_SECRET", True, file_only=True),
     FileSetting("DASHBOARD_PASS_HASH", True),
     FileSetting("SESSION_SECRET", True),
     FileSetting("QDRANT_API_KEY", True),

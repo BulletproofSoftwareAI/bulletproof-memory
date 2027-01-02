@@ -38,6 +38,12 @@ SETTING = "DASHBOARD_TRUSTED_HEADER_FILE"
 # The header name itself is configuration, read only from the file: a value in the
 # environment is refused so that nobody believes the mode is on (or off) because of it.
 REFUSED_ENV = "DASHBOARD_TRUSTED_HEADER"
+# Optional: a secret the front door sends in SECRET_HEADER beside the user header, so that
+# reaching the dashboard from loopback is not enough to sign in (secret_files.py reads it).
+SECRET_SETTING = "DASHBOARD_TRUSTED_HEADER_SECRET_FILE"
+SECRET_HEADER = "X-Dashboard-Proxy-Secret"
+# Characters every proxy passes on unchanged in a header value, and too many to guess.
+SECRET_VALUE = re.compile(r"\A[\x21-\x7e]{32,512}\Z")
 HEADER_NAME = re.compile(r"\A[A-Za-z0-9-]{1,64}\Z")
 # Headers a client, a browser or an ordinary proxy sets on its own, or that this
 # dashboard reads for something else. Naming one of them would make the identity depend
@@ -47,6 +53,7 @@ RESERVED_NAMES = frozenset({
     "user-agent", "content-type", "content-length", "transfer-encoding", "connection",
     "upgrade", "te", "trailer", "expect", "forwarded", "x-forwarded-for",
     "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip",
+    SECRET_HEADER.lower(),
 })
 MAX_FILE_BYTES = 256
 # The owner the file must have. A module constant, not a setting: nothing outside this
@@ -221,26 +228,50 @@ def resolve(env: Mapping[str, str], dash_user: str | None) -> str | None:
     return name
 
 
+def check_secret(header_name: str | None, secret: str | None) -> str | None:
+    """``secret`` when it can be used, None when none is configured. Raises
+    SecretConfigError naming the setting, never the value."""
+    if secret is None:
+        return None
+    if header_name is None:
+        raise secret_files.SecretConfigError(
+            f"{SECRET_SETTING} is set but {SETTING} is not: the secret only goes with the trusted header; "
+            "set both or neither"
+        )
+    if not SECRET_VALUE.match(secret):
+        raise secret_files.SecretConfigError(
+            f"{SECRET_SETTING}: the file must hold 32 to 512 printable ASCII characters without a space"
+        )
+    return secret
+
+
 def _digest(raw: bytes) -> bytes:
     return hashlib.sha256(raw).digest()
 
 
-def signed_in_user(header_name: str | None, peer_host: str | None, values: list[str], dash_user: str) -> str | None:
+def _one_value_equals(values: list[str], expected: str) -> bool:
+    """Exactly one copy of a header, with this value; compared in constant time. The
+    values are as Starlette decodes them (latin-1, so encoding gives back the bytes)."""
+    if len(values) != 1 or not values[0]:
+        return False
+    try:
+        raw = values[0].encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return hmac.compare_digest(_digest(raw), _digest(expected.encode("utf-8")))
+
+
+def signed_in_user(header_name: str | None, peer_host: str | None, values: list[str], dash_user: str,
+                   secret: str | None = None, secret_values: list[str] | None = None) -> str | None:
     """``dash_user`` when the header signs this request in, else None.
 
-    ``values`` are every copy of the header on the request, as Starlette decodes them
-    (latin-1, so ``encode("latin-1")`` gives back the bytes on the wire).
+    ``values`` are every copy of the header on the request, ``secret_values`` every copy
+    of SECRET_HEADER. That one counts only when a ``secret`` is configured.
     """
     if header_name is None or not dash_user:
         return None
     if peer_host not in LOOPBACK_PEERS:
         return None
-    if len(values) != 1 or not values[0]:
+    if secret is not None and not _one_value_equals(secret_values or [], secret):
         return None
-    try:
-        raw = values[0].encode("latin-1")
-    except UnicodeEncodeError:
-        return None
-    if hmac.compare_digest(_digest(raw), _digest(dash_user.encode("utf-8"))):
-        return dash_user
-    return None
+    return dash_user if _one_value_equals(values, dash_user) else None

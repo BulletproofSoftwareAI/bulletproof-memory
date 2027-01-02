@@ -52,6 +52,8 @@ export interface Turn {
 
 export interface ScopeOpts {
   project?: string;
+  /** `project` is exactly that working directory, not the start of one. */
+  exact_project?: boolean;
   include_all_projects?: boolean;
   since?: Date;
   until?: Date;

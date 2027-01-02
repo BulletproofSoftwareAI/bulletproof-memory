@@ -1,6 +1,8 @@
 // `node dist/audit-clean-cli.js` (npm run audit:clean): counts the audit entries and recall records that earlier versions
 // wrote with readable text or a plain digest of it, and with --apply --backup <file> replaces both with fingerprints.
 // Never run by the server.
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { AuditCleanRefused, cleanAudit, type AuditCleanDeps, type AuditCleanResult } from "./audit-clean.js";
 import { asSystem } from "./visibility.js";
 
@@ -72,7 +74,7 @@ async function defaultDeps(): Promise<AuditCleanDeps> {
 
 const isDirectRun = (() => {
   try {
-    return import.meta.url === (process.argv[1] ? new URL(`file://${process.argv[1]}`).href : "");
+    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
   } catch {
     return false;
   }

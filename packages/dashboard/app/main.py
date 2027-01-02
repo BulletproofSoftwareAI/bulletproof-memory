@@ -101,6 +101,8 @@ DASH_PASS_HASH = secret_files.value("DASHBOARD_PASS_HASH", "")
 # check refuses to start and never turns the mode on.
 try:
     TRUSTED_HEADER = trusted_header.resolve(os.environ, DASH_USER)
+    _TRUSTED_HEADER_SECRET = trusted_header.check_secret(
+        TRUSTED_HEADER, secret_files.from_file("DASHBOARD_TRUSTED_HEADER_SECRET"))
 except secret_files.SecretConfigError as _exc:
     log.error("refusing to start: %s", _exc)
     raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
@@ -111,8 +113,10 @@ if TRUSTED_HEADER is not None:
     # py/clear-text-logging-sensitive-data).
     log.info(
         "Trusted-header sign-in is on: the header named in %s, from a loopback peer, signs in "
-        "as the dashboard user",
+        "as the dashboard user%s",
         trusted_header.SETTING,
+        " when the front door's secret comes with it" if _TRUSTED_HEADER_SECRET is not None else
+        ". No secret is asked for: DASHBOARD_TRUSTED_HEADER_SECRET_FILE is not set",
     )
 # docker-compose.yml fills in admin itself, and then passes DASHBOARD_USER_CHOSEN empty.
 _user_set = os.environ.get("DASHBOARD_USER") or os.environ.get("DASHBOARD_USER_FILE")
@@ -331,7 +335,9 @@ def get_trusted_header_user(request: Request) -> str | None:
     if TRUSTED_HEADER is None:
         return None
     peer = request.client.host if request.client else None
-    return trusted_header.signed_in_user(TRUSTED_HEADER, peer, request.headers.getlist(TRUSTED_HEADER), DASH_USER)
+    return trusted_header.signed_in_user(
+        TRUSTED_HEADER, peer, request.headers.getlist(TRUSTED_HEADER), DASH_USER,
+        _TRUSTED_HEADER_SECRET, request.headers.getlist(trusted_header.SECRET_HEADER))
 
 
 def get_request_user(request: Request) -> str | None:

@@ -35,6 +35,10 @@ The harness reads **all** config from environment variables and does not load a 
 file. Export the variables first, for example `set -a; . ./.env; set +a` from a directory
 holding your `.env`.
 
+`tests/feature-self-test.test.ts` tests the pre-sweep against a real Qdrant: it writes a point into
+`claude_memories` and deletes every leftover self-test point there. It runs only with `SELF_TEST_LIVE=1`;
+without that it sends no request.
+
 ## Categories & checks (26)
 
 | Category | Checks |

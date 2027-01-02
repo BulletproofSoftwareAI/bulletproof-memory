@@ -252,16 +252,19 @@ function clock(deps: JsonlDeps): Clock {
   return { budgetMs, over: () => deps.now() - start >= budgetMs };
 }
 
+const matches = (scope: ScopeOpts, cwd: string): boolean =>
+  scope.exact_project === true ? cwd === scope.project : cwd.startsWith(scope.project ?? "");
+
 /** True unless the call is scoped to a project and `cwd` is known and outside it. */
 function projectAllows(scope: ScopeOpts, cwd: string | undefined): boolean {
   if (scope.include_all_projects === true || !scope.project) return true;
-  return cwd === undefined || cwd.startsWith(scope.project);
+  return cwd === undefined || matches(scope, cwd);
 }
 
 /** True when the call is unscoped by project, or `cwd` is known and inside the project. */
 function inProject(scope: ScopeOpts, cwd: string | undefined): boolean {
   if (scope.include_all_projects === true || !scope.project) return true;
-  return cwd !== undefined && cwd.startsWith(scope.project);
+  return cwd !== undefined && matches(scope, cwd);
 }
 
 /**

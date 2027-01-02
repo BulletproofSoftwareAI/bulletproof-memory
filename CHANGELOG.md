@@ -7,6 +7,42 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Upgrading
+
+- **Sessions without the `all_projects` grant find less.** That is every session with `BPM_ACCESS_DEFAULT=agent`, the default, and every
+  principal of a policy file without that grant. `sessions_search` and `sessions_list` refuse the `project` `/`, and any other `project`
+  is exactly one working directory: folders below it have to be named themselves. The search of `memory_forget` finds only memories of the session's project
+  and `global`. To keep the wider search for a session, give it the grant in a policy file, or use a session with
+  `BPM_ACCESS_DEFAULT=admin`. Nothing stored is changed.
+- **The trusted-header sign-in works as before** until you set the new `DASHBOARD_TRUSTED_HEADER_SECRET_FILE`. Let the front door send the
+  secret first: once the dashboard asks for it, a front door that does not send it signs nobody in.
+
+### Added
+
+- **A command that deletes a memory by its id without showing it,** for a memory that contains one of the server's own
+  credentials: every answer with such a credential is refused, so no tool and no page could delete it. `node dist/forget-by-id-cli.js --find` lists
+  the ids, `<id>` shows where the memory is stored, `<id> --confirm` deletes it in every memory collection, the cold tier and the
+  mirrored episodes. It exits with 0 only when nothing is left to do or to check. What it does not reach is in `docs/ADMINISTRATOR.md`, "Removing a memory that contains a credential".
+- **An optional secret for the trusted-header sign-in.** `DASHBOARD_TRUSTED_HEADER_SECRET_FILE` names a file with a secret that the front
+  door must send as `X-Dashboard-Proxy-Secret` beside the user header. Without it every process that reaches the dashboard from
+  loopback is still trusted.
+
+### Changed
+
+- **A refusal for a missing grant names the setting that decides:** `BPM_ACCESS_DEFAULT`, also when it is set to `agent`, or the
+  policy file in `BPM_ACCESS_POLICY`.
+- `tests/feature-self-test.test.ts` writes into a real Qdrant. It now runs only with `SELF_TEST_LIVE=1`, and sends nothing without it.
+
+### Fixed
+
+- **`/` as `project` no longer stands in for all projects.** Without the `all_projects` grant, `sessions_search` and `sessions_list`
+  could still read every project that way, and the search of `memory_forget` covered every project.
+- `dist/audit-clean-cli.js` did nothing, with exit code 0, when it was started through a symbolic link.
+- The texts of the past-session tools no longer say that most lookups need `include_all_projects: true`. A session is refused that by default.
+  The tool contract is 1.6.0 (texts only, old calls are still accepted).
+
 ## 4.1.0 — 2027-01-01 The dashboard runs only its own scripts, and asks for a user name
 
 ### Upgrading

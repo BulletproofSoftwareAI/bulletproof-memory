@@ -15,6 +15,7 @@ import hashlib
 import importlib
 import logging
 import os
+import secrets
 import subprocess
 import sys
 
@@ -32,7 +33,8 @@ LOOPBACK6 = ("::1", 50000)
 OUTSIDE = ("203.0.113.5", 50000)
 QDRANT_OK = {"status": "ok", "result": {"points": [], "next_page_offset": None, "count": 0, "collections": []}}
 _IS_ROOT = hasattr(os, "getuid") and os.getuid() == 0
-_ENV = ("DASHBOARD_TRUSTED_HEADER", "DASHBOARD_TRUSTED_HEADER_FILE", "DASHBOARD_READ_TOKEN",
+_ENV = ("DASHBOARD_TRUSTED_HEADER", "DASHBOARD_TRUSTED_HEADER_FILE", "DASHBOARD_TRUSTED_HEADER_SECRET",
+        "DASHBOARD_TRUSTED_HEADER_SECRET_FILE", "DASHBOARD_READ_TOKEN",
         "DASHBOARD_READ_TOKEN_FILE", "SESSION_SECRET", "SESSION_SECRET_FILE", "BPM_REQUIRED_VARS",
         "DASHBOARD_USER", "DASHBOARD_USER_FILE", "FORWARDED_ALLOW_IPS",
         "UVICORN_FORWARDED_ALLOW_IPS", "UVICORN_PROXY_HEADERS")
@@ -186,6 +188,63 @@ def test_the_start_log_names_the_setting_not_the_header(monkeypatch, tmp_path, c
     lines = [r.getMessage() for r in caplog.records if r.name == "memory-dashboard"]
     assert any("Trusted-header sign-in is on" in line and "DASHBOARD_TRUSTED_HEADER_FILE" in line for line in lines)
     assert HEADER.lower() not in caplog.text.lower()
+
+
+# --- the front door's secret beside the header (optional) --------------------------------
+
+SECRET_HEADER = "X-Dashboard-Proxy-Secret"
+
+
+def _with_secret(monkeypatch, tmp_path, content=None, mode=0o600, **env):
+    value = secrets.token_hex(32)
+    path = _header_file(tmp_path, content=(value + "\n") if content is None else content, mode=mode, name="proxy-value")
+    return value, _load_main(monkeypatch, tmp_path, DASHBOARD_TRUSTED_HEADER_SECRET_FILE=path, **env)
+
+
+def test_with_a_secret_the_header_alone_no_longer_signs_in(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    value, main = _with_secret(monkeypatch, tmp_path)
+    c = _client(main)
+    assert c.get("/api/stats", headers=_hdr(**{SECRET_HEADER: value})).status_code == 200
+    wrong = [{}, {SECRET_HEADER: ""}, {SECRET_HEADER: value[:-1]}, {SECRET_HEADER: value + "x"},
+             {SECRET_HEADER: value.upper() if value.upper() != value else "x" * 64}, {SECRET_HEADER: USER}]
+    for extra in wrong:
+        assert c.get("/api/stats", headers=_hdr(**extra)).status_code == 401, len(extra)
+        assert c.put("/api/memories/abc", headers=_hdr(**extra)).status_code == 401, len(extra)
+    twice = [(HEADER, USER), (SECRET_HEADER, value), (SECRET_HEADER, value)]
+    assert c.get("/api/stats", headers=twice).status_code == 401
+    # The secret alone signs nobody in, nor does it from outside.
+    assert c.get("/api/stats", headers={SECRET_HEADER: value}).status_code == 401
+    assert _client(main, OUTSIDE).get("/api/stats", headers=_hdr(**{SECRET_HEADER: value})).status_code == 401
+    assert value not in caplog.text
+
+
+def test_without_a_secret_the_header_signs_in_as_before_and_the_log_says_so(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="memory-dashboard")
+    c = _client(_load_main(monkeypatch, tmp_path))
+    assert c.get("/api/stats", headers=_hdr()).status_code == 200
+    assert c.get("/api/stats", headers=_hdr(**{SECRET_HEADER: "anything"})).status_code == 200
+    assert "DASHBOARD_TRUSTED_HEADER_SECRET_FILE is not set" in caplog.text
+
+
+@pytest.mark.parametrize("content, mode, why", [
+    ("", 0o600, "empty"), ("short", 0o600, "32 to 512"), ("a b" * 20, 0o600, "32 to 512"),
+    ("line\n" * 20, 0o600, "32 to 512"), ("z" * 40, 0o644, "mode")])
+def test_an_unusable_secret_refuses_to_start(monkeypatch, tmp_path, content, mode, why):
+    with pytest.raises(SystemExit) as refused:
+        _with_secret(monkeypatch, tmp_path, content=content, mode=mode)
+    said = str(refused.value)
+    assert "DASHBOARD_TRUSTED_HEADER_SECRET_FILE" in said and why in said
+    assert not content or content not in said
+
+
+def test_a_secret_that_would_not_be_asked_for_refuses_to_start(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="set both or neither"):
+        _with_secret(monkeypatch, tmp_path, mode_on=False)
+    with pytest.raises(SystemExit, match="read only from DASHBOARD_TRUSTED_HEADER_SECRET_FILE"):
+        _load_main(monkeypatch, tmp_path, DASHBOARD_TRUSTED_HEADER_SECRET="z" * 40)
+    with pytest.raises(SystemExit, match="choose a dedicated name"):
+        _load_main(monkeypatch, tmp_path, DASHBOARD_TRUSTED_HEADER_FILE=_header_file(tmp_path, "X-Dashboard-Proxy-Secret"))
 
 
 # --- mode on, anything else is no header ------------------------------------------------

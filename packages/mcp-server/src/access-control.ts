@@ -66,6 +66,10 @@ export const DEFAULT_STDIO_PRINCIPAL = "local";
 export const UNNAMED_PROJECT = "no-project";
 /** Said at start and in a refusal when neither BPM_ACCESS_POLICY nor BPM_ACCESS_DEFAULT is set. */
 export const UNSET_DEFAULT_HINT = "BPM_ACCESS_DEFAULT is not set, and since 4.0.0 that means read and write only; whoever runs this server can set BPM_ACCESS_DEFAULT=admin for every grant, as before";
+/** In a refusal when BPM_ACCESS_DEFAULT=agent is what decides. */
+export const AGENT_DEFAULT_HINT = "BPM_ACCESS_DEFAULT=agent decides this: read and write only; whoever runs this server can set BPM_ACCESS_DEFAULT=admin for every grant";
+/** In a refusal when the grants come from a policy file. */
+export const POLICY_HINT = "The access policy file decides this (BPM_ACCESS_POLICY); whoever runs this server can change it";
 const PRINCIPAL_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 /** A person's id, as the core event format writes it. */
 export const PERSON_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
@@ -87,7 +91,7 @@ export interface Principal {
   writeRatePerMin?: number;
   /** Set when the principal must be refused everything (policy error, unknown principal). */
   denyAll?: string;
-  /** Added to the reason when a grant is missing. */
+  /** Names the setting that decides, in the reason when a grant is missing. Without it: POLICY_HINT. */
   hint?: string;
   /** The person this principal acts for (src/visibility.ts): verified by its own bridge key, else self-declared. */
   person?: { id: string; assurance: "self-declared" | "verified" };
@@ -272,7 +276,7 @@ export function stdioPrincipal(policy: AccessPolicy): Principal {
     id: p.id, via: "stdio", grants: p.grants, projects: p.projects, ...(p.writeRatePerMin ? { writeRatePerMin: p.writeRatePerMin } : {}),
     // Nobody signed in: the launch configuration says who this is.
     ...(p.person !== undefined ? { person: { id: p.person, assurance: "self-declared" as const } } : {}),
-    ...(policy.defaultUnset ? { hint: UNSET_DEFAULT_HINT } : {}),
+    ...(policy.defaultUnset ? { hint: UNSET_DEFAULT_HINT } : policy.name === "default-agent" && policy.source === "default" ? { hint: AGENT_DEFAULT_HINT } : {}),
   };
 }
 
@@ -379,6 +383,8 @@ interface ToolRule {
   unconfined?: (a: Args) => boolean;
   /** The call writes into this project (its `project`, else the active one): "global" needs global_write. */
   writesInto?: (a: Args, activeProject: string) => string;
+  /** With these arguments the call reads every project, although it names one. */
+  everyProject?: (a: Args) => boolean;
   /** It names one memory, and its handler checks the owner and the grants in that memory's own project. */
   ownRecord?: true;
 }
@@ -396,6 +402,8 @@ const clusterUnscoped = (a: Args): boolean =>
   a.operation === "cluster" && (a.include_all_projects === true || typeof a.project !== "string" || a.project === "");
 const W = rule("write");
 const R = rule("read");
+/** sessions_search and sessions_list: every folder is below "/", so that `project` is every project. */
+const SESSIONS: ToolRule = { ...R, everyProject: (a) => typeof a.project === "string" && /^[\s./\\]+$/.test(a.project) };
 
 /**
  * Every registered tool is listed (tests/access-control.test.ts checks the server's
@@ -405,7 +413,7 @@ const R = rule("read");
 export const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   // Memories: reads.
   memory_recall: rule("read", "active"),
-  rag_search: R, sessions_search: R, sessions_list: R, sessions_read: R, session_recalled: R,
+  rag_search: R, sessions_search: SESSIONS, sessions_list: SESSIONS, sessions_read: R, session_recalled: R,
   memory_trace: R, memory_impact: R, memory_journal: R,
   governance_report: R, governance_gap_analysis: R, compliance_dashboard: R,
   graph_traverse: rule("read", "explicit"), graph_neighbors: rule("read", "explicit"), graph_path: rule("read", "explicit"),
@@ -551,7 +559,7 @@ export function toolAccessRequest(tool: string, args: unknown, activeProject: st
   const unconfined = r?.unconfined?.(a) === true;
   // A tool that searches every project when no project is named (memory_organize cluster)
   // is an all-projects read, and its writes may land in "global".
-  const allProjects = a.include_all_projects === true || (unconfined && r?.unconfined === clusterUnscoped);
+  const allProjects = a.include_all_projects === true || (unconfined && r?.unconfined === clusterUnscoped) || r?.everyProject?.(a) === true;
   return {
     operation,
     target: tool,
@@ -597,7 +605,7 @@ export function authorize(principal: Principal, req: AccessRequest): AccessDecis
   const deny = (reason: string): AccessDecision => ({ allowed: false, needed, reason, ...(project ? { project } : {}) });
   if (principal.denyAll) return deny(principal.denyAll);
   for (const n of needed) {
-    if (!principal.grants.has(n)) return deny(`principal "${principal.id}" has no "${n}" grant (${req.target})${principal.hint ? `. ${principal.hint}` : ""}`);
+    if (!principal.grants.has(n)) return deny(`principal "${principal.id}" has no "${n}" grant (${req.target}). ${principal.hint ?? POLICY_HINT}`);
   }
   const anyProject = principal.projects.includes("*");
   if (!anyProject && !req.ownRecord) {
