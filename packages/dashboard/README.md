@@ -131,7 +131,8 @@ variable the app reads.
   answers 403. Nothing is stored: the header is checked on every request, so `/logout`
   cannot end that session (sign out at the front door; the dashboard's logout is
   harmless). A file that breaks a rule refuses to start, and so does `FORWARDED_ALLOW_IPS`,
-  `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` in the environment.
+  `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` in the environment
+  (`UVICORN_PROXY_HEADERS=false` is accepted).
   **The trust boundary:** every process that can open a loopback connection to the
   dashboard is trusted as the operator, including any relay or sidecar in its network
   namespace and every client such a relay accepts. So the relay must accept only the front

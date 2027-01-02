@@ -11,16 +11,18 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Upgrading
 
-- **Set your dashboard user name.** Look for `DASHBOARD_USER` in `.env`. If it is there with a value, nothing changes. If it is
-  missing or empty, you signed in as `admin` until now: put `DASHBOARD_USER=admin` in `.env` (or a name you choose) and run
-  `docker compose up -d`. Without it nobody can sign in with the password; the sign-in page and the dashboard's log say so and name the
-  setting. People who sign in with their own key in team mode, and a dashboard that gets the setting from `DASHBOARD_USER_FILE`, are
-  not affected.
+- **Only with the trusted-header sign-in on (`DASHBOARD_TRUSTED_HEADER_FILE`):** look for `UVICORN_FORWARDED_ALLOW_IPS` and
+  `UVICORN_PROXY_HEADERS` in the dashboard's environment. With either one set, the dashboard now refuses to start and names the variable.
+  Remove it before you update, or set `UVICORN_PROXY_HEADERS=false`. The shipped compose file sets neither.
+
+### Deprecated
+
+- **A dashboard without `DASHBOARD_USER`.** The user name is still `admin` then, and sign-in works as before, but the dashboard logs one
+  warning at the start: a later major version will require the setting. Choose a name and put it in `.env`. The example files no longer
+  fill in `admin`, and the install guide asks for a name. An empty `DASHBOARD_USER` counts as not set.
 
 ### Changed
 
-- **The dashboard has no preset user name.** `docker-compose.yml`, `.env.example` and the dashboard no longer fill in `admin`. So with
-  the trusted-header sign-in on, a missing `DASHBOARD_USER` now refuses to start under the shipped compose file too.
 - **The browser runs only the dashboard's own scripts, in every mode.** The `Content-Security-Policy` that team mode had is now on every
   answer. A proxy that adds scripts of its own to the pages no longer works.
 - **With the trusted-header sign-in on, the dashboard also refuses to start when `UVICORN_FORWARDED_ALLOW_IPS` or

@@ -92,9 +92,8 @@ except secret_files.SecretConfigError as _exc:
     raise SystemExit(f"memory-dashboard: refusing to start: {_exc}") from None
 
 # Auth config
-# No preset name: unset or empty, nobody can sign in with the password, and the log and the
-# sign-in page say so.
-DASH_USER = secret_files.value("DASHBOARD_USER", "") or ""
+# Unset or empty, the name is admin, and the log asks for one (below).
+DASH_USER = secret_files.value("DASHBOARD_USER") or "admin"
 DASH_PASS_HASH = secret_files.value("DASHBOARD_PASS_HASH", "")
 
 # Trusted-header sign-in (trusted_header.py): off unless DASHBOARD_TRUSTED_HEADER_FILE
@@ -115,13 +114,13 @@ if TRUSTED_HEADER is not None:
         "as the dashboard user",
         trusted_header.SETTING,
     )
-NO_USER = (
-    "DASHBOARD_USER is not set, so nobody can sign in with the password. Set it to your user name "
-    "(in .env for docker compose) and start the dashboard again. Before, the name was admin when "
-    "it was not set: to keep it, set DASHBOARD_USER=admin."
-)
-if not DASH_USER:
-    log.warning("%s", NO_USER)
+# docker-compose.yml fills in admin itself, and then passes DASHBOARD_USER_CHOSEN empty.
+_user_set = os.environ.get("DASHBOARD_USER") or os.environ.get("DASHBOARD_USER_FILE")
+if not _user_set or (DASH_USER == "admin" and os.environ.get("DASHBOARD_USER_CHOSEN") == ""):
+    log.warning(
+        "DASHBOARD_USER is not set, so the dashboard's user name is admin. Set DASHBOARD_USER to a name "
+        "you choose (in .env for docker compose): a later major version will require it."
+    )
 
 # Serving under a path prefix (a front door that shows these pages at, say, /memory/).
 # The front door strips the prefix before it relays a request, so every route, the auth
@@ -314,7 +313,7 @@ def create_session_token(username: str) -> str:
 
 def get_session_user(request: Request) -> str | None:
     token = request.cookies.get("session")
-    if not token or not DASH_USER:
+    if not token:
         return None
     try:
         user = _signer.loads(token, max_age=SESSION_MAX_AGE)
@@ -971,7 +970,7 @@ async def login_page(request: Request, error: str = Query(None)):
             return RedirectResponse(_at_base("/"), status_code=307)
         return templates.TemplateResponse(request, "login.html", {
             "request": request, "error": people.ERRORS.get(error, people.ERRORS["invalid"]) if error else None, "with_key": True,
-            "may_sign_in": people.may_sign_in_at(request, PUBLIC_ORIGIN), "with_password": TRUSTED_HEADER is None, "no_user": None if DASH_USER else NO_USER})
+            "may_sign_in": people.may_sign_in_at(request, PUBLIC_ORIGIN), "with_password": TRUSTED_HEADER is None})
     if get_request_user(request):
         return RedirectResponse(_at_base("/"), status_code=307)
     if TRUSTED_HEADER is not None:
@@ -981,7 +980,7 @@ async def login_page(request: Request, error: str = Query(None)):
             status_code=403,
         )
     return templates.TemplateResponse(request, "login.html", {
-        "request": request, "error": people.ERRORS["busy" if error == "busy" else "invalid"] if error else None, "with_key": False, "with_password": True, "no_user": None if DASH_USER else NO_USER})
+        "request": request, "error": people.ERRORS["busy" if error == "busy" else "invalid"] if error else None, "with_key": False, "with_password": True})
 
 
 @app.post("/login/key")

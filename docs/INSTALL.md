@@ -111,7 +111,7 @@ The installer prints these; they're required for full functionality:
    `postgres`, port `5432`, and the `MEMPG_DB` / `MEMPG_APP_USER` / `MEMPG_APP_PASSWORD` values (`MEMPG_USER` / `MEMPG_PASSWORD` on a stack installed with `BPM_PG_ROLES=0`) from
    `.env`, and select it on that node. Until you do, the canary's recall runs but no
    `audit.memory_health` row is written.
-2. **Set a dashboard user name and password.** Set `DASHBOARD_USER` in `.env` to the name you want. Generate a hash and put it in `.env`, then re-apply:
+2. **Set a dashboard user name and password.** Set `DASHBOARD_USER` in `.env` to a name you choose. Generate a hash and put it in `.env`, then re-apply:
    ```bash
    python3 -c "import hashlib,secrets;p='YOUR_PASSWORD';s=secrets.token_hex(16);print('pbkdf2_sha256\$600000\$'+s+'\$'+hashlib.pbkdf2_hmac('sha256',p.encode(),bytes.fromhex(s),600000).hex())"
    # paste into DASHBOARD_PASS_HASH in .env, then:
@@ -167,7 +167,7 @@ start while one is empty, and `install.sh` generates each one that is missing.
 | `BPM_AUDIT_KEY` | *(empty; generated)* | Recommended. Key of the fingerprints that stand for texts in the audit log. Same value for the server and the dashboard. Empty: fingerprints match only inside one run of a process. |
 | `DASHBOARD_PASS_HASH` | *(empty)* | **Yes** — salted pbkdf2 hash of your dashboard password (see post-install step 2). |
 | `SESSION_SECRET` | *(empty in `.env.example`)* | Signs dashboard session cookies. `install.sh` writes a random 64-hex value when it is empty; `docker compose` refuses to start while it is empty, and the dashboard refuses a value shorter than 32 characters. |
-| `DASHBOARD_USER` | *(unset)* | **Yes** — the user name you sign in to the dashboard with. Without it nobody can sign in with the password, and the sign-in page says so. |
+| `DASHBOARD_USER` | `admin` | **Choose one** — the user name you sign in to the dashboard with. Without it the name is `admin` and the dashboard logs a warning; a later major version will require the setting. |
 | `EMBED_MODEL` | `nomic-embed-text` | Change only if you use a different Ollama embedding model (768-dim, or re-init collections). |
 | `MEMORY_LLM_MODEL` | `llama3.2:3b` | Local model for the LLM-backed workflows and the store-time classifier. |
 | `CLAUDE_MEMORY_POLARITY_MODE` | `regex` | `ollama` enables model-based polarity labelling. In the compose stack it falls back to regex: the polarity classifier only calls a loopback Ollama (`polarity.ts`) and checks the pinned model's files under `~/.ollama/models` on the server's own filesystem. |
@@ -189,7 +189,7 @@ Full administration (backups, upgrades, scaling, security hardening) is covered 
 | Qdrant/Postgres never report healthy | Check `docker compose logs qdrant postgres`. Usually a port collision — change the port in `.env`. |
 | Workflow import "had issues" | n8n was still migrating. Re-run `bash workflows/import-workflows.sh`, or import from the n8n UI. |
 | Ollama pull is slow / stalls | The models are multi-GB. Watch `docker compose logs ollama`; or bring your own Ollama and comment out the service. |
-| Dashboard shows 401 / can't log in | `DASHBOARD_USER` or `DASHBOARD_PASS_HASH` unset. Set both (see post-install step 2) and `docker compose up -d`. |
+| Dashboard shows 401 / can't log in | `DASHBOARD_PASS_HASH` unset, or another user name than `DASHBOARD_USER` (`admin` when it is not set). Set both (see post-install step 2) and `docker compose up -d`. |
 | `required variable SESSION_SECRET is missing a value` | Run `bash init/ensure-session-secret.sh` (writes a random value into `.env`), then retry. |
 | `required variable ... is missing a value` for `QDRANT_API_KEY`, `MEMPG_PASSWORD`, `N8N_ENCRYPTION_KEY`, `WEBHOOK_API_KEY` or `GOVERNANCE_API_KEY` | Run `bash init/ensure-secrets.sh`. On an install from before these became required, first put the value the stack was created with into `.env` (older releases used `memory` for `MEMPG_PASSWORD` and `changeme-encryption-key` for `N8N_ENCRYPTION_KEY`), or Postgres and n8n will reject the new one. |
 | A service is no longer reachable from another machine | Published ports now bind `127.0.0.1`. Set `BIND_ADDR` in `.env` (see Configuration) and `docker compose up -d`. |

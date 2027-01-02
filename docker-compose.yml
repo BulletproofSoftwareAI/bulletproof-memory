@@ -309,9 +309,10 @@ services:
       DECISIONS_PG_USER: ${MEMPG_APP_USER:-${MEMPG_USER:-memory}}
       DECISIONS_PG_PASSWORD: ${MEMPG_APP_PASSWORD:-${MEMPG_PASSWORD:?MEMPG_PASSWORD is empty - run bash init/ensure-secrets.sh or set a random value in .env}}
       DECISIONS_PG_DB: ${MEMPG_DB:-memory}
-      # No value here: compose passes DASHBOARD_USER from .env, and leaves it unset when it is not
-      # there. Nobody can then sign in with the password, and the sign-in page says why.
-      DASHBOARD_USER:
+      # Choose your own name in .env. Without one it is admin, and the dashboard's log says that a
+      # later major version will require the setting (the second line tells it that none was chosen).
+      DASHBOARD_USER: ${DASHBOARD_USER:-admin}
+      DASHBOARD_USER_CHOSEN: ${DASHBOARD_USER:+yes}
       DASHBOARD_PASS_HASH: ${DASHBOARD_PASS_HASH:-}
       # Signs the login cookie. Required: an empty value once signed sessions with an
       # empty key (forgeable). install.sh writes a random one via init/ensure-session-secret.sh.

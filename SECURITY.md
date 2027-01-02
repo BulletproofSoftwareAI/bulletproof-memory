@@ -107,6 +107,7 @@ Accepted for now, each with the file it lives in and why.
 
 Two independent reviews passed in round 2: a fresh code review, and a security review of the header handling. These findings are accepted for 1.1.22:
 
+- **Medium.** Without `DASHBOARD_USER` the dashboard's user name is `admin`, and it logs one warning at the start. A later major version will require the setting. The repo's `docker-compose.yml` fills in `admin`, so under that file the rule that header mode needs an explicitly set `DASHBOARD_USER` never refuses it. Set your own name, above all with header mode on.
 - **Low.** The start refusal reads the environment only (`FORWARDED_ALLOW_IPS`, `UVICORN_FORWARDED_ALLOW_IPS`, `UVICORN_PROXY_HEADERS`). It does not see `--proxy-headers` or `--forwarded-allow-ips` on uvicorn's command line, or the same settings passed to `uvicorn.run(...)`. Either can let a forged `X-Forwarded-For: 127.0.0.1` count as a loopback peer. The image starts uvicorn with `--no-proxy-headers`. Any other launcher must do the same.
 - **Low, not run.** The environment variable alone can turn the mode on with a file the operator never wrote. A root-owned 0644 file such as `/etc/hostname` in a container holds a valid header name. The front door would then not strip that header. `DASHBOARD_TRUSTED_HEADER_FILE` must name a file made for this purpose.
 - **Low.** The last part of the path is opened before the regular-file check, so a device node named in the variable is opened before it is refused.

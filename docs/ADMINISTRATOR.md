@@ -784,7 +784,8 @@ stack's Caddy):
   that breaks the name rule is not shown. The start is also refused when
   `DASHBOARD_TRUSTED_HEADER` is set in the environment, whether the mode is on or off. With
   the mode on it is refused too when **`DASHBOARD_USER` (or `DASHBOARD_USER_FILE`) is not
-  set**, or when **`FORWARDED_ALLOW_IPS`, `UVICORN_FORWARDED_ALLOW_IPS` or
+  set** (the repo's `docker-compose.yml` fills in `admin`, so under it the start is not refused
+  for that: set your own name), or when **`FORWARDED_ALLOW_IPS`, `UVICORN_FORWARDED_ALLOW_IPS` or
   `UVICORN_PROXY_HEADERS` is set in the environment** (`UVICORN_PROXY_HEADERS=false` is
   accepted).
 - **Loopback only.** The header counts only on a connection whose TCP peer is `127.0.0.1`,
