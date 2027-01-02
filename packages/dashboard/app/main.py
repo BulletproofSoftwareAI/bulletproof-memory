@@ -116,7 +116,7 @@ if TRUSTED_HEADER is not None:
         "as the dashboard user%s",
         trusted_header.SETTING,
         " when the front door's secret comes with it" if _TRUSTED_HEADER_SECRET is not None else
-        f". No secret is asked for: {trusted_header.SECRET_SETTING} is not set",
+        ". No secret is asked for: DASHBOARD_TRUSTED_HEADER_SECRET_FILE is not set",
     )
 # docker-compose.yml fills in admin itself, and then passes DASHBOARD_USER_CHOSEN empty.
 _user_set = os.environ.get("DASHBOARD_USER") or os.environ.get("DASHBOARD_USER_FILE")

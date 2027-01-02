@@ -244,7 +244,7 @@ def test_a_secret_that_would_not_be_asked_for_refuses_to_start(monkeypatch, tmp_
     with pytest.raises(SystemExit, match="read only from DASHBOARD_TRUSTED_HEADER_SECRET_FILE"):
         _load_main(monkeypatch, tmp_path, DASHBOARD_TRUSTED_HEADER_SECRET="z" * 40)
     with pytest.raises(SystemExit, match="choose a dedicated name"):
-        _load_main(monkeypatch, tmp_path, DASHBOARD_TRUSTED_HEADER_FILE=_header_file(tmp_path, SECRET_HEADER))
+        _load_main(monkeypatch, tmp_path, DASHBOARD_TRUSTED_HEADER_FILE=_header_file(tmp_path, "X-Dashboard-Proxy-Secret"))
 
 
 # --- mode on, anything else is no header ------------------------------------------------
