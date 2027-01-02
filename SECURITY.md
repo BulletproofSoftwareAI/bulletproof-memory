@@ -58,7 +58,7 @@ Accepted for now, each with the file it lives in and why.
   return it** (same files). The whole answer is refused, not the one point. Accepted: a
   partial answer would hide data without saying so; the error names the class
   (`credential in answer`). No tool and no page can remove such a memory, as they read it
-  first. A command on the server finds it and deletes it by its id, without showing its
+  first. From 4.2.0 on a command on the server finds it and deletes it by its id, without showing its
   text (`docs/ADMINISTRATOR.md`, "Removing a memory that contains a credential"). It does
   not reach session files and transcripts, the other Postgres mirrors, backups or what was
   already sent elsewhere, so replace the credential too. A key that is an ordinary word of
@@ -67,7 +67,7 @@ Accepted for now, each with the file it lives in and why.
   `polarity-backfill-cli.ts`, `polarity-tunnel.ts`). They read Qdrant answers with their
   own shape checks and were not changed in this round. Accepted: they run in the
   operator's terminal with the operator's own key, and relay nothing to an MCP caller.
-  `forget-by-id-cli.ts` lifts the rule for what it reads from Qdrant and Postgres, as it
+  `forget-by-id-cli.ts` (from 4.2.0 on) lifts the rule for what it reads from Qdrant and Postgres, as it
   has to find such a memory; it prints ids, places and counts, never a text.
   Memgraph's answers (`packages/mcp-server/src/lib/mgconsole-parser.ts`) are not checked
   either: it is read through `docker exec mgconsole` and is sent no credential.
@@ -79,7 +79,7 @@ Accepted for now, each with the file it lives in and why.
 - **With the trusted-header sign-in on, the dashboard trusts anything that can connect
   from loopback** (`packages/dashboard/app/trusted_header.py`, `signed_in_user`). When
   `DASHBOARD_TRUSTED_HEADER_FILE` is set without `DASHBOARD_TRUSTED_HEADER_SECRET_FILE`
-  (the next entry), any process that can open a connection to the
+  (the next entry, from 4.2.0 on), any process that can open a connection to the
   dashboard from 127.0.0.1 or ::1 and send the configured header with the value
   `DASHBOARD_USER` is signed in as that user, with no password. That includes any relay
   or sidecar in the dashboard's network namespace and **every client such a relay
@@ -90,7 +90,7 @@ Accepted for now, each with the file it lives in and why.
   copies of the header and set it itself, only for the operator's account, and nothing
   else may reach the dashboard from loopback (`docs/ADMINISTRATOR.md`, the trusted
   header).
-- **The trusted header carries a secret only when you configure one** (same file).
+- **The trusted header carries a secret only when you configure one** (same file, from 4.2.0 on; before, it carries none).
   `DASHBOARD_TRUSTED_HEADER_SECRET_FILE` holds a secret that the front door must send as
   `X-Dashboard-Proxy-Secret` beside the user header; a request without it is not signed
   in. It is off by default, because every front door has to be told to send it; without it
@@ -103,7 +103,7 @@ Accepted for now, each with the file it lives in and why.
   the front door, home's requests reach the dashboard from loopback, and if home can
   ever send an arbitrary header to the dashboard (a proxied request that copies client
   headers, or a request forgery inside home) it can sign in as the operator. Not
-  confirmed here: the relay and home are not in this repository. The secret above closes
+  confirmed here: the relay and home are not in this repository. The secret above (from 4.2.0 on) closes
   this only when the stack configures it, its front door sends it, and home neither knows
   it nor passes its traffic through the place that adds it. Until then the stack must
   strip the trusted header from home's traffic, or treat home as operator-equivalent.

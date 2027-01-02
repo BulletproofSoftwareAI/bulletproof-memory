@@ -34,8 +34,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A refusal for a missing grant names the setting that decides:** `BPM_ACCESS_DEFAULT`, also when it is set to `agent`, or the
   policy file in `BPM_ACCESS_POLICY`.
 - **The repository's `docker-compose.yml` starts the 4.1.0 images** of the MCP server and the dashboard; in the 4.1.0 tag it
-  starts the 4.0.0 ones. The other changes under this heading need the images of the next release. The 4.1.0 dashboard ignores
-  `DASHBOARD_TRUSTED_HEADER_SECRET_FILE`: it asks for no secret, also when one is set.
+  starts the 4.0.0 ones. Coming from 4.0.0, read "Upgrading" of 4.1.0 first. To go back, put back the two image lines that `docker-compose.yml` has in the 4.1.0 tag: between the two versions
+  the code of the MCP server, the database schema and the init scripts are the same, and the dashboard changed only its start, its user name and its
+  headers, so 4.0.0 finds the stores in the form it knows. That comes from comparing the two versions; the way back was not tried.
+  The other changes to the server and the dashboard need the images of the next release. The 4.1.0 dashboard ignores
+  `DASHBOARD_TRUSTED_HEADER_SECRET_FILE` and logs nothing about it: it asks for no secret, also when one is set.
 - `tests/feature-self-test.test.ts` writes into a real Qdrant. It now runs only with `SELF_TEST_LIVE=1`, and sends nothing without it.
 
 ### Fixed
