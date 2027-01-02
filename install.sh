@@ -134,8 +134,8 @@ cat <<EOF
   All ports are published on 127.0.0.1 only (BIND_ADDR in .env).
 
   Next steps:
-    1. Set your dashboard password hash in .env (DASHBOARD_PASS_HASH) and
-       re-run: docker compose up -d
+    1. Set your dashboard user name and password hash in .env (DASHBOARD_USER and
+       DASHBOARD_PASS_HASH) and re-run: docker compose up -d
     2. Connect Claude Code to the MCP server (nothing to build):
          claude mcp add --scope user bulletproof-memory -- "$PWD/integrations/claude-code/mcp-stdio.sh"
        Other MCP clients: see the README, "Using it with an MCP client".

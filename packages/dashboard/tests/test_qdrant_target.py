@@ -44,7 +44,7 @@ class _Recorder:
 def main(monkeypatch):
     key = secrets.token_hex(32)
     monkeypatch.setenv("SESSION_SECRET", key)
-    monkeypatch.delenv("DASHBOARD_USER", raising=False)
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
     sys.modules.pop("main", None)
     sys.modules.pop("routes_extended", None)
     m = importlib.import_module("main")

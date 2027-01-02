@@ -725,11 +725,17 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 | `DASHBOARD_READ_ONLY` | `false` | `true`: `PUT`, `PATCH` and `DELETE` are refused with 403 before any route runs (the only writes are `PUT` and `DELETE /api/memories/{id}`), and the Memories page shows no Edit or Delete. `true`, `false` or empty; anything else refuses to start. |
 | `MEMGRAPH_PROBE_ENABLED` | `true` (`docker-compose.yml` sets `false`) | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is opt-in in the compose stack (profile `graph`), so compose turns the probe off; set `MEMGRAPH_PROBE_ENABLED=true` in `.env` when you run that profile. Memgraph is not part of the overall status either way. |
 
-Framing: every answer carries `Content-Security-Policy: frame-ancestors 'self'` and
+Framing: every answer carries `frame-ancestors 'self'` in its `Content-Security-Policy` and
 `X-Frame-Options: SAMEORIGIN` (1.1.24), so only a page of the dashboard's own origin can
 show it in a frame: a front door that serves its own pages and the dashboard's from one
-origin. The pages load no script from another origin: Chart.js and d3 are served from
-`/static/vendor/` (`packages/dashboard/app/static/vendor/README.md`).
+origin.
+
+Scripts: the same `Content-Security-Policy` lets the browser run only the dashboard's own
+script files and the script elements that carry the value made for that one answer, and lets
+the pages send requests only to the dashboard. The pages load no script from another origin:
+Chart.js and d3 are served from `/static/vendor/`
+(`packages/dashboard/app/static/vendor/README.md`). A proxy in front that adds scripts of its
+own to the pages, or sets another `Content-Security-Policy`, breaks that.
 
 How the read token behaves:
 
@@ -775,17 +781,20 @@ stack's Caddy):
   log line naming the variable and the rule; it never falls back to "on". No secret is
   ever in that line: the header name is not one, and it may appear in the refusal of a
   reserved name and in the start-up line that says the mode is on; the content of a file
-  that breaks the name rule is not shown. The start is also refused when, with the mode
-  on, `DASHBOARD_TRUSTED_HEADER` is set in the environment, **`DASHBOARD_USER` (or
-  `DASHBOARD_USER_FILE`) is not set explicitly** (it no longer defaults to `admin` in
-  this mode), or **`FORWARDED_ALLOW_IPS` is set in the environment** at all.
+  that breaks the name rule is not shown. The start is also refused when
+  `DASHBOARD_TRUSTED_HEADER` is set in the environment, whether the mode is on or off. With
+  the mode on it is refused too when **`DASHBOARD_USER` (or `DASHBOARD_USER_FILE`) is not
+  set** (the repo's `docker-compose.yml` fills in `admin`, so under it the start is not refused
+  for that: set your own name), or when **`FORWARDED_ALLOW_IPS`, `UVICORN_FORWARDED_ALLOW_IPS` or
+  `UVICORN_PROXY_HEADERS` is set in the environment** (`UVICORN_PROXY_HEADERS=false` is
+  accepted).
 - **Loopback only.** The header counts only on a connection whose TCP peer is `127.0.0.1`,
   or `::1` when the dashboard listens on IPv6 (not `::ffff:127.0.0.1`, not the rest of
   127.0.0.0/8). The peer is the socket's, never `X-Forwarded-For`: the image runs uvicorn
   with `--no-proxy-headers`. **If you run uvicorn yourself, pass `--no-proxy-headers`
   too**; otherwise uvicorn takes the client address from `X-Forwarded-For` sent by a peer
-  in its trusted list (by default 127.0.0.1 and ::1, every peer with `*`), and
-  `FORWARDED_ALLOW_IPS` in the environment refuses to start for that reason.
+  in its trusted list (by default 127.0.0.1 and ::1, every peer with `*`), and the
+  variables named above refuse to start for that reason.
 - **Where a published port is not loopback, and where it is.** With rootful Docker
   (bridge network, including Docker Desktop), a connection to the published port reaches
   the container from the bridge gateway, not from loopback, so the header from it is
@@ -810,7 +819,7 @@ stack's Caddy):
   matches, the request is signed in as that user on every route the cookie login opens.
   Any other value, an empty one, or two copies of the header count as no header. No user
   is ever created and no other name is accepted. Choose a dedicated `DASHBOARD_USER`,
-  not the default `admin`.
+  not a common one such as `admin`.
 - **The header is the only way in.** Nothing is issued from it: it is checked on every
   request, so the dashboard's access ends as soon as the front door stops sending it. A
   dashboard cookie is not accepted in this mode (not even one made with the password

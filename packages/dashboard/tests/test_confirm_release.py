@@ -28,7 +28,7 @@ MEMORY_COLLECTIONS = [
 def env(monkeypatch):
     key = secrets.token_hex(32)
     monkeypatch.setenv("SESSION_SECRET", key)
-    monkeypatch.delenv("DASHBOARD_USER", raising=False)
+    monkeypatch.setenv("DASHBOARD_USER", "admin")
     monkeypatch.delenv("DASHBOARD_READ_ONLY", raising=False)
     sys.modules.pop("main", None)
     sys.modules.pop("routes_extended", None)

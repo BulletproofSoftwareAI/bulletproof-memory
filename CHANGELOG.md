@@ -7,6 +7,36 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Upgrading
+
+- **Only with the trusted-header sign-in on (`DASHBOARD_TRUSTED_HEADER_FILE`):** look for `UVICORN_FORWARDED_ALLOW_IPS` and
+  `UVICORN_PROXY_HEADERS` in the dashboard's environment. With either one set, the dashboard now refuses to start and names the variable.
+  Remove it before you update, or set `UVICORN_PROXY_HEADERS=false`. The shipped compose file sets neither.
+- **Only with a proxy that adds scripts of its own to the dashboard's pages:** the browser no longer runs them. Turn that off in the proxy.
+
+### Deprecated
+
+- **A dashboard without `DASHBOARD_USER`.** The user name is still `admin` then, and an install without the setting signs in as before. The
+  dashboard logs one warning at the start: a later major version will require the setting. With a compose file from 4.0.0 or older the
+  warning does not appear, because that file fills in the name itself. Choose a name and put it in `.env`. The example files no longer
+  fill in `admin`, and the install guide asks for a name. An empty `DASHBOARD_USER` now counts as not set;
+  without the compose file, nobody could sign in with an empty one before.
+
+### Changed
+
+- **The browser runs only the dashboard's own scripts, in every mode.** The `Content-Security-Policy` that team mode had is now on every
+  answer. A proxy that adds scripts of its own to the pages no longer works.
+- **With the trusted-header sign-in on, the dashboard also refuses to start when `UVICORN_FORWARDED_ALLOW_IPS` or
+  `UVICORN_PROXY_HEADERS` is set** (`UVICORN_PROXY_HEADERS=false` is accepted), as it did for `FORWARDED_ALLOW_IPS`.
+
+### Documentation
+
+- The administrator guide says that `DASHBOARD_TRUSTED_HEADER` in the environment is refused whether the mode is on or off.
+- `SECURITY.md` no longer lists limits that are gone: the trailing-slash redirect, the workflow import that reported success after a
+  failure, and the missing test of the file owner. A new test calls every GET route of the dashboard and shows that none changes a store.
+
 ## 4.0.0 — 2027-01-01 The assistant's session reads and writes, and no more by default
 
 ### Upgrading

@@ -71,11 +71,6 @@ Accepted for now, each with the file it lives in and why.
   `DELETE`; `POST` still reaches `/login` and `/api/search`, which change no store.
   `tests/test_frame_and_prefix.py` lists every non-GET route, so a new write route fails
   that test until the rule covers it. A search still costs one embedding call per query.
-- **The pages keep inline scripts and inline event handlers** (`packages/dashboard/app/templates`).
-  The framing policy is `frame-ancestors 'self'` only, not a `script-src` policy, so a
-  value that reached an HTML-parsing sink could still run. Accepted: every row is written
-  as text (`tests/test_template_xss.py`), and no script is loaded from another origin since
-  1.1.24 (Chart.js and d3 are served from `/static/vendor/`).
 - **With the trusted-header sign-in on, the dashboard trusts anything that can connect
   from loopback** (`packages/dashboard/app/trusted_header.py`, `signed_in_user`). When
   `DASHBOARD_TRUSTED_HEADER_FILE` is set, any process that can open a connection to the
@@ -107,29 +102,13 @@ Accepted for now, each with the file it lives in and why.
   `FORBIDDEN_MODE_BITS`). Group and other read are allowed on the file (0644): it holds a
   header name, not a secret, and the dashboard does not run as root. Setuid, setgid,
   sticky, group or other execute and group or other write are refused.
-- **Behind a TLS proxy on loopback, a trailing-slash redirect names `http`**
-  (`packages/dashboard/Dockerfile`, `--no-proxy-headers`; Starlette's `redirect_slashes`,
-  on in `FastAPI()` in `packages/dashboard/app/main.py`). With proxy headers off,
-  uvicorn no longer takes the scheme from `X-Forwarded-Proto`, so `GET /memories/`
-  redirects to `http://<host>/memories` instead of `https://`. Accepted: it is the only
-  absolute URL the dashboard builds, it carries no credential, and a TLS front door that
-  redirects http to https (Caddy does by default) brings the browser back; the pages link
-  without a trailing slash.
-- **`workflows/import-workflows.sh` reports success when n8n's import failed**
-  (`workflows/import-workflows.sh`, the `n8n import:workflow` step). The step's exit
-  status is discarded, so a partial import still ends with "Done" and exit 0; the count
-  printed on the last line is the only sign. Accepted for now: the behaviour is older
-  than 1.1.19, and which exit codes a healthy n8n import returns has not been checked
-  against a real n8n, so failing on it could break installs that work today.
 
 ### Accepted after the last review round of the trusted-header sign-in (1.1.22)
 
 Two independent reviews passed in round 2: a fresh code review, and a security review of the header handling. These findings are accepted for 1.1.22:
 
-- **Medium.** The repo's own `docker-compose.yml` sets `DASHBOARD_USER: ${DASHBOARD_USER:-admin}`, so the variable is always set. Under that file, the rule that header mode needs an explicitly set `DASHBOARD_USER` never refuses `admin`. A stack that turns the mode on should set its own operator name. The bulletproofsoftware installer sets it from its own compose file.
-- **Low.** The start refusal checks only `FORWARDED_ALLOW_IPS` in the environment. It does not see uvicorn's `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` variables, `--forwarded-allow-ips` on the command line, or `uvicorn.run(..., forwarded_allow_ips=...)`. Any of these lets a forged `X-Forwarded-For: 127.0.0.1` count as a loopback peer. The image starts uvicorn with `--no-proxy-headers`. Any other launcher must do the same.
+- **Medium.** Without `DASHBOARD_USER` the dashboard's user name is `admin`, and it logs one warning at the start. A later major version will require the setting. The repo's `docker-compose.yml` fills in `admin`, so under that file the rule that header mode needs an explicitly set `DASHBOARD_USER` never refuses it. Set your own name, above all with header mode on.
+- **Low.** The start refusal reads the environment only (`FORWARDED_ALLOW_IPS`, `UVICORN_FORWARDED_ALLOW_IPS`, `UVICORN_PROXY_HEADERS`). It does not see `--proxy-headers` or `--forwarded-allow-ips` on uvicorn's command line, or the same settings passed to `uvicorn.run(...)`. Either can let a forged `X-Forwarded-For: 127.0.0.1` count as a loopback peer. The image starts uvicorn with `--no-proxy-headers`. Any other launcher must do the same.
 - **Low, not run.** The environment variable alone can turn the mode on with a file the operator never wrote. A root-owned 0644 file such as `/etc/hostname` in a container holds a valid header name. The front door would then not strip that header. `DASHBOARD_TRUSTED_HEADER_FILE` must name a file made for this purpose.
 - **Low.** The last part of the path is opened before the regular-file check, so a device node named in the variable is opened before it is refused.
-- **Low, not confirmed.** With the mode on, protection against cross-site request forgery rests on the front door's cookie. The docs allow `SameSite=Lax`, which sends the cookie on cross-site top-level GETs. No one has confirmed that every GET route is free of side effects.
-- **Low (docs).** ADMINISTRATOR.md and the CHANGELOG say `DASHBOARD_TRUSTED_HEADER` in the environment is refused "with the mode on". The code refuses it with the mode off too, which is safer.
-- **Low (tests).** As a non-root user, `test_file_not_owned_by_root_refuses_to_start` passes on the directory-owner refusal rather than the file-owner one, so the file-owner check under the real uid 0 rule is covered only by the in-process tests. A sticky-bit test may error instead of skip on kernels that refuse the bit on a regular file.
+- **Low.** A link on another site can sign somebody out, because `GET /logout` ends the dashboard's own session. No other GET route changes anything (`packages/dashboard/tests/test_get_changes_nothing.py`).

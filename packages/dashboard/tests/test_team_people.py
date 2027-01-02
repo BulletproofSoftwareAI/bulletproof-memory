@@ -118,6 +118,7 @@ def load(monkeypatch):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("SESSION_SECRET", "k" * 48)
         monkeypatch.setenv("MEMGRAPH_PROBE_ENABLED", "false")
+        monkeypatch.setenv("DASHBOARD_USER", "admin")
         for k, v in {"BPM_TEAM": "on", **env}.items():
             monkeypatch.setenv(k, v)
         for mod in ("main", "routes_extended", "team", "people"):
@@ -496,14 +497,14 @@ def test_one_person_use_has_no_key_form_and_no_new_route(load):
     main.get_request_user = lambda request: None
     b = Browser(main)
     page = b.get("/login")
-    assert 'name="key"' not in page.text and 'name="password"' in page.text and "script-src" not in page.headers["content-security-policy"]
+    assert 'name="key"' not in page.text and 'name="password"' in page.text and "script-src 'self' 'nonce-" in page.headers["content-security-policy"]
     assert b.sign_in(ANA).status_code == 404
     main.get_request_user = lambda request: "admin"
     for method, path in [("POST", "/logout/everywhere"), ("POST", f"/api/memories/{_uuid(1)}/share"), ("POST", f"/api/memories/{_uuid(1)}/take-back"),
                          ("POST", "/api/rights"), ("GET", "/api/my-sessions"), ("POST", "/api/my-sessions"), ("GET", "/api/my-sessions/x")]:
         assert b.send(method, path, {} if method == "POST" else None).status_code == 404, path
     shown = b.get("/memories")
-    assert "team.js" not in shown.text and "nonce" not in shown.text and "cache-control" not in shown.headers
+    assert "team.js" not in shown.text and "cache-control" not in shown.headers
 
 
 # ── What each of them sees ──────────────────────────────────────────────────
