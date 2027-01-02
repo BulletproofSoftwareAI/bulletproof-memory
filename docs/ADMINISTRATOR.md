@@ -1062,8 +1062,8 @@ the server logs one line that says so; write `agent` or `admin` and it is gone. 
   memory in `global`;
 - all projects at once: `include_all_projects: true`, `memory_organize` `cluster` without a `project`, and
   from 4.2.0 on `sessions_search` and `sessions_list` with the `project` `/`. From then on a `project` there is exactly one working
-  directory: folders below it have to be named themselves. `memory_forget` `search` finds only memories
-  of the session's project and `global`, and records without a project not at all;
+  directory: folders below it have to be named themselves. From 4.2.0 on `memory_forget` `search`
+  finds only memories of the session's project and `global`, and records without a project not at all;
 - identity and other agents: `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`,
   `a2a_protocol` `delegate`, and `agent_marketplace` (all but `search` and `list_installed`).
 
