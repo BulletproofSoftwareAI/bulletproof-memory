@@ -30,10 +30,10 @@ One clone, one command, and it runs.
 ## Quickstart
 
 ```bash
-git clone --branch v4.0.0 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
+git clone --branch v4.1.0 https://github.com/BulletproofSoftwareAI/bulletproof-memory.git
 cd bulletproof-memory
 # The compose file the release attaches, pinned to that release's signed images:
-base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v4.0.0
+base=https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/download/v4.1.0
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml"
 curl -fsSLO "$base/bulletproof-memory-docker-compose.yml.sha256"
 # Moves the file in only if its checksum matches (macOS: shasum -a 256 -c …):
@@ -51,7 +51,7 @@ compose file pinned to that release's images, with its SHA-256 in
 verifying both images' signatures and checking that the MCP server it starts reports the
 release's version. `install.sh` and `integrations/claude-code/mcp-stdio.sh` read
 `docker-compose.yml` in the checkout, so the downloaded file goes there. To install another
-release, replace `v4.0.0` in both places. This leaves a tag checkout with a changed tracked
+release, replace `v4.1.0` in both places. This leaves a tag checkout with a changed tracked
 file, so `git pull` does not upgrade it: follow [Upgrades](docs/ADMINISTRATOR.md#upgrades).
 
 `install.sh` brings up **Qdrant + Postgres + Ollama + n8n + the MCP server + the

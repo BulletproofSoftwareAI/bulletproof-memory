@@ -232,6 +232,12 @@ changes. The first line discards every local edit to `docker-compose.yml`, so ma
 changes again after the `mv` (for example a commented-out `ollama` service). `.env`, the
 volumes and `packages/mcp-server/keys` are untracked and are not touched.
 
+**To 4.1.0: two checks for a dashboard behind a proxy.** With `DASHBOARD_TRUSTED_HEADER_FILE` set,
+the dashboard does not start while its environment has `UVICORN_FORWARDED_ALLOW_IPS`, or
+`UVICORN_PROXY_HEADERS` with a value that does not switch it off; remove the variable first. And the
+strict `Content-Security-Policy` now applies in every mode, so scripts that a proxy adds to the pages
+stop running, and styles, images and fonts it adds from another address are blocked.
+
 **To 4.0.0 from an earlier version: decide what the assistant's session may do.** `.env` keeps the
 `BPM_ACCESS_DEFAULT` it has. Without that line (or with an empty one) and without an access policy
 file, the session now holds `read` and `write` only, where it held every grant before. The server

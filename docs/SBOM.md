@@ -32,9 +32,10 @@ PyPI), not produced by a fresh Trivy run; the file's `metadata.properties` says 
 `version` is 6, and the other 144 npm components were re-checked against the lock (version and
 SHA-512). The licences are unchanged. The dev-only `fast-check` moved too and is outside this
 inventory.
+**Release 4.1.0 (2027-01-01) changes no component**: the runtime entries of `package-lock.json` and the Python requirements are as in 4.0.0, so the CycloneDX file was unchanged for it.
 **Release 4.0.0 (2027-01-01) changes five runtime components**: npm `@modelcontextprotocol/sdk` 1.32.2 → 1.32.3
 (declared `^1.32.3`) and Python `fastapi` 0.166.0 → 0.168.3, `uvicorn` 0.56.0 → 0.58.0, `pyyaml` 6.0.4 → 6.0.5 and `python-multipart`
-0.0.34 → 0.0.37. This document and the CycloneDX file describe 4.0.0. The five entries were edited in place (version,
+0.0.34 → 0.0.37. This document and the CycloneDX file describe 4.0.0 and 4.1.0. The five entries were edited in place (version,
 purl and the publisher hash from `package-lock.json` `integrity` or PyPI), not produced by a fresh Trivy run; the
 licences are unchanged. The dev-only `typescript` and `fast-check` moved too and are outside this inventory.
 The 15 Python packages that the dashboard's direct dependencies bring along are listed for the first time, because
@@ -119,7 +120,7 @@ the [Scan Report](scan/scan-report.md)).
 
 ## MCP server (Node.js)
 
-`package.json` name `@bulletproofsoftware/memory-mcp@4.0.0`. **5 direct runtime dependencies**,
+`package.json` name `@bulletproofsoftware/memory-mcp@4.1.0`. **5 direct runtime dependencies**,
 resolving to **118 total runtime components** (transitive included; dev dependencies excluded).
 
 ### Direct runtime dependencies

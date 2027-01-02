@@ -7,14 +7,23 @@ released together under that version.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 4.1.0 — 2027-01-01 The dashboard runs only its own scripts, and asks for a user name
 
 ### Upgrading
 
-- **Only with the trusted-header sign-in on (`DASHBOARD_TRUSTED_HEADER_FILE`):** look for `UVICORN_FORWARDED_ALLOW_IPS` and
-  `UVICORN_PROXY_HEADERS` in the dashboard's environment. With either one set, the dashboard now refuses to start and names the variable.
-  Remove it before you update, or set `UVICORN_PROXY_HEADERS=false`. The shipped compose file sets neither.
-- **Only with a proxy that adds scripts of its own to the dashboard's pages:** the browser no longer runs them. Turn that off in the proxy.
+- **Breaking for a rare setup: the trusted-header sign-in together with uvicorn's proxy variables.** You are affected only if
+  `DASHBOARD_TRUSTED_HEADER_FILE` is set and the dashboard's environment also has `UVICORN_FORWARDED_ALLOW_IPS`, or
+  `UVICORN_PROXY_HEADERS` with a value that does not switch it off. The dashboard then does not start, and the message names the
+  variable. Remove the variable before you update (`UVICORN_PROXY_HEADERS=false` may stay). The shipped compose files set neither.
+- **The strict `Content-Security-Policy` now applies in every mode, not only in team mode.** Scripts that a proxy adds to the
+  dashboard's pages, inline or from another address, stop running. Styles, images and fonts that it adds from another address, and
+  requests from the pages to one, are blocked too. Turn that off in the proxy.
+- **The `docker-compose.yml` in the repository still starts the 4.0.0 images** of the MCP server and the dashboard, also in the 4.1.0
+  tag, until its digests move after the release. The changes to the dashboard come with the 4.1.0 image. The compose file
+  attached to the release starts the 4.1.0 images ("Upgrades" in `docs/ADMINISTRATOR.md`).
+- **Import the workflow files again after the update.** They changed only in the version they name. From a version before 4.0.0,
+  "Upgrading" of 4.0.0 below holds too.
+- The stores are not changed by the update.
 
 ### Deprecated
 
@@ -27,9 +36,13 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **The browser runs only the dashboard's own scripts, in every mode.** The `Content-Security-Policy` that team mode had is now on every
-  answer. A proxy that adds scripts of its own to the pages no longer works.
-- **With the trusted-header sign-in on, the dashboard also refuses to start when `UVICORN_FORWARDED_ALLOW_IPS` or
-  `UVICORN_PROXY_HEADERS` is set** (`UVICORN_PROXY_HEADERS=false` is accepted), as it did for `FORWARDED_ALLOW_IPS`.
+  answer. Scripts that a proxy adds, inline or from another address, no longer run; styles, images and fonts from another address,
+  and requests to one, are blocked.
+- **Breaking for a rare setup: with the trusted-header sign-in on, the dashboard also refuses to start when
+  `UVICORN_FORWARDED_ALLOW_IPS` or `UVICORN_PROXY_HEADERS` is set** (`UVICORN_PROXY_HEADERS=false` is accepted), as it did for
+  `FORWARDED_ALLOW_IPS`.
+- **The repository's `docker-compose.yml` starts the 4.0.0 images** of the MCP server and the dashboard (#177); in the 4.0.0 tag it
+  starts the 3.6.0 ones.
 
 ### Documentation
 
