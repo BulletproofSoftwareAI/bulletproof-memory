@@ -118,6 +118,7 @@ async function show(deps: ForgetByIdDeps, id: string): Promise<Said> {
   };
 }
 
+const LOOK_FIRST = "First look with --find, or with the id without --confirm: the id may belong to another memory by now.";
 const ids = (v: unknown): string[] => (Array.isArray(v) ? v : []).map((x) => pointId(x) ?? "?");
 const place = (x: Payload): string => [label(x.collection), pointId(x.memory_id ?? x.id), pointId(x.entry_id) && `entry ${pointId(x.entry_id)}`, x.field !== undefined && field(x.field)].filter(Boolean).join(" ");
 
@@ -143,7 +144,7 @@ export const ANSWER_FIELDS: Record<string, ((value: unknown, answer: Payload) =>
     ...(typeof r.may_quote_count === "number" && r.may_quote_count > list(v).length ? [`May quote it: ${r.may_quote_count - list(v).length} more`] : []),
   ],
   self_assessments_to_check: (v) => ids(v).map((x) => `Left: the self_assess record ${x} has a short text that the memory had too, perhaps by chance. Look at it.`),
-  kept_for_unfinished: (v) => ids(v).map((x) => `Its text is still kept for the unfinished delete of ${x}. To finish that one: ${x} --confirm`),
+  kept_for_unfinished: (v) => ids(v).map((x) => `Its text is still kept for the unfinished delete of ${x}. To finish that one: ${x} --confirm. ${LOOK_FIRST}`),
   earlier_wording_not_checked: (v) => ids(v).map((x) => `Not looked for: what ${x} said before an edit in the dashboard. Other memories may still quote that.`),
   audit_entries_missing: (v) => [`Not on record: ${typeof v === "number" ? v : "some"} audit entries of this delete could not be confirmed as written.`],
   not_started: () => ["Nothing was removed from the memory collections."],
@@ -164,6 +165,16 @@ const leftLines = (r: Payload): string[] => Object.entries(r).flatMap(([name, va
   return say && lines.length === 0 ? [`The delete also reported ${name}.`] : lines;
 });
 
+const PLAIN_SUCCESS = /^Deleted \d+ memories\. (?:Finished \d+ earlier delete\(s\)\. )?\d+ not found\.(?: For the ids that were not found, their delete is on record\.)?$/;
+/** The handler's own message, when it says more than a plain success. An id in it that is none can be stored text: it is left out. */
+function messageLines(r: Payload): string[] {
+  if (typeof r.message !== "string" || PLAIN_SUCCESS.test(r.message)) return [];
+  const named = (v: unknown): string[] => (Array.isArray(v) ? v.flatMap((x) => (typeof x === "string" ? [x] : named(x)))
+    : v !== null && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => (k === "part_of" && typeof x === "string" ? [x] : named(x))) : []);
+  const hidden = named(r).filter((x) => x !== "" && pointId(x) === null).sort((a, b) => b.length - a.length);
+  return [`The delete says: ${hidden.reduce((text, x) => text.replaceAll(x, "?"), r.message)}`];
+}
+
 /** What the audit log says of deletes of this id: whether there was one, and the other ids its copies had. */
 async function onRecord(deps: ForgetByIdDeps, id: string): Promise<{ any: boolean; copies: string[] }> {
   const entries = await everyPoint(deps, "audit_log", { should: ["details.memory_id", "details.original_id"].map((key) => ({ key, match: { value: id } })) });
@@ -177,17 +188,23 @@ async function remove(deps: ForgetByIdDeps, id: string): Promise<Said> {
   let r: Payload = {}, failed = "";
   try { r = await deps.forgetById(id); } catch (err) { failed = safeBackendError(err); }
   const copies = lists(r.copies_deleted), from = r.deleted_from as Record<string, unknown> | undefined;
-  const now = [...new Set([id, ...copies.map((c) => pointId(c.id)).filter((x): x is string => x !== null)])];
-  const again = (of: string[]): string[] => of.map((x) => `  ${x} --confirm`);
+  // An id that a newer memory has now keeps its row. Only a finished delete has looked for all of those.
+  const newer = r.newer_left === undefined ? [] : Array.isArray(r.newer_left) && r.newer_left.every((x) => pointId(x) !== null) ? idsOf(r.newer_left) : null;
+  const now = [...new Set([id, ...copies.map((c) => pointId(c.id)).filter((x): x is string => x !== null)])].filter((x) => !newer?.includes(x));
+  const again = (of: string[]): string[] => (of.length > 0 ? [...of.map((x) => `  ${x} --confirm`), LOOK_FIRST] : []);
   let rows = 0;
   const mirror: string[] = [];
   const inStores = idsOf(r.deleted).length > 0;
-  if (deps.postgres) {
+  if (deps.postgres && (r.success !== true || newer === null)) {
+    const others = now.filter((x) => x !== id);
+    mirror.push("No row was deleted from the mirrored episodes in Postgres: it is not known whether another memory has one of the ids now. Repeat this delete first.",
+      ...(others.length > 0 ? ["After that, for the rows of its copies:", ...again(others)] : []));
+  } else if (deps.postgres) {
     // Copies that an earlier run deleted are not in this answer. Their ids are in the audit log; their rows are named, not
     // deleted: an id can belong to another memory by now.
     let past: { any: boolean; copies: string[] } | null = null;
     try { past = await onRecord(deps, id); } catch (err) { mirror.push(`Not known: whether an earlier delete left rows of copies among the mirrored episodes. The audit log could not be read: ${safeBackendError(err)}`); }
-    const earlier = (past?.copies ?? []).filter((x) => !now.includes(x));
+    const earlier = (past?.copies ?? []).filter((x) => !now.includes(x) && !newer?.includes(x));
     try {
       rows = await deps.postgres.episodeRows(now, true);
       const left: string[] = [];
@@ -200,7 +217,11 @@ async function remove(deps: ForgetByIdDeps, id: string): Promise<Said> {
   }
   const own = Object.values(from ?? {}).flatMap((v) => (Array.isArray(v) ? v : []));
   const gone = inStores || idsOf(r.finished).length > 0 || rows > 0;
-  const left = leftLines(r);
+  const left = [
+    ...leftLines(r),
+    ...(deps.postgres ? (newer ?? []).map((x) => `Kept: the row of ${x} among the mirrored episodes in Postgres, if there is one.`) : []),
+    ...messageLines(r),
+  ];
   const incomplete = r.success !== true || mirror.length > 0;
   return {
     lines: [

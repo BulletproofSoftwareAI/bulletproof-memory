@@ -312,7 +312,8 @@ docker compose exec mcp-server node dist/forget-by-id-cli.js <id> --confirm
 - Exit code 0 is done. 1 means not found, not finished, or deleted with something left to check: the output
   says what, and which command to run. 2 is a wrong call.
 - If Postgres did not answer, the output names every id whose mirrored row may be left, those of copies
-  too. Run the command for each of them.
+  too. Run the command for each of them, but look first without `--confirm`: the id may belong to another
+  memory by now. A mirrored row stays when a newer memory has its id, or when that is not known.
 - **Replace the credential as well.** The command does not reach session transcripts and session files, the
   other opt-in Postgres mirrors, Memgraph, backups and snapshots, or what was already sent elsewhere.
 

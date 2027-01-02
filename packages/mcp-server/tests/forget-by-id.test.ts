@@ -135,7 +135,11 @@ describe("forget-by-id", () => {
     expect(second.text).not.toContain(`Deleted: ${A}`);
     expect(second.text).toContain(`  ${COPY} --confirm`);
     expect([second.code, episodes.has(A), episodes.has(COPY)]).toEqual([1, false, true]);
-    expect((await run(COPY, "--confirm")).text).toContain(`Deleted: ${COPY}`);
+    for (const r of [first, second]) expect(r.text).toContain("First look with --find, or with the id without --confirm: the id may belong to another memory by now.");
+    const third = await run(COPY, "--confirm"); // no copy of its text was there to look for: the delete warns of that
+    expect(third.code).toBe(1);
+    expect(third.text).toContain(`DELETED, WITH SOMETHING TO CHECK: ${COPY}`);
+    expect(third.text).toContain((await import("../src/erasure.js")).MAY_STILL_QUOTE);
     expect([...episodes]).toEqual([OTHER]);
   });
 
@@ -144,6 +148,36 @@ describe("forget-by-id", () => {
     const r = await run(id(7), "--confirm");
     expect(r.code).toBe(1);
     expect(r.text).toContain("Not known: whether it had copies under other ids");
+  });
+
+  it("the mirrored row stays when a newer memory has the id, and when that is not known", async () => {
+    const { cli } = await load();
+    const answer = async (more: Json) => {
+      const said: string[] = [], removed: string[] = [];
+      const postgres = { coldPoint: async () => null, coldPoints: async () => [], episodeRows: async (of: readonly string[], remove = false) => { if (remove) removed.push(...of); return of.length; } };
+      const deps = { getPoint: async () => null, scrollPoints: async () => [], postgres, forgetById: async () => ({ success: true, deleted: [A], copies_deleted: { [A]: [{ collection: "warm", id: COPY }] }, ...more }) };
+      const code = await cli.runCli([A, "--confirm"], async () => deps, (l) => said.push(l), (l) => said.push(l));
+      return { code, removed, text: said.join("\n") };
+    };
+    expect(await answer({})).toMatchObject({ code: 0, removed: [A, COPY] });
+    const kept = await answer({ newer_left: [A] });
+    expect(kept).toMatchObject({ code: 1, removed: [COPY] });
+    expect(kept.text).toContain(`Kept: the row of ${A} among the mirrored episodes`);
+    expect((await answer({ newer_left: [COPY] })).removed).toEqual([A]);
+    for (const unknown of [{ newer_left: A }, { newer_left: [{ id: A }] }, { newer_left: null }, { success: false }]) {
+      const r = await answer(unknown);
+      expect(r, JSON.stringify(unknown)).toMatchObject({ code: 1, removed: [] });
+      expect(r.text).toContain("No row was deleted from the mirrored episodes");
+    }
+  });
+
+  it("shows the handler's message when it says more than a success, without stored text in place of an id", async () => {
+    const { cli } = await load();
+    const said: string[] = [];
+    const deps = { getPoint: async () => null, scrollPoints: async () => [], postgres: null, forgetById: async () => ({ success: true, deleted: [A], sources_not_deleted: { [A]: [WORDS] }, message: `Deleted 1 memories. 0 not found. Something new about ${WORDS}.` }) };
+    expect(await cli.runCli([A, "--confirm"], async () => deps, (l) => said.push(l), (l) => said.push(l))).toBe(1);
+    expect(said.join("\n")).toContain("Something new about ?.");
+    expect(said.join("\n")).not.toContain(WORDS);
   });
 
   it("every field of the handler's answer is known to the command", async () => {
