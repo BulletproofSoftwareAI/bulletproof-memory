@@ -279,7 +279,8 @@ def _assert_framed(r):
     assert own == "'self'" and re.fullmatch(r"'nonce-[A-Za-z0-9_-]{24}'", nonce), policy
     assert policy["default-src"] == policy["connect-src"] == policy["form-action"] == ["'self'"]
     assert policy["object-src"] == policy["base-uri"] == ["'none'"]
-    for tag in re.findall(r"<script\b[^>]*>", r.text if "text/html" in r.headers.get("content-type", "") else ""):
+    page = r.text if "text/html" in r.headers.get("content-type", "") else ""
+    for tag in re.findall(r"<script\b[^>]*>", page, re.IGNORECASE):
         assert "src=" in tag or f'nonce="{nonce[7:-1]}"' in tag, tag
     assert r.headers.get_list("x-frame-options") == ["SAMEORIGIN"], r.headers
 
