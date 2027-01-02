@@ -289,7 +289,7 @@ memory_forget(args: {
 ```
 
 **Behavior:**
-- `mode: "search"` finds matches without deleting. Without the `all_projects` grant it searches the
+- `mode: "search"` finds matches without deleting. From 4.2.0 on, without the `all_projects` grant, it searches the
   session's project and `global` only, and the answer names them in `searched_projects`. `mode: "delete"` with `confirm: true` deletes `memory_ids`.
 - An id in any spelling Qdrant accepts names the same memory: any case, without hyphens, in braces (`{…}`) or as `urn:uuid:…`. From 1.1.10 every id a payload stores in a link field (a summary's sources, a copy's source, the ends of a `memory_links` entry, a `sovereignty_zones` record) is written in the canonical lower-case hyphenated form, and erasure compares ids in canonical form itself, so a link written earlier in another spelling is still found. To do that it reads every point that has a link field set, in each memory collection, page by page.
 - **What a delete erases** (the memory collections: long-term, short-term, working, hot, warm, cold, learnings, procedures, trajectories, episodes, heuristics):
@@ -907,7 +907,7 @@ Guarantees, enforced in server code (`src/past-sessions/`):
 - **Scoping.** `sessions_search` and `sessions_list` require `project` or
   `include_all_projects: true`. `project` is the session's working directory, or exactly
   the summary's project name. `include_all_projects: true` needs the `all_projects` grant,
-  which a session does not have by default (`BPM_ACCESS_DEFAULT=agent`). Without that grant
+  which a session does not have by default (`BPM_ACCESS_DEFAULT=agent`). From 4.2.0 on, without that grant,
   `project` has to be the whole working directory, and `/` is refused; with it `project`
   also matches as the start of a working directory.
 
