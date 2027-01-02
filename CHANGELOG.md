@@ -14,12 +14,15 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Only with the trusted-header sign-in on (`DASHBOARD_TRUSTED_HEADER_FILE`):** look for `UVICORN_FORWARDED_ALLOW_IPS` and
   `UVICORN_PROXY_HEADERS` in the dashboard's environment. With either one set, the dashboard now refuses to start and names the variable.
   Remove it before you update, or set `UVICORN_PROXY_HEADERS=false`. The shipped compose file sets neither.
+- **Only with a proxy that adds scripts of its own to the dashboard's pages:** the browser no longer runs them. Turn that off in the proxy.
 
 ### Deprecated
 
-- **A dashboard without `DASHBOARD_USER`.** The user name is still `admin` then, and sign-in works as before, but the dashboard logs one
-  warning at the start: a later major version will require the setting. Choose a name and put it in `.env`. The example files no longer
-  fill in `admin`, and the install guide asks for a name. An empty `DASHBOARD_USER` counts as not set.
+- **A dashboard without `DASHBOARD_USER`.** The user name is still `admin` then, and an install without the setting signs in as before. The
+  dashboard logs one warning at the start: a later major version will require the setting. With a compose file from 4.0.0 or older the
+  warning does not appear, because that file fills in the name itself. Choose a name and put it in `.env`. The example files no longer
+  fill in `admin`, and the install guide asks for a name. An empty `DASHBOARD_USER` now counts as not set;
+  without the compose file, nobody could sign in with an empty one before.
 
 ### Changed
 
