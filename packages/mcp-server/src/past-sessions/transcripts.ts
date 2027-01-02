@@ -113,8 +113,8 @@ function likePrefix(value: string): string {
 function transcriptFilters(scope: ScopeOpts, params: unknown[], live: string[]): string[] {
   const where = [...live];
   if (scope.include_all_projects !== true && scope.project) {
-    params.push(likePrefix(scope.project));
-    where.push(`project LIKE $${params.length} || '%' ESCAPE '\\'`);
+    params.push(scope.exact_project === true ? scope.project : likePrefix(scope.project));
+    where.push(scope.exact_project === true ? `project = $${params.length}` : `project LIKE $${params.length} || '%' ESCAPE '\\'`);
   }
   if (scope.since) {
     params.push(scope.since);

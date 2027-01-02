@@ -24,9 +24,11 @@
 // expects an id, a count or a status. Both become a BackendError of class
 // `malformed answer`; nothing of the body is kept.
 //
-// This module imports only src/secret-env.ts (the credentials this process holds), which
+// Besides node:async_hooks this module imports only src/secret-env.ts (the credentials this process holds), which
 // imports no module that imports this one, so every module (degradation-detail.ts
 // included) can use it.
+
+import { AsyncLocalStorage } from "node:async_hooks";
 
 import { heldSecretValues } from "./secret-env.js";
 
@@ -279,6 +281,17 @@ export function credentialInAnswer(transport: string, operation: string, status?
   return new BackendError(transport, operation, echoedSource(status), message);
 }
 
+const reading = new AsyncLocalStorage<true>();
+
+/**
+ * Run `fn` with the rule off for what the stores answer (Qdrant and PostgreSQL): a memory that holds a credential can only be
+ * removed by somebody who may read it. For the operator's command forget-by-id-cli.ts alone, which prints no stored text.
+ * The answers of Ollama, a gateway or any other service are refused as always.
+ */
+export function readingHeldCredentials<T>(fn: () => Promise<T>): Promise<T> {
+  return reading.run(true, fn);
+}
+
 /** Anything with a Response's body readers (a fetch Response, or a test's stand-in). */
 export interface AnswerLike {
   status?: number;
@@ -329,7 +342,8 @@ export async function readJsonAnswer<T = unknown>(
     }
     if (!ok) throw fail(malformedSource(status));
   }
-  if (echoesCredential(value) || (bodyText !== undefined && bodyTextEchoesCredential(bodyText))) {
+  const lifted = transport === "Qdrant" && reading.getStore() === true;
+  if (!lifted && (echoesCredential(value) || (bodyText !== undefined && bodyTextEchoesCredential(bodyText)))) {
     throw fail(echoedSource(status));
   }
   return value as T;
@@ -475,7 +489,7 @@ function guardQuery(target: Queryable, transport: string): void {
           (answer: unknown) => {
             // Rows are stored data, and a server that was sent the password can answer
             // with it in a cell, or in the command tag a caller reads as rowCount.
-            if (pgAnswerEchoes(answer)) throw credentialInAnswer(transport, "query");
+            if (reading.getStore() !== true && pgAnswerEchoes(answer)) throw credentialInAnswer(transport, "query");
             return answer;
           },
           (e: unknown) => { throw new BackendError(transport, "query", e); },

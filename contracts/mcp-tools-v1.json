@@ -1,6 +1,6 @@
 {
   "contract": "bulletproof-memory/mcp-tools",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "server": "bulletproof-memory",
   "generated_by": "packages/mcp-server/scripts/mcp-tools-manifest.ts",
   "input_schema_hash": "sha256 of the tool's tools/list inputSchema as canonical JSON: object keys sorted, no whitespace, the top-level $schema key dropped, and every \"required\" array sorted",
@@ -271,7 +271,7 @@
     },
     {
       "name": "sessions_list",
-      "input_schema_sha256": "0ea78ad9be8dd6380ec36d29aabd2629c1a10501d55f1aa2fbf2b6e504b8558c"
+      "input_schema_sha256": "baa60102a935b6dd179d8cd6bc23b6fad383faae6568ee1297ee1ebbb3dc1225"
     },
     {
       "name": "sessions_read",
@@ -279,7 +279,7 @@
     },
     {
       "name": "sessions_search",
-      "input_schema_sha256": "9e52f2417adc62391b6cfc05fcdc013f3b50821d98ebafdae6f6518199c67e5f"
+      "input_schema_sha256": "7ba9c358f132f3c2c11344734496f0b0cd71f1966a5f353572a660a23f22a0d7"
     },
     {
       "name": "skill_discovery",

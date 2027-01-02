@@ -28,7 +28,7 @@ import * as realJsonl from "../src/past-sessions/jsonl.js";
 import {
   sessionsSearch, sessionsList, sessionsRead,
   SessionsSearchSchema, SessionsListSchema, SessionsReadSchema,
-  handleSessionsSearch, handleSessionsList, handleSessionsRead,
+  handleSessionsSearch, handleSessionsList, handleSessionsRead, SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION,
   type PastSessionsDeps,
 } from "../src/past-sessions/service.js";
 import {
@@ -481,6 +481,14 @@ describe("tool schemas", () => {
     expect(SessionsReadSchema.safeParse({ session_id: "S" }).success).toBe(true);
     expect(SessionsReadSchema.safeParse({ session_id: "S", source: "jsonl", from_turn: 5, to_turn: 2 }).success).toBe(false);
     expect(SessionsReadSchema.safeParse({ session_id: "S", source: "jsonl", around_turn: -1 }).success).toBe(false);
+  });
+
+  it("the tool texts say what include_all_projects needs, and do not send every caller there", () => {
+    const argument = SessionsSearchSchema.shape.include_all_projects.description ?? "";
+    for (const text of [SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, argument]) {
+      expect(text).toMatch(/all_projects grant/);
+      expect(text).not.toMatch(/most lookups/i);
+    }
   });
 
   it("handlers return isError for an unscoped call and JSON text for a valid one", async () => {

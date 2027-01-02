@@ -290,6 +290,28 @@ where a session started in `/` stores: [Per-principal access](#per-principal-acc
 - **A delete can name another delete that is not finished and still keeps text of the memory** (`kept_for_unfinished`). Repeat that one.
 - **A delete can say that it did not look for an earlier wording** (`earlier_wording_not_checked`). The memory was edited in the dashboard, and what it said before was not kept (an edit by an earlier version of which the log has no text any more, or one that an earlier delete has used already), or `earlier_wordings` could not be read. In the last case the delete is not finished: repeat it. Else, if another memory may quote that wording, search for it and delete or change that memory.
 
+### Removing a memory that contains a credential
+
+An answer that contains one of the server's own credentials is refused whole (`credential in answer`), so
+`memory_forget` and the dashboard cannot delete such a memory: they read it first. This command can. It
+never shows what a memory says. Find the ids, look where one is stored, then delete it:
+
+```bash
+docker compose exec mcp-server node dist/forget-by-id-cli.js --find
+docker compose exec mcp-server node dist/forget-by-id-cli.js <id>
+docker compose exec mcp-server node dist/forget-by-id-cli.js <id> --confirm
+```
+
+- Without `--confirm` nothing is changed. With it the delete cannot be undone.
+- `--find` knows only the credentials that this process holds. A memory with any other secret is deleted
+  the same way, by its id.
+- It deletes what `memory_forget` deletes without `collection`: every copy in the memory collections and
+  the cold tier, its part of summaries, and also its row among the mirrored episodes. Any memory can be
+  deleted by its id, whoever it belongs to: the command is for whoever runs the server.
+- Exit code 0 is done, 1 means not found or not finished (run it again), 2 a wrong call.
+- **Replace the credential as well.** The command does not reach session transcripts and session files, the
+  other opt-in Postgres mirrors, Memgraph, backups and snapshots, or what was already sent elsewhere.
+
 ### Cleaning old audit entries
 
 New audit entries and recall records hold fingerprints instead of memory text. Entries that earlier
@@ -495,7 +517,8 @@ process holds is refused whole, with the class `credential in answer`
   encoded twice), and the operator commands `bulletproof-memory-init` and the polarity
   backfill and propagate commands, which were not changed.
 - What it costs: a stored memory whose text contains one of the server's own credentials
-  makes every read that returns it fail until that point is deleted in Qdrant itself
+  makes every read that returns it fail until that memory is deleted with the command in
+  [Removing a memory that contains a credential](#removing-a-memory-that-contains-a-credential)
   (the dashboard reads a memory before it deletes it, and is refused too). A key that is
   an ordinary word of 8 or more characters does the same for every memory that contains
   the word. Use generated keys.
@@ -726,7 +749,8 @@ governance bridge starts only when `GOVERNANCE_API_KEY` (or its `_FILE`) is set.
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `DASHBOARD_READ_TOKEN_FILE` | *(unset)* | A file holding a second, read-only credential of at least 32 characters, presented as `Authorization: Bearer <token>`. Details below the table. |
-| `DASHBOARD_TRUSTED_HEADER_FILE` | *(unset: off)* | A file holding the name of a request header that a front door sets to the signed-in user. With it, a request from a loopback peer whose header equals `DASHBOARD_USER` is signed in without the dashboard's own login, and the header is the only way in. Every process that can reach the dashboard from loopback is then trusted as the operator. Details below the table. |
+| `DASHBOARD_TRUSTED_HEADER_FILE` | *(unset: off)* | A file holding the name of a request header that a front door sets to the signed-in user. With it, a request from a loopback peer whose header equals `DASHBOARD_USER` is signed in without the dashboard's own login, and the header is the only way in. Every process that can reach the dashboard from loopback is then trusted as the operator, unless the next setting asks for a secret. Details below the table. |
+| `DASHBOARD_TRUSTED_HEADER_SECRET_FILE` | *(unset: no secret is asked for)* | A file holding a secret of 32 to 512 printable characters without a space. With it, the front door must also send that secret as `X-Dashboard-Proxy-Secret`; the user header alone signs nobody in. Only together with `DASHBOARD_TRUSTED_HEADER_FILE`. Details below the table. |
 | `DASHBOARD_BASE_PATH` | *(empty)* | The path prefix a front door shows the dashboard under, for example `/memory`: empty, or `/` and 1 to 32 lower-case letters, digits or `-`; anything else refuses to start. The front door strips it before relaying (the routes answer the unprefixed paths); the pages write every link, fetch and redirect, and the cookie's `Path`, under it. Not uvicorn's `--root-path`. |
 | `DASHBOARD_READ_ONLY` | `false` | `true`: `PUT`, `PATCH` and `DELETE` are refused with 403 before any route runs (the only writes are `PUT` and `DELETE /api/memories/{id}`), and the Memories page shows no Edit or Delete. `true`, `false` or empty; anything else refuses to start. |
 | `MEMGRAPH_PROBE_ENABLED` | `true` (`docker-compose.yml` sets `false`) | `false` (same forms as `REKOR_ENABLED`): `/health` does not dial `MEMGRAPH_HOST:MEMGRAPH_PORT` and reports `"memgraph": "disabled"`. Memgraph is opt-in in the compose stack (profile `graph`), so compose turns the probe off; set `MEMGRAPH_PROBE_ENABLED=true` in `.env` when you run that profile. Memgraph is not part of the overall status either way. |
@@ -773,6 +797,21 @@ stack's Caddy):
   each arrives with a loopback peer. Whatever reaches the dashboard's port from loopback
   must therefore be the front door that strips and sets the header, or something else
   you trust fully with the operator account.
+- **A secret beside the header (optional).** With `DASHBOARD_TRUSTED_HEADER_SECRET_FILE` set, the
+  header counts only when the same request carries `X-Dashboard-Proxy-Secret` with exactly the
+  content of that file, once. Reaching the dashboard from loopback is then no longer enough.
+  - Without it nothing changes: the trust boundary above is all there is, and the start-up line
+    says that no secret is asked for.
+  - Make one with `openssl rand -hex 32`. The file follows the rules for secret files (mode 0600,
+    or 0640 or 0440 when the dashboard reads it through its group; no link in its path) and is read at start.
+    `DASHBOARD_TRUSTED_HEADER_SECRET` in the environment refuses to start, and so does
+    a secret that is too short or set without `DASHBOARD_TRUSTED_HEADER_FILE`.
+  - To switch it on, first let the front door send the secret, then set the file and restart the
+    dashboard. Until the front door sends it, nobody can sign in there.
+  - The front door must remove a client's own copy of this header too, and must not log it or pass
+    it to any other app. It does not protect against whoever can read the file, the front door's
+    configuration or the traffic between the two, nor against a front door that sends
+    both headers for the wrong account.
 - **The file.** `DASHBOARD_TRUSTED_HEADER_FILE` must name a regular file with one link (a
   second hard link is refused), with no symbolic link in any part of its path, owned by
   uid 0 (root), with no setuid, setgid, sticky, group or other execute, or group or
@@ -946,7 +985,7 @@ A principal holds **grants**, one per operation, and may be limited to **project
 
 | Grant | Lets the principal |
 |---|---|
-| `read` | recall and every read-only tool; rollback and quarantine `list` |
+| `read` | recall and every read-only tool (`sessions_search`, `sessions_list` and the search of `memory_forget` within one project, below); rollback and quarantine `list` |
 | `write` | `memory_store` and every tool that adds or changes one memory |
 | `verify` | stamp a memory verified: `memory_verify`, `memory_boost`, a chosen `last_verified_date` on `memory_store`, the `verify_top` stamp |
 | `forget` | `memory_forget` delete, `data_sovereignty` cascading_delete |
@@ -954,7 +993,7 @@ A principal holds **grants**, one per operation, and may be limited to **project
 | `rollback` | `POST /memory/rollback` retire and undo |
 | `quarantine` | `POST /memory/quarantine` release and reject; in team mode only with a key that has `"sign_in": true`, or the operator's |
 | `global_write` | change the `global` project, which every project recalls: write into it; forget or bulk-edit without being confined to one other project (memory_forget by ids, a merge without `project`); retire or restore by id (`memory_supersede`, `contradiction_check` resolve, or `supersedes` naming a `global` memory); any bulk edit with no project (`memory_scratch` clear, `stigmergy` decay); `episode` when its project, or the active project, is `global`; `learning`, `procedure` and `trajectory` when the active project is `global` |
-| `all_projects` | `include_all_projects: true`, or a `memory_organize` cluster without `project` |
+| `all_projects` | `include_all_projects: true`; a `memory_organize` cluster without `project`; `sessions_search` and `sessions_list` with a `project` that is the start of a folder (`/` is every project); a `memory_forget` search across projects |
 | `admin` | identity and federation tools, `a2a_protocol` delegate, `agent_marketplace` install/publish/certify, and any tool the table does not know |
 
 Roles expand to grants: `admin` (all), `agent` (`read`, `write`), `reader` (`read`); `*`
@@ -962,7 +1001,8 @@ is all. `projects` takes `*`, exact names and prefixes ending in `*`; a limited 
 can still read `global`, and is refused tools that have no project scope. That includes
 `memory_organize` traverse, link, unlink and prune, which act across projects; its
 `cluster` and the `graph_*` tools are confined to the `project` they are given. A refusal is
-`AccessDenied: ...` (a 403 on the bridge), is written to the audit log as `access`, and
+`AccessDenied: ...` (a 403 on the bridge), names the setting that decides when a grant is missing
+(`BPM_ACCESS_DEFAULT`, or the policy file in `BPM_ACCESS_POLICY`), is written to the audit log as `access`, and
 counts in `bpm_access_decisions_total` on `/metrics`. A project-limited bridge principal is
 refused `/metrics`, `/guard/screen` and `/governance/report`, which have no project.
 
@@ -999,8 +1039,8 @@ the server. The startup log prints `Access policy <name> (sha256 <digest>): stdi
 **Without a policy file: `BPM_ACCESS_DEFAULT`.** `agent`, the default since 4.0.0, leaves the
 model-driven stdio session `read` and `write`. `admin` gives it every grant, the default before 4.0.0.
 Any other value refuses everything. When the setting is missing or empty the session is an `agent`,
-the server logs one line that says so, and an `AccessDenied` names the setting; write `agent` or
-`admin` and both are gone. An `agent` session is refused:
+the server logs one line that says so; write `agent` or `admin` and it is gone. An `AccessDenied` names
+the setting in each case. An `agent` session is refused:
 
 - deleting: `memory_forget` (all but `search`) and `data_sovereignty` `cascading_delete`;
 - bulk edits: `memory_prune` `execute` and `memory_organize` `prune` with `dry_run: false`,
@@ -1015,9 +1055,15 @@ the server logs one line that says so, and an `AccessDenied` names the setting; 
 - storing into the project `global`; a `memory_store` that `supersedes` a memory there is refused
   as if that memory did not exist. `pin_memory` and `memory_promote` need only `write`, also for a
   memory in `global`;
-- all projects at once: `include_all_projects: true`, and `memory_organize` `cluster` without a `project`;
+- all projects at once: `include_all_projects: true`, `memory_organize` `cluster` without a `project`, and
+  `sessions_search` and `sessions_list` with the `project` `/`. There a `project` is exactly one working
+  directory: folders below it have to be named themselves. `memory_forget` `search` finds only memories
+  of the session's project and `global`, and records without a project not at all;
 - identity and other agents: `agent_identity`, `nhi_lifecycle`, `federation`, `agent_dev_env`,
   `a2a_protocol` `delegate`, and `agent_marketplace` (all but `search` and `list_installed`).
+
+This limits what one call reaches; it does not keep projects secret from each other. Such a session may
+name any project, and `sessions_read` opens any session whose id it knows.
 
 Do those operations from a separate session with `BPM_ACCESS_DEFAULT=admin`,
 or, for the tools that the bridge offers (not erasure), through the bridge with its operator key. Under Docker Compose, set it in `.env` and run

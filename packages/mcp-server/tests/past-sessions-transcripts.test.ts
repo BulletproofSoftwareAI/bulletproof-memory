@@ -128,6 +128,15 @@ describe("searchTranscripts", () => {
     expect(w.sql).not.toContain("my_proj");
   });
 
+  it("with exact_project the project is compared whole, not as a prefix", async () => {
+    const rec = recordingPool();
+    setPoolForTests(rec.pool);
+    await searchTranscripts("cold", { project: "/work/a_b", exact_project: true }, 10);
+    const w = work(rec)[0];
+    expect(w.sql).toContain(`project = $${w.params!.indexOf("/work/a_b") + 1}`);
+    expect(w.sql).not.toContain("project LIKE");
+  });
+
   it("omits the project filter with include_all_projects", async () => {
     const rec = recordingPool();
     setPoolForTests(rec.pool);

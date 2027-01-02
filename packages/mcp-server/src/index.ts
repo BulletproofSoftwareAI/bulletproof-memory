@@ -339,7 +339,7 @@ import {
 import {
   SessionsSearchShape, SessionsListShape, SessionsReadShape,
   SESSIONS_SEARCH_DESCRIPTION, SESSIONS_LIST_DESCRIPTION, SESSIONS_READ_DESCRIPTION,
-  handleSessionsSearch, handleSessionsList, handleSessionsRead, setRetiredReader,
+  handleSessionsSearch, handleSessionsList, handleSessionsRead, setAllProjectsSource, setRetiredReader,
 } from "./past-sessions/service.js";
 import { RetiredList } from "./past-sessions/retired.js";
 import { failureStatus } from "./past-sessions/summaries.js";
@@ -600,6 +600,7 @@ function homeProject(): string {
   return principalStore.getStore() === STDIO_PRINCIPAL ? STDIO_PROJECT : ACTIVE_PROJECT;
 }
 setViewerSource(() => viewerOf(currentPrincipal(), teamSettings));
+setAllProjectsSource(() => currentPrincipal().grants.has("all_projects"));
 /** The name of a record that is found by its name: one per person in team mode. Whoever sees the records without an owner keeps the names they have. */
 function ownKey(key: string): string {
   const { team, person, unownedOwner } = currentViewer();
@@ -2840,6 +2841,9 @@ const requireToolAccess = (name: string, handler: (...a: any[]) => any) =>
 
 /** The handler of memory_forget without the access check of a tool call, for POST /memory/change, which has checked each project. */
 let forgetHandler: ((args: unknown) => Promise<{ content: Array<{ text: string }> }>) | undefined;
+/** The confirmed delete of one memory, without the access check: for a caller that has made its own, and for the operator's command (forget-by-id-cli.ts). */
+export const forgetById = async (id: string): Promise<Record<string, unknown>> =>
+  JSON.parse((await forgetHandler!({ mode: "delete", memory_ids: [id], confirm: true })).content[0].text) as Record<string, unknown>;
 
 {
   const originalTool = server.tool.bind(server);
@@ -7523,7 +7527,7 @@ server.tool(
 
 server.tool(
   "memory_forget",
-  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. To remove a memory everywhere, delete it without `collection` from the start: after a delete with it has taken the last copy, no later one can find the notes of other memories that quote it. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a value in the form of a UUID under an id key of an entry stays, and the entry is named in may_quote when the erased text holds the same characters; the entry is re-embedded without the text. The entry of a dashboard edit of another memory that does not name the erased one goes by the rule for other notes, below. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. Other notes of other memories change only for a clear quote (the id, 40 characters in whole words, or the whole of a text of 20 to 39 characters); a note that may be a quote, or that quotes what only a text made from several memories (a summary, a merge) said, stays and is named in may_quote (memory and field, and the entry in the audit log), a match under 20 characters is not named. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
+  "Search for and delete specific memories. Two-step: first search to find matches, then delete with confirmation. Without the all_projects grant the search covers this session's project and \"global\" only. To remove a memory everywhere, delete it without `collection` from the start: after a delete with it has taken the last copy, no later one can find the notes of other memories that quote it. A delete erases every copy in the memory collections, pinned memories included (a pin blocks only automatic deletes): the id in every memory collection, copies made under another id that name it as their source (original_id, original_ids, source_memory_id), and its section of any summary built from it (the summary is rewritten and re-embedded, or deleted when nothing is left or it cannot be split). An id in any spelling Qdrant accepts (any case, no hyphens, braces, urn:uuid:) names the same memory. Earlier audit entries keep their record but lose the text: in an entry that names an erased point anywhere (memory_id, original_id, cold_id, existing_memory_id or any other id field, at any depth) every text field of the object that names it (previews, content, tags, recorded changes except changes to a metadata field, notes, explanations) becomes a sha256 digest, free text quoting the id is hashed, and a string equal to one of its tags is hashed; in every entry, named or not, a string at any depth (in lists too) is hashed when it holds any 12 consecutive characters of the erased text (every string in the memory except what the program wrote itself (docs/MCP-TOOLS.md lists it) and the listed metadata keys: ids (id, *_id, *_ids, the copy and derived link fields, deleted, flagged_descendants), times (timestamp, time, *_at, *_date), *_sha256, collection, *_collection, project, type, memory_type, tier, sensitivity, provenance_status, temporal_class, sector, status, conflict_status, gov_approval_status, polarity*; and its text before a dashboard edit; NFKC, lower case (full case folding in the dashboard) and whitespace collapsing, with and without quote marks), equals the first-5-words entity, or holds a content under 12 characters as whole words; a value in the form of a UUID under an id key of an entry stays, and the entry is named in may_quote when the erased text holds the same characters; the entry is re-embedded without the text. The entry of a dashboard edit of another memory that does not name the erased one goes by the rule for other notes, below. The same rule hashes another memory's conflict_reason about it and matching audit.recall_trace queries in Postgres. Other notes of other memories change only for a clear quote (the id, 40 characters in whole words, or the whole of a text of 20 to 39 characters); a note that may be a quote, or that quotes what only a text made from several memories (a summary, a merge) said, stays and is named in may_quote (memory and field, and the entry in the audit log), a match under 20 characters is not named. Of an edit in the dashboard the audit log keeps a fingerprint of the old wording, not the words. An error in any step, a log or sink not read whole included, makes the delete incomplete. Not covered: a string under a metadata key or an object key name (a free-text project, a non-date *_date, a scratch task_id, a status, type or sensitivity set through the dashboard edit API), the old and new values of a recorded change to a metadata field, text with a zero-width space or soft hyphen inside, a paraphrase, text under 12 characters (except a short content as whole words), a hyphen-less id in free text, pheromone_trails.task_context, recall_trace_result.ignore_reason, text only a deleted memory held, after a failed step (a re-run still strips entries naming or quoting the id), the opt-in Postgres audit mirror, the other opt-in Postgres mirrors, Memgraph, memory_links, and anything outside these stores. With collection, only that memory collection; any other collection (audit_log included) is refused. Erasure audit entries keep the id, collection, time and a sha256 of the content, not the text.",
   MemoryForgetSchema.shape,
   async (args) => {
     try {
@@ -7551,11 +7555,14 @@ server.tool(
           { name: "heuristics", label: "heuristics" },
         ];
 
+        // Without the all_projects grant: the caller's project and "global", as memory_recall searches.
+        const own = currentPrincipal().grants.has("all_projects") ? undefined
+          : { should: [homeProject(), "global"].map((value) => ({ key: "project", match: { value } })) };
         const allMatches: any[] = [];
         for (const col of searchCollections) {
           if (args.collection && erasureCollection(args.collection)?.label !== col.label) continue;
           try {
-            const results = await searchPoints(col.name, embedding, 5, 0.3);
+            const results = await searchPoints(col.name, embedding, 5, 0.3, own);
             for (const r of results as any[]) {
               allMatches.push({
                 id: r.id,
@@ -7581,6 +7588,7 @@ server.tool(
               success: true,
               mode: "search",
               matches: allMatches.slice(0, 20),
+              ...(own ? { searched_projects: [...new Set([homeProject(), "global"])] } : {}),
               ...(!halfway ? { unfinished_deletes_error: "The list of deletes that did not finish could not be read: there may be some." } : halfway.length > 0 ? { unfinished_deletes: halfway, unfinished_note: "These deletes were started and did not finish: the memory or a quote of it may still be there. Repeat each delete; one with a `collection` with that `collection`." } : {}),
               message: `Found ${allMatches.length} matches. Use mode=delete with memory_ids and confirm=true to delete.`,
             }, null, 2),
@@ -13025,7 +13033,7 @@ const changeDeps = (principal: Principal, log: (err: unknown) => void): ChangeDe
   closeEdit: (entry, stored) => asSystem(() => (stored ? changePayload(COLLECTIONS.AUDIT_LOG, entry, { outcome: "stored" }, { has_id: [entry] }) : deletePoints(COLLECTIONS.AUDIT_LOG, [entry]))).catch(log),
   share: shareMemory,
   known: async (id) => (await getPoint(NOTE_COLLECTION, noteId(id))) !== null,
-  forget: async (id) => JSON.parse((await forgetHandler!({ mode: "delete", memory_ids: [id], confirm: true })).content[0].text) as Record<string, unknown>,
+  forget: forgetById,
 });
 
 /** Answer 403 unless the request's principal may do `req`. True when it may. */

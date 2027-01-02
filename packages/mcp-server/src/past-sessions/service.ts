@@ -141,7 +141,7 @@ export async function sessionsSearch(
 async function searchHiding(
   args: Parameters<typeof sessionsSearch>[0], deps: PastSessionsDeps, hide: Hide
 ): Promise<{ hits: SessionHit[]; sources: SourcesBlock }> {
-  const scope: ScopeOpts = { project: args.project, include_all_projects: args.include_all_projects, since: args.since, until: args.until };
+  const scope: ScopeOpts = { project: args.project, exact_project: args.exact_project, include_all_projects: args.include_all_projects, since: args.since, until: args.until };
   const limit = clamp(args.limit, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX);
   const requested = new Set<SourceName>(args.sources && args.sources.length > 0 ? args.sources : SOURCE_ORDER);
   const sources: SourcesBlock = { summary: { ...NOT_REQUESTED }, transcript: { ...NOT_REQUESTED }, jsonl: { ...NOT_REQUESTED } };
@@ -186,7 +186,7 @@ export async function sessionsList(
   args: { limit?: number } & ScopeOpts,
   deps: PastSessionsDeps = defaultDeps()
 ): Promise<{ sessions: { session_id: string; project: string; date: string; turns: number | null; sources: SourceName[] }[]; sources: SourcesBlock }> {
-  const scope: ScopeOpts = { project: args.project, include_all_projects: args.include_all_projects, since: args.since, until: args.until };
+  const scope: ScopeOpts = { project: args.project, exact_project: args.exact_project, include_all_projects: args.include_all_projects, since: args.since, until: args.until };
   const limit = clamp(args.limit, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX);
   const runs: Record<SourceName, () => Promise<{ rows: ListRow[]; status: SourceStatus }>> = {
     summary: () => deps.summaries.listSummarySessions(scope, limit),
@@ -308,9 +308,9 @@ export const personSessions = {
 
 const scopeShape = {
   project: z.string().optional()
-    .describe("Project scope: a prefix of the session's working directory, or the exact summary project name"),
+    .describe("Project scope: the session's working directory, or the exact summary project name. With the all_projects grant also the start of a working directory; without it exactly that directory, and \"/\" is refused"),
   include_all_projects: z.boolean().optional()
-    .describe("Set true to search every project. Most lookups need this: most sessions run from the home folder"),
+    .describe("Set true to search every project. Needs the all_projects grant: a session with BPM_ACCESS_DEFAULT=agent, the default, is refused and names a project instead"),
   since: z.string().datetime({ offset: true }).optional()
     .describe("ISO 8601 datetime; only sessions at or after this instant (JSONL defaults to the last 14 days)"),
   until: z.string().datetime({ offset: true }).optional()
@@ -368,7 +368,7 @@ const WHEN_TO_USE =
   "Use before concluding that something is unknown, when memory_recall returns little or conflicting results, " +
   "or when the exact wording or the order of events matters.";
 const GUARANTEES =
-  "Read-only. Most lookups need include_all_projects: true (most sessions run from the home folder). " +
+  "Read-only. Name the working directory of the sessions as project; include_all_projects: true needs the all_projects grant, which a session does not have by default. " +
   "The encrypted archive is never searched. Passages of memories that a rollback retired read [RETIRED MEMORY]. All output is masked (emails, keys, tokens, phone numbers become [EMAIL], [APIKEY] and so on). " +
   "Every response has a `sources` block: searched, unavailable (with reason) or truncated (with scanned).";
 
@@ -406,13 +406,19 @@ function failed(err: unknown): ToolResult {
   return { content: [{ type: "text" as const, text: `Error: ${mask(failureStatus(err, "service").reason ?? "")}` }], isError: true };
 }
 
+/** May the caller read across projects? Set by the server (index.ts); until then nobody may. */
+let mayReadAllProjects: () => boolean = () => false;
+export const setAllProjectsSource = (source: () => boolean): void => { mayReadAllProjects = source; };
+/** Without that grant `project` is one working directory: the start of one ("/home") would be every project again. */
+const exactly = (): { exact_project?: true } => (mayReadAllProjects() ? {} : { exact_project: true });
+
 const toDate = (s: string | undefined): Date | undefined => (s === undefined ? undefined : new Date(s));
 
 export async function handleSessionsSearch(args: unknown, deps?: PastSessionsDeps): Promise<ToolResult> {
   const p = SessionsSearchSchema.safeParse(args);
   if (!p.success) return invalid(p.error);
   try {
-    return ok(await sessionsSearch({ ...p.data, since: toDate(p.data.since), until: toDate(p.data.until) }, deps));
+    return ok(await sessionsSearch({ ...p.data, ...exactly(), since: toDate(p.data.since), until: toDate(p.data.until) }, deps));
   } catch (err) {
     return failed(err);
   }
@@ -422,7 +428,7 @@ export async function handleSessionsList(args: unknown, deps?: PastSessionsDeps)
   const p = SessionsListSchema.safeParse(args);
   if (!p.success) return invalid(p.error);
   try {
-    return ok(await sessionsList({ ...p.data, since: toDate(p.data.since), until: toDate(p.data.until) }, deps));
+    return ok(await sessionsList({ ...p.data, ...exactly(), since: toDate(p.data.since), until: toDate(p.data.until) }, deps));
   } catch (err) {
     return failed(err);
   }

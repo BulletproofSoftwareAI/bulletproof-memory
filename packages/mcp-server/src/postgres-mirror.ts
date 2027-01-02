@@ -731,6 +731,18 @@ async function execInsertStage13(
   }
 }
 
+/** The rows of these episodes in memory.episodes: counted, or deleted with `remove`. A store without the table has none. Throws when Postgres does not answer. */
+export async function episodeRows(ids: readonly string[], remove = false): Promise<number> {
+  const where = "FROM memory.episodes WHERE qdrant_id = ANY($1::text[])";
+  try {
+    const r = await getPool().query(remove ? `DELETE ${where}` : `SELECT qdrant_id ${where}`, [[...ids]]);
+    return r.rowCount ?? 0;
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === "42P01") return 0;
+    throw err;
+  }
+}
+
 /** `copied` is the stored episode that is mirrored again: the row is its owner's, whoever changed it. */
 export async function mirrorEpisode(id: string, given: EpisodePayload, copied?: object): Promise<void> {
   if (!dualWriteEnabledStage13()) return;
