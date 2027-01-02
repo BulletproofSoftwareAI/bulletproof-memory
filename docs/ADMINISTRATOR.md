@@ -304,11 +304,15 @@ docker compose exec mcp-server node dist/forget-by-id-cli.js <id> --confirm
 
 - Without `--confirm` nothing is changed. With it the delete cannot be undone.
 - `--find` knows only the credentials that this process holds. A memory with any other secret is deleted
-  the same way, by its id.
+  the same way, by its id. It reads the memory collections and the cold tier, not the mirrored episodes in
+  Postgres (`memory.episodes`): a row that is left only there is not listed.
 - It deletes what `memory_forget` deletes without `collection`: every copy in the memory collections and
   the cold tier, its part of summaries, and also its row among the mirrored episodes. Any memory can be
   deleted by its id, whoever it belongs to: the command is for whoever runs the server.
-- Exit code 0 is done, 1 means not found or not finished (run it again), 2 a wrong call.
+- Exit code 0 is done. 1 means not found, not finished, or deleted with something left to check: the output
+  says what, and which command to run. 2 is a wrong call.
+- If Postgres did not answer, the output names every id whose mirrored row may be left, those of copies
+  too. Run the command for each of them.
 - **Replace the credential as well.** The command does not reach session transcripts and session files, the
   other opt-in Postgres mirrors, Memgraph, backups and snapshots, or what was already sent elsewhere.
 

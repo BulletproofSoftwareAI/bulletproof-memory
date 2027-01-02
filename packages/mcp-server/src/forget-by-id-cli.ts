@@ -2,6 +2,8 @@
 // can read or delete because it contains a credential the server holds (backend-error.ts refuses such an answer whole).
 // It never prints what a memory says: its output is made of ids, collection names, field names, counts and its own words.
 // Never run by the server.
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { bodyTextEchoesCredential, echoesCredential, readingHeldCredentials, safeBackendError } from "./backend-error.js";
 import { everyPoint } from "./deletion-note.js";
 import { ALL_ERASURE_COLLECTIONS, COPY_LINK_FIELDS, isMissingCollection, isPointId, normalizePointId } from "./erasure.js";
@@ -14,6 +16,7 @@ export const HELP = `Usage: node dist/forget-by-id-cli.js <id> [--confirm]
 <id> --confirm  Deletes it: every copy in the memory collections and the cold tier, its part of summaries,
                 and its row among the mirrored episodes in Postgres. This cannot be undone.
 --find          Lists the ids of the memories that contain one of the server's own credentials.
+                It does not read the mirrored episodes in Postgres (memory.episodes).
 
 The text of a memory is never shown. Run it where the server runs, with the server's settings.`;
 
@@ -82,6 +85,7 @@ async function find(deps: ForgetByIdDeps): Promise<Said> {
       `Memories that contain one of the server's own credentials: ${ids.size}`,
       ...[...ids].map(([id, where]) => `  ${id}  (${[...where].join(", ")})`),
       ...(deps.postgres ? [] : ["Postgres is not configured here, so the cold tier was not looked at."]),
+      ...(deps.postgres ? ["Not looked at: the mirrored episodes in Postgres (memory.episodes). A row there can hold a credential too."] : []),
       ...unreadLines(unread),
       ...(ids.size > 0 ? ["Nothing was changed. To delete one: <id> --confirm"] : []),
     ],
@@ -114,22 +118,95 @@ async function show(deps: ForgetByIdDeps, id: string): Promise<Said> {
   };
 }
 
+const ids = (v: unknown): string[] => (Array.isArray(v) ? v : []).map((x) => pointId(x) ?? "?");
+const place = (x: Payload): string => [label(x.collection), pointId(x.memory_id ?? x.id), pointId(x.entry_id) && `entry ${pointId(x.entry_id)}`, x.field !== undefined && field(x.field)].filter(Boolean).join(" ");
+
+/**
+ * Every field the delete can answer with. A field with a text says that something was left, could not be checked, or went
+ * beyond the memory itself: then the delete is not a plain success. Null: read in remove(), or nothing to look at.
+ * A field that is not here is named and is not a success either; tests/forget-by-id.test.ts compares the list with the handler.
+ */
+export const ANSWER_FIELDS: Record<string, ((value: unknown, answer: Payload) => string[]) | null> = {
+  success: null, mode: null, deleted: null, deleted_from: null, copies_deleted: null, summaries_rewritten: null, summaries_deleted: null,
+  failed: null, finished: null, still_present: null, errors: null, removed: null, covers: null, message: null, searched_only: null,
+  audit_entries_stripped: null, conflict_reasons_stripped: null, previews_stripped: null, tool_records_stripped: null,
+  recall_traces_stripped: null, workflow_results_deleted: null,
+  // These explain or count the field they are named after.
+  audit_note: null, self_assessments_note: null, newer_left_note: null, may_quote_count: null,
+  other_text_removed: (v) => list(v).map((x) => `Text of other memories went too: the merged memory ${pointId(x.id) ?? "?"} had it in one part with the deleted text. What it had of ${ids(x.of).join(", ")} is gone. If you still have that text elsewhere, store it again.`),
+  merged_to_check: (v) => list(v).map((x) => `Not separated: the merged memory ${pointId(x.id) ?? "?"} may hold its text. ${x.not_read === true ? "Whether the other memories in it still exist could not be read." : "Store the part you want to keep as a new memory, delete that one too, then repeat this."}`),
+  parts_left: (v) => list(v).map((x) => `Kept: the merged memory ${pointId(x.id) ?? "?"} has a part of ${pointId(x.part_of) ?? "?"}, which is still a memory.`),
+  sources_not_deleted: (v) => [...new Set(Object.values((v ?? {}) as Payload).flatMap(ids))].map((x) => `Not deleted: ${x}, which it was made from.`),
+  newer_left: (v) => ids(v).map((x) => `Kept: another memory has the id ${x} now. Texts made from the deleted one under this id were not looked for.`),
+  may_quote: (v, r) => [
+    ...list(v).map((x) => `May quote it: ${place(x)}`),
+    ...(typeof r.may_quote_count === "number" && r.may_quote_count > list(v).length ? [`May quote it: ${r.may_quote_count - list(v).length} more`] : []),
+  ],
+  self_assessments_to_check: (v) => ids(v).map((x) => `Left: the self_assess record ${x} has a short text that the memory had too, perhaps by chance. Look at it.`),
+  kept_for_unfinished: (v) => ids(v).map((x) => `Its text is still kept for the unfinished delete of ${x}. To finish that one: ${x} --confirm`),
+  earlier_wording_not_checked: (v) => ids(v).map((x) => `Not looked for: what ${x} said before an edit in the dashboard. Other memories may still quote that.`),
+  audit_entries_missing: (v) => [`Not on record: ${typeof v === "number" ? v : "some"} audit entries of this delete could not be confirmed as written.`],
+  not_started: () => ["Nothing was removed from the memory collections."],
+  invalid: () => ["The delete did not accept the id."],
+  search_unfinished: () => ["Other records that may quote it were not all looked at."],
+  record_missing: () => ["The record of this delete could not be written, so a move at the same time may have left a copy."],
+};
+/** The class of a failure in the handler's own sentence. Only these words are taken over: the rest can quote a store. */
+const causeIn = (error: unknown): string => {
+  const text = String(error), http = /^Qdrant error: (\d{3})\b/.exec(text);
+  const said = http ? `HTTP ${http[1]}` : /\b(?:HTTP \d{3}|SQLSTATE [0-9A-Z]{5}|ECONN[A-Z]{1,10}|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|timeout|malformed answer|credential in answer)\b/.exec(text)?.[0];
+  return said ? `: ${said}` : "";
+};
+const leftLines = (r: Payload): string[] => Object.entries(r).flatMap(([name, value]) => {
+  if (!Object.hasOwn(ANSWER_FIELDS, name)) return [`The delete also reported ${field(name)}, which this command does not know. Look at the release notes.`];
+  const say = ANSWER_FIELDS[name];
+  const lines = say ? say(value, r) : [];
+  return say && lines.length === 0 ? [`The delete also reported ${name}.`] : lines;
+});
+
+/** What the audit log says of deletes of this id: whether there was one, and the other ids its copies had. */
+async function onRecord(deps: ForgetByIdDeps, id: string): Promise<{ any: boolean; copies: string[] }> {
+  const entries = await everyPoint(deps, "audit_log", { should: ["details.memory_id", "details.original_id"].map((key) => ({ key, match: { value: id } })) });
+  // An entry with `summary` is about a text made from several memories, not about a copy.
+  const about = entries.map((e) => e.payload).filter((p) => ["forget", "cascading_delete", "dashboard_delete"].includes(String(p?.action)))
+    .map((p) => (p?.details ?? {}) as Payload).filter((d) => d.summary === undefined);
+  return { any: about.length > 0, copies: [...new Set(about.map((d) => pointId(d.memory_id)).filter((x): x is string => x !== null && x !== id))] };
+}
+
 async function remove(deps: ForgetByIdDeps, id: string): Promise<Said> {
   let r: Payload = {}, failed = "";
   try { r = await deps.forgetById(id); } catch (err) { failed = safeBackendError(err); }
   const copies = lists(r.copies_deleted), from = r.deleted_from as Record<string, unknown> | undefined;
-  const ids = [...new Set([id, ...copies.map((c) => pointId(c.id)).filter((x): x is string => x !== null)])];
-  let rows = 0, mirror = "";
-  if (deps.postgres) try { rows = await deps.postgres.episodeRows(ids, true); } catch (err) { mirror = safeBackendError(err); }
+  const now = [...new Set([id, ...copies.map((c) => pointId(c.id)).filter((x): x is string => x !== null)])];
+  const again = (of: string[]): string[] => of.map((x) => `  ${x} --confirm`);
+  let rows = 0;
+  const mirror: string[] = [];
+  const inStores = idsOf(r.deleted).length > 0;
+  if (deps.postgres) {
+    // Copies that an earlier run deleted are not in this answer. Their ids are in the audit log; their rows are named, not
+    // deleted: an id can belong to another memory by now.
+    let past: { any: boolean; copies: string[] } | null = null;
+    try { past = await onRecord(deps, id); } catch (err) { mirror.push(`Not known: whether an earlier delete left rows of copies among the mirrored episodes. The audit log could not be read: ${safeBackendError(err)}`); }
+    const earlier = (past?.copies ?? []).filter((x) => !now.includes(x));
+    try {
+      rows = await deps.postgres.episodeRows(now, true);
+      const left: string[] = [];
+      for (const x of earlier) if (await deps.postgres.episodeRows([x]) > 0) left.push(x);
+      if (left.length > 0) mirror.push("Still among the mirrored episodes in Postgres: rows of copies that an earlier run deleted. To delete them, run:", ...again(left));
+      if (past && !past.any && !inStores && rows > 0) mirror.push("Not known: whether it had copies under other ids. The audit log has no delete of it. If an earlier run named other ids, run the command for each of them.");
+    } catch (err) {
+      mirror.push(`The mirrored episodes in Postgres were not all changed: ${safeBackendError(err)}. When Postgres answers again, run each of these:`, ...again([...now, ...earlier]));
+    }
+  }
   const own = Object.values(from ?? {}).flatMap((v) => (Array.isArray(v) ? v : []));
-  const quotes = list(r.may_quote), parts = list(r.parts_left), merged = list(r.merged_to_check), errors = list(r.errors);
-  const sources = Object.values((r.sources_not_deleted ?? {}) as Payload).flatMap(idsOf);
-  const gone = idsOf(r.deleted).length > 0 || idsOf(r.finished).length > 0 || rows > 0;
-  const incomplete = r.success !== true || mirror !== "";
-  const place = (x: Payload): string => [label(x.collection), pointId(x.memory_id ?? x.id), pointId(x.entry_id) && `entry ${pointId(x.entry_id)}`, x.field !== undefined && field(x.field)].filter(Boolean).join(" ");
+  const gone = inStores || idsOf(r.finished).length > 0 || rows > 0;
+  const left = leftLines(r);
+  const incomplete = r.success !== true || mirror.length > 0;
   return {
     lines: [
-      incomplete ? `INCOMPLETE: the delete of ${id} did not finish. Run the same command again.` : gone ? `Deleted: ${id}` : `No memory with the id ${id} was found.`,
+      incomplete ? `INCOMPLETE: the delete of ${id} did not finish. ${[...(r.success !== true ? ["Run the same command again."] : []), ...(mirror.length > 0 ? ["See below for the mirrored episodes."] : [])].join(" ")}`
+        : !gone ? `No memory with the id ${id} was found.`
+        : left.length > 0 ? `DELETED, WITH SOMETHING TO CHECK: ${id}. See below.` : `Deleted: ${id}`,
       ...own.map((c) => `  from ${label(c)}`),
       ...copies.map((c) => `  copy ${pointId(c.id) ?? "?"} from ${label(c.collection)}`),
       ...lists(r.summaries_rewritten).map((c) => `  its part of the summary ${pointId(c.id) ?? "?"} in ${label(c.collection)}`),
@@ -137,22 +214,18 @@ async function remove(deps: ForgetByIdDeps, id: string): Promise<Said> {
       ...(rows > 0 ? [`  from the mirrored episodes in Postgres: ${rows}`] : []),
       ...(deps.postgres ? [] : ["Postgres is not configured here, so nothing was removed there."]),
       ...(failed ? [`The delete failed: ${failed}`] : []),
-      ...(mirror ? [`The mirrored episodes in Postgres were not changed: ${mirror}`] : []),
+      ...mirror,
       ...Object.values((r.still_present ?? {}) as Payload).flatMap((v) => (Array.isArray(v) ? v : [])).map((c) => `Still there: ${label(String(c).split(":")[0])}`),
-      ...errors.map((e) => `Not finished in ${label(e.collection)}${pointId(e.id) ? ` (${pointId(e.id)})` : ""}`),
-      ...merged.map((m) => `Not separated: the merged memory ${pointId(m.id) ?? "?"} may hold its text. Delete that one too, then repeat this.`),
-      ...parts.map((p) => `Kept: the merged memory ${pointId(p.id) ?? "?"} has a part of ${pointId(p.part_of) ?? "?"}, which is still a memory.`),
-      ...[...new Set(sources)].map((s) => `Not deleted: ${s}, which it was made from.`),
-      ...quotes.map((q) => `May quote it: ${place(q)}`),
-      ...(typeof r.may_quote_count === "number" && r.may_quote_count > quotes.length ? [`May quote it: ${r.may_quote_count - quotes.length} more`] : []),
+      ...list(r.errors).map((e) => `Not finished in ${label(e.collection)}${pointId(e.id) ? ` (${pointId(e.id)})` : ""}${causeIn(e.error)}`),
+      ...left,
       ...(gone ? ["To see whether other memories contain one of the server's credentials: --find", NOT_COVERED] : []),
     ],
-    code: incomplete || !gone ? 1 : 0,
+    code: incomplete || !gone || left.length > 0 ? 1 : 0,
   };
 }
 
 type Out = (line: string) => void;
-/** 0: done. 1: not found, not read whole or not finished. 2: wrong use. */
+/** 0: done. 1: not found, not read whole, not finished, or something is left to check. 2: wrong use. */
 export async function runCli(argv: string[], load: () => Promise<ForgetByIdDeps>, out: Out, err: Out): Promise<number> {
   const args = parseArgs(argv);
   if ("error" in args) { err(`${args.error}\n\n${HELP}`); return 2; }
@@ -196,7 +269,7 @@ export async function defaultDeps(): Promise<ForgetByIdDeps> {
 
 const isDirectRun = (() => {
   try {
-    return import.meta.url === (process.argv[1] ? new URL(`file://${process.argv[1]}`).href : "");
+    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
   } catch {
     return false;
   }

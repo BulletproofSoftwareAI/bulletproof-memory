@@ -2840,10 +2840,15 @@ const requireToolAccess = (name: string, handler: (...a: any[]) => any) =>
   };
 
 /** The handler of memory_forget without the access check of a tool call, for POST /memory/change, which has checked each project. */
-let forgetHandler: ((args: unknown) => Promise<{ content: Array<{ text: string }> }>) | undefined;
+let forgetHandler: ((args: unknown) => Promise<{ content: Array<{ text: string }>; isError?: boolean; [FORGET_ERROR]?: unknown }>) | undefined;
+/** The error behind a failed answer of memory_forget. A symbol, so it is never part of what a client gets. */
+const FORGET_ERROR = Symbol("forget error");
 /** The confirmed delete of one memory, without the access check: for a caller that has made its own, and for the operator's command (forget-by-id-cli.ts). */
-export const forgetById = async (id: string): Promise<Record<string, unknown>> =>
-  JSON.parse((await forgetHandler!({ mode: "delete", memory_ids: [id], confirm: true })).content[0].text) as Record<string, unknown>;
+export const forgetById = async (id: string): Promise<Record<string, unknown>> => {
+  const answer = await forgetHandler!({ mode: "delete", memory_ids: [id], confirm: true });
+  if (answer.isError) throw answer[FORGET_ERROR] ?? new Error("memory_forget failed");
+  return JSON.parse(answer.content[0].text) as Record<string, unknown>;
+};
 
 {
   const originalTool = server.tool.bind(server);
@@ -7761,6 +7766,7 @@ server.tool(
       return {
         content: [{ type: "text" as const, text: `Error in forget operation: ${errorMessage}` }],
         isError: true,
+        [FORGET_ERROR]: error,
       };
     }
   }
